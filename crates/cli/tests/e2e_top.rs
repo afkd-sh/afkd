@@ -1209,7 +1209,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
         String::from_utf8_lossy(&out1.stderr)
     );
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("reconnecting")),
+        tui.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")),
         "the client never showed the reconnecting overlay; last screen:\n{}",
         tui.screen()
     );
@@ -1222,7 +1222,8 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     // A reconnect reseeds a fresh, fully-collapsed model (ADR-0066), so wait for the banner
     // to clear, then re-expand the group before reading the member row.
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("reconnecting") && s.contains('⊞')),
+        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
+            && s.contains('⊞')),
         "the client never re-attached (the reconnecting banner never cleared); last screen:\n{}",
         tui.screen()
     );
@@ -1230,7 +1231,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("keep")
             && !s.contains("ghost")
-            && !s.contains("reconnecting")),
+            && !s.to_lowercase().contains("reconnecting")),
         "the client never re-attached ghost-free after the restart; last screen:\n{}",
         tui.screen()
     );
@@ -1603,7 +1604,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
     // The client does NOT exit on the lost connection: it holds the TUI and shows the
     // disconnected overlay (proving "does not exit" + "shows a disconnected state").
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("reconnecting")),
+        tui.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")),
         "the client never showed the disconnected/reconnecting overlay; last screen:\n{}",
         tui.screen()
     );
@@ -1619,7 +1620,8 @@ fn top_survives_a_daemon_restart_and_resumes() {
     // reconnect+reseed (the cleared overlay is what proves the resume). The reseed builds a
     // fresh, fully-collapsed model (ADR-0066), so re-expand the group before reading the row.
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("reconnecting") && s.contains('⊞')),
+        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
+            && s.contains('⊞')),
         "the client never re-attached (the reconnecting overlay never cleared); last screen:\n{}",
         tui.screen()
     );
@@ -1627,7 +1629,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")
             && s.contains("Idle")
-            && !s.contains("reconnecting")),
+            && !s.to_lowercase().contains("reconnecting")),
         "the client never re-attached and resumed after the restart; last screen:\n{}",
         tui.screen()
     );
@@ -2003,8 +2005,8 @@ fn top_force_stops_a_wedged_stopping_service() {
     tui.send(b"y");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Crashed")
-            && !s.contains("reconnecting")
-            && !s.contains("lost connection")),
+            && !s.to_lowercase().contains("reconnecting")
+            && !s.to_lowercase().contains("lost connection")),
         "wedged never reached terminal Crashed after force (or the daemon died); last screen:\n{}",
         tui.screen()
     );

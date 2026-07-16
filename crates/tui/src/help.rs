@@ -16,71 +16,78 @@ use crate::model::ViewMode;
 /// the current base mode binds, so help in the log view shows the log keys, help in the
 /// info view shows the info keys, and so on.
 ///
-/// While `quitting` (a drain in flight) the legend collapses to just `q quit` /
-/// `? close help`: the drain frame owns the screen and every control key is gated
+/// While `quitting` (a drain in flight) the legend collapses to just `q Quit` /
+/// `? Close help`: the drain frame owns the screen and every control key is gated
 /// (`top_command` refuses them, the footer advertises none), so the help must not promise
 /// keys the drain has taken away — unlike the always-on footer, which is already
 /// state-gated. The base `view` is [`List`](ViewMode::List) whenever quitting
 /// (`begin_quitting` forces it), so this early return leaves the Log/Info legends untouched.
 ///
 /// Each pressable key is a [`Hint::Key`] the shell whitens structurally (no brackets); the
-/// alignment padding lives in the renderer, not the literals. The list-mode `!` orphan
-/// sigil row is NOT a key — it explains what the row glyph means — so it is a [`Hint::Note`],
-/// aligned in the key column but never whitened.
+/// alignment padding lives in the renderer, not the literals. Key hints follow the overlay
+/// dialog convention (ADR-0032's amendment): named keys spelled out and Title-cased
+/// (`Enter`/`Space`/`Esc`/`PgUp`/`PgDn`), `Ctrl+<X>` chords with the letter uppercased,
+/// bare single keys lowercase (case is semantic), arrows vim-first, and sentence-cased
+/// action labels. The list-mode `!` orphan sigil row is NOT a key — it explains what the
+/// row glyph means — so it is a [`Hint::Note`], aligned in the key column but never
+/// whitened, and a blank [`Hint::bare`] separates the pressable rows from those sigils.
 pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
     if quitting {
-        return vec![Hint::key("q", "quit"), Hint::key("?", "close help")];
+        return vec![Hint::key("q", "Quit"), Hint::key("?", "Close help")];
     }
     match view {
         ViewMode::List => vec![
-            Hint::key("↑/k  ↓/j", "move selection"),
-            Hint::key("ctrl-u/d", "half page up / down"),
-            Hint::key("g/G", "first / last"),
-            Hint::key("enter/spc", "collapse group / peek service activity"),
-            Hint::key("h/←", "collapse group"),
-            Hint::key("l/→", "expand group"),
-            Hint::key("E/C", "expand all / collapse all groups"),
-            Hint::key("s", "start service"),
-            Hint::key("x", "stop service (again while stopping → force-stop)"),
-            Hint::key("t", "trigger an idle service"),
-            Hint::key("r", "restart service"),
-            Hint::key("ctrl-r", "reload config"),
-            Hint::key("o", "run tree (its `o` drills into the log)"),
-            Hint::key("i", "info view"),
-            Hint::key("/", "find (filter)"),
-            Hint::key("esc", "clear filter"),
-            Hint::key("q", "quit"),
-            Hint::key("?", "close help"),
-            Hint::note("!", "orphan (removed from config)"),
+            Hint::key("k/↑  j/↓", "Move selection"),
+            Hint::key("Ctrl+U/D", "Half page up / down"),
+            Hint::key("g/G", "First / last"),
+            Hint::key("Enter/Space", "Collapse / expand group"),
+            Hint::key("h/←", "Collapse group"),
+            Hint::key("l/→", "Expand group"),
+            Hint::key("E/C", "Expand all / collapse all groups"),
+            Hint::key("s", "Start service"),
+            Hint::key("x", "Stop service"),
+            Hint::key("t", "Trigger an idle service"),
+            Hint::key("r", "Restart service"),
+            Hint::key("Ctrl+R", "Reload config"),
+            Hint::key("o", "Run tree"),
+            Hint::key("i", "Info view"),
+            Hint::key("/", "Find (filter)"),
+            Hint::key("Esc", "Clear filter"),
+            Hint::key("q", "Quit"),
+            Hint::key("?", "Close help"),
+            // A blank separator between the pressable-key rows and the sigil rows below:
+            // "keys you press" and "glyphs you'll see" must not blur together.
+            Hint::bare(""),
+            Hint::note("!", "Orphan (removed from config)"),
             Hint::note("*", "stale (new config; press r to adopt)"),
         ],
         ViewMode::Log { .. } => vec![
-            Hint::key("k/↑  j/↓", "scroll line"),
-            Hint::key("ctrl-u/d", "half page up / down"),
-            Hint::key("pgup/pgdn", "page up / down"),
-            Hint::key("g/G", "top / bottom"),
-            Hint::key("f", "toggle follow"),
-            Hint::key("o/esc", "back to the run tree"),
-            Hint::key("q", "quit"),
-            Hint::key("?", "close help"),
+            Hint::key("k/↑  j/↓", "Scroll line"),
+            Hint::key("Ctrl+U/D", "Half page up / down"),
+            Hint::key("PgUp/PgDn", "Page up / down"),
+            Hint::key("g/G", "Top / bottom"),
+            Hint::key("f", "Toggle follow"),
+            Hint::key("o/Esc", "Back to the run tree"),
+            Hint::key("q", "Quit"),
+            Hint::key("?", "Close help"),
         ],
         ViewMode::Info { .. } => vec![
-            Hint::key("i/esc", "back to list"),
-            Hint::key("q", "quit"),
-            Hint::key("?", "close help"),
+            Hint::key("i/Esc", "Back to list"),
+            Hint::key("q", "Quit"),
+            Hint::key("?", "Close help"),
         ],
         ViewMode::Tree { .. } => vec![
-            Hint::key("k/↑  j/↓", "move cursor"),
-            Hint::key("ctrl-u/d", "half page up / down"),
-            Hint::key("enter/spc", "toggle collapse / leaf output"),
-            Hint::key("h/←", "collapse / to parent"),
-            Hint::key("l/→", "expand / to child"),
-            Hint::key("o", "open output in the log view"),
-            Hint::key("E/C", "expand all / collapse all"),
-            Hint::key("g/G", "top / bottom"),
-            Hint::key("esc", "back to list"),
-            Hint::key("q", "quit"),
-            Hint::key("?", "close help"),
+            Hint::key("k/↑  j/↓", "Move cursor"),
+            Hint::key("Ctrl+U/D", "Half page up / down"),
+            Hint::key("Enter/Space", "Toggle collapse / leaf output"),
+            Hint::key("h/←", "Collapse / to parent"),
+            Hint::key("l/→", "Expand / to child"),
+            Hint::key("o", "Open output in the log view"),
+            Hint::key("E/C", "Expand all / collapse all"),
+            Hint::key("g/G", "Top / bottom"),
+            Hint::key("Esc", "Back to list"),
+            Hint::key("q", "Quit"),
+            Hint::key("?", "Close help"),
         ],
     }
 }
@@ -108,33 +115,31 @@ mod tests {
         // substring scan over the joined legend so the exact column spacing can drift.
         let list = joined(&ViewMode::List, false);
         for needle in [
-            "start",
-            "stop",
-            "trigger",
-            "restart",
+            "Start",
+            "Stop",
+            "Trigger",
+            "Restart",
             "g/G",
-            // The list now binds the half-page nav keys (ctrl-u/d), so the legend names them.
-            "ctrl-u/d",
-            "half page",
-            "ctrl-r",
-            "esc",
-            "log",
-            "info",
+            // The list now binds the half-page nav keys (Ctrl+U/D), so the legend names them.
+            "Ctrl+U/D",
+            "Half page",
+            "Ctrl+R",
+            "Esc",
+            "Info view",
             "?",
             "!",
-            "orphan",
+            "Orphan",
             // ADR-0028 restored: a changed running service is staged, not bounced, and the
             // legend documents the `*` stale sigil that says "press r to adopt".
             "*",
             "stale",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
-            // the enter/space toggle (which also peeks a service's activity) plus the
-            // directional `h`/`l` rows.
-            "collapse group / peek service activity",
-            "collapse group",
-            "expand group",
+            // the Enter/Space toggle plus the directional `h`/`l` rows.
+            "Collapse / expand group",
+            "Collapse group",
+            "Expand group",
             // The bulk-fold row (`E`/`C`) the list view now binds.
-            "expand all / collapse all groups",
+            "Expand all / collapse all groups",
         ] {
             assert!(
                 list.contains(needle),
@@ -155,9 +160,25 @@ mod tests {
                     "a sigil row is the ! or * note, got {glyph:?}"
                 ),
                 Hint::Key { .. } => {}
-                Hint::Bare(b) => panic!("the list help has no bare prose rows: {b:?}"),
+                // The only bare row is the empty separator between the pressable keys and the
+                // sigil rows; any bare *prose* row would be a mistake.
+                Hint::Bare(b) => assert!(
+                    b.is_empty(),
+                    "the only bare list-help row is the blank separator: {b:?}"
+                ),
             }
         }
+        // The blank separator sits immediately before the first `Note` (sigil) row, so the
+        // pressable keys and the "glyphs you'll see" rows never blur together.
+        let rows = help_lines(&ViewMode::List, false);
+        let first_note = rows
+            .iter()
+            .position(|h| matches!(h, Hint::Note { .. }))
+            .expect("the list legend has a sigil note row");
+        assert!(
+            matches!(&rows[first_note - 1], Hint::Bare(b) if b.is_empty()),
+            "a blank separator precedes the first sigil row: {rows:?}"
+        );
 
         let log = joined(
             &ViewMode::Log {
@@ -166,14 +187,14 @@ mod tests {
             false,
         );
         for needle in [
-            "scroll",
-            "ctrl-u/d",
-            "half page",
-            "pgup/pgdn",
-            "page",
-            "top / bottom",
+            "Scroll",
+            "Ctrl+U/D",
+            "Half page",
+            "PgUp/PgDn",
+            "Page up",
+            "Top / bottom",
             "follow",
-            "esc",
+            "Esc",
             "?",
         ] {
             assert!(log.contains(needle), "log legend names {needle:?}: {log}");
@@ -192,7 +213,7 @@ mod tests {
             },
             false,
         );
-        for needle in ["back to list", "quit", "?"] {
+        for needle in ["Back to list", "Quit", "?"] {
             assert!(
                 info.contains(needle),
                 "info legend names {needle:?}: {info}"
@@ -203,9 +224,17 @@ mod tests {
             "info legend omits the list-only sigil legend: {info}"
         );
 
-        // ADR-0032: key-name hints are lowercase. No capitalized key name survives in any
-        // mode's legend — `Ctrl`/`Esc`/`PgUp`/`PgDn`/`^U`/`^D` are all gone — while the
-        // semantic `G` (distinct from `g`) is deliberately kept (the `g/G` line).
+        // ADR-0032 (amended): named keys are spelled out and Title-cased, `Ctrl+<X>` chords
+        // uppercase the letter — the old lowercase spellings are gone. Assert the new
+        // spellings are present in the modes that bind them, and the old ones nowhere.
+        assert!(list.contains("Ctrl+R"), "list names Ctrl+R: {list}");
+        assert!(list.contains("Ctrl+U/D"), "list names Ctrl+U/D: {list}");
+        assert!(
+            list.contains("Enter/Space"),
+            "list names Enter/Space: {list}"
+        );
+        assert!(list.contains("Esc"), "list names Esc: {list}");
+        assert!(log.contains("PgUp/PgDn"), "log names PgUp/PgDn: {log}");
         for view in [
             ViewMode::List,
             ViewMode::Log {
@@ -214,17 +243,41 @@ mod tests {
             ViewMode::Info {
                 service: "svc".into(),
             },
+            ViewMode::Tree {
+                service: "svc".into(),
+            },
         ] {
             let legend = joined(&view, false);
-            for forbidden in ["Ctrl", "Esc", "PgUp", "PgDn", "^U", "^D"] {
+            for gone in [
+                "ctrl-r",
+                "ctrl-u/d",
+                "esc",
+                "pgup",
+                "pgdn",
+                "enter/spc",
+                "spc",
+            ] {
                 assert!(
-                    !legend.contains(forbidden),
-                    "legend keeps {forbidden:?} capitalized: {legend}"
+                    !legend.contains(gone),
+                    "legend keeps the old lowercase key {gone:?}: {legend}"
                 );
             }
+            // Bare single-key cells stay lowercase (case is semantic there); the semantic
+            // capitals `g/G` and `E/C` are the deliberate exception.
+            for h in help_lines(&view, false) {
+                if let Hint::Key { keys, .. } = &h {
+                    if keys.chars().count() == 1 {
+                        assert!(
+                            keys.chars().all(|c| !c.is_alphabetic() || c.is_lowercase()),
+                            "a bare single-key cell stays lowercase: {keys:?}"
+                        );
+                    }
+                }
+            }
         }
-        // The one semantic capital — `G` (top/bottom) — stays.
+        // The semantic capitals — `g/G` (first/last) and `E/C` (bulk fold) — stay.
         assert!(list.contains("g/G"), "list legend keeps g/G: {list}");
+        assert!(list.contains("E/C"), "list legend keeps E/C: {list}");
     }
 
     #[test]
@@ -239,18 +292,18 @@ mod tests {
             false,
         );
         for needle in [
-            "move cursor",
-            // The tree now binds the half-page nav keys (ctrl-u/d), so the legend names them.
-            "ctrl-u/d",
-            "half page",
-            "toggle collapse",
-            "collapse / to parent",
-            "expand / to child",
-            "open output in the log view",
-            "expand all / collapse all",
-            "top / bottom",
-            "back to list",
-            "quit",
+            "Move cursor",
+            // The tree now binds the half-page nav keys (Ctrl+U/D), so the legend names them.
+            "Ctrl+U/D",
+            "Half page",
+            "Toggle collapse",
+            "Collapse / to parent",
+            "Expand / to child",
+            "Open output in the log view",
+            "Expand all / collapse all",
+            "Top / bottom",
+            "Back to list",
+            "Quit",
             "?",
         ] {
             assert!(
@@ -306,7 +359,7 @@ mod tests {
         }
         let list = joined(&ViewMode::List, false);
         assert!(
-            list.contains("first / last"),
+            list.contains("First / last"),
             "action wording survives: {list}"
         );
         let log = joined(
@@ -316,7 +369,7 @@ mod tests {
             false,
         );
         assert!(
-            log.contains("top / bottom"),
+            log.contains("Top / bottom"),
             "action wording survives: {log}"
         );
     }
@@ -344,9 +397,9 @@ mod tests {
                 "a drained legend must not advertise {gone:?}: {quitting}"
             );
         }
-        assert!(quitting.contains("quit"), "detach stays live: {quitting}");
+        assert!(quitting.contains("Quit"), "detach stays live: {quitting}");
         assert!(
-            quitting.contains("close help"),
+            quitting.contains("Close help"),
             "closing the overlay stays live: {quitting}"
         );
     }

@@ -27,7 +27,8 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, HighlightSpacing, Paragraph, Row as TableRow, Table, TableState,
+    Block, Borders, Cell, Clear, HighlightSpacing, Padding, Paragraph, Row as TableRow, Table,
+    TableState,
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
@@ -273,9 +274,9 @@ const SELECTION_MARKER: &str = "> ";
 /// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
 /// pins the render clock), so the overlay is the one moving-looking element the operator
 /// sees — it must be unmistakable that the screen is *not* connected. The second line
-/// keeps the literal "reconnecting" the `cli` e2e asserts on.
-const DISCONNECTED_LINE: &str = "lost connection to the daemon";
-const RECONNECTING_LINE: &str = "reconnecting…";
+/// carries the "Reconnecting" the `cli` e2e asserts on (case-insensitively).
+const DISCONNECTED_LINE: &str = "Lost connection to the daemon";
+const RECONNECTING_LINE: &str = "Reconnecting…";
 
 /// The fixed render width of the `Errors` column (still backed by the `fails`
 /// identifiers; only the visible header label moved, ADR-0030). It holds a single bare
@@ -1151,12 +1152,8 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
     // are swallowed), but if it was already open when the daemon died, the lost-connection
     // notice is what the operator must see.
     if model.is_disconnected() {
-        let lines = vec![
-            Line::from(DISCONNECTED_LINE),
-            Line::from(""),
-            Line::from(RECONNECTING_LINE),
-        ];
-        render_popup(frame, "disconnected", lines, color);
+        let lines = vec![Line::from(DISCONNECTED_LINE), Line::from(RECONNECTING_LINE)];
+        render_popup(frame, "Disconnected", lines, color);
     } else if let Some(pending) = model.pending_confirm() {
         // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
         // serves both the force-stop `x`-twice gate and the group-`t` fire gate. The verb
@@ -1226,7 +1223,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
     } else if model.is_help_open() {
         let hints = help_lines(model.ui.view(), model.is_quitting());
         let lines = help_overlay_lines(&hints, color);
-        render_popup(frame, "help", lines, color);
+        render_popup(frame, "Help", lines, color);
     }
 }
 
@@ -1278,9 +1275,11 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
 
 /// Draw a centered overlay popup: `Clear` the cells under it, then a bordered `Block`
 /// titled `title` wrapping `lines`. The box is sized to its content (clamped to the
-/// frame). The title bolds under color; the body inherits the default style so it reads
-/// clearly over the cleared region. Shared by the disconnected notice and the `?` help
-/// overlay so both center and frame identically.
+/// frame) with a laid-out gutter — two blank columns each side and one blank row inside
+/// the top and bottom border — so the body reads as a dialog, not text crammed in a box.
+/// The title bolds under color; the body inherits the default style so it reads clearly
+/// over the cleared region. Shared by the disconnected notice and the `?` help overlay so
+/// both center, pad, and frame identically.
 fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
     let content_w = lines
         .iter()
@@ -1288,9 +1287,10 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, c
         .max()
         .unwrap_or(0)
         .max(title.chars().count());
-    // +2 for the borders, +2 for one column of horizontal breathing room each side.
-    let width = (content_w as u16).saturating_add(4);
-    let height = (lines.len() as u16).saturating_add(2); // +2 for the borders
+    // +2 for the borders, +4 for the two-column gutter each side (`Padding` L/R = 2).
+    let width = (content_w as u16).saturating_add(6);
+    // +2 for the borders, +2 for the one blank row inside each border (`Padding` T/B = 1).
+    let height = (lines.len() as u16).saturating_add(4);
     let area = centered_rect(width, height, frame.area());
     let title_style = if color {
         Style::default().add_modifier(Modifier::BOLD)
@@ -1299,6 +1299,7 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, c
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .padding(Padding::new(2, 2, 1, 1))
         .title(Span::styled(format!(" {title} "), title_style));
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -5581,7 +5582,10 @@ mod tests {
         use crate::model::CardModel;
         use ratatui::backend::TestBackend;
 
-        let (w, h) = (100u16, 24u16);
+        // The list help legend is the tallest overlay (18 keys + a blank separator + 2 sigil
+        // rows = 21 content rows, +4 chrome with the gutter padding), so give it a terminal
+        // tall enough to center within — the point of the test is centering, not the fit.
+        let (w, h) = (100u16, 30u16);
         let mut m = crate::model::DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -5611,6 +5615,33 @@ mod tests {
         assert!(
             !edges_have_box_glyph(buf, w, h),
             "no outer frame survives, overlay or not"
+        );
+        // (c) The help popup shares the disconnected notice's chrome (one `render_popup`):
+        // the row just inside the top border is a blank padding row, and the first body
+        // glyph sits ≥ 2 columns inside the left border (the L gutter).
+        let top = (0..h)
+            .find(|&y| (0..w).any(|x| glyph(buf, x, y) == "┌"))
+            .expect("a top border row");
+        let left = (0..w)
+            .find(|&x| glyph(buf, x, top) == "┌")
+            .expect("a left border col");
+        let right = (0..w)
+            .rev()
+            .find(|&x| glyph(buf, x, top) == "┐")
+            .expect("a right border col");
+        assert!(
+            (left + 1..right).all(|x| glyph(buf, x, top + 1).trim().is_empty()),
+            "the row inside the top border is a blank padding row"
+        );
+        let body_y = (top + 1..h)
+            .find(|&y| (left + 1..right).any(|x| !glyph(buf, x, y).trim().is_empty()))
+            .expect("a body row");
+        let first_glyph_x = (left + 1..right)
+            .find(|&x| !glyph(buf, x, body_y).trim().is_empty())
+            .expect("a body glyph");
+        assert!(
+            first_glyph_x >= left + 3,
+            "the help body is indented ≥ 2 columns inside the left border (left={left}, first={first_glyph_x})"
         );
     }
 
@@ -5657,8 +5688,9 @@ mod tests {
     #[test]
     fn disconnected_overlay_shows_reconnecting() {
         // AC "an overlay, not a footer line": `mark_disconnected()` raises a bordered,
-        // centered popup (same class as force/help) whose body carries the literal
-        // "reconnecting" — impossible to mistake for a live footer line.
+        // centered popup (same class as force/help) whose body carries the Title-cased
+        // "Reconnecting" — impossible to mistake for a live footer line. Case-insensitive
+        // so a future recasing can't silently break the scrape.
         use ratatui::backend::TestBackend;
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
@@ -5670,7 +5702,7 @@ mod tests {
             .draw(|frame| render_overlays(frame, &m, false))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let text = whole_buf(buf, w, h);
+        let text = whole_buf(buf, w, h).to_lowercase();
         assert!(
             text.contains("reconnecting"),
             "the overlay says it is reconnecting: {text:?}"
@@ -5679,9 +5711,56 @@ mod tests {
             text.contains("lost connection"),
             "the overlay says the connection was lost: {text:?}"
         );
+        // The title is Title-cased too (ADR-0032 amendment: the popup title reads as a
+        // dialog heading, not a lowercase footer word).
+        assert!(
+            text.contains("disconnected"),
+            "the popup is titled Disconnected: {text:?}"
+        );
         assert!(
             (0..h).any(|y| (0..w).any(|x| is_box_glyph(&glyph(buf, x, y)))),
             "the overlay is a bordered popup, not a bare footer line"
+        );
+
+        // Shared chrome (AC: gutters + vertical padding). Find the box, then prove the body
+        // is laid out inside a gutter — the first body glyph starts ≥ 2 columns inside the
+        // left border, and the row directly under the top border (and above the bottom) is
+        // blank inside the box.
+        let top = (0..h)
+            .find(|&y| (0..w).any(|x| glyph(buf, x, y) == "┌"))
+            .expect("a top border row");
+        let bottom = (0..h)
+            .rfind(|&y| (0..w).any(|x| glyph(buf, x, y) == "└"))
+            .expect("a bottom border row");
+        let left = (0..w)
+            .find(|&x| glyph(buf, x, top) == "┌")
+            .expect("a left border col");
+        let right = (0..w)
+            .rev()
+            .find(|&x| glyph(buf, x, top) == "┐")
+            .expect("a right border col");
+        // The two rows just inside the top and bottom border are blank (the T/B padding).
+        for y in [top + 1, bottom - 1] {
+            assert!(
+                (left + 1..right).all(|x| glyph(buf, x, y).trim().is_empty()),
+                "the row inside the border is a blank padding row (y={y})"
+            );
+        }
+        // "Lost" starts at least two columns inside the left border (the L gutter).
+        let body_y = (top + 1..bottom)
+            .find(|&y| (left + 1..right).any(|x| glyph(buf, x, y) == "L"))
+            .expect("the 'Lost' body row");
+        let first_glyph_x = (left + 1..right)
+            .find(|&x| !glyph(buf, x, body_y).trim().is_empty())
+            .expect("a body glyph");
+        assert!(
+            first_glyph_x >= left + 3,
+            "the body is indented ≥ 2 columns inside the left border (left={left}, first={first_glyph_x})"
+        );
+        // The two body lines are adjacent — no blank row between "Lost…" and "Reconnecting…".
+        assert!(
+            !glyph(buf, first_glyph_x, body_y + 1).trim().is_empty(),
+            "the two body lines sit together (no middle blank)"
         );
     }
 
@@ -5700,7 +5779,7 @@ mod tests {
         terminal
             .draw(|frame| render_overlays(frame, &m, false))
             .unwrap();
-        let text = whole_buf(terminal.backend().buffer(), w, h);
+        let text = whole_buf(terminal.backend().buffer(), w, h).to_lowercase();
         assert!(
             text.contains("reconnecting"),
             "the disconnected overlay wins over help: {text:?}"
