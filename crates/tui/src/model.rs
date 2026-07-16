@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use afkd_engine::logclock::StampTime;
+
 use crate::event::ServiceEvent;
 use crate::logring::{LogEntry, LogRing};
 use crate::logsink::LogLine;
@@ -287,14 +289,17 @@ pub struct CardModel {
     pub trace: TraceTree,
     /// The heartbeat-throttled snapshot of this service's most-recent activity, shown inline
     /// when the service's **peek** is expanded (the service-tree third expand level): the last
-    /// [`PEEK_LINES`] trace nodes formatted `<kind-glyph> <label> · <detail>`, oldest→newest, untruncated
-    /// (the layout width-budgets each line). Written **only** by
+    /// [`PEEK_LINES`] trace nodes as [`PeekLine`](treeview::PeekLine)s, oldest→newest — each
+    /// carrying the untruncated `<kind-glyph> <label> · <detail>` label plus the run tree's
+    /// OUT/TOOK/ST rail facts (result/duration/output/cost), so the layout renders the same
+    /// metadata rail the `o` tree shows (the rail is width-budgeted and the ticking TOOK read
+    /// at render, ADR-0068/ADR-0070). Written **only** by
     /// [`refresh_peek`](DashboardModel::refresh_peek) (once per second off the client
     /// heartbeat, and once on toggle-open), never by the per-line `apply_trace`/`apply_log`
     /// folds — so a busy service does not repaint the tree on every activity event. Empty for a
     /// service whose peek is closed, or whose trace holds nothing (the layout then emits the
     /// single dim-italic [`PEEK_EMPTY`] row).
-    pub peek: Vec<String>,
+    pub peek: Vec<treeview::PeekLine>,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
@@ -636,21 +641,21 @@ pub enum VisibleRow<'a> {
         top_level: bool,
     },
     /// A **non-selectable** activity-peek row emitted beneath an expanded service: one line of
-    /// its recent trace/narration (`<kind-glyph> <label>`), or the dim-italic [`PEEK_EMPTY`]
-    /// placeholder when the service has no captured activity. The cursor skips these
+    /// its recent trace/narration (`<kind-glyph> <label> · <detail>` + the OUT/TOOK/ST rail),
+    /// or the dim-italic [`PEEK_EMPTY`] placeholder when the service has no captured activity.
+    /// The cursor skips these
     /// ([`is_selectable`]); [`top_level`](Self::Peek::top_level)/[`last`](Self::Peek::last)
     /// carry the parent service's tree position so the renderer indents the peek one level
     /// under it (blank/continuation guide + body bar).
     ///
     /// [`is_selectable`]: DashboardModel::is_selectable
     Peek {
-        /// The activity line to render (already `<kind-glyph> <label>` or [`PEEK_EMPTY`]),
-        /// borrowed from the parent card's cached [`peek`](CardModel::peek) snapshot.
-        text: &'a str,
-        /// Whether this is the [`PEEK_EMPTY`] placeholder (no captured activity) rather than a
-        /// real activity line — the style seam reads it to render the placeholder dim+**italic**
-        /// (an absence) and a real line dim only.
-        empty: bool,
+        /// The activity line to render, borrowed from the parent card's cached
+        /// [`peek`](CardModel::peek) snapshot — `Some(line)` for a real node (its label +
+        /// OUT/TOOK/ST rail facts), or `None` for the [`PEEK_EMPTY`] placeholder (no captured
+        /// activity). The layout width-budgets the label, appends the rail, and renders the
+        /// `None` case as the dim+**italic** placeholder.
+        line: Option<&'a treeview::PeekLine>,
         /// Whether the parent service is a top-level (`group none`) row (no connector): the
         /// peek then indents by just the body bar, not a group guide + body bar.
         top_level: bool,
@@ -1086,6 +1091,14 @@ pub struct UiState {
     /// [`log_content_width`](Self::log_content_width); `0` (before the first draw) budgets to
     /// nothing (the layout saturates).
     list_content_width: usize,
+    /// The client's civil clock (`hh:mm:ss`), stamped by the shell each frame via
+    /// [`DashboardModel::set_civil_now`] just like [`list_content_width`](Self::list_content_width).
+    /// The activity-peek renderer reads it as the `now` a **running** node's ticking TOOK is
+    /// measured against (`now − at`), so a live peek advances on the 1 Hz heartbeat without
+    /// threading a clock into the clock-free `refresh_peek`/`apply_intent` path. `None` before
+    /// the first `draw_list` (the layout then anchors the TOOK on the node's own `at`, reading
+    /// ~`0.0s` for a running node for at most one frame — self-correcting).
+    list_civil_now: Option<StampTime>,
     /// Whether the `?` help overlay is open. A capturing overlay drawn on top of the
     /// current base view; defaults closed.
     help_open: bool,
@@ -1769,16 +1782,14 @@ impl DashboardModel {
         }
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
-                text: PEEK_EMPTY,
-                empty: true,
+                line: None,
                 top_level,
                 last,
             });
         } else {
             for line in &card.peek {
                 rows.push(VisibleRow::Peek {
-                    text: line.as_str(),
-                    empty: false,
+                    line: Some(line),
                     top_level,
                     last,
                 });
@@ -1934,6 +1945,21 @@ impl DashboardModel {
     /// activity-peek truncation reads this; exposed for the shell's frame geometry tests.
     pub fn list_content_width(&self) -> usize {
         self.ui.list_content_width
+    }
+
+    /// Stamp the client's civil clock, called by the shell each frame in `draw_list` (right
+    /// after [`set_list_content_width`](Self::set_list_content_width)) so the activity-peek
+    /// renderer measures a **running** node's ticking TOOK against a fresh `now` — the list
+    /// twin of `draw_tree`'s `tree_now` hand-off. The model holds no clock; this is the data
+    /// hand-off that keeps the pure core deterministic.
+    pub fn set_civil_now(&mut self, now: StampTime) {
+        self.ui.list_civil_now = Some(now);
+    }
+
+    /// The client civil clock the shell last stamped (`None` before the first `draw_list`).
+    /// The activity-peek rail reads it as the ticking-TOOK `now`; exposed for the layout tests.
+    pub fn civil_now(&self) -> Option<StampTime> {
+        self.ui.list_civil_now
     }
 
     /// Whether the dashboard is currently showing a service's log view (ADR-0027). The
@@ -2912,8 +2938,9 @@ impl DashboardModel {
     /// feedback), so a busy service folding many `apply_trace` events between heartbeats yields
     /// exactly **one** peek recompute, not one per event: the per-line folds never touch
     /// `peek`, only this does. Each peeked service's snapshot is the newest [`PEEK_LINES`] trace
-    /// nodes formatted `<kind-glyph> <label> · <detail>` (oldest→newest); a service whose peek is closed
-    /// has its snapshot cleared, so it never carries stale lines into a later re-open.
+    /// nodes as [`PeekLine`](treeview::PeekLine)s (the `<kind-glyph> <label> · <detail>` label
+    /// plus the OUT/TOOK/ST rail facts, oldest→newest); a service whose peek is closed has its
+    /// snapshot cleared, so it never carries stale lines into a later re-open.
     pub fn refresh_peek(&mut self) {
         for card in &mut self.cards {
             if self.ui.is_peeked(&card.name) {
@@ -2921,13 +2948,7 @@ impl DashboardModel {
                     .trace
                     .recent(PEEK_LINES)
                     .into_iter()
-                    .map(|node| {
-                        format!(
-                            "{} {}",
-                            treeview::kind_glyph(node.kind),
-                            treeview::node_line(node)
-                        )
-                    })
+                    .map(treeview::PeekLine::from_node)
                     .collect();
             } else {
                 card.peek.clear();
@@ -5567,12 +5588,18 @@ mod tests {
         )
     }
 
-    /// The peek-row texts of `m`'s current flatten, in order.
+    /// The peek-row **labels** of `m`'s current flatten, in order — the `<glyph> <label>`
+    /// text of each real peek line, and [`PEEK_EMPTY`] for the placeholder. The rail metadata
+    /// (result/duration/output/cost) is a render-only concern the layout tests cover; these
+    /// model tests assert the label window, so they read the label alone.
     fn peek_texts(m: &DashboardModel) -> Vec<String> {
         m.visible_rows()
             .iter()
             .filter_map(|r| match r {
-                VisibleRow::Peek { text, .. } => Some((*text).to_string()),
+                VisibleRow::Peek { line, .. } => Some(match line {
+                    Some(pl) => pl.label.clone(),
+                    None => PEEK_EMPTY.to_string(),
+                }),
                 _ => None,
             })
             .collect()
@@ -5700,8 +5727,8 @@ mod tests {
         m.refresh_peek();
         assert_eq!(m.cards[0].peek.len(), PEEK_LINES);
         assert_eq!(
-            m.cards[0].peek.last().unwrap(),
-            &format!("{} n20", treeview::kind_glyph(NodeKind::Cmd)),
+            m.cards[0].peek.last().unwrap().label,
+            format!("{} n20", treeview::kind_glyph(NodeKind::Cmd)),
             "the refreshed peek reflects the newest event"
         );
     }

@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use crate::legend::Hint;
-use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow};
+use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
 
 /// One column of the list body. The **single** vocabulary the shell projects into a
 /// header label, a width `Constraint`, a body cell, and the flex arithmetic — so a
@@ -404,22 +404,43 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 }
             }
             VisibleRow::Peek {
-                text,
-                empty,
+                line,
                 top_level,
                 last,
             } => {
                 // The peek line sits inside the flex Service column: gutter (indent one level
-                // under the service) + the activity text, budget-truncated with `…` against the
-                // stamped list content width so it never clips past the ellipsis. Every other
-                // cell is empty — a peek carries no state/counts/timing.
+                // under the service) + the activity text. A real node carries the run tree's
+                // OUT/TOOK/ST rail (result/duration/output/cost) via the shared `peek_rail`,
+                // appended after the label so the label sheds to `…` first and the result glyph
+                // is never truncated away; the `None` placeholder is the plain dim-italic
+                // `empty` word. Both budget against the stamped list content width, so the line
+                // never clips past its ellipsis. Every other cell is empty — a peek carries no
+                // state/counts/timing.
                 use unicode_width::UnicodeWidthStr;
+                let empty = line.is_none();
                 let gutter = peek_gutter(top_level, last);
-                let budget = model
+                let avail = model
                     .list_content_width()
                     .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
+                let service = match line {
+                    None => format!(
+                        "{gutter}{}",
+                        crate::treeview::truncate_width(PEEK_EMPTY, avail)
+                    ),
+                    Some(pl) => {
+                        // A running node's TOOK ticks against the shell's per-frame civil clock
+                        // (`None` before the first draw → `peek_rail` anchors it on the node's
+                        // own `at`, so a still-open node reads ~0.0s, never a bogus span).
+                        let (rail, budget) =
+                            crate::treeview::peek_rail(pl, model.civil_now(), avail);
+                        format!(
+                            "{gutter}{}{rail}",
+                            crate::treeview::truncate_width(&pl.label, budget)
+                        )
+                    }
+                };
                 Row {
-                    service: format!("{gutter}{}", crate::treeview::truncate_width(text, budget)),
+                    service,
                     name: String::new(),
                     trigger: String::new(),
                     runs: String::new(),
@@ -3149,11 +3170,189 @@ mod tests {
         m
     }
 
+    /// Open the peek on a single top-level service carrying one **closed** node of `kind`/
+    /// `status` with the given rail facts (elapsed/out/cost), so a layout test can assert the
+    /// peek line's metadata rail (result/duration/output/cost) matches the run tree.
+    #[allow(clippy::too_many_arguments)]
+    fn peeked_closed(
+        kind: afkd_engine::trace::NodeKind,
+        label: &str,
+        detail: &str,
+        status: afkd_engine::trace::NodeStatus,
+        elapsed_ms: u64,
+        out: Option<afkd_engine::trace::OutSize>,
+        cost: Option<f64>,
+    ) -> DashboardModel {
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind,
+                    label: label.into(),
+                    detail: detail.into(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Closed {
+                id: 1,
+                status,
+                elapsed_ms,
+                out,
+                cost,
+                turns: None,
+                tokens: None,
+            },
+        );
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        m
+    }
+
+    /// The Service-cell text of `m`'s (sole) rendered peek row.
+    fn peek_service(m: &DashboardModel) -> String {
+        list_view(m, Instant::now())
+            .rows
+            .into_iter()
+            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
+            .expect("an expanded service emits a peek row")
+            .service
+    }
+
+    #[test]
+    fn peek_line_shows_the_result_duration_and_output_like_the_tree() {
+        // AC: a peeked closed Cmd shows the same OUT (`N ln`), TOOK (duration), and ST (result
+        // glyph) the `o` tree renders for the same node — the metadata rail, not just the label.
+        use afkd_engine::trace::{NodeKind, NodeStatus, OutSize};
+        let mut m = peeked_closed(
+            NodeKind::Cmd,
+            "cargo test",
+            "",
+            NodeStatus::Ok,
+            1_200,
+            Some(OutSize::Lines(14)),
+            None,
+        );
+        m.set_list_content_width(60); // wide enough that nothing sheds
+        let service = peek_service(&m);
+        assert!(service.contains("14 ln"), "OUT (output size): {service:?}");
+        assert!(service.contains("1.2s"), "TOOK (duration): {service:?}");
+        assert!(
+            service.ends_with("✓\u{fe0e}"),
+            "ST (result glyph) is last: {service:?}"
+        );
+    }
+
+    #[test]
+    fn peek_line_shows_the_agent_subtree_cost() {
+        // AC: cost shows where the node carries one (an Agent's subtree cost renders in the OUT
+        // cell as `$x.xx`, exactly as the tree does) — the peek reads a compact slice of the tree.
+        use afkd_engine::trace::{NodeKind, NodeStatus};
+        let mut m = peeked_closed(
+            NodeKind::Agent,
+            "builder",
+            "20-plan-build.md",
+            NodeStatus::Ok,
+            243_000,
+            None,
+            Some(0.42),
+        );
+        m.set_list_content_width(60);
+        let service = peek_service(&m);
+        assert!(
+            service.contains("$0.42"),
+            "the agent cost cell: {service:?}"
+        );
+        assert!(service.contains("4m03s"), "the agent duration: {service:?}");
+        assert!(service.ends_with("✓\u{fe0e}"), "ST is last: {service:?}");
+    }
+
+    #[test]
+    fn peek_line_shows_empty_cells_not_zeros_for_a_metric_less_node() {
+        // AC: a leaf with no output/cost of its own shows **empty** cells, not fabricated
+        // `0`/`$0.00` noise — the card's `⊘ …  0.0s  ✗` mock. A closed guard still shows its
+        // real TOOK (it took wall time) and its ✗ result.
+        use afkd_engine::trace::{NodeKind, NodeStatus};
+        let mut m = peeked_closed(
+            NodeKind::Guard,
+            "test -f blocked",
+            "",
+            NodeStatus::Failed,
+            0,
+            None,
+            None,
+        );
+        m.set_list_content_width(60);
+        let service = peek_service(&m);
+        assert!(!service.contains('$'), "no fabricated cost: {service:?}");
+        assert!(
+            !service.contains(" ln"),
+            "no fabricated line count: {service:?}"
+        );
+        assert!(
+            service.contains("0.0s"),
+            "a closed guard shows its real TOOK: {service:?}"
+        );
+        assert!(
+            service.ends_with("✗\u{fe0e}"),
+            "ST is the ✗ result: {service:?}"
+        );
+    }
+
+    #[test]
+    fn a_running_peek_node_ticks_its_duration_on_the_heartbeat() {
+        // AC: a still-open node's TOOK ticks against the shell-stamped civil clock, so a later
+        // heartbeat frame (which re-stamps `set_civil_now`) advances it — the peek is not frozen.
+        use afkd_engine::logclock::StampTime;
+        let mut m = peeked_service("long-running-build"); // an open (Running) Cmd at 09:00:00
+        m.set_list_content_width(60);
+        let at = |second: u8| StampTime {
+            year: 2026,
+            month: 7,
+            day: 16,
+            hour: 9,
+            minute: 0,
+            second,
+            millis: 0,
+        };
+        m.set_civil_now(at(5));
+        let took5 = peek_service(&m);
+        m.set_civil_now(at(10));
+        let took10 = peek_service(&m);
+        assert!(took5.contains("5.0s"), "the TOOK reads now − at: {took5:?}");
+        assert!(
+            took10.contains("10.0s"),
+            "the TOOK advanced on the next heartbeat: {took10:?}"
+        );
+        assert_ne!(took5, took10, "a running node's duration is not frozen");
+    }
+
     #[test]
     fn peek_line_truncates_with_an_ellipsis_inside_the_service_column() {
-        // A peek line longer than the stamped list content width truncates with `…`
-        // **inside** the Service cell (rather than clipping past the ellipsis), and every other
-        // cell of a peek row is empty (no state/counts/timing).
+        // A peek line longer than the stamped list content width sheds the **label** to
+        // `…` **inside** the Service cell (rather than clipping past the ellipsis) while the
+        // metadata rail is appended after it — the result glyph (ST) is never truncated away.
+        // Every other cell of a peek row is empty (no state/counts/timing).
+        use crate::tracetree::NodeStatus;
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service("a-very-long-command-line-that-overruns-the-narrow-column");
         m.set_list_content_width(14); // a tight budget forces truncation
@@ -3164,8 +3363,14 @@ mod tests {
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .expect("an expanded service emits a peek row");
         assert!(
-            peek.service.ends_with('…'),
-            "the peek line truncates with an ellipsis: {:?}",
+            peek.service.contains('…'),
+            "the label sheds to an ellipsis: {:?}",
+            peek.service
+        );
+        assert!(
+            peek.service
+                .ends_with(crate::treeview::status_glyph(NodeStatus::Running, false)),
+            "the result glyph (ST) is the last thing, never truncated away: {:?}",
             peek.service
         );
         assert!(
@@ -3186,8 +3391,10 @@ mod tests {
 
     #[test]
     fn peek_line_with_a_detail_truncates_with_an_ellipsis() {
-        // A longer `label · detail` (a tool node's shape) still clips to `…` inside the
-        // Service cell at the stamped width — it never reflows the column onto a second row.
+        // A longer `label · detail` (a tool node's shape) still sheds its label to `…`
+        // inside the Service cell at the stamped width — it never reflows onto a second row —
+        // with the rail appended after and the ST glyph surviving at the end.
+        use crate::tracetree::NodeStatus;
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service_detail("Bash", "cargo test -p afkd-config --all-features");
         m.set_list_content_width(14); // a tight budget forces truncation
@@ -3200,8 +3407,14 @@ mod tests {
         assert_eq!(peeks.len(), 1, "the long line stays a single peek row");
         let peek = peeks[0];
         assert!(
-            peek.service.ends_with('…'),
-            "the composed label · detail truncates with an ellipsis: {:?}",
+            peek.service.contains('…'),
+            "the composed label · detail sheds to an ellipsis: {:?}",
+            peek.service
+        );
+        assert!(
+            peek.service
+                .ends_with(crate::treeview::status_glyph(NodeStatus::Running, false)),
+            "the ST glyph survives at the end of a truncated peek line: {:?}",
             peek.service
         );
         assert!(

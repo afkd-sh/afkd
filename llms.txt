@@ -98,9 +98,10 @@ definition drifted is flagged stale; one deleted from the config is flagged an
 orphan. `s` starts a stopped service, `x` stops it, and `t` force-fires any started,
 idle service — including one whose trigger is `none`. In the service tree, `enter`/
 `space` collapses a group or, on a service, peeks its last few activity lines
-(tool/narration events) inline beneath it — or a dim-italic `empty` placeholder when
-nothing has been captured yet — an ambient glance, distinct from `o` (the run tree) and
-the log's full scrollback.
+(tool/narration events) inline beneath it, each carrying the run tree's OUT/TOOK/ST rail
+(result glyph, duration, output/cost) so the peek mirrors the `o` tree — or a dim-italic
+`empty` placeholder when nothing has been captured yet — an ambient glance, distinct from
+`o` (the run tree) and the log's full scrollback.
 
 ---
 

@@ -474,6 +474,10 @@ impl Shell {
         // budgets each line's `…` truncation against the real column width (mirrors `draw_log`'s
         // `set_log_content_width`). Pure column math, so the budget and the drawn width agree.
         model.set_list_content_width(service_col_width(term_w));
+        // Stamp the civil clock too, so the activity-peek rail measures a running node's
+        // ticking TOOK against a fresh `now` (mirrors `draw_tree`'s `tree_now` hand-off). Read
+        // once per frame and threaded as data — the pure core stays clock-free.
+        model.set_civil_now(self.clock.now_local());
         let view = list_view(model, now);
         // Stamp the list body height so the half-page selection step (`Ctrl-U`/`Ctrl-D`) knows
         // how far half a screen is (mirrors `draw_log`/`draw_tree`). The footer height comes
@@ -4129,6 +4133,71 @@ mod tests {
             "the peek line renders dim: {:?}",
             row_text(buf, py, w)
         );
+    }
+
+    #[test]
+    fn a_peeked_service_renders_the_metadata_rail_end_to_end() {
+        // The metadata rail (ADR-0068/ADR-0070), observed through the real list render: a
+        // peeked **closed** Cmd's activity line carries its OUT (`14 ln`), TOOK (`1.2s`), and
+        // ST (`✓`) beside the label — the same rail the `o` tree paints, not just the label.
+        use crate::model::{CardModel, DashboardModel};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        let at = StampTime {
+            year: 2026,
+            month: 7,
+            day: 16,
+            hour: 9,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        };
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "cargo test".into(),
+                    detail: String::new(),
+                },
+                at,
+            },
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Ok,
+                elapsed_ms: 1_200,
+                out: Some(OutSize::Lines(14)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(service_col_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let py = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("cargo test"))
+            .expect("the peek's activity line renders");
+        let text = row_text(buf, py, w);
+        assert!(
+            text.contains("14 ln"),
+            "OUT (output size) renders: {text:?}"
+        );
+        assert!(text.contains("1.2s"), "TOOK (duration) renders: {text:?}");
+        assert!(text.contains('✓'), "ST (result glyph) renders: {text:?}");
     }
 
     #[test]

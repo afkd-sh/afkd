@@ -519,12 +519,12 @@ pub fn tree_view(
         match vrow {
             TreeVisibleRow::Node(row) => {
                 row.out_cell = if show_out {
-                    format!("{:>RAIL_OUT_W$}", out_content(row))
+                    format!("{:>RAIL_OUT_W$}", out_content(&*row))
                 } else {
                     String::new()
                 };
                 row.took_cell = if show_took {
-                    format!("{:>RAIL_TOOK_W$}", took_content(row, now))
+                    format!("{:>RAIL_TOOK_W$}", took_content(&*row, now))
                 } else {
                     String::new()
                 };
@@ -650,6 +650,46 @@ fn rail_width(out_cell: &str, took_cell: &str) -> usize {
     widths.iter().sum::<usize>() + RAIL_GAP * (widths.len() - 1)
 }
 
+/// The minimal per-node facts the OUT/TOOK/ST rail reads (ADR-0068), abstracted over the
+/// **two** surfaces that draw it: a run-tree [`TreeRow`] and a service-view [`PeekLine`]. The
+/// shared [`out_content`]/[`took_content`] read the node through this trait so a single rail
+/// impl serves both — the two can never drift into a parallel rail.
+pub(crate) trait RailNode {
+    /// The node's step kind (drives the OUT cell's cost/size/diff branch).
+    fn kind(&self) -> NodeKind;
+    /// The node's display status (gates the OUT/TOOK cells and the ST glyph).
+    fn status(&self) -> NodeStatus;
+    /// The subtree agent cost in USD, or `None` (the `$x.xx` OUT source).
+    fn cost(&self) -> Option<f64>;
+    /// The node's output size, or `None` (the `N ln`/`+N −N` OUT source).
+    fn out(&self) -> Option<OutSize>;
+    /// The engine-measured span in milliseconds (a closed node's TOOK).
+    fn elapsed_ms(&self) -> u64;
+    /// The civil time the node opened (a running node's ticking TOOK anchor).
+    fn at(&self) -> StampTime;
+}
+
+impl RailNode for TreeRow {
+    fn kind(&self) -> NodeKind {
+        self.kind
+    }
+    fn status(&self) -> NodeStatus {
+        self.status
+    }
+    fn cost(&self) -> Option<f64> {
+        self.cost
+    }
+    fn out(&self) -> Option<OutSize> {
+        self.out
+    }
+    fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+    fn at(&self) -> StampTime {
+        self.at
+    }
+}
+
 /// The `OUT` cell **content** for a row (unpadded, ADR-0068). A cell is *ongoing* or a *real
 /// value* — there is no "not applicable → dash" third state. A running node has no known
 /// output yet (blank); a skipped or `Unknown` node never measured one (blank). Otherwise the
@@ -658,23 +698,23 @@ fn rail_width(out_cell: &str, took_cell: &str) -> usize {
 /// `Cmd`/`Tool` show `N ln`/`N B` and `0 ln` when they ran silent, an `Fs` edit shows its
 /// `+N −N` diff (a U+2212 minus, matching the mock). A kind with no OUT metric of its own
 /// (a `Sleep`, a container) is blank — never a misleading `0 ln`.
-pub(crate) fn out_content(row: &TreeRow) -> String {
+pub(crate) fn out_content<R: RailNode>(row: &R) -> String {
     if matches!(
-        row.status,
+        row.status(),
         NodeStatus::Running | NodeStatus::Skipped | NodeStatus::Unknown
     ) {
         return String::new();
     }
-    match row.kind {
+    match row.kind() {
         NodeKind::Workflow | NodeKind::Agent => {
-            row.cost.map(|c| format!("${c:.2}")).unwrap_or_default()
+            row.cost().map(|c| format!("${c:.2}")).unwrap_or_default()
         }
-        NodeKind::Cmd | NodeKind::Tool => match row.out {
+        NodeKind::Cmd | NodeKind::Tool => match row.out() {
             Some(OutSize::Lines(n)) => format!("{n} ln"),
             Some(OutSize::Bytes(n)) => format!("{n} B"),
             _ => "0 ln".to_string(),
         },
-        NodeKind::Fs => match row.out {
+        NodeKind::Fs => match row.out() {
             Some(OutSize::Diff { added, removed }) => format!("+{added} −{removed}"),
             _ => String::new(),
         },
@@ -688,11 +728,11 @@ pub(crate) fn out_content(row: &TreeRow) -> String {
 /// Every other *closed* node took real wall time — including a `Sleep`, an `Fs` edit, and the
 /// containers — so it shows its engine-measured `elapsed_ms` (incl. `0.0s`); the old
 /// per-kind dash masked those durations.
-pub(crate) fn took_content(row: &TreeRow, now: StampTime) -> String {
-    match row.status {
-        NodeStatus::Running => format_took(Duration::from_millis(civil_delta_ms(now, row.at))),
+pub(crate) fn took_content<R: RailNode>(row: &R, now: StampTime) -> String {
+    match row.status() {
+        NodeStatus::Running => format_took(Duration::from_millis(civil_delta_ms(now, row.at()))),
         NodeStatus::Skipped | NodeStatus::Unknown => String::new(),
-        _ => format_took(Duration::from_millis(row.elapsed_ms)),
+        _ => format_took(Duration::from_millis(row.elapsed_ms())),
     }
 }
 
@@ -838,6 +878,119 @@ pub fn node_line(node: &Node) -> String {
         node.label.clone()
     } else {
         format!("{} · {}", node.label, node.detail)
+    }
+}
+
+/// The service-view activity peek's per-line render datum (ADR-0068/ADR-0070): the untruncated
+/// `{kind_glyph} {node_line}` label plus the per-node facts the shared OUT/TOOK/ST rail reads.
+/// Built by [`PeekLine::from_node`] so both the label formatting and the rail cells come from
+/// the same helpers the run tree uses — the peek and the tree can never drift into two rails.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeekLine {
+    /// The untruncated peek label: the kind glyph then the shared `label · detail`
+    /// ([`node_line`]). [`peek_rail`] budget-truncates it so the rail lands after it.
+    pub label: String,
+    /// The node's kind — the [`RailNode`] fact the OUT cell's branch reads.
+    kind: NodeKind,
+    /// The node's status — the ST glyph, and the gate on the OUT/TOOK cells.
+    status: NodeStatus,
+    /// The subtree agent cost (a root/agent/container carries one; a leaf does not).
+    cost: Option<f64>,
+    /// The node's output size, or `None`.
+    out: Option<OutSize>,
+    /// The engine-measured span in milliseconds (0 until closed).
+    elapsed_ms: u64,
+    /// The civil time the node opened — a running node's ticking TOOK anchor.
+    at: StampTime,
+}
+
+impl PeekLine {
+    /// Build a [`PeekLine`] from a folded [`Node`] (the peek's `recent(..)` window): the label
+    /// is the kind glyph + the shared [`node_line`] (byte-identical to the tree), and the rail
+    /// facts are read straight off the node.
+    pub fn from_node(node: &Node) -> PeekLine {
+        PeekLine {
+            label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
+            kind: node.kind,
+            status: node.status,
+            cost: node.cost,
+            out: node.out,
+            elapsed_ms: node.elapsed_ms,
+            at: node.at,
+        }
+    }
+}
+
+impl RailNode for PeekLine {
+    fn kind(&self) -> NodeKind {
+        self.kind
+    }
+    fn status(&self) -> NodeStatus {
+        self.status
+    }
+    fn cost(&self) -> Option<f64> {
+        self.cost
+    }
+    fn out(&self) -> Option<OutSize> {
+        self.out
+    }
+    fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+    fn at(&self) -> StampTime {
+        self.at
+    }
+}
+
+/// The minimum label width the peek reserves before it starts shedding a rail cell — below
+/// it the label would be all `…`, so `OUT` (then `TOOK`) drops instead. The tree's shed
+/// **policy** (OUT first, then TOOK, never ST), fitted to the narrow Service sub-column
+/// rather than the tree's pane-calibrated [`TREE_RAIL_SHOW_OUT`]/[`TREE_RAIL_SHOW_TOOK`]
+/// thresholds (those bake in a full-pane label reserve and would collapse the peek to ST-only).
+const MIN_PEEK_LABEL: usize = 3;
+
+/// The compact rail suffix for a service-view peek line (ADR-0068/ADR-0070), drawn from the
+/// same OUT/TOOK/ST helpers ([`out_content`]/[`took_content`]/[`status_glyph`]) the run tree
+/// uses so the two surfaces cannot drift. Returns `(rail_text, label_budget)`:
+///
+/// - `rail_text` is a leading [`RAIL_GAP`] then the kept cells (OUT ▸ TOOK ▸ ST) joined by
+///   [`RAIL_GAP`] — **unpadded** (option (a), a flat inline suffix: the peek row occupies only
+///   the flex Service column, so there is no right edge to flush against), ready to append
+///   after the truncated label.
+/// - `label_budget` is the Service-column room left for the label after the rail, so the
+///   label sheds to `…` first and the rail always renders whole.
+///
+/// It applies the tree's shed **order** against `avail` (the Service cells left after the peek
+/// gutter): keep every present cell while the rail plus a [`MIN_PEEK_LABEL`] reserve fits; else
+/// drop `OUT`; else `TOOK`; **`ST` is never shed** (it is the last cell, so truncation can't
+/// eat the result glyph).
+///
+/// `now` is the client's civil clock a **running** node's ticking TOOK measures against;
+/// `None` (before the shell's first `draw_list` has stamped a clock) anchors it on the node's
+/// own `at`, so a still-open node reads ~`0.0s` for at most one frame rather than a bogus span.
+pub(crate) fn peek_rail(line: &PeekLine, now: Option<StampTime>, avail: usize) -> (String, usize) {
+    let out_cell = out_content(line);
+    let took_cell = took_content(line, now.unwrap_or(line.at));
+    let gap = " ".repeat(RAIL_GAP);
+    // Candidate cells in OUT ▸ TOOK ▸ ST order; a blank OUT/TOOK cell is simply absent, and
+    // ST (last) is always present. Shed from the front until the rail (with its leading gap)
+    // plus a minimum label reserve fits `avail` — but never drop the sole remaining ST cell.
+    let mut cells: Vec<String> = Vec::new();
+    if !out_cell.is_empty() {
+        cells.push(out_cell);
+    }
+    if !took_cell.is_empty() {
+        cells.push(took_cell);
+    }
+    cells.push(status_glyph(line.status, false).to_string());
+    loop {
+        let rail = format!("{gap}{}", cells.join(&gap));
+        let rail_w = UnicodeWidthStr::width(rail.as_str());
+        if cells.len() == 1 || avail >= MIN_PEEK_LABEL + rail_w {
+            let budget = avail.saturating_sub(rail_w).max(1);
+            return (rail, budget);
+        }
+        cells.remove(0);
     }
 }
 
@@ -1594,6 +1747,125 @@ mod tests {
         assert_eq!(truncate_width(s, 100), s, "a fitting label is verbatim");
         // Budget floors to 1: the ellipsis alone.
         assert_eq!(truncate_width(s, 0), "…");
+    }
+
+    // --- The service-view activity-peek rail (ADR-0068/ADR-0070) ---
+
+    /// A bare `PeekLine` of `kind`/`status` with no rail facts — a test tweaks exactly the
+    /// field it exercises (the peek's twin of the tree's [`row`] helper).
+    fn peek_line(kind: NodeKind, status: NodeStatus) -> PeekLine {
+        PeekLine {
+            label: String::new(),
+            kind,
+            status,
+            cost: None,
+            out: None,
+            elapsed_ms: 0,
+            at: stamp(),
+        }
+    }
+
+    #[test]
+    fn peek_rail_at_a_wide_width_joins_the_shared_tree_cells() {
+        // AC "rail drawn from the tree's shared helpers, not a parallel impl": at a comfortable
+        // width the peek rail is the tree's OUT/TOOK/ST cells verbatim (a leading gap then the
+        // cells joined by the rail gap), so the two surfaces cannot drift.
+        let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
+        line.out = Some(OutSize::Lines(16));
+        line.elapsed_ms = 1_200;
+        let (rail, budget) = peek_rail(&line, Some(stamp()), 60);
+        let gap = " ".repeat(RAIL_GAP);
+        let expected = format!(
+            "{gap}{}{gap}{}{gap}{}",
+            out_content(&line),
+            took_content(&line, stamp()),
+            status_glyph(line.status, false)
+        );
+        assert_eq!(
+            rail, expected,
+            "the rail is the shared cells joined by the gap"
+        );
+        assert!(
+            rail.contains("16 ln") && rail.contains("1.2s") && rail.ends_with("✓\u{fe0e}"),
+            "result + duration + output all show: {rail:?}"
+        );
+        assert!(
+            budget > 0 && budget < 60,
+            "the label keeps room after the rail"
+        );
+    }
+
+    #[test]
+    fn peek_rail_sheds_out_then_took_but_never_st() {
+        // AC "OUT shed first, then TOOK, never ST" — the tree's shed *order*, fitted to the
+        // narrow Service sub-column. As the available width shrinks OUT drops, then TOOK, but
+        // the result glyph always remains (it is the last cell, so truncation can't eat it).
+        let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
+        line.out = Some(OutSize::Lines(16));
+        line.elapsed_ms = 1_200;
+        let (wide, _) = peek_rail(&line, Some(stamp()), 60);
+        assert!(
+            wide.contains("16 ln") && wide.contains("1.2s") && wide.ends_with("✓\u{fe0e}"),
+            "wide: all three cells: {wide:?}"
+        );
+        let (mid, _) = peek_rail(&line, Some(stamp()), 12);
+        assert!(!mid.contains("16 ln"), "OUT sheds first: {mid:?}");
+        assert!(
+            mid.contains("1.2s") && mid.ends_with("✓\u{fe0e}"),
+            "TOOK + ST remain: {mid:?}"
+        );
+        let (tiny, _) = peek_rail(&line, Some(stamp()), 4);
+        assert!(
+            !tiny.contains("16 ln") && !tiny.contains("1.2s"),
+            "OUT and TOOK both shed: {tiny:?}"
+        );
+        assert!(tiny.ends_with("✓\u{fe0e}"), "ST is never shed: {tiny:?}");
+    }
+
+    #[test]
+    fn peek_rail_falls_back_to_the_node_at_when_no_clock_stamped() {
+        // Before the shell's first `draw_list` stamps a civil clock (`now: None`), a running
+        // node's ticking TOOK anchors on its own `at`, reading ~0.0s — never a bogus span.
+        let running = peek_line(NodeKind::Cmd, NodeStatus::Running);
+        let (rail, _) = peek_rail(&running, None, 60);
+        assert!(
+            rail.contains("0.0s"),
+            "cold-start TOOK reads ~0.0s: {rail:?}"
+        );
+    }
+
+    #[test]
+    fn peek_line_from_node_carries_the_label_and_the_rail_facts() {
+        // `from_node` composes the same `<glyph> <label> · <detail>` the tree does, and its rail
+        // facts flow through the shared helpers exactly as a tree row would render them.
+        let mut tree = TraceTree::default();
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Tool,
+                label: "Bash".into(),
+                detail: "cargo test".into(),
+            },
+            at: stamp(),
+        });
+        tree.apply(TraceEvent::Closed {
+            id: 1,
+            status: EngineNodeStatus::Ok,
+            elapsed_ms: 1_200,
+            out: Some(OutSize::Lines(16)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        let pl = PeekLine::from_node(tree.get(1).unwrap());
+        assert_eq!(
+            pl.label,
+            format!("{} Bash · cargo test", kind_glyph(NodeKind::Tool))
+        );
+        assert_eq!(out_content(&pl), "16 ln");
+        assert_eq!(took_content(&pl, stamp()), "1.2s");
+        assert_eq!(status_glyph(pl.status, false), "✓\u{fe0e}");
     }
 
     // --- Node-scoped log bodies under an expanded leaf (ADR-0068) ---
