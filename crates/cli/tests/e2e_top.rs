@@ -420,6 +420,103 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     detach_and_drain(cold, daemon);
 }
 
+/// The **multi-run** on-attach backfill end-to-end (ADR-0068 2026-07-16 amendment): a
+/// service's `init` lifecycle and each fire persist in **separate** run dirs, so the tree
+/// backfill must union the recent-N run dirs — not just the latest — or a reconnecting client
+/// loses the init subtree. A **cold** client that never watched either run attaches and
+/// drills into the tree with `o`: it must show **both** the `⊘ not is_dir` guard (the init
+/// run the old latest-dir-only backfill dropped on every restart) **and** the `echo
+/// FIRELEAF…` cmd leaf (the fire run). The guard's presence is the whole point — the
+/// latest-single-dir fold always lands on the fire, so the guard can only come from the
+/// multi-run union.
+#[test]
+fn top_cold_reopen_unions_init_and_fire_run_dirs() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          init { if not is_dir ".afkd" { run_cmd "echo NEVER" } }
+          run { run_cmd "echo FIRELEAF''MARK; false" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
+    let runs = dir.path().join(".afkd").join("runs").join("svc");
+    let trace_has = |needle: &str| {
+        std::fs::read_dir(&runs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path().join("trace.jsonl"))
+                    .map(|body| body.contains(needle))
+                    .unwrap_or(false)
+            })
+    };
+    let wait_disk = |needle: &str| {
+        let deadline = std::time::Instant::now() + BUDGET;
+        while std::time::Instant::now() < deadline && !trace_has(needle) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            trace_has(needle),
+            "no run under {} persisted a trace with {needle}",
+            runs.display()
+        );
+    };
+
+    // The autostart init runs its guard, Skipped, persisting a guard node (id 1) in its own
+    // run dir — before any client attaches.
+    wait_disk("\"kind\":\"guard\"");
+
+    // A first client force-fires the `none` service once — a *fire* run (a cmd node, id 2) in
+    // a **separate** run dir — then detaches. Both runs are now history, no client watching.
+    let firing = attach_and_expand(dir.path());
+    assert!(
+        firing.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        firing.screen()
+    );
+    firing.send(b"j");
+    firing.send(b"t");
+    wait_disk("\"kind\":\"cmd\"");
+    firing.send(b"q");
+    assert_eq!(
+        firing.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the firing client detaches with exit 0"
+    );
+
+    // A fresh client attaches **cold** — it never saw either run live. Drilling into the tree
+    // with `o`, the multi-run backfill has unioned the init and fire run dirs, so the tree
+    // shows **both** the init guard (which the latest-dir-only backfill dropped) and the fire
+    // cmd leaf.
+    let cold = attach_and_expand(dir.path());
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("svc")),
+        "the cold client never rendered the svc row; last screen:\n{}",
+        cold.screen()
+    );
+    cold.send(b"j");
+    cold.send(b"o");
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("o log")
+            && s.contains("not is_dir")
+            && s.contains("echo FIRELEAF")),
+        "the cold-attach tree must union the init guard AND the fire cmd; last screen:\n{}",
+        cold.screen()
+    );
+
+    detach_and_drain(cold, daemon);
+}
+
 /// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
 /// drill-down from it, observed over the wire. A daemon fires a short-interval service that
 /// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the

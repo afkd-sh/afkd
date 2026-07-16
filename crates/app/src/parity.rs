@@ -13,6 +13,10 @@
 //! 2. [`backfilled_tree_equals_live_folded_tree`] — folding a run's events **live** and
 //!    round-tripping the *same* events through the disk backfill reader yield structurally
 //!    identical trees.
+//! 3. [`multi_run_backfill_union_equals_live_union`] — a service's init + fire live in
+//!    *separate* run dirs, so the multi-run on-attach backfill must union them into the same
+//!    tree the live stream built across those dirs; the single-latest-dir backfill dropped the
+//!    init subtree on every restart.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -30,7 +34,11 @@ use afkd_tui::tracetree::Node;
 use afkd_tui::treeview::{flatten, kind_glyph, node_line, PeekLine};
 use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
+use crate::backfill::backfill_latest_runs;
+use crate::logfile::RUN_LOG_FILE;
+use crate::proto::ServiceState;
 use crate::tracefile::{read_trace_events, TRACE_FILE};
+use crate::RUNS_SUBDIR;
 
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip
 /// (`yy` on disk, reconstructed `2000 + yy`) restores the year exactly — the backfill
@@ -304,5 +312,163 @@ fn backfilled_tree_equals_live_folded_tree() {
         all_nodes(live_tree),
         all_nodes(backfill_tree),
         "every node (id/parent/kind/label/detail/at/status/out/cost/…) survives the round-trip"
+    );
+}
+
+/// The **init** run's events: a service's `init` body persists a single `Guard` root (id 1),
+/// closed `Skipped` with **no output** — the `⊘ not is_dir …/.git` guard afkd_selfupdate
+/// shows. Its own run dir; the fire below is a *separate* one.
+fn init_events() -> Vec<TraceEvent> {
+    vec![
+        opened(
+            1,
+            None,
+            NodeKind::Guard,
+            "not is_dir /home/marisa/Projects/afkd/.git",
+            "",
+        ),
+        closed(1, NodeStatus::Skipped, 0, None, None, None, None),
+    ]
+}
+
+/// The **fire** run's events: the trigger body persists a single `Cmd` root (id 2), closed
+/// `Ok` — a **multi-line** `git fetch` command (the newline/indent class), in a run dir
+/// distinct from [`init_events`]'s.
+fn fire_events() -> Vec<TraceEvent> {
+    vec![
+        opened(
+            2,
+            None,
+            NodeKind::Cmd,
+            "d=/home/marisa/Projects/afkd; \\\n    git fetch --all --prune",
+            "",
+        ),
+        closed(
+            2,
+            NodeStatus::Ok,
+            1200,
+            Some(OutSize::Lines(3)),
+            None,
+            None,
+            None,
+        ),
+    ]
+}
+
+/// The run dir `home/runs/service/run`, created.
+fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathBuf {
+    let dir = home.join(RUNS_SUBDIR).join(service).join(run);
+    std::fs::create_dir_all(&dir).expect("mkdir run");
+    dir
+}
+
+/// Stamp `dir`'s mtime so the backfill's mtime-ordered selection is deterministic (no sleeps),
+/// mirroring `backfill`'s own test helper.
+fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
+    let f = std::fs::File::open(dir).expect("open dir");
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
+        .expect("set mtime");
+}
+
+/// A not-busy [`ServiceState`] for `service` — the shape a cold attach seeds before backfill.
+fn service_state(service: &str) -> ServiceState {
+    ServiceState {
+        name: service.to_string(),
+        state: "idle".into(),
+        trigger_label: "interval 1h".into(),
+        trigger_detail: String::new(),
+        confined: false,
+        busy_ms: 0,
+        group: String::new(),
+        icon: String::new(),
+        orphan: false,
+        stale: false,
+        is_poller: false,
+        tokens: 0,
+        cost: 0.0,
+        turns: 0,
+        poisoned: false,
+        next_ms: None,
+    }
+}
+
+#[test]
+fn multi_run_backfill_union_equals_live_union() {
+    // Criterion 3: afkd_selfupdate's init (a guard, id 1) and each fire (a cmd, id 2) persist
+    // in *separate* run dirs. The live stream unions them; the single-latest-dir backfill folded
+    // only the fire, dropping the guard on every restart. Fold the init then the fire live, then
+    // write them to two run dirs (init older than fire by mtime) and fold via the real on-attach
+    // `backfill_latest_runs`. Assert the multi-run backfill equals the live union node-for-node —
+    // over one shared fixture (a guard/zero-output node + a multi-line cmd), so a green result is
+    // the proof the guard survives the restart.
+    let init = init_events();
+    let fire = fire_events();
+
+    // Live union: fold the init run then the fire run straight through one model.
+    let mut live = seed_model("selfupdate");
+    for ev in init.iter().chain(fire.iter()) {
+        live.apply_trace("selfupdate", ev.clone());
+    }
+
+    // Backfill: write the init run to dir A and the fire run to dir B, A older than B by mtime,
+    // then fold the whole service through the real on-attach path.
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir_a = run_dir(home.path(), "selfupdate", "260716-000000-init");
+    let dir_b = run_dir(home.path(), "selfupdate", "260716-093015-fire");
+    write_trace_jsonl(&dir_a, &init);
+    write_trace_jsonl(&dir_b, &fire);
+    // A run.log in each dir: the tree unions both runs, but the log stays latest-run-only (B).
+    std::fs::write(
+        dir_a.join(RUN_LOG_FILE),
+        "260716 00:00:00.000 [selfupdate] init-line\n",
+    )
+    .expect("write log A");
+    std::fs::write(
+        dir_b.join(RUN_LOG_FILE),
+        "260716 09:30:15.250 [selfupdate] fire-line\n",
+    )
+    .expect("write log B");
+    set_mtime(&dir_a, 1_000);
+    set_mtime(&dir_b, 2_000);
+
+    let mut backfill = seed_model("selfupdate");
+    backfill_latest_runs(
+        &mut backfill,
+        &[service_state("selfupdate")],
+        Some(home.path()),
+    );
+
+    let live_tree = card_trace(&live, "selfupdate");
+    let backfill_tree = card_trace(&backfill, "selfupdate");
+
+    // Both fire roots survive and match the live union node-for-node.
+    assert_eq!(
+        live_tree.roots(),
+        backfill_tree.roots(),
+        "both the init (id 1) and fire (id 2) roots survive the backfill"
+    );
+    assert_eq!(
+        all_nodes(live_tree),
+        all_nodes(backfill_tree),
+        "the multi-run backfill equals the live union node-for-node"
+    );
+    // Sanity: the guard the single-latest-dir backfill used to drop is present again.
+    assert_eq!(
+        backfill_tree.get(1).expect("guard").kind,
+        NodeKind::Guard,
+        "the init guard is back in the backfilled tree"
+    );
+
+    // The tree unions both runs, but the log ring holds only the latest run's line.
+    let card = backfill
+        .cards
+        .iter()
+        .find(|c| c.name == "selfupdate")
+        .expect("card");
+    let log: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(
+        log,
+        vec!["[selfupdate] fire-line"],
+        "the log backfill stays latest-run-only while the tree unions both runs"
     );
 }

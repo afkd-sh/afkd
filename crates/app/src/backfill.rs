@@ -1,7 +1,9 @@
 //! The on-attach run backfill (ADR-0068/ADR-0063): a **local** `afkd top` client reads the
-//! daemon's own persisted `~/.afkd/runs/<service>/<latest-run>/{trace.jsonl,run.log}` and
-//! folds each service's latest completed run into its card's run tree, activity peek, and log
-//! view **before** live events stream in.
+//! daemon's own persisted `~/.afkd/runs/<service>/<run>/{trace.jsonl,run.log}` and folds each
+//! service's persisted runs into its card's run tree, activity peek, and log view **before**
+//! live events stream in. The **tree** reads the service's recent-N run dirs (init-lifecycle
+//! nodes and each fire persist in *separate* run dirs, so a single-dir fold would drop the
+//! init subtree after a restart); the **log** reads the single latest run only.
 //!
 //! The daemon keeps no in-memory ring (ADR-0068 decision 5); the durable per-run files are
 //! the only source, so a run that fired while no client watched is still recoverable. This is
@@ -32,6 +34,16 @@ use crate::proto::ServiceState;
 use crate::tracefile::{self, TRACE_FILE};
 use crate::RUNS_SUBDIR;
 
+/// How many of a service's recent run dirs the **tree** backfill folds (oldest→newest). A
+/// service's init-lifecycle nodes (id 1) and each fire (ids 2, 3, …) persist in *separate*
+/// run dirs, so the tree must union several to recover the same shape the live stream built
+/// (ADR-0068 decision 5, 2026-07-16 amendment). The bound is single-digit so attach cost is
+/// capped: a service with hundreds of historical run dirs never has all their `trace.jsonl`
+/// files read — only the newest `N` are folded. Large enough to span a boot-time init run
+/// plus a handful of recent fires in the typical case; a service that has fired more than `N`
+/// times since boot loses its init node (the honest cost of a bounded attach).
+const TREE_BACKFILL_RUNS: usize = 8;
+
 /// Fold each not-busy service's latest persisted run into `model` from the daemon's
 /// `~/.afkd/runs` on disk (ADR-0068). Called on the initial local attach and every local
 /// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
@@ -54,18 +66,26 @@ pub(crate) fn backfill_latest_runs(
         if svc.busy_ms != 0 {
             continue;
         }
-        let Some(run_dir) = latest_run_dir(&runs_base.join(&svc.name)) else {
+        let service_runs = runs_base.join(&svc.name);
+        // Trace → the run tree (which feeds the activity peek transitively), reusing the
+        // offline reader and the live fold. Fold the recent-N run dirs **oldest→newest** so the
+        // client rebuilds the same per-service union the live stream did: the init lifecycle
+        // (id 1) and each fire (ids 2, 3, …) live in separate run dirs, and chronological
+        // folding lets a newer generation's id-1 reopen clear the prior generation via
+        // `TraceTree::open`'s reset-on-reopen — no disk-side generation bookkeeping.
+        for run_dir in recent_run_dirs(&service_runs, TREE_BACKFILL_RUNS) {
+            for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
+                model.apply_trace(&svc.name, event);
+            }
+        }
+        // Log → the scrollback ring, reusing the tail reader and the live fold. Latest run
+        // only (the tree's multi-run union is a tree concern; the log stays "what just
+        // happened"). The stamp is split off for correct time rendering; the
+        // `[service]`/narration tag stays as the persisted transcript wrote it (re-running it
+        // through the live sink would re-time / re-stamp it).
+        let Some(run_dir) = latest_run_dir(&service_runs) else {
             continue;
         };
-        // Trace → the run tree (which feeds the activity peek transitively), reusing the
-        // offline reader and the live fold.
-        for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
-            model.apply_trace(&svc.name, event);
-        }
-        // Log → the scrollback ring, reusing the tail reader and the live fold. The stamp is
-        // split off for correct time rendering; the `[service]`/narration tag stays as the
-        // persisted transcript wrote it (re-running it through the live sink would re-time /
-        // re-stamp it).
         for (stamp, line) in logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY) {
             model.apply_log(LogLine {
                 service: svc.name.clone(),
@@ -76,6 +96,41 @@ pub(crate) fn backfill_latest_runs(
             });
         }
     }
+}
+
+/// A service's **recent** run sub-directories under `~/.afkd/runs/<service>/`, ordered
+/// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
+/// (tie-broken by name), *not* the run-name string, for the same reason [`latest_run_dir`]
+/// does: the run grammar's optional `-<ms>` conflict segment sits *before* the kind suffix, so
+/// lexical order is not chronological. A dir with no readable `trace.jsonl` (an **abandoned**
+/// empty run dir, minted but never written) is skipped so it never consumes one of the `n`
+/// slots. Best-effort: a missing / unreadable service dir or entry yields fewer dirs, never a
+/// fault. Only the newest `n` dirs' traces are ever read — a service with hundreds of
+/// historical runs is not scanned into the fold (the readdir is cheap; the reads are bounded).
+fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
+    let Ok(read) = std::fs::read_dir(service_runs) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = Vec::new();
+    for entry in read.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        // Skip a dir with no readable `trace.jsonl` so an abandoned empty run dir never takes
+        // a slot from a real run.
+        if !entry.path().join(TRACE_FILE).is_file() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        dirs.push((mtime, entry.file_name(), entry.path()));
+    }
+    dirs.sort_by(|(at, an, _), (bt, bn, _)| (at, an).cmp(&(bt, bn)));
+    // Keep only the newest `n`, still in oldest→newest order.
+    if dirs.len() > n {
+        dirs.drain(0..dirs.len() - n);
+    }
+    dirs.into_iter().map(|(_, _, path)| path).collect()
 }
 
 /// The latest run sub-directory under a service's `~/.afkd/runs/<service>/`, or `None` when
@@ -204,6 +259,52 @@ mod tests {
         let log =
             format!("260714 09:30:15.250 [{service}] hello\n260714 09:30:15.251 [{service}] bye\n");
         std::fs::write(run_dir.join(RUN_LOG_FILE), log).expect("write log");
+        run_dir
+    }
+
+    /// The `Opened`+`Closed` pair for one closed **root** node — the single-node shape an
+    /// `init` (a guard) or a `fire` (a cmd) persists in its own run dir.
+    fn root_events(id: u64, kind: NodeKind, label: &str, status: NodeStatus) -> Vec<TraceEvent> {
+        vec![
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent: None,
+                    kind,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: stamp(),
+            },
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms: 0,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        ]
+    }
+
+    /// Write `events` to a `trace.jsonl` under `home/runs/service/run` through the real
+    /// `JsonlTraceSink` writer, returning the run dir. Unlike [`write_run`] the caller supplies
+    /// the node shape, so a test can plant distinct per-generation init/fire runs.
+    fn write_trace_run(home: &Path, service: &str, run: &str, events: &[TraceEvent]) -> PathBuf {
+        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        std::fs::create_dir_all(&run_dir).expect("mkdir run");
+        let sink = JsonlTraceSink::new();
+        let target = run_dir.join(TRACE_FILE);
+        sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        for ev in events {
+            sink.emit(ev.clone());
+        }
+        sink.clear();
         run_dir
     }
 
@@ -352,5 +453,98 @@ mod tests {
             card.log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
             vec!["[web] tail"]
         );
+    }
+
+    #[test]
+    fn two_generations_trim_to_newest() {
+        // Four run dirs spanning two daemon generations — gen A: init
+        // (id 1) + fire (id 2); gen B: init (id 1) + fire (id 2), each in its own dir with an
+        // ascending mtime. Folding oldest→newest, gen B's init reopens id 1, so
+        // `TraceTree::open`'s reset-on-reopen clears gen A and rebuilds from the fresh root.
+        // The tree ends holding only gen B's two nodes — no disk-side generation bookkeeping.
+        let home = tempfile::tempdir().expect("tempdir");
+        let a_init = write_trace_run(
+            home.path(),
+            "web",
+            "260716-000000-init",
+            &root_events(1, NodeKind::Guard, "genA-init", NodeStatus::Skipped),
+        );
+        let a_fire = write_trace_run(
+            home.path(),
+            "web",
+            "260716-000100-fire",
+            &root_events(2, NodeKind::Cmd, "genA-fire", NodeStatus::Ok),
+        );
+        let b_init = write_trace_run(
+            home.path(),
+            "web",
+            "260716-010000-init",
+            &root_events(1, NodeKind::Guard, "genB-init", NodeStatus::Skipped),
+        );
+        let b_fire = write_trace_run(
+            home.path(),
+            "web",
+            "260716-010100-fire",
+            &root_events(2, NodeKind::Cmd, "genB-fire", NodeStatus::Ok),
+        );
+        set_mtime(&a_init, 1_000);
+        set_mtime(&a_fire, 2_000);
+        set_mtime(&b_init, 3_000);
+        set_mtime(&b_fire, 4_000);
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert_eq!(card.trace.len(), 2, "only gen B's two nodes remain");
+        assert_eq!(card.trace.get(1).expect("id 1").label, "genB-init");
+        assert_eq!(card.trace.get(2).expect("id 2").label, "genB-fire");
+    }
+
+    #[test]
+    fn recent_run_dirs_orders_skips_and_bounds() {
+        // The selection feeding the tree fold: oldest→newest by mtime (not name), the newest N
+        // only, with abandoned (no `trace.jsonl`) dirs and stray files skipped.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().join("web");
+        std::fs::create_dir_all(&base).expect("mkdir base");
+
+        // Ten trace-bearing run dirs whose **name** order is the reverse of their **mtime**
+        // order (r00 is the newest by mtime), so a name-sorted selection would fail here.
+        for i in 0..10u64 {
+            let run = base.join(format!("r{i:02}"));
+            std::fs::create_dir_all(&run).expect("mkdir run");
+            std::fs::write(run.join(TRACE_FILE), b"{}\n").expect("write trace");
+            set_mtime(&run, 1_000 - i); // r00 = 1000 (newest) … r09 = 991 (oldest)
+        }
+        // An abandoned run dir with no `trace.jsonl`, mtime newer than every real run — it must
+        // never take a slot despite being newest.
+        let abandoned = base.join("abandoned");
+        std::fs::create_dir_all(&abandoned).expect("mkdir abandoned");
+        set_mtime(&abandoned, 9_999);
+        // A stray file is not a run dir.
+        std::fs::write(base.join("stray"), "").expect("touch stray");
+
+        let dirs = recent_run_dirs(&base, TREE_BACKFILL_RUNS);
+        let names: Vec<String> = dirs
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // The newest TREE_BACKFILL_RUNS (=8), oldest→newest by mtime: r07 (993) … r00 (1000).
+        assert_eq!(
+            names,
+            vec!["r07", "r06", "r05", "r04", "r03", "r02", "r01", "r00"],
+        );
+        assert!(dirs.len() <= TREE_BACKFILL_RUNS);
+        assert!(
+            !names.iter().any(|n| n == "abandoned" || n == "stray"),
+            "no-trace dir and stray file excluded"
+        );
+
+        // A missing / empty service dir yields an empty vec.
+        assert!(recent_run_dirs(&dir.path().join("absent"), TREE_BACKFILL_RUNS).is_empty());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).expect("mkdir empty");
+        assert!(recent_run_dirs(&empty, TREE_BACKFILL_RUNS).is_empty());
     }
 }
