@@ -13,6 +13,7 @@
 
 use std::time::Instant;
 
+use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow};
 
 /// One column of the list body. The **single** vocabulary the shell projects into a
@@ -206,14 +207,12 @@ pub struct ListView {
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
     pub selected: Option<usize>,
-    /// The selection-aware footer line (ADR-0025 §footer): the selected service name +
-    /// state and the keybinding hints. While filtering it shows the filter prompt.
-    pub footer: String,
-    /// Whether [`footer`](Self::footer) is a **key legend** (the contextual / no-selection
-    /// branches) rather than a dynamic prompt or flash. The shell whitens the bracketed
-    /// keys only when this is `true`, so a `[…]` a user typed into a filter needle — or one
-    /// sitting in a service name or flash message — is never dressed up as a pressable key.
-    pub footer_is_legend: bool,
+    /// The selection-aware footer legend (ADR-0025 §footer): the selected service name +
+    /// state and the keybinding hints. While filtering it shows the filter prompt. Each
+    /// key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run), so
+    /// dynamic text (a filter needle, a service name, a flash) — carried as [`Hint::Bare`]
+    /// — is never dressed up as a pressable key.
+    pub footer: Vec<Hint>,
 }
 
 /// Lay the dashboard out into a neutral [`ListView`]: a header (running state,
@@ -399,7 +398,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         Some(model.selected_index())
     };
 
-    let (footer, footer_is_legend) = footer(model, &rows, selected, now);
+    let footer = footer(model, &rows, selected, now);
 
     // Surface the client version only on skew: an `afkd top` client whose own build
     // differs from the daemon it watches. Equal versions leave the header unchanged.
@@ -412,7 +411,6 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         rows,
         selected,
         footer,
-        footer_is_legend,
     }
 }
 
@@ -565,42 +563,45 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
 ///
-/// Returns the footer string alongside a `footer_is_legend` flag: `true` for the drain
-/// prompt (precedence 1) and the contextual / no-selection branches (precedence 4) —
-/// legends the shell may scan for `[key]` hints and whiten; `false` for the filter-typing
-/// prompt and a live flash (precedences 2–3), which carry dynamic text that must never be
-/// scanned for keys.
+/// Returns the footer as a flat `Vec<Hint>`. The drain prompt (precedence 1), the
+/// filter-typing prompt and a live flash (precedences 2–3) are each a single
+/// [`Hint::Bare`] — dynamic prose that never whitens; the contextual / no-selection
+/// branches (precedence 4) mix a `Bare` prefix/affordance with `Hint::Key` hints that
+/// whiten structurally, so a `[…]` a user types into a needle is never dressed up as a key.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
     selected: Option<usize>,
     now: Instant,
-) -> (String, bool) {
+) -> Vec<Hint> {
     // Precedence 1 — quitting owns the footer: the drain prompt reporting how many
     // services are still in flight (the same `in_flight_count()` aggregate the header
-    // shows, so the two surfaces agree), pluralized, with a bare `draining…` at zero.
+    // shows, so the two surfaces agree), pluralized, with a bare `draining…` at zero. The
+    // whole prompt is one glued `Bare` (the two-space gap baked in), never split by wrap.
     if model.is_quitting() {
         let target = match model.in_flight_count() {
             0 => "draining…".to_string(),
             1 => "draining 1 service".to_string(),
             n => format!("draining {n} services"),
         };
-        return (format!("Quitting…  {target}"), true);
+        return vec![Hint::bare(format!("Quitting…  {target}"))];
     }
     // Precedence 2 — while typing, the prompt owns the footer.
     if let Filter::Typing(needle) = model.ui.filter() {
-        return (format!("/ filter: {needle}_"), false);
+        return vec![Hint::bare(format!("/ filter: {needle}_"))];
     }
     // Precedence 3 — a live transient flash replaces the contextual footer. Placed before
-    // the contextual build so expiry reverts to the byte-for-byte same contextual string.
+    // the contextual build so expiry reverts to the byte-for-byte same contextual footer.
     if let Some(msg) = model.flash_message(now) {
-        return (msg.to_string(), false);
+        return vec![Hint::bare(msg.to_string())];
     }
     // Off / Active: the contextual footer, with a compact Esc-clear affordance when
-    // Active (kept short to stay near the 74-col target frame).
+    // Active (kept short to stay near the 74-col target frame). The affordance is a glued
+    // `Bare` — its leading ` · ` connector lives in the string, so wrap keeps it welded to
+    // the last key.
     let affordance = match model.ui.filter() {
-        Filter::Active(needle) => format!(" · /{needle} (esc)"),
-        _ => String::new(),
+        Filter::Active(needle) => Some(Hint::bare(format!(" · /{needle} (esc)"))),
+        _ => None,
     };
     match selected.and_then(|i| rows.get(i)) {
         // A group header is selected: no operator/log/info keys apply (they are inert on a
@@ -617,34 +618,29 @@ fn footer(
         ) => {
             // The collapse hint names both `enter` and the directional key for the current
             // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
-            // verb flips with state exactly as `[s]`/`[x]` do. Arrows stay in the help overlay.
-            let hint = if *collapsed {
-                "[enter/l] expand"
+            // verb flips with state exactly as `s`/`x` do. Arrows stay in the help overlay.
+            let collapse = if *collapsed {
+                Hint::key("enter/l", "expand")
             } else {
-                "[enter/h] collapse"
+                Hint::key("enter/h", "collapse")
             };
-            // Operator hints lead (mirroring the service row's order), each advertised only
-            // when ≥1 member can take it (ADR-0064); then the collapse toggle and the
-            // globals. With no eligible member the joined sequence is byte-identical to the
-            // pre-group-key footer (regression-safe). The whole sequence is one joined vec
-            // so spacing stays correct by construction for 0..4 leading operator keys.
-            let mut hints = group_control_hints(&model.selected_targets());
+            // The prefix names the group + trigger with the ADR-0066 3-space gap baked into
+            // a glued `Bare`. Operator hints lead (mirroring the service row's order), each
+            // advertised only when ≥1 member can take it (ADR-0064); then the collapse
+            // toggle and the globals.
+            let mut hints = vec![Hint::bare(format!("{} · {}   ", row.service, row.trigger))];
+            hints.extend(group_control_hints(&model.selected_targets()));
+            hints.push(collapse);
             hints.extend([
-                hint,
-                "[E/C] fold all",
-                "[ctrl-r] reload",
-                "[ctrl-u/d] ½page",
-                "[/] find",
-                "[?] help",
-                "[q] quit",
+                Hint::key("E/C", "fold all"),
+                Hint::key("ctrl-r", "reload"),
+                Hint::key("ctrl-u/d", "½page"),
+                Hint::key("/", "find"),
+                Hint::key("?", "help"),
+                Hint::key("q", "quit"),
             ]);
-            let footer = format!(
-                "{} · {}   {}{affordance}",
-                row.service,
-                row.trigger,
-                hints.join("  "),
-            );
-            (footer, true)
+            hints.extend(affordance);
+            hints
         }
         Some(
             row @ Row {
@@ -653,72 +649,64 @@ fn footer(
             },
         ) => {
             let (badge, orphan) = (*badge, *orphan);
-            // A force-abandoned (poisoned) `Crashed` card refuses `[s]` (Decision 2); read
-            // the flag off the selected card so both `control_hints` (suppress `[s]`) and the
+            // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read
+            // the flag off the selected card so both `control_hints` (suppress `s`) and the
             // dispatch gate (`command_for_card`) read the same source of truth.
             let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
-            // The whole hint sequence is one joined vec so spacing stays correct by
-            // construction for 0/1/2 live control keys: an empty `control_hints`
-            // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
-            // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
-            let mut hints = control_hints(badge, poisoned);
-            // A service wedged in `Stopping` advertises the force-stop gesture (the second
-            // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
-            // `x` there opens the confirm modal rather than sending another `Stop`.
-            if matches!(badge, Badge::Stopping) {
-                hints.push("[x] force-stop");
-            }
-            // Any idle service advertises its force-fire key (`t`), state-gated exactly
-            // like `[s]`/`[x]`: only when a fire is live (`can_fire`, i.e. Idle), matching
-            // the `fire_selected` dispatch so the key is never inert when shown.
-            if badge.can_fire() {
-                hints.push("[t] trigger");
-            }
-            // Omit `[r] restart` while the card is mid-transition (Starting/Stopping), so
-            // the advertised hint matches the now-inert restart routing — mirrors how
-            // `control_hints` omits `[s]`/`[x]`. A settled orphan still shows it (drop).
-            if !matches!(badge, Badge::Starting | Badge::Stopping) {
-                hints.push("[r] restart");
-            }
-            hints.extend([
-                "[ctrl-r] reload",
-                "[o] tree",
-                "[i] info",
-                "[ctrl-u/d] ½page",
-                "[/] find",
-                "[?] help",
-                "[q] quit",
-            ]);
             // The footer names the bare service, carried on the row alongside the
             // connector + icon + name cell (splitting a variable-width icon back off the
             // cell would be fragile). Spell the config-state out (the row's compact `!`
-            // sigil has no room for a word). Lowercase tag.
+            // sigil has no room for a word). Lowercase tag. The prefix is a glued `Bare`.
             let name = if orphan {
                 format!("{} (orphan)", row.name)
             } else {
                 row.name.clone()
             };
-            let footer = format!(
-                "▸ {} · {} · {}{affordance}",
-                name,
-                badge.label(),
-                hints.join("  "),
-            );
-            (footer, true)
+            let mut hints = vec![Hint::bare(format!("▸ {} · {} · ", name, badge.label()))];
+            hints.extend(control_hints(badge, poisoned));
+            // A service wedged in `Stopping` advertises the force-stop gesture (the second
+            // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
+            // `x` there opens the confirm modal rather than sending another `Stop`.
+            if matches!(badge, Badge::Stopping) {
+                hints.push(Hint::key("x", "force-stop"));
+            }
+            // Any idle service advertises its force-fire key (`t`), state-gated exactly
+            // like `s`/`x`: only when a fire is live (`can_fire`, i.e. Idle), matching
+            // the `fire_selected` dispatch so the key is never inert when shown.
+            if badge.can_fire() {
+                hints.push(Hint::key("t", "trigger"));
+            }
+            // Omit `r restart` while the card is mid-transition (Starting/Stopping), so
+            // the advertised hint matches the now-inert restart routing — mirrors how
+            // `control_hints` omits `s`/`x`. A settled orphan still shows it (drop).
+            if !matches!(badge, Badge::Starting | Badge::Stopping) {
+                hints.push(Hint::key("r", "restart"));
+            }
+            hints.extend([
+                Hint::key("ctrl-r", "reload"),
+                Hint::key("o", "tree"),
+                Hint::key("i", "info"),
+                Hint::key("ctrl-u/d", "½page"),
+                Hint::key("/", "find"),
+                Hint::key("?", "help"),
+                Hint::key("q", "quit"),
+            ]);
+            hints.extend(affordance);
+            hints
         }
         // No selection: start/stop/restart need a selection, so they are omitted; the
         // remaining keys are all global.
         None => {
-            let globals = [
-                "[ctrl-r] reload",
-                "[o] tree",
-                "[i] info",
-                "[/] find",
-                "[?] help",
-                "[q] quit",
-            ]
-            .join("  ");
-            (format!("{globals}{affordance}"), true)
+            let mut hints = vec![
+                Hint::key("ctrl-r", "reload"),
+                Hint::key("o", "tree"),
+                Hint::key("i", "info"),
+                Hint::key("/", "find"),
+                Hint::key("?", "help"),
+                Hint::key("q", "quit"),
+            ];
+            hints.extend(affordance);
+            hints
         }
     }
 }
@@ -728,14 +716,14 @@ fn footer(
 /// otherwise — never rendered as a dimmed hint. `[s] start` is present only when the
 /// service is stopped/ERR **and not poisoned** — a force-abandoned (poisoned) `Crashed`
 /// card refuses a re-arm (Decision 2), so its `[s]` is suppressed to match the dispatch
-/// gate; `[x] stop` only when idle/busy. Returns 0, 1, or 2 tokens.
-fn control_hints(badge: Badge, poisoned: bool) -> Vec<&'static str> {
+/// gate; `x stop` only when idle/busy. Returns 0, 1, or 2 hints.
+fn control_hints(badge: Badge, poisoned: bool) -> Vec<Hint> {
     let mut hints = Vec::new();
     if badge.can_start() && !poisoned {
-        hints.push("[s] start");
+        hints.push(Hint::key("s", "start"));
     }
     if badge.can_stop() {
-        hints.push("[x] stop");
+        hints.push(Hint::key("x", "stop"));
     }
     hints
 }
@@ -747,28 +735,28 @@ fn control_hints(badge: Badge, poisoned: bool) -> Vec<&'static str> {
 /// same `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates
 /// over `members`, so the advertised group key and the fanned-out dispatch
 /// ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
-/// `[s] [x] [t] [r]`.
-fn group_control_hints(members: &[&CardModel]) -> Vec<&'static str> {
+/// `s x t r`.
+fn group_control_hints(members: &[&CardModel]) -> Vec<Hint> {
     let mut hints = Vec::new();
     if members.iter().any(|c| c.badge.can_start()) {
-        hints.push("[s] start");
+        hints.push(Hint::key("s", "start"));
     }
     if members.iter().any(|c| c.badge.can_stop()) {
-        hints.push("[x] stop");
+        hints.push(Hint::key("x", "stop"));
     }
     // A group with ≥1 member wedged in `Stopping` advertises the fan-out force-stop (the
     // second `x`, Decision 5): the confirm modal names the blast radius before `y`.
     if members.iter().any(|c| matches!(c.badge, Badge::Stopping)) {
-        hints.push("[x] force-stop");
+        hints.push(Hint::key("x", "force-stop"));
     }
     if members.iter().any(|c| c.badge.can_fire()) {
-        hints.push("[t] trigger");
+        hints.push(Hint::key("t", "trigger"));
     }
     if members
         .iter()
         .any(|c| !matches!(c.badge, Badge::Starting | Badge::Stopping))
     {
-        hints.push("[r] restart");
+        hints.push(Hint::key("r", "restart"));
     }
     hints
 }
@@ -802,6 +790,16 @@ pub(crate) fn format_tokens(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1_000.0)
     } else {
         format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
+}
+
+#[cfg(test)]
+impl ListView {
+    /// The footer rendered to plain text (the bracket-free `keys label` projection the
+    /// shell paints) — lets the layout tests assert against a flat string with bracket-free
+    /// needles. See [`crate::legend::render_text`].
+    fn footer_text(&self) -> String {
+        crate::legend::render_text(&self.footer)
     }
 }
 
@@ -1280,31 +1278,54 @@ mod tests {
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        assert!(v.footer_is_legend);
-        assert!(v.footer.contains("📜 web.conf"), "got {:?}", v.footer);
-        assert!(v.footer.contains("2 services"), "got {:?}", v.footer);
         assert!(
-            v.footer.contains("[enter/h] collapse"),
+            v.footer_text().contains("📜 web.conf"),
             "got {:?}",
-            v.footer
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("2 services"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("enter/h collapse"),
+            "got {:?}",
+            v.footer_text()
         );
         // The bulk-fold hint is advertised on a group row (the fold context lives here).
-        assert!(v.footer.contains("[E/C] fold all"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("E/C fold all"),
+            "got {:?}",
+            v.footer_text()
+        );
         // The half-page nav key is advertised on a group row too (bound in the list view).
-        assert!(v.footer.contains("[ctrl-u/d] ½page"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("ctrl-u/d ½page"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("q quit"),
+            "got {:?}",
+            v.footer_text()
+        );
         // Inert keys are absent.
-        for absent in ["[l] log", "[i] info", "[s] start", "[r] restart"] {
+        for absent in ["l log", "i info", "s start", "r restart"] {
             assert!(
-                !v.footer.contains(absent),
+                !v.footer_text().contains(absent),
                 "{absent} leaked: {:?}",
-                v.footer
+                v.footer_text()
             );
         }
         // Collapsing flips the verb to "expand".
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[enter/l] expand"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("enter/l expand"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1318,22 +1339,25 @@ mod tests {
         m.cards[2].badge = Badge::Stopped; // s2 in web.conf
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        assert!(v.footer_is_legend);
         for key in [
-            "[s] start",
-            "[x] stop",
-            "[t] trigger",
-            "[r] restart",
-            "[enter/h] collapse",
-            "[ctrl-r] reload",
-            "[q] quit",
+            "s start",
+            "x stop",
+            "t trigger",
+            "r restart",
+            "enter/h collapse",
+            "ctrl-r reload",
+            "q quit",
         ] {
-            assert!(v.footer.contains(key), "{key} missing: {:?}", v.footer);
+            assert!(
+                v.footer_text().contains(key),
+                "{key} missing: {:?}",
+                v.footer_text()
+            );
         }
         // Operator hints lead the collapse toggle, mirroring the service-row order.
-        let ops = v.footer.find("[s] start").unwrap();
-        let collapse = v.footer.find("[enter/h] collapse").unwrap();
-        assert!(ops < collapse, "operator hints lead: {:?}", v.footer);
+        let ops = v.footer_text().find("s start").unwrap();
+        let collapse = v.footer_text().find("enter/h collapse").unwrap();
+        assert!(ops < collapse, "operator hints lead: {:?}", v.footer_text());
     }
 
     #[test]
@@ -1669,24 +1693,47 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("quit"));
-        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(v.footer_text().contains("quit"));
+        assert!(
+            v.footer_text().contains("ctrl-r reload"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("r restart"),
+            "got {:?}",
+            v.footer_text()
+        );
         // ADR-0030/ADR-0068: `[i] info` rides alongside `[o] tree` (the default run view) in
         // the contextual footer.
-        assert!(v.footer.contains("[o] tree"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
-        // The half-page nav key (bound in the list view) is advertised on a service row too.
-        assert!(v.footer.contains("[ctrl-u/d] ½page"), "got {:?}", v.footer);
-        // Each hint wraps its key in `[…]` now, and a compound key is one unit
-        // (`[ctrl-r]`, never `[ctrl]-r`).
         assert!(
-            v.footer.contains('['),
-            "footer brackets keys: {:?}",
-            v.footer
+            v.footer_text().contains("o tree"),
+            "got {:?}",
+            v.footer_text()
         );
-        assert!(!v.footer.contains("[ctrl]-r"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[?] help"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("i info"),
+            "got {:?}",
+            v.footer_text()
+        );
+        // The half-page nav key (bound in the list view) is advertised on a service row too.
+        assert!(
+            v.footer_text().contains("ctrl-u/d ½page"),
+            "got {:?}",
+            v.footer_text()
+        );
+        // Keys whiten structurally now — no bracket survives, and a compound key
+        // (`ctrl-r`) stays one unit (a `Hint::Key`, never split).
+        assert!(
+            !v.footer_text().contains('['),
+            "no bracket in the footer: {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("? help"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1774,20 +1821,24 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer.starts_with("▸ deploy_stage · Busy"),
+            v.footer_text().starts_with("▸ deploy_stage · Busy"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
         // The badge→keys join is ` · ` (matching the `name · badge` join), immediately
         // before the first live control key (`[x] stop` for Busy).
-        assert!(v.footer.contains(" · [x] stop"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains(" · x stop"),
+            "got {:?}",
+            v.footer_text()
+        );
         // Busy → stop is live, start is omitted (not dimmed to `(s)`).
-        assert!(v.footer.contains("[x] stop"));
-        assert!(!v.footer.contains("[s] start"));
-        assert!(!v.footer.contains("(s)"));
-        assert!(v.footer.contains("[o] tree"));
-        assert!(v.footer.contains("[/] find"));
-        assert!(v.footer.contains("[q] quit"));
+        assert!(v.footer_text().contains("x stop"));
+        assert!(!v.footer_text().contains("s start"));
+        assert!(!v.footer_text().contains("(s)"));
+        assert!(v.footer_text().contains("o tree"));
+        assert!(v.footer_text().contains("/ find"));
+        assert!(v.footer_text().contains("q quit"));
     }
 
     #[test]
@@ -1801,10 +1852,26 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[x] stop"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("x stop"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("s start"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(s)"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(x)"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1820,10 +1887,26 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[s] start"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("s start"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("x stop"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(x)"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(s)"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1839,8 +1922,16 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[x] force-stop"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("x force-stop"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("x stop"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1858,7 +1949,11 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
+        assert!(
+            !v.footer_text().contains("s start"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -1886,9 +1981,9 @@ mod tests {
         // Row 0 (`none`, Idle) selected → the footer advertises `[t] trigger`.
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("[t] trigger"),
+            v.footer_text().contains("t trigger"),
             "idle none footer: {:?}",
-            v.footer
+            v.footer_text()
         );
 
         // Select row 1 (a scheduled interval service) → it is idle too, so the hint STILL
@@ -1896,9 +1991,9 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("[t] trigger"),
-            "any idle service advertises `[t]`: {:?}",
-            v.footer
+            v.footer_text().contains("t trigger"),
+            "any idle service advertises `t`: {:?}",
+            v.footer_text()
         );
 
         // The badge dimension: a selected idle row shows `[t] trigger` **only** when it can
@@ -1912,7 +2007,7 @@ mod tests {
             for ev in events {
                 m.apply(ev.clone(), m.started);
             }
-            view(&m, m.started).footer
+            view(&m, m.started).footer_text()
         }
         let deploy = || "deploy".to_string();
         let non_idle: [(&str, Vec<ServiceEvent>); 5] = [
@@ -1955,15 +2050,15 @@ mod tests {
         for (state, events) in non_idle {
             let footer = state_footer(&events);
             assert!(
-                !footer.contains("[t] trigger"),
-                "{state} footer must omit the inert `[t] trigger`: {footer:?}"
+                !footer.contains("t trigger"),
+                "{state} footer must omit the inert `t trigger`: {footer:?}"
             );
         }
         // Re-assert the Idle case shows it, through the same helper.
         let idle = state_footer(&[ServiceEvent::Armed { service: deploy() }]);
         assert!(
-            idle.contains("[t] trigger"),
-            "idle footer shows `[t] trigger`: {idle:?}"
+            idle.contains("t trigger"),
+            "idle footer shows `t trigger`: {idle:?}"
         );
     }
 
@@ -1975,28 +2070,56 @@ mod tests {
         // exactly the `· Starting · [ctrl-r] reload` prefix.
         let m = model();
         let v = view(&m, m.started);
-        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("[r] restart"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
-        // The contextual footer brackets every key.
         assert!(
-            v.footer.contains('['),
-            "footer brackets keys: {:?}",
-            v.footer
-        );
-        assert!(
-            v.footer.contains("· Starting · [ctrl-r] reload"),
+            !v.footer_text().contains("s start"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
         assert!(
-            !v.footer.contains("    "),
+            !v.footer_text().contains("x stop"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(s)"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("(x)"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("r restart"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("ctrl-r reload"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("q quit"),
+            "got {:?}",
+            v.footer_text()
+        );
+        // The contextual footer whitens keys structurally — no bracket survives.
+        assert!(
+            !v.footer_text().contains('['),
+            "no bracket in the footer: {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("· Starting · ctrl-r reload"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("    "),
             "no four-space gap: {:?}",
-            v.footer
+            v.footer_text()
         );
     }
 
@@ -2018,13 +2141,25 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(!v.footer.contains("[r] restart"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[ctrl-r] reload"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
         assert!(
-            !v.footer.contains("    "),
+            !v.footer_text().contains("r restart"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("ctrl-r reload"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("q quit"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("    "),
             "no four-space gap: {:?}",
-            v.footer
+            v.footer_text()
         );
     }
 
@@ -2039,7 +2174,11 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.footer.contains("[r] restart"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("r restart"),
+            "got {:?}",
+            v.footer_text()
+        );
         // A settled orphan still advertises `[r] restart` (it does the drop).
         m.apply(
             ServiceEvent::Orphaned {
@@ -2049,9 +2188,9 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("[r] restart"),
+            v.footer_text().contains("r restart"),
             "a settled orphan still shows restart: {:?}",
-            v.footer
+            v.footer_text()
         );
     }
 
@@ -2063,7 +2202,7 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         let v = view(&m, m.started);
-        assert_eq!(v.footer, "/ filter: dep_");
+        assert_eq!(v.footer_text(), "/ filter: dep_");
     }
 
     #[test]
@@ -2079,13 +2218,29 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::FilterConfirm);
         let v = view(&m, m.started);
         // Not the typing prompt.
-        assert!(!v.footer.starts_with("/ filter:"), "got {:?}", v.footer);
+        assert!(
+            !v.footer_text().starts_with("/ filter:"),
+            "got {:?}",
+            v.footer_text()
+        );
         // The contextual footer for the surviving match (deploy_stage).
-        assert!(v.footer.starts_with("▸ deploy_stage"), "got {:?}", v.footer);
-        assert!(v.footer.contains("[q] quit"));
+        assert!(
+            v.footer_text().starts_with("▸ deploy_stage"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(v.footer_text().contains("q quit"));
         // The active-filter affordance (compact: needle + esc-clear hint) is present.
-        assert!(v.footer.contains("/dep"), "got {:?}", v.footer);
-        assert!(v.footer.contains("(esc)"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("/dep"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            v.footer_text().contains("(esc)"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -2099,40 +2254,96 @@ mod tests {
         let v = view(&m, m.started);
         assert!(v.rows.is_empty());
         // Still typing → the prompt shows.
-        assert_eq!(v.footer, "/ filter: zzz_");
+        assert_eq!(v.footer_text(), "/ filter: zzz_");
         // Clearing the filter with no rows would leave selected None for an empty model.
         let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
-        assert!(ev.footer.contains("[q] quit"));
+        assert!(ev.footer_text().contains("q quit"));
         // ADR-0030/ADR-0068: the no-selection footer also advertises `[o] tree` and `[i] info`.
-        assert!(ev.footer.contains("[o] tree"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("[i] info"), "got {:?}", ev.footer);
-        // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
-        // stop, and restart all need a selection, so none appear in any form.
-        assert!(!ev.footer.contains("(s) start"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("(x) stop"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("(r) restart"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("[s] start"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("[x] stop"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("[r] restart"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("(s)"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("(x)"), "got {:?}", ev.footer);
-        assert!(!ev.footer.contains("(r)"), "got {:?}", ev.footer);
-        // Still shows the global keys, with clean spacing (no doubled-gap run).
-        assert!(ev.footer.contains("[ctrl-r] reload"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("[/] find"), "got {:?}", ev.footer);
-        assert!(ev.footer.contains("[?] help"), "got {:?}", ev.footer);
-        // The no-selection footer brackets its keys too.
         assert!(
-            ev.footer.contains('['),
-            "footer brackets keys: {:?}",
-            ev.footer
+            ev.footer_text().contains("o tree"),
+            "got {:?}",
+            ev.footer_text()
         );
         assert!(
-            !ev.footer.contains("    "),
+            ev.footer_text().contains("i info"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
+        // stop, and restart all need a selection, so none appear in any form.
+        assert!(
+            !ev.footer_text().contains("(s) start"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("(x) stop"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("(r) restart"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("s start"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("x stop"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("r restart"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("(s)"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("(x)"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("(r)"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        // Still shows the global keys, with clean spacing (no doubled-gap run).
+        assert!(
+            ev.footer_text().contains("ctrl-r reload"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            ev.footer_text().contains("/ find"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            ev.footer_text().contains("? help"),
+            "got {:?}",
+            ev.footer_text()
+        );
+        // The no-selection footer whitens its keys structurally — no bracket survives.
+        assert!(
+            !ev.footer_text().contains('['),
+            "no bracket in the footer: {:?}",
+            ev.footer_text()
+        );
+        assert!(
+            !ev.footer_text().contains("    "),
             "no four-space gap: {:?}",
-            ev.footer
+            ev.footer_text()
         );
     }
 
@@ -2142,7 +2353,7 @@ mod tests {
         let t0 = m.started;
         m.flash("refused: bad sandbox", t0);
         let v = view(&m, t0);
-        assert_eq!(v.footer, "refused: bad sandbox");
+        assert_eq!(v.footer_text(), "refused: bad sandbox");
         // A transient flash does NOT flip the header to stopped — the run-state is
         // explicit (`Running`), not inferred from a flash.
         assert!(v.header.contains("Running"));
@@ -2154,20 +2365,20 @@ mod tests {
         let mut m = model();
         let t0 = m.started;
         // The baseline contextual footer with no flash set.
-        let baseline = view(&m, t0).footer;
+        let baseline = view(&m, t0).footer_text();
         m.flash("Config unchanged", t0);
         // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
-        assert_eq!(view(&m, t0).footer, "Config unchanged");
+        assert_eq!(view(&m, t0).footer_text(), "Config unchanged");
         assert_eq!(
             view(
                 &m,
                 t0 + crate::model::FLASH_TIMEOUT - Duration::from_secs(1)
             )
-            .footer,
+            .footer_text(),
             "Config unchanged"
         );
         assert_eq!(
-            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer,
+            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
             baseline,
             "expiry reverts to the exact pre-flash contextual footer"
         );
@@ -2181,7 +2392,10 @@ mod tests {
         let t1 = t0 + Duration::from_secs(2);
         m.flash("second", t1);
         // Past the first post's window, but inside the second's, the second is live (A5).
-        assert_eq!(view(&m, t0 + crate::model::FLASH_TIMEOUT).footer, "second");
+        assert_eq!(
+            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
+            "second"
+        );
     }
 
     #[test]
@@ -2192,9 +2406,9 @@ mod tests {
         m.flash("a flash", m.started);
         m.begin_quitting();
         assert!(
-            view(&m, m.started).footer.starts_with("Quitting…"),
+            view(&m, m.started).footer_text().starts_with("Quitting…"),
             "quitting beats a flash: {:?}",
-            view(&m, m.started).footer
+            view(&m, m.started).footer_text()
         );
 
         let mut m = model();
@@ -2204,9 +2418,9 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         assert!(
-            view(&m, m.started).footer.starts_with("/ filter:"),
+            view(&m, m.started).footer_text().starts_with("/ filter:"),
             "typing beats a flash: {:?}",
-            view(&m, m.started).footer
+            view(&m, m.started).footer_text()
         );
     }
 
@@ -2223,9 +2437,9 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("deploy_stage (orphan)"),
+            v.footer_text().contains("deploy_stage (orphan)"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
     }
 
@@ -2363,16 +2577,15 @@ mod tests {
         let v = view(&m, m.started);
         assert!(v.header.starts_with("◓ Quitting"), "got {:?}", v.header);
         assert_eq!(
-            v.footer, "Quitting…  draining 1 service",
+            v.footer_text(),
+            "Quitting…  draining 1 service",
             "the quit footer is the bare drain line"
         );
         assert!(
-            !v.footer.contains("version"),
+            !v.footer_text().contains("version"),
             "no version prose: {:?}",
-            v.footer
+            v.footer_text()
         );
-        // The drain prompt stays a legend (though it carries no `[key]` to whiten).
-        assert!(v.footer_is_legend, "drain prompt stays a legend");
     }
 
     #[test]
@@ -2506,13 +2719,21 @@ mod tests {
         );
         m.begin_quitting();
         let v = view(&m, m.started);
-        assert!(v.footer.starts_with("Quitting…"), "got {:?}", v.footer);
         assert!(
-            v.footer.contains("draining 1 service"),
+            v.footer_text().starts_with("Quitting…"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
-        assert!(!v.footer.contains("deploy_stage"), "got {:?}", v.footer);
+        assert!(
+            v.footer_text().contains("draining 1 service"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("deploy_stage"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -2537,9 +2758,9 @@ mod tests {
         m.begin_quitting();
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("draining 2 services"),
+            v.footer_text().contains("draining 2 services"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
     }
 
@@ -2556,11 +2777,15 @@ mod tests {
         );
         m.begin_quitting();
         let v = view(&m, m.started);
-        assert!(v.footer.contains("draining…"), "got {:?}", v.footer);
-        assert!(!v.footer.contains("draining 0"), "got {:?}", v.footer);
         assert!(
-            v.footer_is_legend,
-            "the zero-state drain footer is a legend"
+            v.footer_text().contains("draining…"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("draining 0"),
+            "got {:?}",
+            v.footer_text()
         );
     }
 
@@ -2610,11 +2835,15 @@ mod tests {
         let m = quitting_with_a_stopping_in_flight_service();
         let v = view(&m, m.started);
         assert!(
-            v.footer.contains("draining 1 service"),
+            v.footer_text().contains("draining 1 service"),
             "got {:?}",
-            v.footer
+            v.footer_text()
         );
-        assert!(!v.footer.contains("draining…"), "got {:?}", v.footer);
+        assert!(
+            !v.footer_text().contains("draining…"),
+            "got {:?}",
+            v.footer_text()
+        );
     }
 
     #[test]
@@ -2639,16 +2868,16 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         // Sanity: typing alone would show the filter prompt.
-        assert!(view(&m, m.started).footer.starts_with("/ filter:"));
+        assert!(view(&m, m.started).footer_text().starts_with("/ filter:"));
         m.begin_quitting();
         let v = view(&m, m.started);
         // Quitting overrides the typing prompt.
         assert!(
-            v.footer.starts_with("Quitting…"),
+            v.footer_text().starts_with("Quitting…"),
             "quitting beats typing: {:?}",
-            v.footer
+            v.footer_text()
         );
-        assert!(!v.footer.starts_with("/ filter:"));
+        assert!(!v.footer_text().starts_with("/ filter:"));
     }
 
     #[test]

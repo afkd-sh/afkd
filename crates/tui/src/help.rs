@@ -1,82 +1,85 @@
 //! **Pure** help-overlay legend (the `?` overlay): a [`ViewMode`] → the active-key
 //! legend for the current base view (list / log / info).
 //!
-//! No TTY and **no `ratatui` types**: the legend is a plain `Vec<&'static str>` the
-//! shell drops into a centered overlay [`Paragraph`](ratatui::widgets::Paragraph), so
-//! the *content* (each base mode advertising its own keys, AC 18) is unit-tested
-//! without a terminal — mirroring how the footers are pure strings. Keep this in step
+//! No TTY and **no `ratatui` types**: the legend is a plain `Vec<Hint>` (the same
+//! structured [`Hint`] the footers use) the shell drops into a centered overlay
+//! [`Paragraph`](ratatui::widgets::Paragraph), whitening each `Key` cell structurally and
+//! padding the label column itself (no `[…]` delimiter). The *content* (each base mode
+//! advertising its own keys, AC 18) is unit-tested without a terminal. Keep this in step
 //! with the per-mode key tables in [`crate::shell`] and the slim per-view footers.
 
+use crate::legend::Hint;
 use crate::model::ViewMode;
 
-/// The active-key legend for the current base `view`, one line per binding. The `?`
+/// The active-key legend for the current base `view`, one [`Hint`] per binding. The `?`
 /// overlay is the *fuller* counterpart to the always-on footer hint: it lists every key
 /// the current base mode binds, so help in the log view shows the log keys, help in the
 /// info view shows the info keys, and so on.
 ///
-/// While `quitting` (a drain in flight) the legend collapses to just `[q] quit` /
-/// `[?] close help`: the drain frame owns the screen and every control key is gated
+/// While `quitting` (a drain in flight) the legend collapses to just `q quit` /
+/// `? close help`: the drain frame owns the screen and every control key is gated
 /// (`top_command` refuses them, the footer advertises none), so the help must not promise
 /// keys the drain has taken away — unlike the always-on footer, which is already
 /// state-gated. The base `view` is [`List`](ViewMode::List) whenever quitting
 /// (`begin_quitting` forces it), so this early return leaves the Log/Info legends untouched.
-pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
+///
+/// Each pressable key is a [`Hint::Key`] the shell whitens structurally (no brackets); the
+/// alignment padding lives in the renderer, not the literals. The list-mode `!` orphan
+/// sigil row is NOT a key — it explains what the row glyph means — so it is a [`Hint::Note`],
+/// aligned in the key column but never whitened.
+pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
     if quitting {
-        return vec!["[q]  quit", "[?]  close help"];
+        return vec![Hint::key("q", "quit"), Hint::key("?", "close help")];
     }
-    // Each pressable key is wrapped in `[…]` (the shell whitens the interior); the action
-    // column is re-padded per mode to the widest bracketed key cell + a two-space gap, so
-    // the labels stay aligned. The list-mode `!` orphan sigil row is NOT a key — it explains
-    // what the row glyph means — so it stays bare (no brackets, never whitened).
     match view {
         ViewMode::List => vec![
-            "[↑/k  ↓/j]  move selection",
-            "[ctrl-u/d]  half page up / down",
-            "[g/G]       first / last",
-            "[enter/spc] collapse/expand group",
-            "[h/←]       collapse group",
-            "[l/→]       expand group",
-            "[E/C]       expand all / collapse all groups",
-            "[s]         start service",
-            "[x]         stop service (again while stopping → force-stop)",
-            "[t]         trigger an idle service",
-            "[r]         restart service",
-            "[ctrl-r]    reload config",
-            "[o]         run tree (its `o` drills into the log)",
-            "[i]         info view",
-            "[/]         find (filter)",
-            "[esc]       clear filter",
-            "[q]         quit",
-            "[?]         close help",
-            "!           orphan (removed from config)",
+            Hint::key("↑/k  ↓/j", "move selection"),
+            Hint::key("ctrl-u/d", "half page up / down"),
+            Hint::key("g/G", "first / last"),
+            Hint::key("enter/spc", "collapse/expand group"),
+            Hint::key("h/←", "collapse group"),
+            Hint::key("l/→", "expand group"),
+            Hint::key("E/C", "expand all / collapse all groups"),
+            Hint::key("s", "start service"),
+            Hint::key("x", "stop service (again while stopping → force-stop)"),
+            Hint::key("t", "trigger an idle service"),
+            Hint::key("r", "restart service"),
+            Hint::key("ctrl-r", "reload config"),
+            Hint::key("o", "run tree (its `o` drills into the log)"),
+            Hint::key("i", "info view"),
+            Hint::key("/", "find (filter)"),
+            Hint::key("esc", "clear filter"),
+            Hint::key("q", "quit"),
+            Hint::key("?", "close help"),
+            Hint::note("!", "orphan (removed from config)"),
         ],
         ViewMode::Log { .. } => vec![
-            "[k/↑  j/↓]   scroll line",
-            "[ctrl-u/d]   half page up / down",
-            "[pgup/pgdn]  page up / down",
-            "[g/G]        top / bottom",
-            "[f]          toggle follow",
-            "[o/esc]      back to the run tree",
-            "[q]          quit",
-            "[?]          close help",
+            Hint::key("k/↑  j/↓", "scroll line"),
+            Hint::key("ctrl-u/d", "half page up / down"),
+            Hint::key("pgup/pgdn", "page up / down"),
+            Hint::key("g/G", "top / bottom"),
+            Hint::key("f", "toggle follow"),
+            Hint::key("o/esc", "back to the run tree"),
+            Hint::key("q", "quit"),
+            Hint::key("?", "close help"),
         ],
         ViewMode::Info { .. } => vec![
-            "[i/esc]  back to list",
-            "[q]      quit",
-            "[?]      close help",
+            Hint::key("i/esc", "back to list"),
+            Hint::key("q", "quit"),
+            Hint::key("?", "close help"),
         ],
         ViewMode::Tree { .. } => vec![
-            "[k/↑  j/↓]   move cursor",
-            "[ctrl-u/d]   half page up / down",
-            "[enter/spc]  toggle collapse / leaf output",
-            "[h/←]        collapse / to parent",
-            "[l/→]        expand / to child",
-            "[o]          open output in the log view",
-            "[E/C]        expand all / collapse all",
-            "[g/G]        top / bottom",
-            "[esc]        back to list",
-            "[q]          quit",
-            "[?]          close help",
+            Hint::key("k/↑  j/↓", "move cursor"),
+            Hint::key("ctrl-u/d", "half page up / down"),
+            Hint::key("enter/spc", "toggle collapse / leaf output"),
+            Hint::key("h/←", "collapse / to parent"),
+            Hint::key("l/→", "expand / to child"),
+            Hint::key("o", "open output in the log view"),
+            Hint::key("E/C", "expand all / collapse all"),
+            Hint::key("g/G", "top / bottom"),
+            Hint::key("esc", "back to list"),
+            Hint::key("q", "quit"),
+            Hint::key("?", "close help"),
         ],
     }
 }
@@ -85,15 +88,24 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    /// The legend rendered to plain text (the bracket-free `keys label` / `glyph label`
+    /// projection the shell paints), joined one row per line — for substring scans over the
+    /// content that stay indifferent to the exact column padding.
+    fn joined(view: &ViewMode, quitting: bool) -> String {
+        help_lines(view, quitting)
+            .iter()
+            .map(|h| crate::legend::render_text(std::slice::from_ref(h)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
     fn help_lines_list_current_mode_keys() {
         // Each base mode's legend advertises that mode's own keys (AC 18): the list
         // legend names start/stop/restart and the new g/G + reload, the log legend names
         // the scroll/paging keys, the info legend the back/quit pair. The check is a
         // substring scan over the joined legend so the exact column spacing can drift.
-        let joined = |view: &ViewMode| help_lines(view, false).join("\n");
-
-        let list = joined(&ViewMode::List);
+        let list = joined(&ViewMode::List, false);
         for needle in [
             "start",
             "stop",
@@ -130,19 +142,26 @@ mod tests {
             !list.contains("stale"),
             "no `stale` word in the legend: {list}"
         );
-        // Every pressable key row is now bracketed, but the `!` sigil-legend row is not a
-        // key, so it stays bare (no brackets — never whitened as an affordance).
-        for line in help_lines(&ViewMode::List, false) {
-            if line.starts_with('!') {
-                assert!(!line.contains('['), "sigil row stays bare: {line:?}");
-            } else {
-                assert!(line.contains('['), "key row is bracketed: {line:?}");
+        // No brackets anywhere (keys whiten structurally). The `!` sigil-legend row
+        // is a `Note` (aligned but never whitened); every other row is a pressable `Key`.
+        assert!(
+            !list.contains('['),
+            "no bracket survives the legend: {list}"
+        );
+        for h in help_lines(&ViewMode::List, false) {
+            match h {
+                Hint::Note { glyph, .. } => assert_eq!(glyph, "!", "the sigil row is the ! note"),
+                Hint::Key { .. } => {}
+                Hint::Bare(b) => panic!("the list help has no bare prose rows: {b:?}"),
             }
         }
 
-        let log = joined(&ViewMode::Log {
-            service: "svc".into(),
-        });
+        let log = joined(
+            &ViewMode::Log {
+                service: "svc".into(),
+            },
+            false,
+        );
         for needle in [
             "scroll",
             "ctrl-u/d",
@@ -164,9 +183,12 @@ mod tests {
             "log legend omits the list-only sigil legend: {log}"
         );
 
-        let info = joined(&ViewMode::Info {
-            service: "svc".into(),
-        });
+        let info = joined(
+            &ViewMode::Info {
+                service: "svc".into(),
+            },
+            false,
+        );
         for needle in ["back to list", "quit", "?"] {
             assert!(
                 info.contains(needle),
@@ -190,7 +212,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let legend = joined(&view);
+            let legend = joined(&view, false);
             for forbidden in ["Ctrl", "Esc", "PgUp", "PgDn", "^U", "^D"] {
                 assert!(
                     !legend.contains(forbidden),
@@ -207,13 +229,12 @@ mod tests {
         // ADR-0068: the run-tree help legend advertises the tree's own keys — cursor
         // movement, the collapse toggle, the directional collapse/expand, expand/collapse
         // all, top/bottom, and back — and omits the list-only affordances.
-        let tree = help_lines(
+        let tree = joined(
             &ViewMode::Tree {
                 service: "svc".into(),
             },
             false,
-        )
-        .join("\n");
+        );
         for needle in [
             "move cursor",
             // The tree now binds the half-page nav keys (ctrl-u/d), so the legend names them.
@@ -243,25 +264,28 @@ mod tests {
             !tree.contains("restart"),
             "tree legend omits list-only keys: {tree}"
         );
-        // Every row is a bracketed key cell (the tree legend has no bare sigil rows).
-        for line in help_lines(
+        // Every row is a pressable `Key` (the tree legend has no `Note` sigil rows) — and no
+        // brackets survive.
+        assert!(
+            !tree.contains('['),
+            "no bracket survives the tree legend: {tree}"
+        );
+        for h in help_lines(
             &ViewMode::Tree {
                 service: "svc".into(),
             },
             false,
         ) {
-            assert!(line.contains('['), "key row is bracketed: {line:?}");
+            assert!(matches!(h, Hint::Key { .. }), "key row is a Key: {h:?}");
         }
     }
 
     #[test]
     fn help_key_cells_have_no_spaced_slash() {
-        // Every pressable key row wraps its key in `[…]`, and multi-key joins
-        // inside the brackets stay tight (`[g/G]`, `[l/esc]`, `[i/esc]`) — a spaced ` / `
-        // there would be wrong. The `!` sigil row is not a key, so it stays bare. A
-        // spaced ` / ` inside an *action label* (`first / last`, `top / bottom`, …) is
-        // wording and must survive — so the check is scoped to the bracketed key cell (up
-        // to and including the first `]`), not the whole line.
+        // Multi-key joins inside a key cell stay tight (`g/G`, `i/esc`, `k/↑  j/↓`)
+        // — a spaced ` / ` there would be wrong. A spaced ` / ` inside an *action label*
+        // (`first / last`, `top / bottom`, …) is wording and must survive — so the check is
+        // scoped to the `Key.keys` cell, not the label.
         for view in [
             ViewMode::List,
             ViewMode::Log {
@@ -271,37 +295,23 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for line in help_lines(&view, false) {
-                match line.split_once(']') {
-                    // A key row: the key cell is `[…]` up to and including the first `]`.
-                    Some((before, _)) if line.starts_with('[') => {
-                        let key_cell = format!("{before}]");
-                        assert!(
-                            !key_cell.contains(" / "),
-                            "key cell joins tightly: {line:?}"
-                        );
-                        assert!(
-                            key_cell.contains('[') && key_cell.contains(']'),
-                            "key cell is bracketed: {line:?}"
-                        );
-                    }
-                    // The `!` orphan sigil row: not a pressable key, so it stays bare.
-                    _ => assert!(!line.contains('['), "sigil row stays bare: {line:?}"),
+            for h in help_lines(&view, false) {
+                if let Hint::Key { keys, .. } = &h {
+                    assert!(!keys.contains(" / "), "key cell joins tightly: {keys:?}");
                 }
             }
         }
-        let list = help_lines(&ViewMode::List, false).join("\n");
+        let list = joined(&ViewMode::List, false);
         assert!(
             list.contains("first / last"),
             "action wording survives: {list}"
         );
-        let log = help_lines(
+        let log = joined(
             &ViewMode::Log {
                 service: "svc".into(),
             },
             false,
-        )
-        .join("\n");
+        );
         assert!(
             log.contains("top / bottom"),
             "action wording survives: {log}"
@@ -314,7 +324,7 @@ mod tests {
         // taken away: none of the list control/nav rows survive — only detach (`q`) and
         // closing the overlay stay live (the drain frame owns the screen). The base view is
         // `List` when quitting, but the flag wins regardless of `view`.
-        let quitting = help_lines(&ViewMode::List, true).join("\n");
+        let quitting = joined(&ViewMode::List, true);
         for gone in [
             "start",
             "stop",

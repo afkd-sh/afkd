@@ -315,10 +315,10 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
 /// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
 /// drill-down from it, observed over the wire. A daemon fires a short-interval service that
 /// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the
-/// **tree** — proven by the tree-only footer `[o] log` (which no other view shows). `o` on
-/// the failing leaf drills into the flat log — proven by the log footer's `[o/esc] tree`
+/// **tree** — proven by the tree-only footer `o log` (which no other view shows). `o` on
+/// the failing leaf drills into the flat log — proven by the log footer's `o/esc tree`
 /// back-route (naming the tree it came from) with `FAILOUT` in the body. `Esc` pops back to
-/// the tree (`[o] log` again). The footers are the load-bearing discriminator: they differ
+/// the tree (`o log` again). The footers are the load-bearing discriminator: they differ
 /// by construction, so the assertion cannot confuse the two surfaces even when both show the
 /// same command text.
 #[test]
@@ -345,33 +345,32 @@ fn top_drills_list_to_tree_to_log_and_back() {
         tui.screen()
     );
     // Step onto the svc member, then `o` — the default drill lands in the run **tree**, not
-    // the flat log. The tree-only footer `[o] log` is the discriminator.
+    // the flat log. The tree-only footer `o log` is the discriminator.
     tui.send(b"j");
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("[o] log")),
-        "`o` from the list never landed in the tree (no `[o] log` footer); last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("o log")),
+        "`o` from the list never landed in the tree (no `o log` footer); last screen:\n{}",
         tui.screen()
     );
 
-    // `o` on the failing leaf drills into its flat log — the log footer's `[o/esc] tree`
+    // `o` on the failing leaf drills into its flat log — the log footer's `o/esc tree`
     // back-route names the tree it came from, and `FAILOUT` shows in the body.
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("[o/esc] tree")
+        tui.wait_until(BUDGET, |s| s.contains("o/esc tree")
             && s.contains("FAILOUT")),
-        "`o` on the leaf never drilled into the log (no `[o/esc] tree` footer + FAILOUT); \
+        "`o` on the leaf never drilled into the log (no `o/esc tree` footer + FAILOUT); \
          last screen:\n{}",
         tui.screen()
     );
 
-    // `Esc` pops back to the tree it came from — the `[o] log` footer returns.
+    // `Esc` pops back to the tree it came from — the `o log` footer returns.
     tui.send(b"\x1b");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("[o] log")
-            && !s.contains("[o/esc] tree")),
+            && s.contains("o log")
+            && !s.contains("o/esc tree")),
         "`Esc` never popped back to the tree; last screen:\n{}",
         tui.screen()
     );
@@ -467,7 +466,7 @@ fn top_group_key_fans_out_to_every_member() {
 /// runs three autostart services across two explicit groups (`alpha` {one, two}, `beta`
 /// {three}); the client attaches on the two collapsed headers with every member hidden. `E`
 /// opens both groups (all three members render); the group-header footer advertises the new
-/// `[E/C] fold all` hint. `C` folds them all back — the members vanish, the headers stay.
+/// `E/C fold all` hint. `C` folds them all back — the members vanish, the headers stay.
 /// `q` detaches cleanly and the daemon drains on SIGINT, unaffected by the observer.
 #[test]
 fn top_e_and_c_bulk_fold_every_group() {
@@ -509,8 +508,8 @@ fn top_e_and_c_bulk_fold_every_group() {
     );
     // The boot-selected header footer advertises the new bulk-fold hint.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("[E/C] fold all")),
-        "the group footer never advertised `[E/C] fold all`; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("E/C fold all")),
+        "the group footer never advertised `E/C fold all`; last screen:\n{}",
         tui.screen()
     );
 
@@ -1599,7 +1598,7 @@ fn top_restart_key_restarts_a_service() {
 }
 
 /// The `t` on-demand fire over the wire (from `interactive_trigger_key_fires_a_none_service_
-/// once`): a `none`-trigger service arms `Idle`, advertises the `[t] trigger` footer hint
+/// once`): a `none`-trigger service arms `Idle`, advertises the `t trigger` footer hint
 /// (rendered client-side from the selected card), and fires nothing on its own — `fires.log`
 /// is absent. `can_fire()` is `Idle`, so `t` is a real wire `Fire`: the daemon runs
 /// `on_trigger` once, the log appears, and over a bounded window it never grows past one line
@@ -1623,15 +1622,15 @@ fn top_trigger_key_fires_a_none_service_once() {
 
     let tui = attach_and_expand(dir.path());
     let log = dir.path().join("fires.log");
-    // Step off the group header onto the svc member — `[t] trigger` is a per-service footer
+    // Step off the group header onto the svc member — `t trigger` is a per-service footer
     // hint, inert on a group header.
     tui.send(b"j");
 
-    // The `none` service arms `Idle` and advertises `[t] trigger` (the selected member), but
+    // The `none` service arms `Idle` and advertises `t trigger` (the selected member), but
     // fires nothing on its own: the log must not exist yet.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("[t] trigger")),
-        "svc never armed Idle with the `[t] trigger` hint; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("t trigger")),
+        "svc never armed Idle with the `t trigger` hint; last screen:\n{}",
         tui.screen()
     );
     assert!(
@@ -1750,8 +1749,8 @@ fn top_group_t_confirms_then_fires_every_member() {
 /// leave — its fire blocked on a FIFO the stop can never drain — is force-abandoned by the
 /// `x` `x` `y` gesture and reaches its **terminal poisoned `Crashed`** state without the
 /// daemon dying. The daemon stays up (it still drains cleanly at the end). Also gates the
-/// **second `x`**: while the service is a live `Busy` (running) the footer offers `[x] stop`
-/// and **no** force; only once it is wedged `Stopping` does `[x] force-stop` appear.
+/// **second `x`**: while the service is a live `Busy` (running) the footer offers `x stop`
+/// and **no** force; only once it is wedged `Stopping` does `x force-stop` appear.
 ///
 /// At teardown the test opens the FIFO for write, releasing the leaked fire so it exits
 /// cleanly and the daemon drains exit 0 (proving liveness end to end).
@@ -1789,7 +1788,7 @@ fn top_force_stops_a_wedged_stopping_service() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("wedged")
             && s.contains("Idle")
-            && s.contains("[t] trigger")),
+            && s.contains("t trigger")),
         "wedged never armed Idle with the trigger hint; last screen:\n{}",
         tui.screen()
     );
@@ -1801,21 +1800,21 @@ fn top_force_stops_a_wedged_stopping_service() {
         "wedged never went Busy after `t`; last screen:\n{}",
         tui.screen()
     );
-    // The second-`x` gate: a live (Busy/running) service offers `[x] stop`, never `[x]
+    // The second-`x` gate: a live (Busy/running) service offers `x stop`, never `[x]
     // force-stop` — force is only for a wedged `Stopping`.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("[x] stop")
-            && !s.contains("[x] force-stop")),
-        "a running service must offer [x] stop, not force; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("x stop")
+            && !s.contains("x force-stop")),
+        "a running service must offer x stop, not force; last screen:\n{}",
         tui.screen()
     );
 
     // First `x`: a wire `Stop`. The fire ignores the flipped token (blocked on the FIFO), so
-    // the service pins `Stopping` — the wedge. Now the footer advertises `[x] force-stop`.
+    // the service pins `Stopping` — the wedge. Now the footer advertises `x force-stop`.
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stopping")
-            && s.contains("[x] force-stop")),
+            && s.contains("x force-stop")),
         "wedged never pinned Stopping with the force-stop hint; last screen:\n{}",
         tui.screen()
     );
@@ -1953,8 +1952,8 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
 /// amendment). The service never fires (`interval 1h`), so its tree is **empty** — the
 /// empty-tree escape: list `o` opens the (empty) tree, and a second `o` opens the
 /// whole-service log following the tail. The log is a titled `afkd › svc` pane with the
-/// log-view legend (`[f] follow`) in its footer — chrome the list never shows — and its
-/// back-route names the tree it drilled from (`[o/esc] tree`). `o` pops back to the tree,
+/// log-view legend (`f follow`) in its footer — chrome the list never shows — and its
+/// back-route names the tree it drilled from (`o/esc tree`). `o` pops back to the tree,
 /// then `Esc` to the list (whose `Service` column header the log/tree panes lack). All
 /// client-local `UiIntent`s, no daemon round-trip.
 #[test]
@@ -1986,44 +1985,42 @@ fn top_log_view_opens_and_renders_the_service_log() {
     tui.send(b"j");
 
     // `o` drills into the run tree (the default run view). It never fires, so the tree is
-    // empty — its footer names the escape to the log (`[o] log`).
+    // empty — its footer names the escape to the log (`o log`).
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("[o] log")),
-        "the run tree never rendered its `afkd › svc` title + `[o] log` footer; \
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("o log")),
+        "the run tree never rendered its `afkd › svc` title + `o log` footer; \
          last screen:\n{}",
         tui.screen()
     );
 
-    // A second `o` escapes the empty tree into the whole-service log: its `[f] follow`
-    // legend is unique to this pane, and its back-route names the tree (`[o/esc] tree`).
+    // A second `o` escapes the empty tree into the whole-service log: its `f follow`
+    // legend is unique to this pane, and its back-route names the tree (`o/esc tree`).
     tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("[f] follow")
-            && s.contains("[o/esc] tree")),
-        "the flat log never rendered its `[f] follow` + `[o/esc] tree` footer; \
+            && s.contains("f follow")
+            && s.contains("o/esc tree")),
+        "the flat log never rendered its `f follow` + `o/esc tree` footer; \
          last screen:\n{}",
         tui.screen()
     );
 
     // `o` pops back to the tree, then `Esc` returns to the list — the `Service` header
     // returns and the run-view chrome is gone. (Both the tree and log footers carry
-    // `[f] follow`, so the tree-only `[o] log` / log-only `[o/esc] tree` are the
+    // `f follow`, so the tree-only `o log` / log-only `o/esc tree` are the
     // discriminators.)
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("[o] log")
-            && !s.contains("[o/esc] tree")),
+        tui.wait_until(BUDGET, |s| s.contains("o log") && !s.contains("o/esc tree")),
         "the log never popped back to the tree; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"\x1b");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")
-            && !s.contains("[f] follow")
-            && !s.contains("[o] log")),
+            && !s.contains("f follow")
+            && !s.contains("o log")),
         "the tree never returned to the list; last screen:\n{}",
         tui.screen()
     );
@@ -2084,8 +2081,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     // `Esc` returns to the list — the `Service` column header comes back.
     tui.send(b"\x1b");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service")
-            && !s.contains("[esc] back")),
+        tui.wait_until(BUDGET, |s| s.contains("Service") && !s.contains("esc back")),
         "the tree view never returned to the list; last screen:\n{}",
         tui.screen()
     );

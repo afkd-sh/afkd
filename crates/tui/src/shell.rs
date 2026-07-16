@@ -35,6 +35,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{list_view, Column, ListView, Row, RowKind, COLUMN_ORDER};
+use crate::legend::{self, Hint};
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, RunState, UiIntent};
 use crate::tracetree::NodeStatus;
@@ -715,61 +716,45 @@ fn legend_spans(s: &str, base: Style, color: bool) -> Vec<Span<'static>> {
     spans
 }
 
-/// Render a key-legend footer line (the log/info footers). The whole line's base tone is
-/// DIM — the calm legend baseline — and [`legend_spans`] whitens each bracketed key on
-/// top when `color`. With color off it is one DIM span, byte-identical to today's NO_COLOR
-/// footer (brackets included). The log/info footers are pure static legends with no dynamic
-/// data, so they are safe to scan wholesale (the list footer is not — see
-/// [`styled_list_footer`]).
-fn footer_line(footer: &str, color: bool) -> Line<'static> {
-    Line::from(legend_spans(
-        footer,
-        Style::default().add_modifier(Modifier::DIM),
-        color,
-    ))
-}
-
-/// Render the **list** footer, whitening only its key-legend region (the list footer is the
-/// one surface that interpolates dynamic text). When `is_legend` is false the footer is a
-/// prompt / flash / drain message and is rendered as one DIM span, **never scanned** — so a
-/// `[…]` a user typed into a filter needle, or one sitting in a flash, is never dressed up
-/// as a key.
+/// Render one wrapped footer row of [`Hint`]s into a styled `Line`, joining with the same
+/// [`legend::gap`] rule the wrapper uses (two spaces between `Key`/`Note` neighbours, glued
+/// around a `Bare`), so the rendered row is byte-identical to the old flat string **minus
+/// the brackets**. Shared by all four footers — the list, log, info, and tree — with `base`
+/// the calm DIM legend baseline.
 ///
-/// When it is a legend, the footer is `▸ N name · state   {hints}[· /needle (esc)]` (or just
-/// the hints for the no-selection footer). The dynamic parts are peeled off and rendered
-/// base, leaving only the hints middle to scan: the trailing `· /needle (esc)` affordance
-/// (its needle is user text) and the `▸ N name · state   ` prefix (its name is dynamic) are
-/// isolated by the fixed structural separators [`crate::layout`] guarantees. The split is
-/// defensive — a missing separator degrades to scanning the safe remainder, never panics.
-fn styled_list_footer(footer: &str, is_legend: bool, color: bool) -> Line<'static> {
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    if !is_legend {
-        return Line::from(Span::styled(footer.to_string(), dim));
-    }
-    // Peel the trailing `· /needle (esc)` filter affordance, if present — the needle is
-    // user text, so it renders base and is never scanned.
-    let (body, affordance) = if footer.ends_with("(esc)") {
-        match footer.rfind(" · /") {
-            Some(pos) => (&footer[..pos], &footer[pos..]),
-            None => (footer, ""),
-        }
+/// The `Key`'s `keys` span is **whitened structurally** — bright `Color::White` (DIM
+/// dropped, so the key pops over the dim label) under `color`, `base + BOLD` under
+/// `NO_COLOR` (the degraded distinction; brackets were the sole `NO_COLOR` marker before).
+/// A `Note`/`Bare` renders in `base` (never whitened), so the key-vs-legend distinction
+/// survives on colour alone.
+///
+/// Reversibility (this is a *look experiment*): because the key whitens by *being* the
+/// `keys` field, re-bracketing later is a one-line change here — wrap the key span in
+/// `Span::styled("[", base)` / `"]"`. No re-parse, no re-plumbing.
+fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
+    let key_style = if color {
+        Style::default().fg(Color::White)
     } else {
-        (footer, "")
-    };
-    // Peel the `▸ N name · state   ` prefix up to and including the fixed 3-space
-    // prose→hints gap — the service name is dynamic, so it too renders base. Absent for the
-    // no-selection footer, which begins directly at the hints.
-    let (prefix, hints) = match body.find("   ") {
-        Some(pos) => body.split_at(pos + 3),
-        None => ("", body),
+        base.add_modifier(Modifier::BOLD)
     };
     let mut spans: Vec<Span<'static>> = Vec::new();
-    if !prefix.is_empty() {
-        spans.push(Span::styled(prefix.to_string(), dim));
-    }
-    spans.extend(legend_spans(hints, dim, color));
-    if !affordance.is_empty() {
-        spans.push(Span::styled(affordance.to_string(), dim));
+    for (i, h) in row.iter().enumerate() {
+        // The two-space hint separator between adjacent `Key`/`Note`; a glued `Bare`
+        // carries its own connector, so nothing is emitted around it.
+        if i > 0 && legend::gap(&row[i - 1], h) == 2 {
+            spans.push(Span::styled("  ".to_string(), base));
+        }
+        match h {
+            Hint::Key { keys, label } => {
+                spans.push(Span::styled(keys.clone(), key_style));
+                spans.push(Span::styled(format!(" {label}"), base));
+            }
+            Hint::Note { glyph, label } => {
+                spans.push(Span::styled(glyph.clone(), base));
+                spans.push(Span::styled(format!(" {label}"), base));
+            }
+            Hint::Bare(s) => spans.push(Span::styled(s.clone(), base)),
+        }
     }
     Line::from(spans)
 }
@@ -875,12 +860,13 @@ fn render_list(
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
-    // Each wrapped line is styled independently: line 1 keeps the `▸ … state   ` prefix
-    // peel, continuation lines are pure hints `legend_spans` whitens, and the trailing
-    // `(esc)` affordance — the last token — lands on the last line where its peel fires.
+    // Each wrapped row is styled independently via `hint_line`: the `▸ … state · ` prefix
+    // and the trailing ` · /needle (esc)` affordance are glued `Bare` hints (never
+    // whitened), the keys whiten structurally, and wrap keeps the affordance on the last row.
+    let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_rows
         .iter()
-        .map(|l| styled_list_footer(l, view.footer_is_legend, color))
+        .map(|row| hint_line(row, dim, color))
         .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
@@ -935,7 +921,11 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
         );
     }
 
-    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let footer: Vec<Line> = footer
+        .iter()
+        .map(|row| hint_line(row, dim, color))
+        .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
@@ -983,7 +973,10 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         .collect();
     frame.render_widget(Paragraph::new(lines), chunks[1]);
 
-    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    let footer: Vec<Line> = footer
+        .iter()
+        .map(|row| hint_line(row, dim, color))
+        .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
@@ -1023,7 +1016,11 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
         .collect();
     frame.render_widget(Paragraph::new(rows), body);
 
-    let footer: Vec<Line> = footer.iter().map(|l| footer_line(l, color)).collect();
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let footer: Vec<Line> = footer
+        .iter()
+        .map(|row| hint_line(row, dim, color))
+        .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
@@ -1200,14 +1197,56 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
         };
         render_popup(frame, &title, lines, color);
     } else if model.is_help_open() {
-        // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
-        // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
-        let lines: Vec<Line> = help_lines(model.ui.view(), model.is_quitting())
-            .into_iter()
-            .map(|l| Line::from(legend_spans(l, Style::default(), color)))
-            .collect();
+        let hints = help_lines(model.ui.view(), model.is_quitting());
+        let lines = help_overlay_lines(&hints, color);
         render_popup(frame, "help", lines, color);
     }
+}
+
+/// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
+/// cell padded to the widest across the rows + a two-space gap, then the label. The `Key`
+/// cell whitens **structurally** (bright `Color::White` under `color`, bold under
+/// `NO_COLOR`); the `Note` (`!` sigil) cell stays plain, so the key-vs-legend distinction
+/// holds on colour alone. Alignment moves out of the string literals and into this
+/// renderer, so no bracket columns are reserved.
+fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
+    let base = Style::default();
+    let key_style = if color {
+        Style::default().fg(Color::White)
+    } else {
+        base.add_modifier(Modifier::BOLD)
+    };
+    // The key column width: the widest `keys`/`glyph` across the rows (a `Bare`, if any,
+    // measured whole so it never under-reserves).
+    let cell_w = hints
+        .iter()
+        .map(|h| match h {
+            Hint::Key { keys, .. } => UnicodeWidthStr::width(keys.as_str()),
+            Hint::Note { glyph, .. } => UnicodeWidthStr::width(glyph.as_str()),
+            Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
+        })
+        .max()
+        .unwrap_or(0);
+    hints
+        .iter()
+        .map(|h| match h {
+            Hint::Key { keys, label } => {
+                let pad = cell_w.saturating_sub(UnicodeWidthStr::width(keys.as_str()));
+                Line::from(vec![
+                    Span::styled(keys.clone(), key_style),
+                    Span::styled(format!("{:pad$}  {label}", ""), base),
+                ])
+            }
+            Hint::Note { glyph, label } => {
+                let pad = cell_w.saturating_sub(UnicodeWidthStr::width(glyph.as_str()));
+                Line::from(vec![
+                    Span::styled(glyph.clone(), base),
+                    Span::styled(format!("{:pad$}  {label}", ""), base),
+                ])
+            }
+            Hint::Bare(s) => Line::from(Span::styled(s.clone(), base)),
+        })
+        .collect()
 }
 
 /// Draw a centered overlay popup: `Clear` the cells under it, then a bordered `Block`
@@ -1373,68 +1412,14 @@ const FOOTER_BODY_FLOOR: u16 = 3;
 /// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
 const TITLE_ROWS: u16 = 2;
 
-/// Split a footer legend into its atomic tokens on runs of **two or more** spaces — the
-/// hint separator [`crate::layout`] and [`crate::logview`] join their key hints with. A
-/// single space inside a hint (`[s] start`) or a prose phrase (`draining 1 service`) never
-/// splits, so every token is a whole `[key] label` hint or an unsplittable prose atom. The
-/// drain footer's 3-space prose→hints gap collapses like any wider run. Empty tokens (from a
-/// leading/trailing or wider gap) are dropped. **Pure** — unit-tested without a terminal.
-fn footer_tokens(footer: &str) -> Vec<&str> {
-    footer
-        .split("  ")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-/// Wrap a footer legend to lines of at most `width` **display columns**, breaking only on
-/// [`footer_tokens`] boundaries so a `[key] label` hint is never split across lines. When
-/// the whole legend already fits it is returned unchanged as a single line (byte-for-byte —
-/// the fits-case is untouched, preserving every existing footer assertion and the drain
-/// footer's 3-space gap). Otherwise tokens are greedily packed, rejoined with two spaces,
-/// breaking before a token that would overflow `width`; a lone token wider than `width` takes
-/// its own line and is left for the caller's clip. Always returns ≥ 1 line. **Pure** —
-/// unit-tested without a terminal.
-fn wrap_footer(footer: &str, width: usize) -> Vec<String> {
-    if UnicodeWidthStr::width(footer) <= width {
-        return vec![footer.to_string()];
-    }
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for tok in footer_tokens(footer) {
-        if current.is_empty() {
-            current.push_str(tok);
-            continue;
-        }
-        // Break before a token that (with its two-space join) would overflow the width;
-        // otherwise pack it onto the current line.
-        let joined = UnicodeWidthStr::width(current.as_str()) + 2 + UnicodeWidthStr::width(tok);
-        if joined > width {
-            lines.push(std::mem::take(&mut current));
-            current.push_str(tok);
-        } else {
-            current.push_str("  ");
-            current.push_str(tok);
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    // A blank/whitespace-only legend still occupies its one line.
-    if lines.is_empty() {
-        lines.push(footer.to_string());
-    }
-    lines
-}
-
 /// The wrapped footer rows the shell renders — the single source of truth for footer
-/// geometry, shared by all three render fns and by [`draw_log`]'s viewport stamp so the
-/// stamped body height and the drawn footer height cannot disagree. [`wrap_footer`] to the
-/// terminal width, then cap to `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1) so a
-/// footer can never eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the pinned
-/// [`TITLE_ROWS`] title band. **Pure** — unit-tested without a terminal.
-fn footer_rows(footer: &str, width: u16, term_h: u16) -> Vec<String> {
-    let mut rows = wrap_footer(footer, width as usize);
+/// geometry, shared by all four render fns and by [`draw_log`]'s viewport stamp so the
+/// stamped body height and the drawn footer height cannot disagree. [`legend::wrap_hints`]
+/// to the terminal width (the wrap math lives in the pure `legend` module), then cap to
+/// `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1) so a footer can never eat past the
+/// [`FOOTER_BODY_FLOOR`] the body keeps under the pinned [`TITLE_ROWS`] title band. **Pure**.
+fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
+    let mut rows = legend::wrap_hints(footer, width as usize);
     let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
     rows.truncate(cap);
     rows
@@ -2488,11 +2473,10 @@ mod tests {
     }
 
     #[test]
-    fn popup_legends_are_bare_and_tight() {
-        // The `?` help overlay marks keys as the centered-popup convention requires —
-        // each pressable key wrapped in `[…]` and joined with a tight `/`. The exception is
-        // the list help overlay's `!` orphan sigil row, which is not a pressable key and
-        // stays bare (no brackets).
+    fn help_overlay_whitens_keys_without_brackets() {
+        // The `?` help overlay drops the `[…]` — each `Hint::Key`'s cell
+        // whitens structurally (bright white under color), the `!` orphan `Hint::Note` row
+        // stays plain, and no rendered row carries a bracket.
         use crate::model::ViewMode;
         for view in [
             ViewMode::List,
@@ -2503,24 +2487,24 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for line in help_lines(&view, false) {
-                // The `!` orphan sigil row is not a key — it stays bare.
-                if line.starts_with('!') {
-                    assert!(!line.contains('['), "sigil row stays bare: {line:?}");
-                    continue;
+            let hints = help_lines(&view, false);
+            let lines = help_overlay_lines(&hints, true);
+            for (h, line) in hints.iter().zip(&lines) {
+                // No bracket glyph renders in any cell.
+                for span in &line.spans {
+                    assert!(
+                        !span.content.contains('[') && !span.content.contains(']'),
+                        "help row carries no bracket: {:?}",
+                        line
+                    );
                 }
-                // A key row: the bracketed key cell (up to and including the first `]`)
-                // carries the brackets and joins tightly (no spaced ` / `).
-                let (before, _) = line.split_once(']').expect("a key row is bracketed");
-                let key_cell = format!("{before}]");
-                assert!(
-                    key_cell.contains('[') && key_cell.contains(']'),
-                    "help key cell is bracketed: {line:?}"
-                );
-                assert!(
-                    !key_cell.contains(" / "),
-                    "help key cell joins tightly: {line:?}"
-                );
+                // The key cell whitens; the `!` note cell stays plain.
+                let white = line.spans.iter().any(|s| s.style.fg == Some(Color::White));
+                match h {
+                    Hint::Note { .. } => assert!(!white, "the sigil row stays un-whitened"),
+                    Hint::Key { .. } => assert!(white, "a key row whitens its key cell"),
+                    Hint::Bare(_) => {}
+                }
             }
         }
     }
@@ -2617,10 +2601,10 @@ mod tests {
     }
 
     #[test]
-    fn styled_list_footer_never_whitens_prefix_or_affordance() {
+    fn hint_line_never_whitens_prefix_or_affordance() {
         // A contextual legend footer with an active filter carries dynamic text — the
-        // `▸ N name` prefix and the `· /needle (esc)` affordance. Only the hints middle is
-        // scanned, so the keys (`[x]`, `[q]`) whiten but the name and the needle never do.
+        // `▸ N name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
+        // the keys (`x`, `q`) whiten; the name and the needle never do — no brackets either.
         use crate::event::ServiceEvent;
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel, UiIntent};
@@ -2629,7 +2613,7 @@ mod tests {
             Instant::now(),
             vec![CardModel::seed("needle", "manual", false)],
         );
-        // Make the one service busy (so `[x] stop` is live) and confirm a filter matching it.
+        // Make the one service busy (so `x stop` is live) and confirm a filter matching it.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "needle".into(),
@@ -2642,14 +2626,14 @@ mod tests {
         }
         m.apply_intent(UiIntent::FilterConfirm);
         let v = list_view(&m, m.started);
-        assert!(v.footer_is_legend, "the contextual footer is a legend");
         assert!(
-            v.footer.contains("(esc)"),
+            crate::legend::render_text(&v.footer).contains("(esc)"),
             "the affordance is present: {:?}",
             v.footer
         );
 
-        let line = styled_list_footer(&v.footer, v.footer_is_legend, true);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let line = hint_line(&v.footer, dim, true);
         let white: Vec<String> = line
             .spans
             .iter()
@@ -2672,24 +2656,66 @@ mod tests {
                 "dynamic text is never whitened: {w:?}"
             );
         }
-        // The rendered spans still reproduce the footer byte-for-byte.
+        // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
-        assert_eq!(joined, v.footer);
+        assert!(!joined.contains('['), "no bracket renders: {joined:?}");
+        assert_eq!(joined, crate::legend::render_text(&v.footer));
     }
 
     #[test]
-    fn message_footer_is_not_scanned() {
-        // A non-legend footer (a flash / prompt / drain message) is rendered as one
-        // base span and never scanned — a literal `[x]` in dynamic text is not a key, so no
-        // white is introduced.
-        let line = styled_list_footer("reloaded [x] configs", false, true);
+    fn bare_footer_is_never_whitened() {
+        // A non-key footer (a flash / prompt / drain message) is a single `Bare` — one
+        // base span, no white, and a literal `[x]` in the dynamic text is left verbatim (a
+        // `Bare` is never scanned for keys).
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let line = hint_line(&[Hint::bare("reloaded [x] configs")], dim, true);
         assert_eq!(line.spans.len(), 1, "a message is one span, unscanned");
         assert_eq!(line.spans[0].style.fg, None, "no white in a message footer");
         assert_eq!(line.spans[0].content.as_ref(), "reloaded [x] configs");
     }
 
+    #[test]
+    fn hint_line_whitens_the_key_structurally_no_brackets() {
+        // The key is visually distinct with no `[…]` — bright white under color, and
+        // BOLD-degraded (never a bracket) under NO_COLOR, while the label keeps the base tone.
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let hints = vec![Hint::key("q", "quit")];
+
+        // Color on: the `q` span is bright White (DIM dropped); the ` quit` label is base.
+        let line = hint_line(&hints, dim, true);
+        let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(joined, "q quit", "no bracket is emitted");
+        let key = &line.spans[0];
+        assert_eq!(key.content.as_ref(), "q");
+        assert_eq!(
+            key.style.fg,
+            Some(Color::White),
+            "the key whitens under color"
+        );
+        let label = &line.spans[1];
+        assert_eq!(label.content.as_ref(), " quit");
+        assert!(
+            label.style.add_modifier.contains(Modifier::DIM) && label.style.fg.is_none(),
+            "the label keeps the base DIM tone"
+        );
+
+        // Color off: the key degrades to BOLD (the sole distinction now the brackets are
+        // gone), the label stays base (no BOLD), and still no bracket renders.
+        let mono = hint_line(&hints, dim, false);
+        let joined: String = mono.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(joined, "q quit", "no bracket under NO_COLOR either");
+        assert!(
+            mono.spans[0].style.add_modifier.contains(Modifier::BOLD),
+            "the key bolds under NO_COLOR"
+        );
+        assert!(
+            !mono.spans[1].style.add_modifier.contains(Modifier::BOLD),
+            "the label does not bold"
+        );
+    }
+
     /// The one-service model with its service armed to `Idle`, so the contextual footer
-    /// advertises the full legend (the idle service's `[t] trigger`/`[r] restart` plus every
+    /// advertises the full legend (the idle service's `t trigger`/`r restart` plus every
     /// global key) — the long legend the wrap tests exercise.
     fn idle_service_model() -> crate::model::DashboardModel {
         use crate::event::ServiceEvent;
@@ -2705,7 +2731,7 @@ mod tests {
 
     /// The contextual list footer for the armed one-service model — the long legend the
     /// wrap tests exercise.
-    fn contextual_footer() -> String {
+    fn contextual_footer() -> Vec<Hint> {
         use crate::layout::list_view;
         let m = idle_service_model();
         list_view(&m, m.started).footer
@@ -2714,61 +2740,57 @@ mod tests {
     #[test]
     fn footer_wraps_on_hint_boundaries_never_mid_key() {
         let footer = contextual_footer();
-        let lines = wrap_footer(&footer, 40);
-        assert!(lines.len() > 1, "a 40-col legend wraps: {lines:?}");
+        let rows = legend::wrap_hints(&footer, 40);
+        let texts: Vec<String> = rows.iter().map(|r| crate::legend::render_text(r)).collect();
+        assert!(rows.len() > 1, "a 40-col legend wraps: {texts:?}");
 
-        // Every hint token lands intact on exactly one line — no line breaks inside a hint.
+        // Every hint lands intact on exactly one row — no row breaks inside a hint.
         for hint in [
-            "[ctrl-r] reload",
-            "[o] tree",
-            "[i] info",
-            "[/] find",
-            "[?] help",
-            "[q] quit",
-            "[t] trigger",
-            "[r] restart",
+            "ctrl-r reload",
+            "o tree",
+            "i info",
+            "/ find",
+            "? help",
+            "q quit",
+            "t trigger",
+            "r restart",
         ] {
-            let count = lines.iter().filter(|l| l.contains(hint)).count();
-            assert_eq!(count, 1, "hint {hint:?} sits intact on one line: {lines:?}");
+            let count = texts.iter().filter(|l| l.contains(hint)).count();
+            assert_eq!(count, 1, "hint {hint:?} sits intact on one row: {texts:?}");
         }
-        // No line dangles an open bracket at its edge (a split key), and none overflows the
-        // width (every token fits 40 cols here).
-        for l in &lines {
-            assert!(
-                !l.ends_with('['),
-                "no line ends on a dangling bracket: {l:?}"
-            );
+        // No bracket survives, and no row overflows the width (every atom fits 40 cols here).
+        for l in &texts {
+            assert!(!l.contains('['), "no bracket survives: {l:?}");
             assert!(
                 UnicodeWidthStr::width(l.as_str()) <= 40,
-                "no wrapped line overflows the width: {l:?}",
+                "no wrapped row overflows the width: {l:?}",
             );
         }
     }
 
     #[test]
-    fn wrap_footer_is_identity_when_it_fits() {
-        // Regression guard: when the legend already fits, the wrap is byte-for-byte a no-op
-        // — one line equal to the original, so every existing footer assertion is untouched.
+    fn wrap_hints_is_identity_when_it_fits() {
+        // Regression guard: when the legend already fits, the wrap is a no-op — one row equal
+        // to the original hints, so every existing footer assertion is untouched.
         let footer = contextual_footer();
         assert_eq!(
-            wrap_footer(&footer, 200),
+            legend::wrap_hints(&footer, 200),
             vec![footer.clone()],
-            "a fitting legend is returned unchanged as one line",
+            "a fitting legend is returned unchanged as one row",
         );
         // The bare drain footer survives the fits-case verbatim.
-        let drain = "Quitting…  draining 1 service";
-        assert_eq!(wrap_footer(drain, 200), vec![drain.to_string()]);
+        let drain = vec![Hint::bare("Quitting…  draining 1 service")];
+        assert_eq!(legend::wrap_hints(&drain, 200), vec![drain.clone()]);
     }
 
     #[test]
-    fn non_legend_footer_stays_one_line() {
-        // A filter prompt / flash has no two-space hint boundary, so it tokenizes as one
-        // atom and never wraps mid-word — an over-wide one stays a single (clipped) line,
-        // exactly as today.
-        let prompt = "/ filter: a_long_needle_being_typed_right_now_";
+    fn bare_footer_stays_one_row() {
+        // A filter prompt / flash is a single glued `Bare`, so it never wraps mid-word — an
+        // over-wide one stays a single (clipped) row, exactly as today.
+        let prompt = vec![Hint::bare("/ filter: a_long_needle_being_typed_right_now_")];
         assert_eq!(
-            wrap_footer(prompt, 20),
-            vec![prompt.to_string()],
+            legend::wrap_hints(&prompt, 20),
+            vec![prompt.clone()],
             "a needle prompt never breaks mid-word",
         );
     }
@@ -2780,7 +2802,7 @@ mod tests {
         // more. At h = 8 the cap is `8 - TITLE_ROWS - 3 = 3`.
         let footer = contextual_footer();
         assert!(
-            wrap_footer(&footer, 20).len() > 3,
+            legend::wrap_hints(&footer, 20).len() > 3,
             "the legend wraps past the cap at 20 cols",
         );
         assert_eq!(
@@ -3039,7 +3061,7 @@ mod tests {
         let m = idle_service_model();
         let view = list_view(&m, m.started);
         assert!(
-            wrap_footer(&view.footer, w as usize).len()
+            legend::wrap_hints(&view.footer, w as usize).len()
                 > (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
             "the legend would wrap past the cap here",
         );
@@ -3084,7 +3106,7 @@ mod tests {
         let whole = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
             whole.contains("quit"),
-            "the wrapped log footer keeps `[q] quit` visible: {whole:?}",
+            "the wrapped log footer keeps `q quit` visible: {whole:?}",
         );
     }
 
@@ -3096,7 +3118,11 @@ mod tests {
         let view = InfoView {
             title: "afkd › svc · idle".to_string(),
             rows: vec![("state".to_string(), "idle".to_string())],
-            footer: "[i/esc] back  [?] help  [q] quit".to_string(),
+            footer: vec![
+                Hint::key("i/esc", "back"),
+                Hint::key("?", "help"),
+                Hint::key("q", "quit"),
+            ],
         };
         let (w, h) = (16u16, 12u16);
         assert!(
@@ -4029,7 +4055,7 @@ mod tests {
             "the pinned title renders: {screen}"
         );
         assert!(
-            screen.contains("[esc] back"),
+            screen.contains("esc back"),
             "the footer legend renders: {screen}"
         );
     }
@@ -4714,7 +4740,7 @@ mod tests {
             title: "afkd › svc · idle · — · 1–2/2".to_string(),
             lines: vec!["alpha".to_string(), "beta".to_string()],
             scrollbar: None,
-            footer: "l/esc back  q quit".to_string(),
+            footer: vec![Hint::key("l/esc", "back"), Hint::key("q", "quit")],
         }
     }
 
@@ -4726,7 +4752,7 @@ mod tests {
                 ("state".to_string(), "idle".to_string()),
                 ("runs".to_string(), "3".to_string()),
             ],
-            footer: "i/esc back  q quit".to_string(),
+            footer: vec![Hint::key("i/esc", "back"), Hint::key("q", "quit")],
         }
     }
 
@@ -5294,7 +5320,7 @@ mod tests {
                 thumb_start: 3,
                 thumb_len: 4,
             }),
-            footer: "l/esc back  q quit".to_string(),
+            footer: vec![Hint::key("l/esc", "back"), Hint::key("q", "quit")],
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal

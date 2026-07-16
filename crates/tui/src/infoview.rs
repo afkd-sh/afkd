@@ -10,6 +10,7 @@
 use std::time::Instant;
 
 use crate::layout::{format_elapsed, format_tokens};
+use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel};
 
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
@@ -26,7 +27,7 @@ pub struct InfoView {
     /// alignment/styling so no `ratatui` type leaks into the pure core.
     pub rows: Vec<(String, String)>,
     /// The footer of info-view keybindings.
-    pub footer: String,
+    pub footer: Vec<Hint>,
 }
 
 /// Lay the info view out into a neutral [`InfoView`] (ADR-0030). `now` is the shell's
@@ -187,8 +188,12 @@ fn format_hm(tod: u32) -> String {
 
 /// The info-view footer (ADR-0030): `i`/`esc` back to the list, `?` help, `q` quits.
 /// Static — the info view is a detail page with no scroll/follow surface.
-fn footer() -> String {
-    "[i/esc] back  [?] help  [q] quit".to_string()
+fn footer() -> Vec<Hint> {
+    vec![
+        Hint::key("i/esc", "back"),
+        Hint::key("?", "help"),
+        Hint::key("q", "quit"),
+    ]
 }
 
 #[cfg(test)]
@@ -403,12 +408,20 @@ mod tests {
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
-        // Exact string pins the bracketed keys, the tight `[i/esc]` join, and
-        // the two-space separators.
+        // The keys whiten structurally now — no brackets. The rendered text pins the
+        // bracket-free keys, the tight `i/esc` join, and the two-space separators; the
+        // structural check proves each entry is a `Hint::Key` (never a bracketed string).
         assert_eq!(
-            v.footer, "[i/esc] back  [?] help  [q] quit",
-            "got {:?}",
-            v.footer
+            crate::legend::render_text(&v.footer),
+            "i/esc back  ? help  q quit",
+        );
+        assert_eq!(
+            v.footer,
+            vec![
+                Hint::key("i/esc", "back"),
+                Hint::key("?", "help"),
+                Hint::key("q", "quit"),
+            ],
         );
     }
 

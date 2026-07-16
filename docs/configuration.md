@@ -554,7 +554,7 @@ with `s`, then fire with `t`); by default it is armed and idle, waiting for `t`.
 
 The **`t`** key is not limited to `none` services: it force-runs **any** started,
 idle service — pressing it on a scheduled or provider service inserts one immediate
-run without disturbing its schedule. The `[t] trigger` hint appears in the footer
+run without disturbing its schedule. The `t trigger` hint appears in the footer
 whenever the selected service is idle.
 
 ### `trello`

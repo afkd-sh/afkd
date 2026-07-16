@@ -29,6 +29,7 @@ pub mod event;
 pub mod help;
 pub mod infoview;
 pub mod layout;
+pub mod legend;
 pub mod logring;
 pub mod logsink;
 pub mod logview;

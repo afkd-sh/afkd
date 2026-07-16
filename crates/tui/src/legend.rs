@@ -1,0 +1,273 @@
+//! **Pure** structured footer/legend model (no TTY, **no `ratatui`**): a footer is a flat
+//! `Vec<Hint>` the shell's styler turns into styled spans. A [`Hint::Key`] carries its
+//! `keys` and `label` as separate fields, so the shell whitens the key **structurally** —
+//! no `[…]` delimiter is ever emitted or scanned.
+//!
+//! Dropping the brackets is a *look experiment* that is cheap to reverse precisely because
+//! the key is whitened by *being* the `keys` field: re-bracketing is a one-line change in
+//! the shell's `hint_line` (wrap the key span in `[`/`]`), with no re-parse and no
+//! re-plumbing here.
+//!
+//! Wrapping lives here too ([`wrap_hints`]) — the single footer-wrap source of truth,
+//! shared by the shell's height math and its render. A [`Hint::Bare`] (dynamic prose: the
+//! drain/filter/flash message, or the list footer's prefix/affordance) is **glued** to its
+//! neighbour: it carries its own connector spacing inside the string and is never split
+//! from the hint beside it, so the wrap points match the old flat-string tokenisation.
+
+use unicode_width::UnicodeWidthStr;
+
+/// One footer/legend entry. `pub` because it rides the `pub footer` field of each view
+/// struct ([`ListView`](crate::layout::ListView) and friends); its constructors and the
+/// wrap/width helpers stay crate-internal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hint {
+    /// A pressable key: `keys` (whitened by the styler) + `label`, rendered `keys label`
+    /// with **no** brackets.
+    Key {
+        /// The key glyph(s) — whitened structurally by the styler (`q`, `ctrl-r`, `k/j or ↑↓`).
+        keys: String,
+        /// The action label, rendered in the calm base tone.
+        label: String,
+    },
+    /// A legend row that occupies the key column but is **not** a key — the list `!`
+    /// orphan sigil. Rendered `glyph label`, never whitened, so the key-vs-legend
+    /// distinction survives on colour alone.
+    Note {
+        /// The sigil glyph aligned in the key column (the `!` orphan marker) — never whitened.
+        glyph: String,
+        /// The explanation label, rendered in the base tone.
+        label: String,
+    },
+    /// Free prose: the drain/filter/flash message, or the list footer's dynamic
+    /// prefix/affordance. Never whitened, and **glued** to its neighbour (no wrap break;
+    /// its own connector spacing lives inside the string).
+    Bare(String),
+}
+
+impl Hint {
+    /// A pressable-key hint (`keys label`, key whitened, no brackets).
+    pub(crate) fn key(keys: impl Into<String>, label: impl Into<String>) -> Self {
+        Hint::Key {
+            keys: keys.into(),
+            label: label.into(),
+        }
+    }
+
+    /// A non-key legend row aligned in the key column (the `!` orphan sigil).
+    pub(crate) fn note(glyph: impl Into<String>, label: impl Into<String>) -> Self {
+        Hint::Note {
+            glyph: glyph.into(),
+            label: label.into(),
+        }
+    }
+
+    /// A free-prose, glued hint (dynamic drain/filter/flash text or a list prefix/affordance).
+    pub(crate) fn bare(s: impl Into<String>) -> Self {
+        Hint::Bare(s.into())
+    }
+}
+
+/// The rendered width of one hint in display columns — brackets-free. A `Key`/`Note`
+/// renders `field label` with a single joining space; a `Bare` is its raw string.
+pub(crate) fn hint_width(h: &Hint) -> usize {
+    match h {
+        Hint::Key { keys, label } => {
+            UnicodeWidthStr::width(keys.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
+        }
+        Hint::Note { glyph, label } => {
+            UnicodeWidthStr::width(glyph.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
+        }
+        Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
+    }
+}
+
+/// The gap in spaces between two consecutive hints. A `Bare` **glues** (0) to its
+/// neighbour — it carries its own connector spacing and is never split from the hint
+/// beside it; two `Key`/`Note` hints take the load-bearing two-space separator.
+pub(crate) fn gap(prev: &Hint, next: &Hint) -> usize {
+    if matches!(prev, Hint::Bare(_)) || matches!(next, Hint::Bare(_)) {
+        0
+    } else {
+        2
+    }
+}
+
+/// The total rendered width of a hint row: each hint's width plus the inter-hint gaps.
+fn row_width(hints: &[Hint]) -> usize {
+    let mut w = 0;
+    for (i, h) in hints.iter().enumerate() {
+        if i > 0 {
+            w += gap(&hints[i - 1], h);
+        }
+        w += hint_width(h);
+    }
+    w
+}
+
+/// The rendered width of a glued atom (a maximal run of hints joined by 0-gap glue).
+fn atom_width(atom: &[Hint]) -> usize {
+    atom.iter().map(hint_width).sum()
+}
+
+/// Wrap a footer's hints to rows of at most `width` display columns, breaking only
+/// between two-space-gap hints so a `Key`/`Note` (or a glued `Bare` and the hint it hugs)
+/// is never split. When the whole row already fits it is returned as one row (the
+/// fits-case, identity). Otherwise glued runs pack as one atom, greedily filled two-space
+/// separated, breaking before an atom that would overflow; a lone over-wide atom takes its
+/// own row (the caller clips). Always returns ≥ 1 row. **Pure** — the sole footer-wrap
+/// source of truth.
+pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
+    if hints.is_empty() {
+        return vec![Vec::new()];
+    }
+    if row_width(hints) <= width {
+        return vec![hints.to_vec()];
+    }
+    // Group hints into atoms: a maximal run joined by 0-gap glue never breaks internally,
+    // so a `Bare` prefix stays welded to the first key and a `Bare` affordance to the last.
+    let mut atoms: Vec<Vec<Hint>> = Vec::new();
+    for (i, h) in hints.iter().enumerate() {
+        match atoms.last_mut() {
+            Some(last) if i > 0 && gap(&hints[i - 1], h) == 0 => last.push(h.clone()),
+            _ => atoms.push(vec![h.clone()]),
+        }
+    }
+    // Greedy-pack atoms into rows, two-space separated (the only inter-atom gap).
+    let mut rows: Vec<Vec<Hint>> = Vec::new();
+    let mut current: Vec<Hint> = Vec::new();
+    let mut current_w = 0usize;
+    for atom in atoms {
+        let aw = atom_width(&atom);
+        if current.is_empty() {
+            current_w = aw;
+            current = atom;
+        } else if current_w + 2 + aw > width {
+            rows.push(std::mem::take(&mut current));
+            current_w = aw;
+            current = atom;
+        } else {
+            current_w += 2 + aw;
+            current.extend(atom);
+        }
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    // A degenerate width never leaves us with zero rows — the whole legend still occupies
+    // its one (clipped) line.
+    if rows.is_empty() {
+        rows.push(hints.to_vec());
+    }
+    rows
+}
+
+/// Render a footer's hints to plain text — the styled `hint_line` output stripped of
+/// styling (and, by construction, of brackets): `keys label` / `glyph label` joined by the
+/// [`gap`] rule (two spaces between keys, glued around a `Bare`). Lets the pure footer
+/// tests assert against a flat string with bracket-free needles, mirroring what the shell
+/// paints. **Test-only** — the shell renders via `hint_line`, never this.
+#[cfg(test)]
+pub(crate) fn render_text(hints: &[Hint]) -> String {
+    let mut out = String::new();
+    for (i, h) in hints.iter().enumerate() {
+        if i > 0 && gap(&hints[i - 1], h) == 2 {
+            out.push_str("  ");
+        }
+        match h {
+            Hint::Key { keys, label } => {
+                out.push_str(keys);
+                out.push(' ');
+                out.push_str(label);
+            }
+            Hint::Note { glyph, label } => {
+                out.push_str(glyph);
+                out.push(' ');
+                out.push_str(label);
+            }
+            Hint::Bare(s) => out.push_str(s),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_width_is_brackets_free() {
+        // `keys label` with a single joining space, no bracket columns reserved.
+        assert_eq!(hint_width(&Hint::key("q", "quit")), 1 + 1 + 4);
+        assert_eq!(hint_width(&Hint::key("ctrl-r", "reload")), 6 + 1 + 6);
+        assert_eq!(hint_width(&Hint::note("!", "orphan")), 1 + 1 + 6);
+        assert_eq!(hint_width(&Hint::bare("Quitting…")), 9);
+    }
+
+    #[test]
+    fn gap_glues_around_bare_and_two_spaces_between_keys() {
+        let key = Hint::key("s", "start");
+        let note = Hint::note("!", "orphan");
+        let bare = Hint::bare("prose");
+        assert_eq!(gap(&key, &Hint::key("x", "stop")), 2);
+        assert_eq!(gap(&key, &note), 2);
+        assert_eq!(gap(&bare, &key), 0);
+        assert_eq!(gap(&key, &bare), 0);
+    }
+
+    #[test]
+    fn fits_case_is_identity_single_row() {
+        let hints = vec![Hint::key("o/esc", "back"), Hint::key("q", "quit")];
+        let rows = wrap_hints(&hints, 80);
+        assert_eq!(rows, vec![hints]);
+    }
+
+    #[test]
+    fn wraps_to_multiple_rows_without_splitting_a_hint() {
+        let hints = vec![
+            Hint::key("o/esc", "back"),
+            Hint::key("k/j", "scroll"),
+            Hint::key("q", "quit"),
+        ];
+        // Narrow enough to force a break, but each `keys label` stays intact on its row.
+        let rows = wrap_hints(&hints, 12);
+        assert!(rows.len() > 1, "wraps: {rows:?}");
+        let flat: Vec<&Hint> = rows.iter().flatten().collect();
+        assert_eq!(flat.len(), 3, "no hint dropped or split: {rows:?}");
+        // `q quit` survives as its own intact hint.
+        assert!(
+            rows.iter().flatten().any(|h| *h == Hint::key("q", "quit")),
+            "q quit intact: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_glued_bare_never_splits_from_its_neighbour() {
+        // A `Bare` prefix + keys + `Bare` affordance: the prefix must stay on the same row
+        // as the first key, the affordance on the same row as the last key.
+        let hints = vec![
+            Hint::bare("▸ svc · Idle · "),
+            Hint::key("x", "stop"),
+            Hint::key("r", "restart"),
+            Hint::key("q", "quit"),
+            Hint::bare(" · /dep (esc)"),
+        ];
+        let rows = wrap_hints(&hints, 20);
+        assert!(rows.len() > 1, "wraps: {rows:?}");
+        // The prefix Bare is glued to the first key on the first row.
+        assert_eq!(rows[0][0], Hint::bare("▸ svc · Idle · "));
+        assert_eq!(rows[0][1], Hint::key("x", "stop"));
+        // The affordance Bare is glued to the last key on the last row.
+        let last = rows.last().expect("≥1 row");
+        assert_eq!(
+            *last.last().expect("row nonempty"),
+            Hint::bare(" · /dep (esc)")
+        );
+    }
+
+    #[test]
+    fn a_single_bare_stays_one_row() {
+        // The drain/filter footer is a lone `Bare` — never split, even when it overflows.
+        let hints = vec![Hint::bare("Quitting…  draining 2 services")];
+        assert_eq!(wrap_hints(&hints, 8).len(), 1);
+    }
+}

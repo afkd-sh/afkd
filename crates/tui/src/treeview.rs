@@ -33,6 +33,7 @@ use crate::layout::{
     TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
     TREE_CONNECTOR_MID, TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
 };
+use crate::legend::Hint;
 use crate::logring::LogRing;
 use crate::model::DashboardModel;
 use crate::tracetree::{Node, NodeStatus, TraceTree};
@@ -171,7 +172,7 @@ pub struct TreeView {
     /// node-plus-body walk).
     pub rows: Vec<TreeVisibleRow>,
     /// The footer of tree-view keybindings.
-    pub footer: String,
+    pub footer: Vec<Hint>,
 }
 
 /// Interleave each leaf's own output as indented body rows beneath its node row (ADR-0068).
@@ -808,20 +809,28 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
     out
 }
 
-/// The run-tree footer legend (ADR-0068): every key bracketed so
-/// [`legend_spans`](crate::shell) whitens it, joined by the load-bearing two spaces. The
-/// `[f] follow ●/○` token mirrors the log footer — only `f` is bracketed + whitened, the
-/// live `●`/`○` glyph stays outside the brackets, free to change with the follow state.
-pub(crate) fn footer(following: bool) -> String {
+/// The run-tree footer legend (ADR-0068): every key whitened structurally by the shell, no
+/// brackets. The `f follow ●/○` hint mirrors the log footer — only `f` whitens, the live
+/// `●`/`○` glyph stays in the label, free to change with the follow state.
+pub(crate) fn footer(following: bool) -> Vec<Hint> {
     let follow = if following {
-        "[f] follow ●"
+        "follow ●"
     } else {
-        "[f] follow ○"
+        "follow ○"
     };
-    format!(
-        "[esc] back  [j/k] move  [ctrl-u/d] ½page  [enter] toggle  [h/l] collapse/expand  \
-         [o] log  [E/C] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
-    )
+    vec![
+        Hint::key("esc", "back"),
+        Hint::key("j/k", "move"),
+        Hint::key("ctrl-u/d", "½page"),
+        Hint::key("enter", "toggle"),
+        Hint::key("h/l", "collapse/expand"),
+        Hint::key("o", "log"),
+        Hint::key("E/C", "expand/collapse all"),
+        Hint::key("g/G", "top/frontier"),
+        Hint::key("f", follow),
+        Hint::key("?", "help"),
+        Hint::key("q", "quit"),
+    ]
 }
 
 /// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
@@ -1231,40 +1240,42 @@ mod tests {
     }
 
     #[test]
-    fn footer_names_the_tree_keys_bracketed() {
-        // The footer lists each tree key inside `[…]` so `legend_spans` whitens it.
-        let f = footer(false);
+    fn footer_names_the_tree_keys_unbracketed() {
+        // The footer lists each tree key as a `Hint::Key` the shell whitens
+        // structurally — no brackets survive in the rendered text.
+        let f = crate::legend::render_text(&footer(false));
         for needle in [
-            "[esc] back",
-            "[j/k] move",
-            "[ctrl-u/d] ½page",
-            "[enter] toggle",
-            "[h/l] collapse/expand",
-            "[o] log",
-            "[E/C] expand/collapse all",
-            "[g/G] top/frontier",
-            "[f] follow",
-            "[?] help",
-            "[q] quit",
+            "esc back",
+            "j/k move",
+            "ctrl-u/d ½page",
+            "enter toggle",
+            "h/l collapse/expand",
+            "o log",
+            "E/C expand/collapse all",
+            "g/G top/frontier",
+            "f follow",
+            "? help",
+            "q quit",
         ] {
             assert!(f.contains(needle), "footer names {needle:?}: {f}");
         }
-        // The two-space hint join is load-bearing (`footer_tokens` splits on it).
+        assert!(!f.contains('['), "no bracket survives: {f}");
+        // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
         assert!(f.contains("  "), "hints are two-space joined: {f}");
     }
 
     #[test]
     fn footer_shows_the_follow_indicator() {
         // The follow glyph mirrors the log footer — `●` engaged, `○` not — with only
-        // `f` bracketed so `legend_spans` whitens the key, not the live glyph.
+        // `f` whitened as the key, not the live glyph.
         assert!(
-            footer(true).contains("[f] follow ●"),
-            "engaged: {}",
+            footer(true).contains(&Hint::key("f", "follow ●")),
+            "engaged: {:?}",
             footer(true)
         );
         assert!(
-            footer(false).contains("[f] follow ○"),
-            "disengaged: {}",
+            footer(false).contains(&Hint::key("f", "follow ○")),
+            "disengaged: {:?}",
             footer(false)
         );
     }
