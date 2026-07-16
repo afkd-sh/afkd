@@ -1035,6 +1035,11 @@ fn spawn_join_notifier(
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
+/// - `Restage { name, recipe }`: replace an existing service's retained spec in place with
+///   `recipe`, leaving its live `state` untouched (ADR-0028 cold reload — a changed running
+///   service is *staged*, not bounced). The running thread holds its own arm-time clones, so
+///   swapping the retained spec is safe; the next `Restart` re-arms from the staged spec. A
+///   no-op on an unknown name.
 ///
 /// **Every request acks** (ADR-0052 §5a). Not one dispatch *decision* above changes; each
 /// arm additionally resolves the request's completion handle — immediately for a guard
@@ -1272,6 +1277,18 @@ fn dispatch_control(
                         state: ServiceState::Stopped,
                     },
                 );
+            }
+            resolve_ack(ack, LifecycleOutcome::NoOp);
+        }
+        ServiceControl::Restage { name, recipe } => {
+            // ADR-0028 cold reload: a changed **running** service keeps running on its old
+            // recipe; the new one is staged here so the operator's next `Restart` adopts it.
+            // Replace the retained spec in place (through the one `build_retained` home, so a
+            // restaged service is observer-wired identically to a boot/insert) and leave the
+            // live `state` alone — the running thread holds its own arm-time clones, so the
+            // swap never disturbs the in-flight fire. An unknown name is a defensive no-op.
+            if let Some(service) = services.get_mut(&name) {
+                service.spec = build_retained(*recipe, reporter, sender);
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
@@ -3314,6 +3331,141 @@ mod tests {
         signals.release();
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    #[test]
+    fn restage_stages_a_new_spec_that_the_next_restart_adopts() {
+        // ADR-0028 cold reload: a `Restage` on a RUNNING service replaces the retained spec
+        // without touching the running instance (no paused edge, the replacement's init does
+        // NOT run) — the running instance keeps its old recipe. The operator's next `Restart`
+        // then re-arms from the STAGED spec: the replacement's init runs, the original's does
+        // not init a second time (stage-then-adopt).
+        let original_runner = RecordingRunner::new();
+        let original_log = original_runner.log();
+        let svc = recording_service(
+            "svc",
+            original_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init-original"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let replacement_runner = RecordingRunner::new();
+        let replacement_log = replacement_runner.log();
+        let replacement = recording_service(
+            "svc",
+            replacement_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init-replacement"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        // Stage the replacement onto the RUNNING service: no re-arm, no paused edge — the
+        // running instance is untouched, so the replacement's init has not run.
+        sender.send(ServiceControl::Restage {
+            name: "svc".into(),
+            recipe: Box::new(replacement),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            replacement_log.lock().unwrap().is_empty(),
+            "Restage does not arm: the staged recipe's init never runs until a restart"
+        );
+
+        // Adopt: `Restart` re-arms from the STAGED spec, so the replacement's init runs.
+        sender.send(ServiceControl::Restart { name: "svc".into() });
+        wait_for_count(&replacement_log, "init-replacement", 1);
+        assert_eq!(
+            *replacement_log.lock().unwrap(),
+            vec!["init-replacement".to_string()],
+        );
+        // The original arms/inits once (the first boot) and cleans up on the restart drain —
+        // never a second init.
+        assert_eq!(
+            *original_log.lock().unwrap(),
+            vec!["init-original".to_string(), "cleanup".to_string()],
+        );
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    #[test]
+    fn restage_on_an_unknown_name_is_a_noop() {
+        // A `Restage` naming no service is a defensive no-op: the staged recipe is dropped
+        // without its init ever running, and no service appears.
+        let original_runner = RecordingRunner::new();
+        let original_log = original_runner.log();
+        let svc = recording_service(
+            "svc",
+            original_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let ghost_runner = RecordingRunner::new();
+        let ghost_log = ghost_runner.log();
+        let ghost = recording_service(
+            "ghost",
+            ghost_runner,
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init-ghost"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        sender.send(ServiceControl::Restage {
+            name: "ghost".into(),
+            recipe: Box::new(ghost),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            ghost_log.lock().unwrap().is_empty(),
+            "Restage on an unknown name is a no-op: the staged recipe never runs"
+        );
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert_eq!(
+            *original_log.lock().unwrap(),
+            vec!["init".to_string(), "cleanup".to_string()],
+        );
     }
 
     #[test]

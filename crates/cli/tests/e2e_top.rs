@@ -952,6 +952,174 @@ fn top_late_attach_snapshots_an_orphan() {
     detach_and_drain(late, daemon);
 }
 
+/// `Ctrl-R` **marks a changed running service stale** rather than restarting it (ADR-0028
+/// cold reload, restored): a running service whose `run` body drifts keeps running on its old
+/// recipe, the reload stages the new recipe, and the row lights the `*` stale sigil ("press r
+/// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the sigil.
+/// The body edit touches no wire metadata, so `(stale)` is the ONLY signal the reload changed
+/// anything about the running row — proving the sigil, not an incidental metadata push.
+#[test]
+fn top_ctrl_r_marks_a_changed_running_service_stale() {
+    let dir = dir_with_config(
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
+        "the client never rendered both services; last screen:\n{}",
+        tui.screen()
+    );
+    // Select `victim` (the first member) so the footer names it once the reload marks it stale.
+    tui.send(b"j");
+
+    // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
+    // reload. `victim` is still running, so it is staged + marked stale, never restarted.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          run { run_cmd "echo adopted" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite victim's run body");
+
+    tui.send(b"\x12");
+    // The changed service keeps running (its row survives) and the footer names it `(stale)`
+    // (the `*` sigil spelled out for the selected, first row).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        "Ctrl-R never surfaced the changed running service as stale; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Adopt: `r` restarts `victim` onto the staged recipe, which re-arms and clears the sigil.
+    tui.send(b"r");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim") && !s.contains("(stale)")),
+        "the restart never adopted the staged recipe / cleared the stale sigil; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly after the wire reload"
+    );
+}
+
+/// A **late attach** lights the `*` stale sigil purely from the daemon's snapshot — the
+/// stale-verdict twin of `top_late_attach_snapshots_an_orphan`. A changed-but-still-**running**
+/// service stays in the daemon's seed registry on its old recipe, so the reconcile verdict must
+/// be folded into the snapshot entry's durable `stale` bit or a client attaching *after* the
+/// reload draws it as an ordinary healthy row. The load-bearing assertion is the second attach
+/// by a client that **never received the live `Meta::Reloaded { stale }` broadcast**: its
+/// `(stale)` footer can come only from the snapshot. Warm client A is the sentinel.
+#[test]
+fn top_late_attach_snapshots_a_stale_service() {
+    let dir = dir_with_config(
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Warm client A: the sentinel. Its `(stale)` comes from the live broadcast and confirms the
+    // reconcile actually marked `victim` stale before A detaches.
+    let warm = attach_and_expand(dir.path());
+    assert!(
+        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
+        "the warm client never rendered both services; last screen:\n{}",
+        warm.screen()
+    );
+    // Select `victim` so the footer names it once it goes stale.
+    warm.send(b"j");
+
+    // Rewrite `victim`'s run body only (a stale-only drift), then reload.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service victim {
+          trigger interval { every 1h }
+          run { run_cmd "echo adopted" }
+        }
+        service keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite victim's run body");
+
+    warm.send(b"\x12");
+    assert!(
+        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        "the warm client never saw the live stale verdict; last screen:\n{}",
+        warm.screen()
+    );
+
+    // Detach the sentinel — now zero clients hold the live stale broadcast.
+    warm.send(b"q");
+    assert_eq!(
+        warm.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the warm client detaches with exit 0"
+    );
+
+    // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received the
+    // stale broadcast, so its `*`/`(stale)` can only come from the snapshot's durable bit.
+    let late = attach_and_expand(dir.path());
+    // Select `victim` so the footer names it from the snapshot's sigil.
+    late.send(b"j");
+    assert!(
+        late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        "a late attach never lit the stale sigil from the snapshot; last screen:\n{}",
+        late.screen()
+    );
+
+    detach_and_drain(late, daemon);
+}
+
 /// `Ctrl-R` **drops** a removed-and-not-running service: its row vanishes from a live client
 /// (the `dropped` verdict half) **and** stays gone for a client that attaches *after* the
 /// reload (the snapshot-prune half — the daemon retains the dropped name out of its seed

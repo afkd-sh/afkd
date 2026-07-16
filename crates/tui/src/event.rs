@@ -22,7 +22,8 @@ use afkd_engine::report::Reporter;
 /// stamps an arrival [`std::time::Instant`] when it folds the event).
 ///
 /// The **reconcile group** ([`Added`](ServiceEvent::Added),
-/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted)) is different
+/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted),
+/// [`Staled`](ServiceEvent::Staled)) is different
 /// (ADR-0028): these are **app-synthesized** by the cold-reload wiring and applied
 /// **app-side** via [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the
 /// *same* single fold reducer the Reporter transcriptions take, so every model transition
@@ -209,6 +210,15 @@ pub enum ServiceEvent {
     /// clear the orphan flag.
     Adopted {
         /// The re-bound service's name.
+        service: String,
+    },
+    /// A changed-but-still-running service (the reconcile "stale" case): flag the card
+    /// stale (the `*` sigil). A cold reload never bounces a running instance (ADR-0028), so
+    /// its badge is left untouched — the new recipe is staged, and the flag is cleared on the
+    /// next re-arm ([`Armed`](ServiceEvent::Armed)), not by a reconcile event (there is no
+    /// "un-stale" verdict — adoption is a runtime act).
+    Staled {
+        /// The stale service's name.
         service: String,
     },
     /// A removed-and-not-running service (the reconcile "dropped" case): remove its

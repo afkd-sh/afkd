@@ -52,6 +52,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("q", "quit"),
             Hint::key("?", "close help"),
             Hint::note("!", "orphan (removed from config)"),
+            Hint::note("*", "stale (new config; press r to adopt)"),
         ],
         ViewMode::Log { .. } => vec![
             Hint::key("k/↑  j/↓", "scroll line"),
@@ -122,6 +123,10 @@ mod tests {
             "?",
             "!",
             "orphan",
+            // ADR-0028 restored: a changed running service is staged, not bounced, and the
+            // legend documents the `*` stale sigil that says "press r to adopt".
+            "*",
+            "stale",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
             // the enter/space toggle (which also peeks a service's activity) plus the
             // directional `h`/`l` rows.
@@ -136,22 +141,19 @@ mod tests {
                 "list legend names {needle:?}: {list}"
             );
         }
-        // The `*` stale sigil is gone (a headless reload applies a drift, never marks it), so
-        // the legend documents only sigils that can actually appear (the `!` orphan one).
-        assert!(!list.contains('*'), "no stale `*` sigil legend: {list}");
-        assert!(
-            !list.contains("stale"),
-            "no `stale` word in the legend: {list}"
-        );
-        // No brackets anywhere (keys whiten structurally). The `!` sigil-legend row
-        // is a `Note` (aligned but never whitened); every other row is a pressable `Key`.
+        // No brackets anywhere (keys whiten structurally). The `!`/`*` sigil-legend
+        // rows are `Note`s (aligned but never whitened); every other row is a pressable `Key`.
         assert!(
             !list.contains('['),
             "no bracket survives the legend: {list}"
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {
-                Hint::Note { glyph, .. } => assert_eq!(glyph, "!", "the sigil row is the ! note"),
+                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) are the notes.
+                Hint::Note { glyph, .. } => assert!(
+                    glyph == "!" || glyph == "*",
+                    "a sigil row is the ! or * note, got {glyph:?}"
+                ),
                 Hint::Key { .. } => {}
                 Hint::Bare(b) => panic!("the list help has no bare prose rows: {b:?}"),
             }

@@ -295,6 +295,12 @@ pub struct CardModel {
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
     pub orphan: bool,
+    /// Whether the service's definition drifted across a reload while still running
+    /// (ADR-0028): a small `stale` `*` sigil. A cold reload never bounces a running instance,
+    /// so — like [`orphan`](Self::orphan) — this is a **flag**, not a [`Badge`]: the service
+    /// keeps its running badge on the old recipe, and the flag clears on the next re-arm
+    /// (`Armed`) once the operator's `r` adopts the staged recipe.
+    pub stale: bool,
     /// When the service last (re)started — the anchor for the info view's `Started` row
     /// (ADR-0034). Stamped at seed (to the model launch instant) and re-stamped on each
     /// `Starting` (re)start. `None` only on a never-seeded card; the info view falls back
@@ -392,6 +398,7 @@ impl CardModel {
             // toggle-open); a bare seed holds none.
             peek: Vec::new(),
             orphan: false,
+            stale: false,
             // The timing anchors are stamped to the launch/add instant by
             // `DashboardModel::seed` / the `Added` fold; a bare seed has none yet.
             started_at: None,
@@ -2903,6 +2910,11 @@ impl DashboardModel {
         match event {
             ServiceEvent::Armed { service } => {
                 if let Some(card) = self.card_mut(&service) {
+                    // A re-arm adopts any staged recipe (the operator's `r`), so the drift is
+                    // gone: clear the stale sigil. Cleared here — on the arm — not on a fire
+                    // ok/fail, so a plain finished fire never clears it while the instance
+                    // still runs the old recipe.
+                    card.stale = false;
                     // The engine confirms the service is armed: settle it `Idle`. Lift
                     // from `Starting` (the launch/restart transitional) — and recover a
                     // `Stopped`/`Crashed` card a re-arm landed on — but never downgrade a
@@ -3128,6 +3140,13 @@ impl DashboardModel {
                 if let Some(card) = self.card_mut(&service) {
                     // Re-bound to its running instance: clear the orphan flag.
                     card.orphan = false;
+                }
+            }
+            ServiceEvent::Staled { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Flag only — the running badge is untouched (a stale service keeps
+                    // running on its old recipe until the operator restarts it, ADR-0028).
+                    card.stale = true;
                 }
             }
             ServiceEvent::Dropped { service } => {
@@ -7262,6 +7281,63 @@ mod tests {
             Instant::now(),
         );
         assert!(!card(&m, "svc").orphan, "adopted re-binds → orphan cleared");
+    }
+
+    #[test]
+    fn staled_sets_the_flag_and_keeps_the_running_badge() {
+        // ADR-0028: a changed running service is staged, not bounced — `Staled` flags the
+        // card without touching its badge (it keeps running on the old recipe).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Staled {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert!(c.stale, "staled sets the flag");
+        assert_eq!(
+            c.badge,
+            Badge::Busy,
+            "the stale card keeps its running badge"
+        );
+    }
+
+    #[test]
+    fn a_rearm_clears_stale() {
+        // The operator restarted to adopt the staged recipe: the re-arm (`Armed`) clears the
+        // stale sigil — drift is now zero. (A plain fire ok/fail is NOT `Armed`, so it never
+        // clears it while the instance still runs the old recipe.)
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Staled {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(card(&m, "svc").stale);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            !card(&m, "svc").stale,
+            "the re-arm adopts the staged recipe → stale cleared"
+        );
     }
 
     #[test]

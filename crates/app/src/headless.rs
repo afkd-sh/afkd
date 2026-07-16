@@ -14,8 +14,9 @@
 //!   `systemctl stop` both wind the supervisor down cleanly.
 //! - **SIGHUP** → a cold config reload (ADR-0028), the signal-driven counterpart
 //!   to the TUI's `Ctrl-R`: re-read the config, reconcile against the running
-//!   set, and apply — add new services, drop removed ones, and drain-and-re-arm
-//!   changed running services onto their new recipe.
+//!   set, and apply — add new services, drop removed ones, and **stage** changed
+//!   running services (marking them stale) so the operator adopts the new recipe
+//!   with `r` rather than a reload bouncing in-flight work.
 //!
 //! The `afkd_quit` step (ADR-0049) drains the supervisor and exits 0 here — the
 //! same clean-shutdown path a `systemctl stop` takes. The re-launch is left to the
@@ -158,12 +159,11 @@ pub fn run_headless(
         Arc::clone(&daemon),
     ));
 
-    // The control seam (ADR-0026): the supervisor owns the receiver; the app (and the
-    // reporter, for deferred reload re-arms) holds the sender. Minted **before** the
-    // services are built so the control socket — which multiplexes client commands into
-    // this same sender — can start first and wrap the reporter passed to `build_first`.
+    // The control seam (ADR-0026): the supervisor owns the receiver; the app holds the
+    // sender. Minted **before** the services are built so the control socket — which
+    // multiplexes client commands into this same sender — can start first and wrap the
+    // reporter passed to `build_first`.
     let (control_sender, control_rx) = control_channel();
-    reporter.set_control(control_sender.clone());
 
     // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
     // UDS at `~/.afkd/sock` that `afkd top` attaches to. Best-effort — a missing
@@ -495,16 +495,18 @@ fn headless_reload(
             }
 
             // Changed **running** services (the running subset that drifted, autostart-
-            // blind): drain the in-flight fire and re-arm onto the NEW recipe so the
-            // reload applies. The re-arm is deferred to the `service_paused(true)` edge the
-            // stop emits (the reporter fires the `Start { recipe: Some(new) }` then), the
-            // headless analogue of the TUI's stop-edge re-arm.
+            // blind): a cold reload never bounces a running instance (ADR-0028). Stage the
+            // NEW recipe onto the running service and mark it stale — it keeps running on its
+            // old recipe until the operator's next `r`/restart re-arms from the staged spec.
+            // No `Stop`, no auto-`Start`; adoption is the operator's call.
             for name in &result.stale {
                 if let Some(recipe) = recipes.get(name) {
-                    reporter.arm_on_stop(name, Box::new(recipe.clone()));
-                    control.send(ServiceControl::Stop(name.clone()));
+                    control.send(ServiceControl::Restage {
+                        name: name.clone(),
+                        recipe: Box::new(recipe.clone()),
+                    });
                     log_detail(&format!(
-                        "reloading service `{name}` (draining in-flight work to adopt changes)"
+                        "service `{name}` config changed; staged (press r to adopt)"
                     ));
                 }
             }
@@ -556,6 +558,7 @@ fn headless_reload(
             let orphaned = result.orphaned.clone();
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
+            let stale = result.stale.clone();
 
             let msg = reload_summary(
                 result.added.len(),
@@ -576,7 +579,9 @@ fn headless_reload(
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
             if let Some(host) = host {
-                host.broadcast_reload_result(msg, added, changed, orphaned, adopted, dropped);
+                host.broadcast_reload_result(
+                    msg, added, changed, orphaned, adopted, dropped, stale,
+                );
             }
         }
     }
@@ -644,6 +649,9 @@ fn service_state(
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,
+        // Likewise never stale at the seed; the stale bit is folded in later by
+        // `broadcast_reload_result` when a running service's definition drifts (ADR-0028).
+        stale: false,
         // The next-fire countdown is live state, not a config seed: the drive loop reports
         // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
         next_ms: None,
@@ -826,25 +834,15 @@ impl SignalSource for InterruptInbox {
 /// supervisor drains; the run loop then maps the graceful drain to
 /// [`Outcome::Success`] like any clean shutdown, and the process manager owns the
 /// relaunch. No dedicated latch or exit code.
-///
-/// It also owns the deferred **re-arm on stop** map: a reload registers a service's
-/// new recipe here and stops it; when the stop completes (`service_paused(true)`)
-/// the reporter arms it onto that recipe — the headless analogue of the TUI's
-/// stop-edge re-arm.
 struct HeadlessReporter {
     /// The names of services believed to be running (armed, not since crashed/paused).
     running: Mutex<HashSet<String>>,
-    /// Services a reload asked to re-arm onto a new recipe once their stop completes.
-    pending_rearm: Mutex<HashMap<String, Box<SupervisedService>>>,
     /// The interrupt inbox an `afkd_quit` request raises to begin the drain.
     inbox: Arc<InterruptInbox>,
     /// The signal listener an `afkd_reload` request feeds — the SAME coalescing
     /// reload channel a SIGHUP / the wire `reload` uses, so the reload lands on
     /// `headless_reload` (reconcile + `broadcast_reload_result`) unchanged.
     listener: Arc<SignalListener>,
-    /// The control sender, set once the supervisor is built, so a deferred re-arm can
-    /// reach it. `OnceLock` because the reporter is constructed before the sender exists.
-    control: OnceLock<ControlSender>,
     /// The per-home status snapshot (ADR-0059), set once the service list is known (so
     /// it can be seeded). `None`-equivalent (unset) if the home could not be resolved —
     /// the run proceeds without a status file rather than faulting.
@@ -863,19 +861,11 @@ impl HeadlessReporter {
     ) -> Self {
         Self {
             running: Mutex::new(HashSet::new()),
-            pending_rearm: Mutex::new(HashMap::new()),
             inbox,
             listener,
-            control: OnceLock::new(),
             status: OnceLock::new(),
             daemon,
         }
-    }
-
-    /// Hand the reporter the control sender once it exists (idempotent; a second set
-    /// is ignored).
-    fn set_control(&self, control: ControlSender) {
-        let _ = self.control.set(control);
     }
 
     /// Attach the status snapshot once the service list is known (idempotent).
@@ -894,14 +884,6 @@ impl HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
-    }
-
-    /// Register a service to be re-armed onto `recipe` when its next stop completes.
-    fn arm_on_stop(&self, name: &str, recipe: Box<SupervisedService>) {
-        self.pending_rearm
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(name.to_string(), recipe);
     }
 
     /// Stamp a clean exit into the status snapshot (ADR-0059) — no-op when the run has
@@ -947,21 +929,6 @@ impl Reporter for HeadlessReporter {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(service);
-            // A reload that stopped this service to adopt a new recipe re-arms it now, on
-            // the stop edge (the headless counterpart of the TUI's stop-edge re-arm).
-            let pending = self
-                .pending_rearm
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(service);
-            if let Some(recipe) = pending {
-                if let Some(control) = self.control.get() {
-                    control.send(ServiceControl::Start {
-                        name: service.to_string(),
-                        recipe: Some(recipe),
-                    });
-                }
-            }
             // A `paused(true)` edge is a daemon-level stop of the service.
             self.daemon.service(service, "stopped", None);
         } else {
@@ -1283,6 +1250,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: "🔹".into(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,

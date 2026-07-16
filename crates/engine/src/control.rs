@@ -77,6 +77,11 @@ use crate::sync::StopToken;
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
+/// - [`Restage`](ServiceControl::Restage) — replace a **running** service's retained spec
+///   in place with a supplied recipe, leaving its run state untouched (no stop, no re-arm).
+///   The running instance keeps arming off its old recipe until the operator's next
+///   `Restart` binds the staged one (ADR-0028 cold reload — a changed running service is
+///   *staged*, not bounced). A no-op on an unknown name.
 ///
 /// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
 /// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A
@@ -114,6 +119,15 @@ pub enum ServiceControl {
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
+    /// Replace a running service's retained spec in place with `recipe`, leaving its run
+    /// state untouched — the next `Restart` arms from the staged spec (ADR-0028). A no-op
+    /// on an unknown name.
+    Restage {
+        /// The service whose retained spec to replace.
+        name: String,
+        /// The staged replacement recipe a later re-arm binds.
+        recipe: Box<SupervisedService>,
+    },
 }
 
 impl std::fmt::Debug for ServiceControl {
@@ -133,6 +147,11 @@ impl std::fmt::Debug for ServiceControl {
             ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
             ServiceControl::Force(name) => f.debug_tuple("Force").field(name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
+            ServiceControl::Restage { name, .. } => f
+                .debug_struct("Restage")
+                .field("name", name)
+                .field("recipe", &"<recipe>")
+                .finish(),
         }
     }
 }
@@ -472,6 +491,16 @@ mod tests {
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);
 
+        // `Restage` names the service and collapses the opaque staged recipe to a marker.
+        let restage = format!(
+            "{:?}",
+            ServiceControl::Restage {
+                name: "web".into(),
+                recipe: svc("web"),
+            }
+        );
+        assert_eq!(restage, r#"Restage { name: "web", recipe: "<recipe>" }"#);
+
         // `recipe: None` re-arms from the retained spec — the map yields `None`.
         let rearm = format!(
             "{:?}",
@@ -509,6 +538,10 @@ mod tests {
             name: "svc".into(),
             recipe: None,
         });
+        sender.send(ServiceControl::Restage {
+            name: "svc".into(),
+            recipe: svc("svc"),
+        });
         assert!(matches!(rx.recv().unwrap().command, ServiceControl::Stop(name) if name == "svc"));
         assert!(
             matches!(rx.recv().unwrap().command, ServiceControl::Fire { name } if name == "svc")
@@ -519,6 +552,10 @@ mod tests {
         assert!(matches!(
             rx.recv().unwrap().command,
             ServiceControl::Start { name, recipe: None } if name == "svc"
+        ));
+        assert!(matches!(
+            rx.recv().unwrap().command,
+            ServiceControl::Restage { name, .. } if name == "svc"
         ));
     }
 

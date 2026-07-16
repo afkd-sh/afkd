@@ -1382,15 +1382,18 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             RowKind::Group { crashed: false, .. } | RowKind::Peek => Cell::from(""),
         },
         // A service cell carries the name (tree-connector-prefixed) plus a single trailing
-        // ADR-0028 reconcile sigil (`!` orphan) when set — bound directly to the name with no
-        // separating space, styled additively so with color off the literal glyph carries the
-        // meaning and the hue is purely redundant when on. A group cell carries its
-        // icon-prefixed name raw (no sigil).
+        // ADR-0028 reconcile sigil (`!` orphan, `*` stale) when set — bound directly to the
+        // name with no separating space, styled additively so with color off the literal glyph
+        // carries the meaning and the hue is purely redundant when on. Orphan and stale are
+        // mutually exclusive (removed vs present), so at most one sigil rides the cell. A group
+        // cell carries its icon-prefixed name raw (no sigil).
         Column::Service => match row.kind {
-            RowKind::Service { orphan, .. } => {
+            RowKind::Service { orphan, stale, .. } => {
                 let mut service = vec![Span::raw(row.service.as_str())];
                 if orphan {
                     service.push(Span::styled("!", tag_style(color, Color::Gray)));
+                } else if stale {
+                    service.push(Span::styled("*", tag_style(color, Color::Blue)));
                 }
                 Cell::from(Line::from(service))
             }
@@ -1476,7 +1479,7 @@ fn log_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
-/// The style for a reconcile name sigil (`!` orphan, ADR-0028): DIM baseline
+/// The style for a reconcile name sigil (`!` orphan / `*` stale, ADR-0028): DIM baseline
 /// (so the no-color render reads as a quiet annotation, not an alarm — the literal glyph
 /// carries the meaning), with the given hue layered additively only when `color`, where it
 /// is a redundant cue. **Pure** — unit-tested without a terminal.
@@ -4952,6 +4955,25 @@ mod tests {
             !orphan.contains("orphan"),
             "no spelled-out word tag in the row: {orphan:?}"
         );
+
+        // A stale service renders `svc*`, never the word (ADR-0028).
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply(
+            ServiceEvent::Staled {
+                service: "svc".into(),
+            },
+            m.started,
+        );
+        let stale = body_text(&render_list_buf(&m, w, h, false));
+        assert!(stale.contains("svc*"), "stale row shows `svc*`: {stale:?}");
+        assert!(
+            !stale.contains("stale"),
+            "no spelled-out word tag in the row: {stale:?}"
+        );
     }
 
     #[test]
@@ -4986,6 +5008,25 @@ mod tests {
             sigil_fg(&render_list_buf(&m, w, h, true), "!"),
             Some(Color::Gray),
             "orphan `!` sigil renders Gray under color"
+        );
+
+        // The stale `*` sigil carries the Blue hue at its call site under color (ADR-0028) —
+        // distinct from the orphan Gray.
+        let mut sm = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        sm.apply(
+            ServiceEvent::Staled {
+                service: "svc".into(),
+            },
+            sm.started,
+        );
+        assert_eq!(
+            sigil_fg(&render_list_buf(&sm, w, h, true), "*"),
+            Some(Color::Blue),
+            "stale `*` sigil renders Blue under color"
         );
 
         // The three chosen accents are pairwise distinct and distinct from every

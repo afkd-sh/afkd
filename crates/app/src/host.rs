@@ -511,12 +511,17 @@ impl SocketHost {
     /// reads the new group without a client's in-flight fire being clobbered.
     /// `orphaned`/`adopted` set/clear the snapshot entry's `orphan` bit under the same
     /// lock — a removed-but-still-**running** service stays in the registry, so a late
-    /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). The
+    /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). Each
+    /// `stale` name sets the entry's durable `stale` bit the same way (the `*` sigil for a
+    /// changed running service), cleared later on the re-arm rather than by a reconcile. The
     /// `dropped` names (removed-and-not-running services)
     /// ride the frame *and* are **retained out** of the seed registry under the same
     /// lock — so a *late attach* / reconnect no longer re-seeds the ghost row a
     /// live-event-only fix would leave behind. Best-effort fan-out, pruning a full or
     /// gone client on a failed `try_send`.
+    // Six reconcile verdict lists + the message: one param per independent verdict class
+    // (added/changed/orphaned/adopted/dropped/stale), mirroring `Meta::Reloaded`'s fields.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
@@ -525,6 +530,7 @@ impl SocketHost {
         orphaned: Vec<String>,
         adopted: Vec<String>,
         dropped: Vec<String>,
+        stale: Vec<String>,
     ) {
         let line = format!(
             "{}\n",
@@ -535,6 +541,7 @@ impl SocketHost {
                 orphaned: orphaned.clone(),
                 adopted: adopted.clone(),
                 dropped: dropped.clone(),
+                stale: stale.clone(),
             }))
         );
         let mut inner = lock(&self.shared);
@@ -584,6 +591,17 @@ impl SocketHost {
         for name in adopted {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
                 entry.orphan = false;
+            }
+        }
+        // Fold the reconcile "stale" verdict into the snapshot entry's durable `stale` bit,
+        // exactly as `orphaned` folds `orphan`: a changed-but-running service lights `*` so a
+        // late attach / reconnect draws it from the snapshot alone. Cleared not by a reconcile
+        // event but by the re-arm (`BroadcastReporter::service_armed`) — adoption is a runtime
+        // act, not a reconcile verdict. Stale names are running (the changed subset), hence
+        // disjoint from dropped, so this fold runs after the upserts safely.
+        for name in stale {
+            if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
+                entry.stale = true;
             }
         }
         inner
@@ -705,6 +723,7 @@ impl BroadcastReporter {
                     group: String::new(),
                     icon: String::new(),
                     orphan: false,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
@@ -750,6 +769,18 @@ impl BroadcastReporter {
 impl Reporter for BroadcastReporter {
     fn service_armed(&self, service: &str) {
         self.inner.service_armed(service);
+        // A re-arm adopts the staged recipe (the operator's `r`), so the drift is now zero:
+        // clear the durable `stale` bit on the snapshot entry, the once-per-rearm counterpart
+        // to `orphaned`/`adopted`. Hooked here — not on the coarse `"armed"` state fold in
+        // `emit`, which also fires on `fire_ok`/`fire_failed` — so a plain finished fire never
+        // clears the sigil while the instance still runs the old recipe.
+        if let Some(entry) = lock(&self.shared)
+            .services
+            .iter_mut()
+            .find(|s| s.name == service)
+        {
+            entry.stale = false;
+        }
         self.emit(
             service,
             Some("armed"),
@@ -1598,6 +1629,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -1639,6 +1671,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -1865,6 +1898,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -1902,6 +1936,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2068,6 +2103,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2082,6 +2118,7 @@ mod tests {
             vec!["gone".into()],
             vec!["back".into()],
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2092,6 +2129,7 @@ mod tests {
                 orphaned: vec!["gone".into()],
                 adopted: vec!["back".into()],
                 dropped: Vec::new(),
+                stale: Vec::new(),
             })
         );
 
@@ -2131,6 +2169,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2149,6 +2188,7 @@ mod tests {
             group: "worker.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2159,6 +2199,7 @@ mod tests {
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
             vec![full.clone()],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -2210,6 +2251,7 @@ mod tests {
             group: "new".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2224,6 +2266,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2234,6 +2277,7 @@ mod tests {
                 orphaned: Vec::new(),
                 adopted: Vec::new(),
                 dropped: Vec::new(),
+                stale: Vec::new(),
             }),
             "the broadcast frame carries the changed service's fresh metadata"
         );
@@ -2276,6 +2320,7 @@ mod tests {
                 group: "ghost.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2292,6 +2337,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["ghost".into()],
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2302,6 +2348,7 @@ mod tests {
                 orphaned: Vec::new(),
                 adopted: Vec::new(),
                 dropped: vec!["ghost".into()],
+                stale: Vec::new(),
             }),
             "the broadcast frame carries the dropped name"
         );
@@ -2331,6 +2378,7 @@ mod tests {
             vec!["victim".into()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         {
             let inner = lock(&host.shared);
@@ -2353,6 +2401,7 @@ mod tests {
             Vec::new(),
             vec!["victim".into()],
             Vec::new(),
+            Vec::new(),
         );
         {
             let inner = lock(&host.shared);
@@ -2362,6 +2411,53 @@ mod tests {
                 .find(|s| s.name == "victim")
                 .expect("the re-adopted service is still in the registry");
             assert!(!victim.orphan, "adoption clears the durable orphan bit");
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_marks_a_stale_service_and_the_rearm_clears_it() {
+        // ADR-0028 cold reload: a changed-but-still-**running** service stays in the seed
+        // registry on its old recipe, so the reconcile "stale" verdict is folded into the
+        // entry's durable `stale` bit — a later attach draws the `*` from the snapshot alone.
+        // Unlike orphan, there is no "un-stale" reconcile verdict: the bit clears on the
+        // re-arm (`service_armed`), when the operator's `r` adopts the staged recipe.
+        let (host, _path, _rx, _dir) = started(&["victim"]);
+
+        host.broadcast_reload_result(
+            "config reloaded: 1 changed".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["victim".into()],
+        );
+        {
+            let inner = lock(&host.shared);
+            let victim = inner
+                .services
+                .iter()
+                .find(|s| s.name == "victim")
+                .expect("a stale service stays in the seed registry");
+            assert!(
+                victim.stale,
+                "the stale verdict is durable on the snapshot entry"
+            );
+        }
+
+        // The re-arm (the operator restarted to adopt) clears the durable bit, so the next
+        // snapshot no longer lights `*`.
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.service_armed("victim");
+        {
+            let inner = lock(&host.shared);
+            let victim = inner
+                .services
+                .iter()
+                .find(|s| s.name == "victim")
+                .expect("the re-armed service is still in the registry");
+            assert!(!victim.stale, "the re-arm clears the durable stale bit");
         }
         drop(host);
     }
@@ -2673,6 +2769,7 @@ mod tests {
             group: String::new(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,

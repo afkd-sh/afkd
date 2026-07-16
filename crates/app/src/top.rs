@@ -785,6 +785,7 @@ fn apply_frame<F>(
             orphaned,
             adopted,
             dropped,
+            stale,
         }) => {
             let now = Instant::now();
             model.flash(message, now);
@@ -829,6 +830,12 @@ fn apply_frame<F>(
             }
             for service in adopted {
                 model.apply(ServiceEvent::Adopted { service }, now);
+            }
+            // A changed running service is staged, not bounced (ADR-0028): light its `*`
+            // sigil. Stale names are the running subset of the drift, disjoint from
+            // added/dropped, so loop order is immaterial.
+            for service in stale {
+                model.apply(ServiceEvent::Staled { service }, now);
             }
             // A dropped service (removed + not running) has its card pulled entirely; the
             // names are disjoint from added/changed/orphaned/adopted, so loop order is
@@ -1166,6 +1173,10 @@ fn seed_from_snapshot(
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
             card.orphan = svc.orphan;
+            // A changed-but-running stale service carries its `*` sigil in the snapshot (host
+            // folds the reconcile verdict into the entry), so a cold attach and a reconnect
+            // both light it — not only a client attached at the reload instant.
+            card.stale = svc.stale;
             card.badge = badge_from_state(&svc.state);
             // Re-seed the poison bit from the snapshot so a reconnect brings a force-abandoned
             // service back poisoned — `[s]` stays suppressed and the re-arm dispatch still
@@ -1673,6 +1684,7 @@ mod tests {
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
                     orphan: false,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
@@ -1690,6 +1702,7 @@ mod tests {
                     group: "new".into(),
                     icon: "🎯".into(),
                     orphan: false,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
@@ -1700,6 +1713,7 @@ mod tests {
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
                 dropped: vec!["ghost".into()],
+                stale: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -1766,6 +1780,7 @@ mod tests {
                 orphaned: Vec::new(),
                 adopted: vec!["gone".into()],
                 dropped: Vec::new(),
+                stale: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -1782,12 +1797,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reload_result_lights_the_stale_sigil_and_a_rearm_clears_it() {
+        // ADR-0028 restored: a changed-but-running service rides the `Meta::Reloaded { stale }`
+        // verdict → the `*` sigil, without its badge being disturbed (a cold reload never
+        // bounces it). The operator's `r` re-arms and adopts the staged recipe, whose `armed`
+        // event clears the sigil.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Meta(Meta::Reloaded {
+                message: "config reloaded: 1 changed".into(),
+                added: Vec::new(),
+                changed: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+                dropped: Vec::new(),
+                stale: vec!["web".into()],
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let web = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert!(web.stale, "the stale verdict lit the `*` sigil");
+        assert_eq!(web.badge, Badge::Idle, "the running badge is untouched");
+
+        // The re-arm (Event::ServiceArmed → ServiceEvent::Armed) adopts the staged recipe and
+        // clears the sigil.
+        apply_frame(
+            Frame::Event(Event::ServiceArmed {
+                service: "web".into(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let web = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert!(!web.stale, "the re-arm cleared the stale sigil");
+    }
+
     /// A compile-time exhaustiveness guard: every [`ServiceEvent`] variant must be
     /// constructable from **outside** `crates/tui` — otherwise the reconcile family rots
     /// again (it decayed precisely because nothing failed when a variant became unreachable).
     /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
     /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
-    /// (`Added`/`Orphaned`/`Adopted`) is constructed by [`apply_frame`]'s `Reloaded` arm; the
+    /// (`Added`/`Orphaned`/`Adopted`/`Staled`) is constructed by [`apply_frame`]'s `Reloaded` arm; the
     /// optimistic group (`Starting`/`Stopping`) is minted by the control dispatch. The
     /// reconcile group here includes `Changed` (a drifted service's fresh metadata).
     #[allow(dead_code)]
@@ -1810,6 +1866,7 @@ mod tests {
             | ServiceEvent::Changed { .. }
             | ServiceEvent::Orphaned { .. }
             | ServiceEvent::Adopted { .. }
+            | ServiceEvent::Staled { .. }
             | ServiceEvent::Dropped { .. } => {}
         }
     }
@@ -1939,6 +1996,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -1972,6 +2030,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🚀".into(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -1989,6 +2048,7 @@ mod tests {
                 group: "workers.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2072,6 +2132,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: Some(40_000),
                 is_poller: true,
                 tokens: 0,
@@ -2089,6 +2150,7 @@ mod tests {
                 group: String::new(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2152,6 +2214,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 orphan: true,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2169,6 +2232,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -2195,6 +2259,64 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_snapshot_lights_the_stale_sigil() {
+        // The stale bit rides the snapshot (ADR-0028), so `seed_from_snapshot` seeds it onto
+        // the card — the durable proof the `*` survives a snapshot, so a cold attach / a
+        // reconnect that never saw the live `Meta::Reloaded { stale }` broadcast still lights
+        // it. A healthy sibling stays unmarked.
+        let services = vec![
+            ServiceState {
+                name: "stale".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "afkd.conf".into(),
+                icon: String::new(),
+                orphan: false,
+                stale: true,
+                next_ms: None,
+                is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
+                poisoned: false,
+            },
+            ServiceState {
+                name: "healthy".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "afkd.conf".into(),
+                icon: String::new(),
+                orphan: false,
+                stale: false,
+                next_ms: None,
+                is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
+                poisoned: false,
+            },
+        ];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+        );
+        assert!(
+            model.cards[0].stale,
+            "the snapshot's stale bit lights the sigil on a cold attach / reconnect"
+        );
+        assert!(!model.cards[1].stale, "a configured sibling stays unmarked");
+    }
+
+    #[test]
     fn seed_from_snapshot_with_quitting_enters_quitting() {
         let services = vec![ServiceState {
             name: "web".into(),
@@ -2206,6 +2328,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2238,6 +2361,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -2353,6 +2477,7 @@ mod tests {
             group: "web.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens,
@@ -3178,6 +3303,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,
@@ -3332,6 +3458,7 @@ mod tests {
             group: "afkd.conf".into(),
             icon: String::new(),
             orphan: false,
+            stale: false,
             next_ms: None,
             is_poller: false,
             tokens: 0,

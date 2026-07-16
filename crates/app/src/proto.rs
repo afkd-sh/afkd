@@ -385,6 +385,11 @@ pub enum Meta {
         /// reconcile "adopted" delta): each clears the orphan sigil. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adopted: Vec<String>,
+        /// The changed-but-still-running services (the reconcile "stale" delta): each
+        /// lights the client's `*` stale sigil — the running instance keeps its old recipe
+        /// until the operator restarts it (ADR-0028). Empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stale: Vec<String>,
         /// The removed-and-not-running services (the reconcile "dropped" delta):
         /// each has its card pruned from the dashboard entirely (ADR-0028) — no
         /// live badge, no controls aimed at a name the config no longer defines.
@@ -412,6 +417,7 @@ impl Meta {
             orphaned: Vec::new(),
             adopted: Vec::new(),
             dropped: Vec::new(),
+            stale: Vec::new(),
         }
     }
 }
@@ -464,6 +470,16 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub orphan: bool,
+    /// Whether this service is a **stale** running service — its effective definition
+    /// drifted across a reload, but a cold reload never bounces a running instance (ADR-0028),
+    /// so it keeps running on its old recipe with the new one staged for the operator's next
+    /// `r`/restart (the `*` sigil). A reconcile verdict made durable on the snapshot entry (like
+    /// [`orphan`](Self::orphan)) so a late attach or reconnect lights the sigil the live
+    /// `Meta::Reloaded { stale }` broadcast lit; cleared on the re-arm. `#[serde(default)]` so an
+    /// older daemon's snapshot (no field) still decodes to `false`; additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub stale: bool,
     /// The **remaining milliseconds** to this service's next fire (a scheduler) or next
     /// check (a poller), recomputed fresh at snapshot time so a late attach reads a live
     /// countdown, not a boot-time freeze (ADR-0070 §1/§2). `None` — omitted from the wire
@@ -1067,6 +1083,7 @@ mod tests {
                     group: "web.conf".into(),
                     icon: String::new(),
                     orphan: false,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
@@ -1084,6 +1101,7 @@ mod tests {
                     group: "workers.conf".into(),
                     icon: String::new(),
                     orphan: true,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
@@ -1126,6 +1144,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -1143,6 +1162,7 @@ mod tests {
                 group: "new".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 0,
@@ -1153,6 +1173,7 @@ mod tests {
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
             dropped: vec!["ghost".into()],
+            stale: Vec::new(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
     }
@@ -1170,6 +1191,7 @@ mod tests {
             orphaned: vec!["worker".into()],
             adopted: Vec::new(),
             dropped: Vec::new(),
+            stale: Vec::new(),
         });
         let line = to_line(&no_changed);
         assert!(
@@ -1187,8 +1209,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`/`tokens`/`cost`/`turns`/
-        // `poisoned`) — which a client seeds its dashboard from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`stale`/`is_poller`/`tokens`/`cost`/
+        // `turns`/`poisoned`) — which a client seeds its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1200,6 +1222,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: "🔹".into(),
                 orphan: true,
+                stale: false,
                 next_ms: None,
                 is_poller: false,
                 tokens: 20_078,
@@ -1212,7 +1235,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1249,6 +1272,7 @@ mod tests {
                 group: "web.conf".into(),
                 icon: String::new(),
                 orphan: false,
+                stale: false,
                 next_ms: Some(3_600_000),
                 is_poller: false,
                 tokens: 0,
@@ -1292,6 +1316,7 @@ mod tests {
                     group: String::new(),
                     icon: String::new(),
                     orphan: false,
+                    stale: false,
                     next_ms: None,
                     is_poller: false,
                     tokens: 0,
