@@ -925,9 +925,14 @@ fn render_peek_rails(
 ) {
     let gutter = SELECTION_MARKER_WIDTH;
     for (d, row) in view.rows.iter().enumerate() {
-        if !matches!(row.kind, RowKind::Peek { empty: false }) {
+        // A real peek row (`Some(status)`); the `None` placeholder has no rail and is left to
+        // the normal Service cell (no overpaint). The status keys the ST glyph's hue.
+        let RowKind::Peek {
+            status: Some(status),
+        } = row.kind
+        else {
             continue;
-        }
+        };
         // Only rows in the visible window (below the scroll offset, above the body floor). The
         // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
         if d < offset {
@@ -944,7 +949,7 @@ fn render_peek_rails(
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new(row.service.as_str()).style(peek_line_style(false, color)),
+            Paragraph::new(peek_row_spans(row.service.as_str(), status, color)),
             rect,
         );
     }
@@ -1401,6 +1406,25 @@ fn peek_line_style(empty: bool, color: bool) -> Style {
     }
 }
 
+/// Split a **real** peek's pre-rendered full-width line ([`peek_row_line`](crate::treeview))
+/// into two spans so its rightmost `ST` glyph carries the tree's status hue: the dim
+/// label+OUT/TOOK prefix in [`peek_line_style`], then the `ST` glyph via the shared
+/// [`status_cell`] (the exact `status_style` the run tree paints — green/red-bold/yellow/
+/// dark-gray, degrading to bold/dim under `NO_COLOR`), so the peek and tree cannot drift into
+/// two colour maps. The line provably ends with `status_glyph(status, false)` (`rail_line`
+/// right-flushes `ST` last with no trailing pad), so `strip_suffix` is exact; `unwrap_or`
+/// degrades to today's flat-but-correct render if that invariant ever breaks. A peek is never
+/// a recovered rollup nor the selected row, so `recovered`/`selected` are `false` — matching
+/// `peek_row_line` and the tree's rule (selection changes weight, never hue). **Pure**.
+fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'static> {
+    let glyph = status_glyph(status, false);
+    let prefix = service.strip_suffix(glyph).unwrap_or(service);
+    Line::from(vec![
+        Span::styled(prefix.to_string(), peek_line_style(false, color)),
+        status_cell(status, false, false, color),
+    ])
+}
+
 /// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
 /// state tint layered on top, so a crashed/stopped service reads across the *entire* line,
 /// not just its `state` cell. Selection stays carried by the modifier (BOLD selected / DIM
@@ -1469,10 +1493,10 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             // peek's Service cell is emptied: its full-width line right-flushes past the Service
             // column boundary (a `Table` cell clips to its column), so `render_peek_rails`
             // overpaints the pre-rendered `service` line into the row's full-content-width rect.
-            RowKind::Group { .. } | RowKind::Peek { empty: true } => {
+            RowKind::Group { .. } | RowKind::Peek { status: None } => {
                 Cell::from(row.service.as_str())
             }
-            RowKind::Peek { empty: false } => Cell::from(""),
+            RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
@@ -1499,8 +1523,8 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         RowKind::Group { .. } => row_style(selected, color),
         // A peek row is never the selected row (the cursor skips it), so it always takes the
         // dim unselected style — the ambient glance reads quieter than the services above it.
-        // The `empty` placeholder adds italic so it reads as an absence, not a status word.
-        RowKind::Peek { empty } => peek_line_style(empty, color),
+        // The `None` placeholder adds italic so it reads as an absence, not a status word.
+        RowKind::Peek { status } => peek_line_style(status.is_none(), color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
@@ -4272,6 +4296,121 @@ mod tests {
     }
 
     #[test]
+    fn peek_st_span_matches_the_tree_st_span_per_status() {
+        // The peek's ST glyph must be the *same* span the tree paints — the shared
+        // `status_cell`/`status_style`, not a second colour map. Over an adversarial
+        // right-flushed peek string (a width-2 box-bar gutter, a VS15 kind glyph, a label that
+        // *itself* embeds a copy of the status glyph, then the OUT/TOOK rail, ending with the
+        // status glyph as `rail_line` right-flushes it), for every status × color the last span
+        // of `peek_row_spans` equals `status_cell(status, false, false, color)` in content and
+        // style — proving green/red-bold/dark-gray-dim and the NO_COLOR bold/dim degradation are
+        // exactly the tree's `status_style`, from the one helper.
+        for status in [
+            NodeStatus::Ok,
+            NodeStatus::Failed,
+            NodeStatus::Killed,
+            NodeStatus::Skipped,
+            NodeStatus::Running,
+            NodeStatus::Unknown,
+        ] {
+            let glyph = status_glyph(status, false);
+            // The prefix carries an earlier copy of the glyph: a naive first-match split would
+            // mis-colour it, so this pins that only the trailing ST glyph is peeled.
+            let prefix = format!("▏ ⚙\u{fe0e} git -C $d fetch {glyph} origin …   0 ln  1.9s  ");
+            let service = format!("{prefix}{glyph}");
+            for color in [false, true] {
+                let line = peek_row_spans(&service, status, color);
+                assert_eq!(
+                    line.spans.len(),
+                    2,
+                    "the peek row splits into a dim prefix + the ST cell"
+                );
+                assert_eq!(
+                    line.spans.last().unwrap(),
+                    &status_cell(status, false, false, color),
+                    "peek ST span == tree ST span for {status:?} (color={color})"
+                );
+                // strip_suffix peeled only the trailing glyph: the in-label copy stays in the dim
+                // prefix (not re-hued), and the prefix carries the peek's dim (non-italic) style.
+                let first = line.spans.first().unwrap();
+                assert_eq!(
+                    first.content.as_ref(),
+                    prefix.as_str(),
+                    "the prefix keeps the whole label (incl. the earlier glyph)"
+                );
+                assert_eq!(
+                    first.style,
+                    peek_line_style(false, color),
+                    "the label/OUT/TOOK prefix rides the dim peek style"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn peek_st_hue_matches_the_tree_for_the_same_node() {
+        // The *same* closed Cmd node rendered two ways — expanded as an inline peek (list) and as
+        // a run tree — must carry the identical status hue on its ST glyph, the value the tree has
+        // always shown. This drives `render_peek_rails` end-to-end (it must read the shared
+        // `status_cell`), not just the pure helper.
+        use afkd_engine::trace::NodeStatus as EngineNodeStatus;
+        for (engine, status) in [
+            (EngineNodeStatus::Ok, NodeStatus::Ok),
+            (EngineNodeStatus::Failed, NodeStatus::Failed),
+        ] {
+            let base = one_closed_cmd_model(engine, "cargo test");
+            let (w, h) = (120u16, 12u16);
+
+            // List: expand the service so its peek line renders.
+            let mut list = base.clone();
+            list.select_initial();
+            list.apply_intent(crate::model::UiIntent::ToggleCollapse);
+            list.set_list_content_width(list_content_width(w));
+            let lterm = render_list_buf(&list, w, h, true);
+            let lbuf = lterm.backend().buffer();
+            let ly = (0..h)
+                .find(|&y| row_text(lbuf, y, w).contains("cargo test"))
+                .expect("the peek's activity line renders");
+
+            // Tree: the same node in the run-tree view.
+            let mut tree = base.clone();
+            tree.apply_intent(crate::model::UiIntent::TreeOpen);
+            let tterm = render_tree_buf(&tree, w, h, true);
+            let tbuf = tterm.backend().buffer();
+            let ty = (0..h)
+                .find(|&y| row_text(tbuf, y, w).contains("cargo test"))
+                .expect("the tree's node row renders");
+
+            let g = status_glyph(status, false);
+            let lc = glyph_col(lbuf, ly, w, g).expect("the peek's ST glyph");
+            let tc = glyph_col(tbuf, ty, w, g).expect("the tree's ST glyph");
+            let want_fg = status_style(status, false, false, true).fg;
+            assert_eq!(
+                cell_fg(lbuf, lc, ly),
+                want_fg,
+                "the peek ST carries the status_style hue for {status:?}"
+            );
+            assert_eq!(
+                cell_fg(lbuf, lc, ly),
+                cell_fg(tbuf, tc, ty),
+                "the peek and tree ST hues match for {status:?}"
+            );
+            // Weight follows the peek's own `status_style` (never selected): BOLD for a failure,
+            // DIM otherwise. (The tree's lone node here is boot-selected, so its ST bolds — a
+            // selection weight change, not a hue one, which is exactly why the fg still matches.)
+            let want_mod = if matches!(status, NodeStatus::Failed) {
+                Modifier::BOLD
+            } else {
+                Modifier::DIM
+            };
+            assert!(
+                cell_mod(lbuf, lc, ly).contains(want_mod),
+                "the peek ST weight follows status_style for {status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_peek_placeholder_is_not_right_flushed() {
         // An expanded service with **no** captured activity shows only the left dim-italic
         // `empty` placeholder within the Service column — no right-flushed rail (it is not
@@ -4678,6 +4817,48 @@ mod tests {
             );
         }
         m.apply_intent(UiIntent::TreeOpen);
+        m
+    }
+
+    /// Seed a one-service model with a single **closed** top-level `Cmd` node (`label`) at
+    /// `status` — the shared fixture for the peek↔tree ST-hue parity test. Returned before any
+    /// view is opened so the caller renders it both as a list peek and as a run tree.
+    fn one_closed_cmd_model(
+        status: afkd_engine::trace::NodeStatus,
+        label: &str,
+    ) -> crate::model::DashboardModel {
+        use crate::model::{CardModel, DashboardModel};
+        use afkd_engine::trace::{NodeKind, OutSize, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)],
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: tree_stamp(),
+            },
+        );
+        m.apply_trace(
+            "svc",
+            TraceEvent::Closed {
+                id: 1,
+                status,
+                elapsed_ms: 1_200,
+                out: Some(OutSize::Lines(14)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
         m
     }
 

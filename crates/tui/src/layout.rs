@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
+use crate::tracetree::NodeStatus;
 
 /// One column of the list body. The **single** vocabulary the shell projects into a
 /// header label, a width `Constraint`, a body cell, and the flex arithmetic — so a
@@ -192,10 +193,12 @@ pub enum RowKind {
     /// [`service`](Row::service) cell (gutter + width-truncated text) dim and leaves every other
     /// cell empty.
     Peek {
-        /// Whether this is the `empty` placeholder (an expanded service with no captured
-        /// activity) rather than a real activity line — the shell renders the placeholder
-        /// dim+**italic** (an absence) and a real line dim only.
-        empty: bool,
+        /// The peek node's status, or `None` for the `empty` placeholder (an expanded service
+        /// with no captured activity). `None` is the placeholder case — the shell renders it
+        /// dim+**italic** (an absence) and paints no rail; `Some(status)` is a real activity
+        /// line, dim only, whose right-flushed ST glyph the shell hues via the tree's shared
+        /// `status_cell`/`status_style` (the peek and tree cannot drift into two colour maps).
+        status: Option<NodeStatus>,
     },
 }
 
@@ -420,7 +423,9 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // plain dim-italic `empty` word, budgeted within the Service column (no rail, no
                 // overpaint). Every other cell is empty — a peek carries no state/counts/timing.
                 use unicode_width::UnicodeWidthStr;
-                let empty = line.is_none();
+                // `None` is the empty placeholder; `Some(status)` a real activity line whose
+                // ST glyph the shell hues via the tree's shared `status_cell`.
+                let status = line.map(|pl| pl.status);
                 let gutter = peek_gutter(top_level, last);
                 let service = match line {
                     None => {
@@ -451,7 +456,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     fail_count: 0,
                     next: String::new(),
                     elapsed: String::new(),
-                    kind: RowKind::Peek { empty },
+                    kind: RowKind::Peek { status },
                 }
             }
         })

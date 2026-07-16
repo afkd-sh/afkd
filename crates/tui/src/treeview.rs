@@ -933,8 +933,10 @@ pub struct PeekLine {
     pub label: String,
     /// The node's kind — the [`RailNode`] fact the OUT cell's branch reads.
     kind: NodeKind,
-    /// The node's status — the ST glyph, and the gate on the OUT/TOOK cells.
-    status: NodeStatus,
+    /// The node's status — the ST glyph, and the gate on the OUT/TOOK cells. `pub` so the
+    /// layout layer can key the peek's ST hue off it ([`shell::peek_row_spans`]), reusing the
+    /// tree's `status_cell`/`status_style` rather than a second colour map.
+    pub status: NodeStatus,
     /// The subtree agent cost (a root/agent/container carries one; a leaf does not).
     cost: Option<f64>,
     /// The node's output size, or `None`.
