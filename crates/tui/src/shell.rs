@@ -1193,7 +1193,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                     Style::default(),
                     color,
                 )));
-                ("force stop".into(), lines)
+                ("Force stop".into(), lines)
             }
             ConfirmVerb::Fire { skipped } => {
                 // The group-`t` fire gate. The count in the title is authoritative — the list
@@ -1220,7 +1220,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                     Style::default(),
                     color,
                 )));
-                (format!("fire {count} services").into(), lines)
+                (format!("Fire {count} services").into(), lines)
             }
         };
         render_popup(frame, &title, lines, color);
@@ -3959,7 +3959,7 @@ mod tests {
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
-            screen.contains("fire 2 services"),
+            screen.contains("Fire 2 services"),
             "the title states the authoritative count: {screen}"
         );
         assert!(
@@ -3997,7 +3997,7 @@ mod tests {
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
-            screen.contains("fire 12 services"),
+            screen.contains("Fire 12 services"),
             "the title counts the whole eligible set: {screen}"
         );
         // The first ten render; the eleventh/twelfth are folded into the tail.

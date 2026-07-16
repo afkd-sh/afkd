@@ -1949,7 +1949,7 @@ fn top_trigger_key_fires_a_none_service_once() {
 /// The group-`t` fire-confirm Proof (ADR-0026): a `t` on a group of >1 idle member
 /// no longer fires on the first press — it opens a confirm modal naming exactly the services it
 /// is about to fire, and only `y` releases the fan-out. Two `none`-trigger services share the
-/// default group; `g` selects the header, `t` raises the modal (`fire 2 services`, both names)
+/// default group; `g` selects the header, `t` raises the modal (`Fire 2 services`, both names)
 /// and **neither** log exists yet (the first `t` wrote nothing); `y` fires both and the daemon
 /// runs each once (both logs appear). Proves the gate lives shell-side — an unconfirmed
 /// multi-service fire never reaches the wire — end to end. Detaches cleanly (exit 0) and the
@@ -1997,7 +1997,7 @@ fn top_group_t_confirms_then_fires_every_member() {
     tui.send(b"g");
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("fire 2 services")
+        tui.wait_until(BUDGET, |s| s.contains("Fire 2 services")
             && s.contains("svc_one")
             && s.contains("svc_two")
             && s.contains("[y] fire all")),
