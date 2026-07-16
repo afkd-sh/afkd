@@ -335,11 +335,7 @@ pub fn flatten(
         let has_children = !node.children.is_empty();
         let is_collapsed = is_row_collapsed(tree, node, overrides);
         let (status, recovered) = display_status(tree, node, is_collapsed);
-        let label = if node.detail.is_empty() {
-            node.label.clone()
-        } else {
-            format!("{} · {}", node.label, node.detail)
-        };
+        let label = node_line(node);
         out.push(TreeRow {
             id: frame.id,
             guides: frame.guides.clone(),
@@ -833,6 +829,18 @@ pub(crate) fn footer(following: bool) -> Vec<Hint> {
     ]
 }
 
+/// The text after the kind glyph for one node: its `label`, or `label · detail` when the node
+/// carries a detail. Shared by the run-tree render ([`flatten`]) and the service-view peek
+/// (`model::refresh_peek`) so the two surfaces cannot drift. Each caller prepends
+/// [`kind_glyph`] itself (the tree row carries `kind` separately; the peek stringifies it).
+pub fn node_line(node: &Node) -> String {
+    if node.detail.is_empty() {
+        node.label.clone()
+    } else {
+        format!("{} · {}", node.label, node.detail)
+    }
+}
+
 /// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
 ///
 /// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
@@ -1141,6 +1149,38 @@ mod tests {
         });
         let rows = flatten(&tree, &none(), None);
         assert_eq!(rows[0].label, "builder · 20-plan-build.md");
+    }
+
+    #[test]
+    fn node_line_composes_label_and_detail() {
+        // The shared helper the tree render and the peek both route through: `label · detail`
+        // when a detail is present, a bare `label` when it is empty.
+        let mut tree = TraceTree::default();
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Agent,
+                label: "builder".into(),
+                detail: "20-plan-build.md".into(),
+            },
+            at: stamp(),
+        });
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 2,
+                parent: None,
+                kind: NodeKind::Guard,
+                label: "test -f blocked".into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        });
+        assert_eq!(
+            node_line(tree.get(1).unwrap()),
+            "builder · 20-plan-build.md"
+        );
+        assert_eq!(node_line(tree.get(2).unwrap()), "test -f blocked");
     }
 
     #[test]

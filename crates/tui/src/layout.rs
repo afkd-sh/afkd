@@ -3110,6 +3110,12 @@ mod tests {
     /// Open the activity peek on a single top-level (`group none`) service carrying one trace
     /// node labelled `label`, returning the model ready to lay out.
     fn peeked_service(label: &str) -> DashboardModel {
+        peeked_service_detail(label, "")
+    }
+
+    /// [`peeked_service`], but the node also carries `detail` — so the peek line is the composed
+    /// `<glyph> <label> · <detail>` (a tool node's shape).
+    fn peeked_service_detail(label: &str, detail: &str) -> DashboardModel {
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
@@ -3125,7 +3131,7 @@ mod tests {
                     parent: None,
                     kind: NodeKind::Cmd,
                     label: label.into(),
-                    detail: String::new(),
+                    detail: detail.into(),
                 },
                 at: StampTime {
                     year: 2026,
@@ -3175,6 +3181,33 @@ mod tests {
                 && peek.next.is_empty()
                 && peek.elapsed.is_empty(),
             "a peek row carries only its Service cell"
+        );
+    }
+
+    #[test]
+    fn peek_line_with_a_detail_truncates_with_an_ellipsis() {
+        // A longer `label · detail` (a tool node's shape) still clips to `…` inside the
+        // Service cell at the stamped width — it never reflows the column onto a second row.
+        use unicode_width::UnicodeWidthStr;
+        let mut m = peeked_service_detail("Bash", "cargo test -p afkd-config --all-features");
+        m.set_list_content_width(14); // a tight budget forces truncation
+        let v = list_view(&m, Instant::now());
+        let peeks: Vec<_> = v
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
+            .collect();
+        assert_eq!(peeks.len(), 1, "the long line stays a single peek row");
+        let peek = peeks[0];
+        assert!(
+            peek.service.ends_with('…'),
+            "the composed label · detail truncates with an ellipsis: {:?}",
+            peek.service
+        );
+        assert!(
+            UnicodeWidthStr::width(peek.service.as_str()) <= 14,
+            "the truncated line stays within the stamped budget: {:?}",
+            peek.service
         );
     }
 

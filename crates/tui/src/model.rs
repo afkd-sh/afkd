@@ -287,7 +287,7 @@ pub struct CardModel {
     pub trace: TraceTree,
     /// The heartbeat-throttled snapshot of this service's most-recent activity, shown inline
     /// when the service's **peek** is expanded (the service-tree third expand level): the last
-    /// [`PEEK_LINES`] trace nodes formatted `<kind-glyph> <label>`, oldest→newest, untruncated
+    /// [`PEEK_LINES`] trace nodes formatted `<kind-glyph> <label> · <detail>`, oldest→newest, untruncated
     /// (the layout width-budgets each line). Written **only** by
     /// [`refresh_peek`](DashboardModel::refresh_peek) (once per second off the client
     /// heartbeat, and once on toggle-open), never by the per-line `apply_trace`/`apply_log`
@@ -2912,7 +2912,7 @@ impl DashboardModel {
     /// feedback), so a busy service folding many `apply_trace` events between heartbeats yields
     /// exactly **one** peek recompute, not one per event: the per-line folds never touch
     /// `peek`, only this does. Each peeked service's snapshot is the newest [`PEEK_LINES`] trace
-    /// nodes formatted `<kind-glyph> <label>` (oldest→newest); a service whose peek is closed
+    /// nodes formatted `<kind-glyph> <label> · <detail>` (oldest→newest); a service whose peek is closed
     /// has its snapshot cleared, so it never carries stale lines into a later re-open.
     pub fn refresh_peek(&mut self) {
         for card in &mut self.cards {
@@ -2921,7 +2921,13 @@ impl DashboardModel {
                     .trace
                     .recent(PEEK_LINES)
                     .into_iter()
-                    .map(|node| format!("{} {}", treeview::kind_glyph(node.kind), node.label))
+                    .map(|node| {
+                        format!(
+                            "{} {}",
+                            treeview::kind_glyph(node.kind),
+                            treeview::node_line(node)
+                        )
+                    })
                     .collect();
             } else {
                 card.peek.clear();
@@ -3312,6 +3318,32 @@ mod tests {
                     kind,
                     label: label.into(),
                     detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+    }
+
+    /// Fold an `Opened` carrying a `detail` (node `id` under `parent`) — a tool node puts its
+    /// headline in `label` and the command/args in `detail`, which the peek must append.
+    fn topen_detail(
+        m: &mut DashboardModel,
+        service: &str,
+        id: u64,
+        parent: Option<u64>,
+        kind: afkd_engine::trace::NodeKind,
+        label: &str,
+        detail: &str,
+    ) {
+        m.apply_trace(
+            service,
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: detail.into(),
                 },
                 at: tstamp(),
             },
@@ -5579,6 +5611,39 @@ mod tests {
         assert!(
             peek_texts(&m).iter().all(|p| !p.contains("git diff")),
             "raw stdout never leaks into the peek"
+        );
+    }
+
+    #[test]
+    fn peek_appends_the_node_detail_like_the_run_tree() {
+        // A tool node puts "Bash" in `label` and the command in `detail`; the peek must append it
+        // as `<glyph> <label> · <detail>` (identical to the run tree, via the shared
+        // `treeview::node_line`), while a detail-less node stays a bare `<glyph> <label>`.
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        topen_detail(
+            &mut m,
+            "svc",
+            1,
+            None,
+            NodeKind::Tool,
+            "Bash",
+            "cargo test -p afkd-config",
+        );
+        topen_kind(&mut m, "svc", 2, None, NodeKind::Guard, "test -f blocked");
+
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // peek svc (toggles + refreshes)
+
+        let g = treeview::kind_glyph;
+        let expected = vec![
+            format!("{} Bash · cargo test -p afkd-config", g(NodeKind::Tool)),
+            format!("{} test -f blocked", g(NodeKind::Guard)),
+        ];
+        assert_eq!(
+            peek_texts(&m),
+            expected,
+            "the tool line shows its detail; the detail-less guard line is unchanged"
         );
     }
 
