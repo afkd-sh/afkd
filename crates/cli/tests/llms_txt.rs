@@ -326,6 +326,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "o",     // `o` opens the run tree from the dashboard
     "enter", // `enter`/`space` collapse a group or peek a service's activity
     "space",
+    "empty", // the placeholder a peeked service with no captured activity shows
     // Markdown fence info strings the doc talks about.
     "conf",
     "text", // Metasyntax: `times <n>` and a `foreach k v…` loop variable.

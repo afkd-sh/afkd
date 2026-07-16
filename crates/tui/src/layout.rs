@@ -191,7 +191,12 @@ pub enum RowKind {
     /// carries no badge, no orphan sigil, and is never the selected row — the shell renders its
     /// [`service`](Row::service) cell (gutter + width-truncated text) dim and leaves every other
     /// cell empty.
-    Peek,
+    Peek {
+        /// Whether this is the `empty` placeholder (an expanded service with no captured
+        /// activity) rather than a real activity line — the shell renders the placeholder
+        /// dim+**italic** (an absence) and a real line dim only.
+        empty: bool,
+    },
 }
 
 /// The whole neutral list view: a pinned header line, the column header labels, the
@@ -400,6 +405,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
             }
             VisibleRow::Peek {
                 text,
+                empty,
                 top_level,
                 last,
             } => {
@@ -421,7 +427,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     fail_count: 0,
                     next: String::new(),
                     elapsed: String::new(),
-                    kind: RowKind::Peek,
+                    kind: RowKind::Peek { empty },
                 }
             }
         })
@@ -750,6 +756,12 @@ fn footer(
                 Hint::key("Ctrl+R", "reload"),
                 Hint::key("o", "tree"),
                 Hint::key("i", "info"),
+                // `Enter` (also `Space`) opens this service's activity peek (the third expand
+                // level) — a service-inspection gesture alongside `o tree`/`i info`. Named only
+                // on a service row; a group header's footer advertises its own collapse verb
+                // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
+                // Enter/Space only — the hint teaches it.
+                Hint::key("Enter", "peek"),
                 Hint::key("Ctrl+U/D", "½page"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
@@ -763,7 +775,7 @@ fn footer(
         // it), so a `Some(Peek)` here is unreachable — it falls back to this global footer.
         None
         | Some(Row {
-            kind: RowKind::Peek,
+            kind: RowKind::Peek { .. },
             ..
         }) => {
             let mut hints = vec![
@@ -926,7 +938,7 @@ mod tests {
     fn badge_of(row: &Row) -> Badge {
         match row.kind {
             RowKind::Service { badge, .. } => badge,
-            RowKind::Group { .. } | RowKind::Peek => panic!("row has no badge"),
+            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no badge"),
         }
     }
 
@@ -935,7 +947,7 @@ mod tests {
     fn orphan_of(row: &Row) -> bool {
         match row.kind {
             RowKind::Service { orphan, .. } => orphan,
-            RowKind::Group { .. } | RowKind::Peek => panic!("row has no orphan flag"),
+            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no orphan flag"),
         }
     }
 
@@ -944,7 +956,7 @@ mod tests {
     fn stale_of(row: &Row) -> bool {
         match row.kind {
             RowKind::Service { stale, .. } => stale,
-            RowKind::Group { .. } | RowKind::Peek => panic!("row has no stale flag"),
+            RowKind::Group { .. } | RowKind::Peek { .. } => panic!("row has no stale flag"),
         }
     }
 
@@ -1396,8 +1408,9 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // Inert keys are absent.
-        for absent in ["l log", "i info", "s start", "r restart"] {
+        // Inert keys are absent — including the service-only `Enter peek` (a group header
+        // advertises its own collapse toggle, not a peek).
+        for absent in ["l log", "i info", "s start", "r restart", "peek"] {
             assert!(
                 !v.footer_text().contains(absent),
                 "{absent} leaked: {:?}",
@@ -1822,6 +1835,13 @@ mod tests {
         // The half-page nav key (bound in the list view) is advertised on a service row too.
         assert!(
             v.footer_text().contains("Ctrl+U/D ½page"),
+            "got {:?}",
+            v.footer_text()
+        );
+        // The service-only activity-peek toggle is advertised (the Enter/Space peek is
+        // otherwise undiscoverable).
+        assert!(
+            v.footer_text().contains("Enter peek"),
             "got {:?}",
             v.footer_text()
         );
@@ -3135,7 +3155,7 @@ mod tests {
         let peek = v
             .rows
             .iter()
-            .find(|r| matches!(r.kind, RowKind::Peek))
+            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .expect("an expanded service emits a peek row");
         assert!(
             peek.service.ends_with('…'),
@@ -3167,7 +3187,7 @@ mod tests {
         let peek = v
             .rows
             .iter()
-            .find(|r| matches!(r.kind, RowKind::Peek))
+            .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .unwrap();
         assert!(
             peek.service.starts_with(TREE_BODY_BAR),

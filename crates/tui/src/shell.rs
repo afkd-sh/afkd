@@ -1335,6 +1335,21 @@ fn row_style(selected: bool, color: bool) -> Style {
     }
 }
 
+/// The whole-line style for an activity-peek row: always the dim unselected [`row_style`] (a
+/// peek is never selected), plus [`Modifier::ITALIC`] when it is the `empty` placeholder. The
+/// italic makes an expanded service with no captured activity read as a deliberate absence
+/// rather than a status word (a real activity line stays dim only). Color-independent — the
+/// distinction is a modifier, so it survives `NO_COLOR`. **Pure** — unit-tested without a
+/// terminal.
+fn peek_line_style(empty: bool, color: bool) -> Style {
+    let base = row_style(false, color);
+    if empty {
+        base.add_modifier(Modifier::ITALIC)
+    } else {
+        base
+    }
+}
+
 /// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
 /// state tint layered on top, so a crashed/stopped service reads across the *entire* line,
 /// not just its `state` cell. Selection stays carried by the modifier (BOLD selected / DIM
@@ -1380,7 +1395,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             RowKind::Service { badge, .. } => badge_cell(badge, color),
             RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, color),
             // A group with no crash, and every peek row, carry no state badge.
-            RowKind::Group { crashed: false, .. } | RowKind::Peek => Cell::from(""),
+            RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
         },
         // A service cell carries the name (tree-connector-prefixed) plus a single trailing
         // ADR-0028 reconcile sigil (`!` orphan, `*` stale) when set — bound directly to the
@@ -1401,7 +1416,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             // A group cell and a peek cell both carry their pre-rendered `service` string raw
             // (no orphan sigil): the group its icon-prefixed name, the peek its gutter +
             // width-truncated activity line.
-            RowKind::Group { .. } | RowKind::Peek => Cell::from(row.service.as_str()),
+            RowKind::Group { .. } | RowKind::Peek { .. } => Cell::from(row.service.as_str()),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
@@ -1428,7 +1443,8 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         RowKind::Group { .. } => row_style(selected, color),
         // A peek row is never the selected row (the cursor skips it), so it always takes the
         // dim unselected style — the ambient glance reads quieter than the services above it.
-        RowKind::Peek => row_style(false, color),
+        // The `empty` placeholder adds italic so it reads as an absence, not a status word.
+        RowKind::Peek { empty } => peek_line_style(empty, color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
@@ -2802,6 +2818,7 @@ mod tests {
             "q quit",
             "t trigger",
             "r restart",
+            "Enter peek",
         ] {
             let count = texts.iter().filter(|l| l.contains(hint)).count();
             assert_eq!(count, 1, "hint {hint:?} sits intact on one row: {texts:?}");
@@ -3212,6 +3229,34 @@ mod tests {
         // Color on → the selected row also brightens to White; color off → no fg.
         assert_eq!(row_style(true, true).fg, Some(Color::White));
         assert_eq!(row_style(true, false).fg, None);
+    }
+
+    #[test]
+    fn peek_line_style_italicizes_only_the_empty_placeholder() {
+        // A peek row is always DIM (never selected); the `empty` placeholder adds ITALIC so it
+        // reads as an absence, a real activity line does not. The distinction is a modifier, so
+        // it holds with color on or off.
+        for color in [false, true] {
+            let empty = peek_line_style(true, color);
+            assert!(
+                empty.add_modifier.contains(Modifier::DIM),
+                "the empty peek stays dim"
+            );
+            assert!(
+                empty.add_modifier.contains(Modifier::ITALIC),
+                "the empty placeholder italicizes as an absence"
+            );
+
+            let line = peek_line_style(false, color);
+            assert!(
+                line.add_modifier.contains(Modifier::DIM),
+                "a real activity line stays dim"
+            );
+            assert!(
+                !line.add_modifier.contains(Modifier::ITALIC),
+                "a real activity line is not italic"
+            );
+        }
     }
 
     #[test]

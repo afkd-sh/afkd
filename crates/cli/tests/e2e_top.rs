@@ -2203,6 +2203,59 @@ fn top_log_view_opens_and_renders_the_service_log() {
     detach_and_drain(tui, daemon);
 }
 
+/// The service **activity-peek** discoverability + empty state over the wire: a
+/// service that never fires (`interval 1h`) has no captured activity, so its peek is empty.
+/// With the svc row selected the footer advertises the toggle (`Enter peek`) — the only
+/// affordance that teaches the otherwise-invisible gesture — and toggling the peek open
+/// (`Space`, the same intent as `Enter`) renders the single `empty` placeholder beneath it,
+/// **not** `idle` (which would collide with the `Idle` badge). All client-local
+/// `UiIntent`s, no daemon round-trip.
+#[test]
+fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Step off the group header onto the svc member so the service-row footer renders.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+
+    // AC: a selected service row advertises the peek toggle — the discoverability fix.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Enter peek")),
+        "the service-row footer never advertised `Enter peek`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `Space` (same intent as `Enter`) opens the peek. The service never fired, so it has no
+    // captured activity → the single `empty` placeholder, never `idle`.
+    tui.send(b" ");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("empty") && !s.contains("idle")),
+        "the empty peek never rendered its `empty` placeholder (or leaked `idle`); \
+         last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
 /// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
 /// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that

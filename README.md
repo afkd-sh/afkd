@@ -295,9 +295,10 @@ peeks it, exactly like a grouped service.
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
 last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —
-non-selectable rows the cursor jumps over, refreshed once a second. It is the ambient
-glance: for the full picture, `o` opens the run tree and its `o` drills into the log's
-whole scrollback.
+non-selectable rows the cursor jumps over, refreshed once a second. A service with no
+captured activity yet (e.g. just after attach) shows a single dim-italic `empty`
+placeholder instead. It is the ambient glance: for the full picture, `o` opens the run
+tree and its `o` drills into the log's whole scrollback.
 
 The per-service run-tree view is the **default** run view (`o` to enter from the list,
 `Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls

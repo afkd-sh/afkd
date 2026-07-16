@@ -212,9 +212,13 @@ pub struct LastFire {
 /// `o` log and `e` run tree are the overflow path).
 pub(crate) const PEEK_LINES: usize = 5;
 
-/// The single dim placeholder row a peeked service with **no** recent activity shows, so an
-/// expanded idle/parked service reads as a deliberate `idle` rather than a broken empty gap.
-pub(crate) const PEEK_IDLE: &str = "idle";
+/// The single dim-italic placeholder row a peeked service with **no** captured activity shows,
+/// so an expanded service reads as a deliberate absence rather than a broken empty gap. The
+/// word is deliberately **not** `idle` — that would collide with the [`Badge::Idle`] state, so a
+/// busy service the client hasn't yet captured activity for (e.g. right after attach) would read
+/// as a lifecycle state. The italic (set at the style seam, not here) reinforces "nothing to
+/// show", not "a status word".
+pub(crate) const PEEK_EMPTY: &str = "empty";
 
 /// One service's card in the dashboard.
 #[derive(Debug, Clone)]
@@ -289,7 +293,7 @@ pub struct CardModel {
     /// heartbeat, and once on toggle-open), never by the per-line `apply_trace`/`apply_log`
     /// folds — so a busy service does not repaint the tree on every activity event. Empty for a
     /// service whose peek is closed, or whose trace holds nothing (the layout then emits the
-    /// single dim [`PEEK_IDLE`] row).
+    /// single dim-italic [`PEEK_EMPTY`] row).
     pub peek: Vec<String>,
     /// Whether the service was removed from the config but is still running (ADR-0028):
     /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
@@ -632,17 +636,21 @@ pub enum VisibleRow<'a> {
         top_level: bool,
     },
     /// A **non-selectable** activity-peek row emitted beneath an expanded service: one line of
-    /// its recent trace/narration (`<kind-glyph> <label>`), or the dim [`PEEK_IDLE`]
-    /// placeholder when the service has no activity. The cursor skips these
+    /// its recent trace/narration (`<kind-glyph> <label>`), or the dim-italic [`PEEK_EMPTY`]
+    /// placeholder when the service has no captured activity. The cursor skips these
     /// ([`is_selectable`]); [`top_level`](Self::Peek::top_level)/[`last`](Self::Peek::last)
     /// carry the parent service's tree position so the renderer indents the peek one level
     /// under it (blank/continuation guide + body bar).
     ///
     /// [`is_selectable`]: DashboardModel::is_selectable
     Peek {
-        /// The activity line to render (already `<kind-glyph> <label>` or [`PEEK_IDLE`]),
+        /// The activity line to render (already `<kind-glyph> <label>` or [`PEEK_EMPTY`]),
         /// borrowed from the parent card's cached [`peek`](CardModel::peek) snapshot.
         text: &'a str,
+        /// Whether this is the [`PEEK_EMPTY`] placeholder (no captured activity) rather than a
+        /// real activity line — the style seam reads it to render the placeholder dim+**italic**
+        /// (an absence) and a real line dim only.
+        empty: bool,
         /// Whether the parent service is a top-level (`group none`) row (no connector): the
         /// peek then indents by just the body bar, not a group guide + body bar.
         top_level: bool,
@@ -1745,7 +1753,7 @@ impl DashboardModel {
     /// service's peek is expanded (the third expand level). A peeked service with cached
     /// activity emits one non-selectable [`VisibleRow::Peek`] per line (its heartbeat-throttled
     /// [`peek`](CardModel::peek) snapshot); a peeked service with no activity emits the single
-    /// dim [`PEEK_IDLE`] placeholder, never an empty gap. A service whose peek is closed emits
+    /// dim-italic [`PEEK_EMPTY`] placeholder, never an empty gap. A service whose peek is closed emits
     /// nothing. Called from [`build_rows`](Self::build_rows) at both service-push sites so the
     /// flatten stays the sole authority over the visible-row sequence (the clamp==render
     /// invariant). `top_level`/`last` carry the parent's tree position for the renderer's indent.
@@ -1761,7 +1769,8 @@ impl DashboardModel {
         }
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
-                text: PEEK_IDLE,
+                text: PEEK_EMPTY,
+                empty: true,
                 top_level,
                 last,
             });
@@ -1769,6 +1778,7 @@ impl DashboardModel {
             for line in &card.peek {
                 rows.push(VisibleRow::Peek {
                     text: line.as_str(),
+                    empty: false,
                     top_level,
                     last,
                 });
@@ -5579,13 +5589,21 @@ mod tests {
     }
 
     #[test]
-    fn idle_service_peek_shows_the_idle_placeholder() {
-        // Expanding a service with no activity shows exactly one dim `idle` row, never an
-        // empty gap or a crash.
+    fn empty_service_peek_shows_the_empty_placeholder() {
+        // Expanding a service with no captured activity shows exactly one placeholder row
+        // (never an empty gap or a crash), reading `empty` — not `idle`, which would collide
+        // with the `Idle` badge state.
         let mut m = peekable(); // svc has an empty trace
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse);
-        assert_eq!(peek_texts(&m), vec![PEEK_IDLE.to_string()]);
+        assert_eq!(peek_texts(&m), vec![PEEK_EMPTY.to_string()]);
+        // The placeholder word must not collide with the `Idle` badge label (case-insensitive):
+        // a busy-but-uncaptured service reads as an absence, not a lifecycle state.
+        assert_ne!(
+            PEEK_EMPTY.to_ascii_lowercase(),
+            Badge::Idle.label().to_ascii_lowercase(),
+            "the empty-peek word must not collide with the Idle badge"
+        );
     }
 
     #[test]
