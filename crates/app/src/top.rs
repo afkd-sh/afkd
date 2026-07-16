@@ -48,7 +48,10 @@ use afkd_engine::trace::{
 };
 use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
-use afkd_tui::{Badge, CardModel, Control, DashboardModel, LogLine, ServiceEvent, Shell};
+use afkd_tui::{
+    Badge, CardModel, ConfirmVerb, Control, DashboardModel, LogLine, PendingConfirm, ServiceEvent,
+    Shell,
+};
 
 use crate::proto::{
     self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
@@ -706,7 +709,7 @@ where
         let polled = shell
             .poll_control(
                 TICK,
-                model.is_confirming_force(),
+                model.is_confirming(),
                 model.is_help_open(),
                 model.is_filter_typing(),
                 model.is_log_view(),
@@ -1009,15 +1012,55 @@ fn dispatch_top_control(
                 .filter(|c| matches!(c.badge, Badge::Stopping))
                 .map(|c| c.name.clone())
                 .collect();
-            model.request_force(targets);
+            model.request_confirm(ConfirmVerb::Force, targets);
             true
         }
-        // The confirm modal's `y`: fan out one `Force` per still-`Stopping` captured target
-        // (via `command_for_card`), close the modal, and write each. No optimistic edge — the
-        // poisoned `Crashed` settles from the daemon's event.
-        Ok(Control::ForceConfirmed) => {
-            let commands = top_command(&Control::ForceConfirmed, model);
-            model.confirm_force();
+        // A group **`t`** that would fire **>1** eligible member opens the fire confirm modal
+        // instead of writing (ADR-0026): a fire is the one operator verb with no recovery, so a
+        // multi-service fire must state what it is about to fire and wait for a `y`. The
+        // displayed set is derived from `top_command`'s own output (not a re-implemented
+        // predicate), so the names shown == the names dispatched; `skipped` is the selected
+        // members that `command_for_card` dropped as ineligible. A single-eligible `t` skips
+        // this arm (`> 1`) and stays instant on the operator path below.
+        Ok(Control::FireSelected)
+            if !model.is_quitting() && top_command(&Control::FireSelected, model).len() > 1 =>
+        {
+            let targets: Vec<String> = top_command(&Control::FireSelected, model)
+                .into_iter()
+                .filter_map(|(command, _)| match command {
+                    Command::Fire { service } => Some(service),
+                    _ => None,
+                })
+                .collect();
+            let skipped = model.selected_targets().len() - targets.len();
+            model.request_confirm(ConfirmVerb::Fire { skipped }, targets);
+            true
+        }
+        // The confirm modal's `y`: read the pending verb, synthesize its emit control, re-gate
+        // through `top_command` (honest if a daemon event flipped a member's badge while the
+        // modal was up — the dispatched set may be a subset of the displayed one, never a
+        // superset), and write each command, folding any optimistic edge. A broken write is a
+        // lost connection. `take_confirm` closes the modal.
+        Ok(Control::ConfirmAccepted) => {
+            let control = match model.take_confirm() {
+                Some(PendingConfirm {
+                    verb: ConfirmVerb::Force,
+                    ..
+                }) => Control::ForceConfirmed,
+                Some(PendingConfirm {
+                    verb: ConfirmVerb::Fire { .. },
+                    ..
+                }) => Control::FireSelected,
+                // Only emitted while the modal is up, so `take_confirm` is always `Some`; a
+                // missing pending is a no-op rather than an unwrap.
+                None => {
+                    return Dispatched {
+                        step: Step::Continue,
+                        redraw: false,
+                    }
+                }
+            };
+            let commands = top_command(&control, model);
             for (command, edge) in commands {
                 if writer(&command).is_err() {
                     return Dispatched {
@@ -1032,11 +1075,13 @@ fn dispatch_top_control(
             true
         }
         // The confirm modal's `n`/`Esc`: dismiss it, nothing reaches the wire.
-        Ok(Control::ForceCancelled) => {
-            model.cancel_force();
+        Ok(Control::ConfirmCancelled) => {
+            model.cancel_confirm();
             true
         }
         // The operator subset: resolve the wire command + optimistic edge, write it, fold.
+        // A group `t` over >1 eligible member is intercepted above, so `FireSelected` reaches
+        // here only for the instant ≤1-eligible case.
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
@@ -1068,6 +1113,10 @@ fn dispatch_top_control(
                 true
             }
         }
+        // `ForceConfirmed` is synthesized inside the `ConfirmAccepted` arm (the force-emit
+        // control) and handed straight to `top_command` — no key polls it, so it never reaches
+        // this dispatch match as a live control. Present only to keep the match exhaustive.
+        Ok(Control::ForceConfirmed) => false,
         // An idle tick changes nothing — nothing to paint.
         Ok(Control::Continue) => false,
     };
@@ -2613,8 +2662,10 @@ mod tests {
             assert!(d.redraw, "opening the modal repaints");
         }
         assert!(recorded.is_empty(), "the second x writes no wire command");
-        assert!(model.is_confirming_force(), "the modal is up");
-        assert_eq!(model.force_targets(), ["a".to_string()]);
+        assert!(model.is_confirming(), "the modal is up");
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force);
+        assert_eq!(pending.targets, ["a".to_string()]);
     }
 
     #[test]
@@ -2641,15 +2692,16 @@ mod tests {
                 service: "a".into()
             }]
         );
-        assert!(!model.is_confirming_force(), "a live card opens no modal");
+        assert!(!model.is_confirming(), "a live card opens no modal");
     }
 
     #[test]
     fn confirming_the_force_fans_out_force_and_closes_the_modal() {
-        // The confirm `y`: one `Command::Force` per captured `Stopping` target, the modal
-        // then closed. No optimistic edge — the poisoned Crashed settles from the event.
+        // The confirm `y` on a force verb: `ConfirmAccepted` synthesizes `ForceConfirmed`, so
+        // one `Command::Force` per captured `Stopping` target, the modal then closed. No
+        // optimistic edge — the poisoned Crashed settles from the event.
         let mut model = model_with(vec![card("a", Badge::Stopping)]);
-        model.request_force(vec!["a".into()]);
+        model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
             let mut writer = |c: &proto::Command| -> io::Result<()> {
@@ -2657,7 +2709,7 @@ mod tests {
                 Ok(())
             };
             let d = dispatch_top_control(
-                Ok(Control::ForceConfirmed),
+                Ok(Control::ConfirmAccepted),
                 &mut model,
                 &mut writer,
                 Instant::now(),
@@ -2670,14 +2722,14 @@ mod tests {
                 service: "a".into()
             }]
         );
-        assert!(!model.is_confirming_force(), "confirming closes the modal");
+        assert!(!model.is_confirming(), "confirming closes the modal");
     }
 
     #[test]
-    fn cancelling_the_force_closes_the_modal_without_writing() {
+    fn cancelling_the_confirm_closes_the_modal_without_writing() {
         // The confirm `n`/`Esc`: dismiss, nothing on the wire.
         let mut model = model_with(vec![card("a", Badge::Stopping)]);
-        model.request_force(vec!["a".into()]);
+        model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
             let mut writer = |c: &proto::Command| -> io::Result<()> {
@@ -2685,14 +2737,14 @@ mod tests {
                 Ok(())
             };
             dispatch_top_control(
-                Ok(Control::ForceCancelled),
+                Ok(Control::ConfirmCancelled),
                 &mut model,
                 &mut writer,
                 Instant::now(),
             );
         }
         assert!(recorded.is_empty(), "cancel writes nothing");
-        assert!(!model.is_confirming_force(), "cancel closes the modal");
+        assert!(!model.is_confirming(), "cancel closes the modal");
     }
 
     #[test]
@@ -2717,6 +2769,191 @@ mod tests {
             ],
             "only the Stopping members are forced"
         );
+    }
+
+    #[test]
+    fn a_group_t_with_one_eligible_member_fires_instantly_no_modal() {
+        // The common path stays instant: a group whose only idle member is `a` (the rest
+        // running/stopped) fires that one service on the first `t` — no confirm, no extra key.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Busy),
+            card("c", Badge::Stopped),
+        ]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            dispatch_top_control(
+                Ok(Control::FireSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+        }
+        assert_eq!(
+            recorded,
+            vec![Command::Fire {
+                service: "a".into()
+            }],
+            "the single eligible member fires at once"
+        );
+        assert!(!model.is_confirming(), "one eligible member opens no modal");
+    }
+
+    #[test]
+    fn a_group_t_with_two_eligible_members_opens_the_fire_confirm_without_writing() {
+        // The gate: a group `t` that would fire >1 idle member writes nothing and opens the
+        // fire confirm, capturing the exact post-gate names and the skipped count.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Idle),
+            card("c", Badge::Busy),
+        ]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::FireSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+            assert!(d.redraw, "opening the modal repaints");
+        }
+        assert!(recorded.is_empty(), "the first t writes no fire");
+        assert!(model.is_confirming(), "the fire modal is up");
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 1 });
+        assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn confirming_the_fire_fans_out_fire_to_the_listed_set_and_closes() {
+        // The confirm `y` on a fire verb: `ConfirmAccepted` synthesizes `FireSelected`, writing
+        // one `Command::Fire` per eligible member, then closing the modal.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Idle),
+            card("c", Badge::Busy),
+        ]);
+        dispatch_top_control(
+            Ok(Control::FireSelected),
+            &mut model,
+            &mut |_| Ok(()),
+            Instant::now(),
+        );
+        assert!(model.is_confirming(), "the modal is up before y");
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            dispatch_top_control(
+                Ok(Control::ConfirmAccepted),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+        }
+        assert_eq!(
+            recorded,
+            vec![
+                Command::Fire {
+                    service: "a".into()
+                },
+                Command::Fire {
+                    service: "b".into()
+                },
+            ],
+            "y fires exactly the listed set"
+        );
+        assert!(!model.is_confirming(), "y closes the modal");
+    }
+
+    #[test]
+    fn the_fire_confirm_lists_exactly_the_dispatched_set_with_skipped() {
+        // The confirmed set == the dispatched set: the captured names equal the service names
+        // `top_command` produces from the same `can_fire` gate, and `skipped` == the members
+        // that gate dropped.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Stopped),
+            card("c", Badge::Idle),
+            card("d", Badge::Busy),
+        ]);
+        let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
+            .into_iter()
+            .filter_map(|(command, _)| match command {
+                Command::Fire { service } => Some(service),
+                _ => None,
+            })
+            .collect();
+        dispatch_top_control(
+            Ok(Control::FireSelected),
+            &mut model,
+            &mut |_| Ok(()),
+            Instant::now(),
+        );
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(
+            pending.targets, dispatched,
+            "the modal lists exactly the dispatched set"
+        );
+        assert_eq!(
+            pending.verb,
+            ConfirmVerb::Fire { skipped: 2 },
+            "skipped == the ineligible members (b stopped, d busy)"
+        );
+    }
+
+    #[test]
+    fn an_active_filter_narrows_the_fire_confirm_set() {
+        // The filter narrows the fan-out (both read `visible_cards`): a `/` filter hiding one
+        // eligible member means the opened set == the filtered `top_command` set, proving the
+        // dialog does not fire a member the filter hid.
+        let mut model = grouped_model(vec![
+            card("keep_a", Badge::Idle),
+            card("keep_b", Badge::Idle),
+            card("drop_c", Badge::Idle),
+        ]);
+        model.apply_intent(UiIntent::FilterBegin);
+        for ch in "keep".chars() {
+            model.apply_intent(UiIntent::FilterPush(ch));
+        }
+        model.apply_intent(UiIntent::FilterConfirm);
+        model.apply_intent(UiIntent::SelectFirst);
+        let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
+            .into_iter()
+            .filter_map(|(command, _)| match command {
+                Command::Fire { service } => Some(service),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dispatched,
+            vec!["keep_a".to_string(), "keep_b".to_string()],
+            "the filter hides drop_c from the fan-out"
+        );
+        dispatch_top_control(
+            Ok(Control::FireSelected),
+            &mut model,
+            &mut |_| Ok(()),
+            Instant::now(),
+        );
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(
+            pending.targets, dispatched,
+            "the confirm lists only the filtered members"
+        );
+        assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 0 });
     }
 
     #[test]

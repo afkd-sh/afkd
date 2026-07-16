@@ -1151,6 +1151,33 @@ pub struct Flash {
     pub posted_at: Option<Instant>,
 }
 
+/// Which verb a raised [`PendingConfirm`] would carry out on `y`. The confirm modal is a
+/// single **verb-carrying** surface (ADR-0026): the same key handling, precedence, and
+/// render path serve both the force-stop `x`-twice gate and the group-`t` fire gate, with
+/// the verb selecting the modal's wording and the emitted wire command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmVerb {
+    /// Force-abandon `Stopping` services (the second `x`). No skipped line.
+    Force,
+    /// Fire a group's idle members (`t` on a group of >1 eligible).
+    Fire {
+        /// The count of selected members that were **not** eligible (`can_fire()` was false),
+        /// rendered as a bare `N skipped` line so the shorter list does not read as a bug.
+        skipped: usize,
+    },
+}
+
+/// A raised confirm modal's captured state: the [`verb`](ConfirmVerb) it would carry out and
+/// the exact `targets` (post-gate service names) the pending `y` would act on. The modal only
+/// opens with a non-empty `targets`, so a `Some(_)` is always a live modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingConfirm {
+    /// The action `y` confirms, and how to word the modal.
+    pub verb: ConfirmVerb,
+    /// The service names the confirmed action will act on — the list the modal shows.
+    pub targets: Vec<String>,
+}
+
 /// The whole dashboard: header state plus one card per service.
 #[derive(Debug, Clone)]
 pub struct DashboardModel {
@@ -1208,15 +1235,15 @@ pub struct DashboardModel {
     /// The pure local UI state (selection + filter). Survives event folds; the shell
     /// drives it via [`apply_intent`](DashboardModel::apply_intent).
     pub ui: UiState,
-    /// The **force-stop confirm modal**'s captured targets (ADR-0026): the names of the
-    /// `Stopping` services the pending `y` would force-abandon, captured when the second `x`
-    /// opened the modal ([`request_force`](Self::request_force)). Non-empty **iff** the modal
-    /// is up ([`is_confirming_force`](Self::is_confirming_force)) — the modal only opens with
-    /// ≥1 target, and it takes precedence over every other surface while open. A **reusable**
-    /// surface: the sibling group-`t` card raises the same modal. Cleared by
-    /// [`confirm_force`](Self::confirm_force) / [`cancel_force`](Self::cancel_force) and by
+    /// The **confirm modal**'s captured state (ADR-0026), or `None` when no modal is up. A
+    /// verb-carrying surface: the second `x` on a `Stopping` service raises it with
+    /// [`ConfirmVerb::Force`], a group `t` over >1 idle member raises it with
+    /// [`ConfirmVerb::Fire`] ([`request_confirm`](Self::request_confirm)). `Some(_)` **iff**
+    /// the modal is up ([`is_confirming`](Self::is_confirming)) — it only opens with ≥1 target,
+    /// and it takes precedence over every other surface while open. Cleared by
+    /// [`take_confirm`](Self::take_confirm) / [`cancel_confirm`](Self::cancel_confirm) and by
     /// [`begin_quitting`](Self::begin_quitting) (the drain frame owns the screen).
-    force_targets: Vec<String>,
+    confirm: Option<PendingConfirm>,
 }
 
 impl DashboardModel {
@@ -1245,7 +1272,7 @@ impl DashboardModel {
             run_state: RunState::Running,
             flash: None,
             ui: UiState::default(),
-            force_targets: Vec::new(),
+            confirm: None,
         };
         model.select_initial();
         model
@@ -1315,46 +1342,45 @@ impl DashboardModel {
         self.ui.view = ViewMode::List;
         // Clear any active filter typing so `is_filter_typing()` is false while quitting.
         self.ui.filter = Filter::Off;
-        // The drain frame owns the screen: drop the help overlay and the force modal.
+        // The drain frame owns the screen: drop the help overlay and the confirm modal.
         self.ui.help_open = false;
-        self.force_targets.clear();
+        self.confirm = None;
     }
 
-    /// Whether the **force-stop confirm modal** is up (ADR-0026): the second `x` on a
-    /// `Stopping` service raised it via [`request_force`](Self::request_force). The shell
-    /// draws it and routes keys through the capturing confirm translator (it takes precedence
-    /// over every other surface). Derived from the captured target set: the modal only opens
-    /// with ≥1 target, so `is_confirming_force ⟺ !force_targets.is_empty()`.
-    pub fn is_confirming_force(&self) -> bool {
-        !self.force_targets.is_empty()
+    /// Whether the **confirm modal** is up (ADR-0026): a second `x` on a `Stopping` service or
+    /// a group `t` over >1 idle member raised it via [`request_confirm`](Self::request_confirm).
+    /// The shell draws it and routes keys through the capturing confirm translator (it takes
+    /// precedence over every other surface). The modal only opens with ≥1 target, so
+    /// `is_confirming ⟺ confirm.is_some()`.
+    pub fn is_confirming(&self) -> bool {
+        self.confirm.is_some()
     }
 
-    /// The `Stopping` services the pending `y` would force-abandon — the modal's blast
-    /// radius (Decision 5). Empty iff the modal is closed.
-    pub fn force_targets(&self) -> &[String] {
-        &self.force_targets
+    /// The raised confirm modal's captured state — its verb and the services the pending `y`
+    /// would act on. `None` when the modal is closed.
+    pub fn pending_confirm(&self) -> Option<&PendingConfirm> {
+        self.confirm.as_ref()
     }
 
-    /// Raise the force-stop confirm modal (ADR-0026), capturing `targets` — the `Stopping`
-    /// services the second `x` selected. A **no-op with an empty set** (nothing to force),
-    /// which keeps the `is_confirming_force ⟺ non-empty` invariant. Reusable: the sibling
-    /// group-`t` card raises the same modal with its own target set.
-    pub fn request_force(&mut self, targets: Vec<String>) {
+    /// Raise the confirm modal (ADR-0026), capturing `verb` and `targets` — the services the
+    /// pending `y` would fire or force. A **no-op with an empty set** (nothing to act on),
+    /// which keeps the `is_confirming ⟺ Some` invariant.
+    pub fn request_confirm(&mut self, verb: ConfirmVerb, targets: Vec<String>) {
         if !targets.is_empty() {
-            self.force_targets = targets;
+            self.confirm = Some(PendingConfirm { verb, targets });
         }
     }
 
-    /// Confirm the force-stop (`y`): clear the modal and hand back the captured targets so
-    /// the caller can emit one `Force` per name. Returns an empty vec if the modal was not up.
-    pub fn confirm_force(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.force_targets)
+    /// Confirm the pending action (`y`): close the modal and hand back its captured state so
+    /// the caller can synthesize the emit control for its verb. `None` if the modal was not up.
+    pub fn take_confirm(&mut self) -> Option<PendingConfirm> {
+        self.confirm.take()
     }
 
-    /// Dismiss the force-stop confirm modal (`n`/`Esc`) without forcing anything — clears the
-    /// captured targets. A no-op when the modal is not up.
-    pub fn cancel_force(&mut self) {
-        self.force_targets.clear();
+    /// Dismiss the confirm modal (`n`/`Esc`) without acting — clears the captured state. A
+    /// no-op when the modal is not up.
+    pub fn cancel_confirm(&mut self) {
+        self.confirm = None;
     }
 
     /// Whether the `?` help overlay is open (the shell draws it on top of the current
@@ -4249,51 +4275,71 @@ mod tests {
     }
 
     #[test]
-    fn force_confirm_modal_captures_targets_and_confirm_returns_them() {
-        // The reusable confirm surface (ADR-0026): `request_force` captures the target set
-        // (opening the modal), `is_confirming_force` reports it up, and `confirm_force` hands
-        // the captured names back and closes the modal.
+    fn confirm_modal_captures_verb_and_targets_and_take_returns_them() {
+        // The verb-carrying confirm surface (ADR-0026): `request_confirm` captures the verb and
+        // target set (opening the modal), `is_confirming` reports it up, and `take_confirm`
+        // hands the captured state back and closes the modal.
         let mut m = five();
-        assert!(!m.is_confirming_force(), "no modal by default");
-        m.request_force(vec!["deploy_stage".into(), "nightly_docs".into()]);
-        assert!(m.is_confirming_force(), "request_force opens the modal");
+        assert!(!m.is_confirming(), "no modal by default");
+        m.request_confirm(
+            ConfirmVerb::Force,
+            vec!["deploy_stage".into(), "nightly_docs".into()],
+        );
+        assert!(m.is_confirming(), "request_confirm opens the modal");
+        let pending = m.pending_confirm().expect("modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force);
         assert_eq!(
-            m.force_targets(),
+            pending.targets,
             ["deploy_stage".to_string(), "nightly_docs".to_string()]
         );
-        let confirmed = m.confirm_force();
+        let taken = m.take_confirm().expect("modal was up");
         assert_eq!(
-            confirmed,
+            taken.targets,
             vec!["deploy_stage".to_string(), "nightly_docs".to_string()]
         );
-        assert!(!m.is_confirming_force(), "confirm_force closes the modal");
+        assert!(!m.is_confirming(), "take_confirm closes the modal");
     }
 
     #[test]
-    fn request_force_with_no_targets_is_a_noop_and_cancel_closes_the_modal() {
-        // The `is_confirming_force ⟺ non-empty` invariant: an empty request never opens the
-        // modal, and `cancel_force` clears a raised one without forcing anything.
+    fn fire_verb_carries_its_skipped_count() {
+        // The `Fire` verb rides its own `skipped` count (force has none), so the modal can
+        // render the bare `N skipped` line without a dead field on the force path.
         let mut m = five();
-        m.request_force(Vec::new());
-        assert!(!m.is_confirming_force(), "an empty request opens no modal");
-        m.request_force(vec!["deploy_stage".into()]);
-        assert!(m.is_confirming_force());
-        m.cancel_force();
-        assert!(!m.is_confirming_force(), "cancel_force clears the modal");
-        assert!(m.force_targets().is_empty());
+        m.request_confirm(
+            ConfirmVerb::Fire { skipped: 2 },
+            vec!["groom_backlog".into(), "reindex".into()],
+        );
+        assert_eq!(
+            m.pending_confirm().expect("modal is up").verb,
+            ConfirmVerb::Fire { skipped: 2 }
+        );
     }
 
     #[test]
-    fn begin_quitting_clears_a_raised_force_modal() {
-        // The drain frame owns the screen: entering quitting drops the force modal (like the
+    fn request_confirm_with_no_targets_is_a_noop_and_cancel_closes_the_modal() {
+        // The `is_confirming ⟺ Some` invariant: an empty request never opens the modal, and
+        // `cancel_confirm` clears a raised one without acting.
+        let mut m = five();
+        m.request_confirm(ConfirmVerb::Force, Vec::new());
+        assert!(!m.is_confirming(), "an empty request opens no modal");
+        m.request_confirm(ConfirmVerb::Force, vec!["deploy_stage".into()]);
+        assert!(m.is_confirming());
+        m.cancel_confirm();
+        assert!(!m.is_confirming(), "cancel_confirm clears the modal");
+        assert!(m.pending_confirm().is_none());
+    }
+
+    #[test]
+    fn begin_quitting_clears_a_raised_confirm_modal() {
+        // The drain frame owns the screen: entering quitting drops the confirm modal (like the
         // help overlay), so a stale confirm never survives into the drain.
         let mut m = five();
-        m.request_force(vec!["deploy_stage".into()]);
-        assert!(m.is_confirming_force());
+        m.request_confirm(ConfirmVerb::Force, vec!["deploy_stage".into()]);
+        assert!(m.is_confirming());
         m.begin_quitting();
         assert!(
-            !m.is_confirming_force(),
-            "begin_quitting clears the force modal"
+            !m.is_confirming(),
+            "begin_quitting clears the confirm modal"
         );
     }
 

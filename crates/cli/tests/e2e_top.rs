@@ -1582,6 +1582,83 @@ fn top_trigger_key_fires_a_none_service_once() {
     detach_and_drain(tui, daemon);
 }
 
+/// The group-`t` fire-confirm Proof (ADR-0026): a `t` on a group of >1 idle member
+/// no longer fires on the first press — it opens a confirm modal naming exactly the services it
+/// is about to fire, and only `y` releases the fan-out. Two `none`-trigger services share the
+/// default group; `g` selects the header, `t` raises the modal (`fire 2 services`, both names)
+/// and **neither** log exists yet (the first `t` wrote nothing); `y` fires both and the daemon
+/// runs each once (both logs appear). Proves the gate lives shell-side — an unconfirmed
+/// multi-service fire never reaches the wire — end to end. Detaches cleanly (exit 0) and the
+/// daemon drains on SIGINT.
+#[test]
+fn top_group_t_confirms_then_fires_every_member() {
+    let dir = dir_with_config(
+        r#"
+        service svc_one {
+          trigger none
+          run { run_cmd "echo fired >> svc_one.log" }
+        }
+        service svc_two {
+          trigger none
+          run { run_cmd "echo fired >> svc_two.log" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    let one = dir.path().join("svc_one.log");
+    let two = dir.path().join("svc_two.log");
+    // Both `none` services arm `Idle` and fire nothing on their own — neither log exists.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc_one")
+            && s.contains("svc_two")
+            && s.matches("Idle").count() >= 2),
+        "both members never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !one.exists() && !two.exists(),
+        "a `none` service fired on its own; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `g` selects the group header; `t` no longer fans out on the first press — it opens the
+    // fire confirm naming both services, and NOTHING reaches the wire (neither log appears).
+    tui.send(b"g");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("fire 2 services")
+            && s.contains("svc_one")
+            && s.contains("svc_two")
+            && s.contains("[y] fire all")),
+        "the fire confirm never named both services; last screen:\n{}",
+        tui.screen()
+    );
+    // The first `t` fired nothing: the gate held the fan-out back.
+    assert!(
+        !one.exists() && !two.exists(),
+        "the first `t` fired before confirmation; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `y`: confirm → wire `Fire` per listed member → the daemon runs both once, so both logs
+    // appear. This is the fan-out the first `t` withheld.
+    tui.send(b"y");
+    assert!(
+        wait_for(&one, BUDGET) && wait_for(&two, BUDGET),
+        "`y` never fired both members over the wire (a log is absent); last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The force-stop Proof (ADR-0026): a service wedged in a `Stopping` it cannot
 /// leave — its fire blocked on a FIFO the stop can never drain — is force-abandoned by the
 /// `x` `x` `y` gesture and reaches its **terminal poisoned `Crashed`** state without the

@@ -36,7 +36,7 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
 use crate::layout::{list_view, Column, ListView, Row, RowKind, COLUMN_ORDER};
 use crate::logview::{self, log_view, LogView};
-use crate::model::{Badge, DashboardModel, RunState, UiIntent};
+use crate::model::{Badge, ConfirmVerb, DashboardModel, RunState, UiIntent};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
     self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
@@ -79,13 +79,18 @@ pub enum Control {
     /// running service onto the current config, stop-and-drops an orphan, or starts a
     /// stopped one — neutral here (the app resolves the selected name + state).
     RestartSelected,
-    /// The force-stop confirm modal's `y`: the user confirmed the force-abandon of the
-    /// wedged `Stopping` service(s) (ADR-0026). The app emits one `Command::Force` per
-    /// captured target. Only reachable while the modal is up.
+    /// The **force-emit** control, synthesized in dispatch (not by a key) when the confirm
+    /// modal's `y` resolves a [`ConfirmVerb::Force`](crate::model::ConfirmVerb::Force)
+    /// (ADR-0026). The app re-gates the captured `Stopping` targets and emits one
+    /// `Command::Force` per survivor. The key that accepts the modal is [`ConfirmAccepted`].
     ForceConfirmed,
-    /// The force-stop confirm modal's `n`/`Esc`: the user declined. The app dismisses the
-    /// modal (`cancel_force`); nothing reaches the wire.
-    ForceCancelled,
+    /// The confirm modal's `y`: the user accepted the pending action. The app reads the
+    /// captured verb (`take_confirm`), synthesizes the matching emit control ([`ForceConfirmed`]
+    /// for a force, [`FireSelected`] for a fire), and writes it. Only reachable while up.
+    ConfirmAccepted,
+    /// The confirm modal's `n`/`Esc`: the user declined. The app dismisses the modal
+    /// (`cancel_confirm`); nothing reaches the wire.
+    ConfirmCancelled,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
     /// No actionable control this tick.
@@ -547,9 +552,9 @@ impl Shell {
     }
 
     /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
-    /// flags all come from the model (`is_confirming_force`/`is_help_open`/`is_filter_typing`/
+    /// flags all come from the model (`is_confirming`/`is_help_open`/`is_filter_typing`/
     /// `is_log_view`/`is_info_view`/`is_tree_view`) — the single source of truth for which
-    /// surface owns the keys; the shell holds no parallel flag. The **force-stop confirm
+    /// surface owns the keys; the shell holds no parallel flag. The **confirm
     /// modal** (`is_confirm`) takes precedence over every other surface, then the capturing
     /// help overlay (`is_help`). `/` begins filter typing; while typing, characters feed the
     /// filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired one) it
@@ -1120,35 +1125,72 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
             Line::from(RECONNECTING_LINE),
         ];
         render_popup(frame, "disconnected", lines, color);
-    } else if model.is_confirming_force() {
-        // The force-stop confirm modal (ADR-0026). It carries three distinct lines before
-        // the legend, because the "do not oversell it" bar requires the limitation to be
-        // stated *before* `y`: (1) the blast-radius count — how many stuck services `y`
-        // hits (Decision 5); and (2) the leak warning — force cannot kill a wedged thread
-        // or a still-draining fire, it *abandons and leaks* it (with its socket/fds/children)
-        // and the daemon must be restarted to reclaim it. Both concerns are present so a
-        // future edit that drops the honesty line fails the render test.
-        let count = model.force_targets().len();
-        let mut lines: Vec<Line> = vec![
-            Line::from(format!("force-stop {count} stuck service(s)?")),
-            Line::from(""),
-        ];
-        for name in model.force_targets() {
-            lines.push(Line::from(format!("  {name}")));
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(
-            "force abandons & leaks the thread — restart the daemon to reclaim it",
-        ));
-        lines.push(Line::from(""));
-        // Only the legend line is scanned for `[key]` whitening; the count/name/warning
-        // lines above stay base (a bracketed service name is never dressed as a key).
-        lines.push(Line::from(legend_spans(
-            "[y] force  [n] cancel",
-            Style::default(),
-            color,
-        )));
-        render_popup(frame, "force stop", lines, color);
+    } else if let Some(pending) = model.pending_confirm() {
+        // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
+        // serves both the force-stop `x`-twice gate and the group-`t` fire gate. The verb
+        // selects the wording; only the legend line is scanned for `[key]` whitening (a
+        // bracketed service name above never dresses as a key).
+        // `title` is a &'static str for force but an owned String for fire; a `Cow` unifies
+        // the two arms without a clone on the force path.
+        let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
+            ConfirmVerb::Force => {
+                // The force-stop modal carries two honesty lines before the legend, because
+                // the "do not oversell it" bar requires the limitation to be stated *before*
+                // `y`: (1) the blast-radius count — how many stuck services `y` hits
+                // (Decision 5); and (2) the leak warning — force cannot kill a wedged thread
+                // or a still-draining fire, it *abandons and leaks* it (with its
+                // socket/fds/children) and the daemon must be restarted to reclaim it. Both
+                // concerns are present so a future edit that drops the honesty line fails the
+                // render test.
+                let count = pending.targets.len();
+                let mut lines: Vec<Line> = vec![
+                    Line::from(format!("force-stop {count} stuck service(s)?")),
+                    Line::from(""),
+                ];
+                for name in &pending.targets {
+                    lines.push(Line::from(format!("  {name}")));
+                }
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "force abandons & leaks the thread — restart the daemon to reclaim it",
+                ));
+                lines.push(Line::from(""));
+                lines.push(Line::from(legend_spans(
+                    "[y] force  [n] cancel",
+                    Style::default(),
+                    color,
+                )));
+                ("force stop".into(), lines)
+            }
+            ConfirmVerb::Fire { skipped } => {
+                // The group-`t` fire gate. The count in the title is authoritative — the list
+                // caps at NAME_CAP names + a `… and N more` tail (the cap must live in the
+                // content, not be left to `Paragraph` clipping). A bare `N skipped` line when
+                // some selected members were ineligible, so the shorter list doesn't read as a
+                // bug.
+                const NAME_CAP: usize = 10;
+                let count = pending.targets.len();
+                let mut lines: Vec<Line> = vec![Line::from("")];
+                for name in pending.targets.iter().take(NAME_CAP) {
+                    lines.push(Line::from(format!("  {name}")));
+                }
+                if count > NAME_CAP {
+                    lines.push(Line::from(format!("  … and {} more", count - NAME_CAP)));
+                }
+                if *skipped > 0 {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(format!("{skipped} skipped")));
+                }
+                lines.push(Line::from(""));
+                lines.push(Line::from(legend_spans(
+                    "[y] fire all  [n] cancel",
+                    Style::default(),
+                    color,
+                )));
+                (format!("fire {count} services").into(), lines)
+            }
+        };
+        render_popup(frame, &title, lines, color);
     } else if model.is_help_open() {
         // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
         // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
@@ -1521,7 +1563,7 @@ fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) ->
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
-/// Precedence (highest first): the **force-stop confirm** modal, the **help** overlay,
+/// Precedence (highest first): the **confirm** modal, the **help** overlay,
 /// then the base views (**log**, **info**, filter **typing**, **list**). The confirm modal
 /// and the help overlay are *capturing* — while one is up the whole key event routes
 /// through its translator, which binds only its own dismiss/confirm keys and returns
@@ -1540,8 +1582,8 @@ fn translate_key(
     key: KeyEvent,
 ) -> Control {
     if is_confirm {
-        // The force-stop confirm modal captures the whole surface: only y/n/Esc act; every
-        // other key is inert (a stray key must never force the abandon — a hard gate).
+        // The confirm modal captures the whole surface: only y/n/Esc act; every other key is
+        // inert (a stray key must never confirm a fire or force — a hard gate).
         translate_confirm_key(key)
     } else if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
@@ -1565,13 +1607,13 @@ fn translate_key(
     }
 }
 
-/// Force-stop confirm modal keys (ADR-0026): `y` confirms the force-abandon, `n`/`Esc`
-/// cancel. **Every other key is inert** — a stray key must never force the abandon, so the
+/// Confirm modal keys (ADR-0026): `y` accepts the pending action, `n`/`Esc` cancel.
+/// **Every other key is inert** — a stray key must never confirm a fire or force, so the
 /// modal is a hard gate. Capturing: nothing passes through to another surface.
 fn translate_confirm_key(key: KeyEvent) -> Control {
     match key.code {
-        KeyCode::Char('y') => Control::ForceConfirmed,
-        KeyCode::Char('n') | KeyCode::Esc => Control::ForceCancelled,
+        KeyCode::Char('y') => Control::ConfirmAccepted,
+        KeyCode::Char('n') | KeyCode::Esc => Control::ConfirmCancelled,
         _ => Control::Continue,
     }
 }
@@ -1803,7 +1845,7 @@ mod tests {
         translate_key(false, true, false, false, false, false, key)
     }
 
-    /// Translate while the force-stop confirm modal is up (ADR-0026): the capturing surface,
+    /// Translate while the confirm modal is up (ADR-0026): the capturing surface,
     /// checked first of all.
     fn confirm(key: KeyEvent) -> Control {
         translate_key(true, false, false, false, false, false, key)
@@ -1893,13 +1935,13 @@ mod tests {
     }
 
     #[test]
-    fn confirm_modal_only_y_forces_n_esc_cancel_else_inert() {
-        // The force-stop confirm modal is a hard gate (ADR-0026, Decision 2): `y` confirms,
-        // `n`/`Esc` cancel, and EVERY other key is inert — a stray key must never force the
-        // abandon (pressing `x` three times cannot skip the confirmation).
-        assert_eq!(confirm(key('y')), Control::ForceConfirmed);
-        assert_eq!(confirm(key('n')), Control::ForceCancelled);
-        assert_eq!(confirm(code(KeyCode::Esc)), Control::ForceCancelled);
+    fn confirm_modal_only_y_accepts_n_esc_cancel_else_inert() {
+        // The confirm modal is a hard gate (ADR-0026, Decision 2): `y` accepts, `n`/`Esc`
+        // cancel, and EVERY other key is inert — a stray key must never confirm a fire or a
+        // force (mashing `x`/`t` cannot skip the confirmation).
+        assert_eq!(confirm(key('y')), Control::ConfirmAccepted);
+        assert_eq!(confirm(key('n')), Control::ConfirmCancelled);
+        assert_eq!(confirm(code(KeyCode::Esc)), Control::ConfirmCancelled);
         // Stray keys (even `x`/`q`/Ctrl-C) are captured, not acted on.
         assert_eq!(confirm(key('x')), Control::Continue);
         assert_eq!(confirm(key('q')), Control::Continue);
@@ -1914,7 +1956,7 @@ mod tests {
         // is the top-precedence capturing overlay (Decision 2).
         assert_eq!(
             translate_key(true, true, true, true, true, true, key('y')),
-            Control::ForceConfirmed,
+            Control::ConfirmAccepted,
         );
     }
 
@@ -3682,8 +3724,8 @@ mod tests {
             Instant::now(),
             vec![CardModel::seed("noodles_dev", "trello", false)],
         );
-        m.request_force(vec!["noodles_dev".into()]);
-        assert!(m.is_confirming_force());
+        m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
+        assert!(m.is_confirming());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_overlays(frame, &m, false))
@@ -3711,6 +3753,91 @@ mod tests {
         assert!(
             screen.contains("[y] force") && screen.contains("[n] cancel"),
             "the modal carries the y/n legend: {screen}"
+        );
+    }
+
+    #[test]
+    fn fire_confirm_modal_states_the_count_lists_names_and_skipped() {
+        // The group-`t` fire gate: the count in the title is authoritative, every eligible
+        // name is listed, a bare `N skipped` line explains the shorter list, and the legend
+        // reads `[y] fire all  [n] cancel`. Asserted on the real render.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("groom_backlog", "trello", false)],
+        );
+        m.request_confirm(
+            ConfirmVerb::Fire { skipped: 2 },
+            vec!["groom_backlog".into(), "reindex".into()],
+        );
+        assert!(m.is_confirming());
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            screen.contains("fire 2 services"),
+            "the title states the authoritative count: {screen}"
+        );
+        assert!(
+            screen.contains("groom_backlog") && screen.contains("reindex"),
+            "the modal lists every named target: {screen}"
+        );
+        assert!(
+            screen.contains("2 skipped"),
+            "the modal shows the bare skipped line: {screen}"
+        );
+        assert!(
+            screen.contains("[y] fire all") && screen.contains("[n] cancel"),
+            "the modal carries the fire y/n legend: {screen}"
+        );
+    }
+
+    #[test]
+    fn fire_confirm_modal_caps_the_list_at_ten_names() {
+        // A long group cannot list every name in a centered popup: the list caps at 10 names
+        // plus a `… and N more` tail (the cap is in the content, not left to `Paragraph`
+        // clipping), while the title's count stays authoritative over the whole eligible set.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 30u16);
+        let names: Vec<String> = (0..12).map(|i| format!("svc_{i:02}")).collect();
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc_00", "trello", false)],
+        );
+        m.request_confirm(ConfirmVerb::Fire { skipped: 0 }, names);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            screen.contains("fire 12 services"),
+            "the title counts the whole eligible set: {screen}"
+        );
+        // The first ten render; the eleventh/twelfth are folded into the tail.
+        assert!(
+            screen.contains("svc_09"),
+            "the tenth name still renders: {screen}"
+        );
+        assert!(
+            !screen.contains("svc_10") && !screen.contains("svc_11"),
+            "names past the cap are not listed: {screen}"
+        );
+        assert!(
+            screen.contains("… and 2 more"),
+            "the capped tail names the overflow count: {screen}"
+        );
+        // skipped == 0 ⇒ no skipped line.
+        assert!(
+            !screen.contains("skipped"),
+            "no skipped line when nothing was skipped: {screen}"
         );
     }
 
