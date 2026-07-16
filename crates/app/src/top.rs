@@ -756,6 +756,17 @@ fn apply_frame<F>(
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
     match frame {
+        // The live next-fire re-anchor (ADR-0070 §2) is a card-field stamp, not a state
+        // transition, so it routes straight to `stamp_next_fire` — the between-snapshots twin
+        // of the snapshot seed's `now + next_ms` anchoring (`seed_from_snapshot`), not through
+        // the `ServiceEvent` reducer. A poller re-reports each beat, keeping `Next` alive; a
+        // `None` frame clears the deadline. Placed above the general `Event` arm so the
+        // reducer never sees it.
+        Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+            let deadline =
+                next_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
+            model.stamp_next_fire(&service, deadline);
+        }
         Frame::Event(event) => {
             if let Some(se) = event_to_service_event(event) {
                 model.apply(se, Instant::now());
@@ -1321,6 +1332,9 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             reason,
             poisoned,
         },
+        // Handled upstream in `apply_frame` as a direct card-field stamp (a next-fire
+        // re-anchor is not a state transition), so it never folds through the reducer.
+        Event::ServiceNextFire { .. } => return None,
         Event::Unknown => return None,
     })
 }
@@ -1628,6 +1642,15 @@ mod tests {
                 reason: "force-stopped".into(),
                 poisoned: true,
             })
+        );
+        // The live next-fire re-anchor folds to nothing here — it is handled upstream in
+        // `apply_frame` as a direct card-field stamp, not a state transition.
+        assert_eq!(
+            event_to_service_event(Event::ServiceNextFire {
+                service: "a".into(),
+                next_ms: Some(22_000),
+            }),
+            None
         );
         // An unknown event folds to nothing (the §3 skew rule).
         assert_eq!(event_to_service_event(Event::Unknown), None);
@@ -1976,6 +1999,86 @@ mod tests {
             model.cards.len(),
             1,
             "an unknown-service trace mints no card"
+        );
+    }
+
+    #[test]
+    fn service_next_fire_frame_re_stamps_the_countdown() {
+        // A live `service_next_fire` frame re-anchors the card's
+        // `next_fire_at` to `now + next_ms` — the between-snapshots twin of the snapshot seed.
+        // Start from an Idle card whose deadline has decayed to a frozen near-`now` value (the
+        // bug: a one-time snapshot stamp stuck at `~0s`), then fold a fresh ~22s frame and
+        // assert the countdown re-armed. A `None` frame clears it; a transition off Idle
+        // (a fire begins) drops it too, so a busy card shows no `Next`.
+        let mut model = model_with(vec![card("web", Badge::Idle)]);
+        let sink_for =
+            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-fire frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let web = |m: &DashboardModel| m.cards.iter().find(|c| c.name == "web").unwrap().clone();
+
+        // Prime the frozen residual, then push a fresh ~22s re-anchor.
+        model.stamp_next_fire("web", Some(Instant::now()));
+        let before = Instant::now();
+        apply_frame(
+            Frame::Event(Event::ServiceNextFire {
+                service: "web".into(),
+                next_ms: Some(22_000),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        let after = Instant::now();
+        let deadline = web(&model)
+            .next_fire_at
+            .expect("the frame re-armed the deadline");
+        assert!(
+            deadline >= before + Duration::from_secs(22)
+                && deadline <= after + Duration::from_secs(22),
+            "the deadline re-anchored to ~now + 22s"
+        );
+
+        // A `None` frame clears the deadline (the service disarmed).
+        apply_frame(
+            Frame::Event(Event::ServiceNextFire {
+                service: "web".into(),
+                next_ms: None,
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(
+            web(&model).next_fire_at,
+            None,
+            "a None frame clears the deadline"
+        );
+
+        // A re-stamp followed by a transition off Idle drops the deadline again — the
+        // busy card paints no `Next` (the `enter()` clear + the `next_cell` Idle gate hold).
+        apply_frame(
+            Frame::Event(Event::ServiceNextFire {
+                service: "web".into(),
+                next_ms: Some(22_000),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert!(web(&model).next_fire_at.is_some());
+        apply_frame(
+            Frame::Event(Event::FireStarted {
+                service: "web".into(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(web(&model).badge, Badge::Busy);
+        assert_eq!(
+            web(&model).next_fire_at,
+            None,
+            "a fire (Idle→Busy) clears the re-stamped deadline"
         );
     }
 

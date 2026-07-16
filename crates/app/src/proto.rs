@@ -244,6 +244,22 @@ pub enum Event {
         #[serde(default)]
         poisoned: bool,
     },
+    /// [`Reporter::service_next_fire`](afkd_engine::report::Reporter::service_next_fire) —
+    /// the **live** re-anchor of a service's next-fire countdown between snapshots
+    /// (ADR-0070 §2). A poller re-samples a fresh short interval every beat, so the daemon
+    /// re-reports each beat and this frame keeps the client's `Next` cell counting down;
+    /// without it the client's one-time snapshot stamp decays to `0s` and sticks. Carries
+    /// the **remaining milliseconds** (skew-free, same posture as the snapshot
+    /// [`ServiceState::next_ms`]); `None` clears the deadline. `#[serde(default,
+    /// skip_serializing_if)]` so a clear frame omits the key and an older daemon's frame (no
+    /// field) still decodes; additive, so no [`PROTO_VERSION`] bump (ADR-0060 §3).
+    ServiceNextFire {
+        /// The service the event is about.
+        service: String,
+        /// The remaining milliseconds to the next fire/check, or `None` to clear.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_ms: Option<u64>,
+    },
     /// An unrecognised event tag — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -864,10 +880,21 @@ mod tests {
                 reason: "force-stopped".into(),
                 poisoned: true,
             },
+            // The live next-fire re-anchor carries the remaining ms (ADR-0070 §2)…
+            Event::ServiceNextFire {
+                service: "a".into(),
+                next_ms: Some(22_000),
+            },
+            // …and a `None` clear omits the key from the wire.
+            Event::ServiceNextFire {
+                service: "a".into(),
+                next_ms: None,
+            },
         ];
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
-        // reuses `ServiceCrashed`); the daemon-wide drain edge rides `Meta::Quitting`.
-        assert_eq!(events.len(), 11);
+        // reuses `ServiceCrashed`, and `service_next_fire` now carries a live re-anchor);
+        // the daemon-wide drain edge rides `Meta::Quitting`.
+        assert_eq!(events.len(), 13);
         for ev in events {
             round_trip_event(ev);
         }

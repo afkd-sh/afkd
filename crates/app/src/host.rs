@@ -958,9 +958,19 @@ impl Reporter for BroadcastReporter {
     fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
         self.inner.service_next_fire(service, remaining);
         // Store the deadline (not the remaining) so the attach snapshot can recompute a
-        // fresh countdown at any later instant (ADR-0070 §2). No wire frame: nothing
-        // consumes the live value in this change — the value crosses only on the snapshot
-        // (the plumbed-but-unread seam, the shape `RunFacts` shipped with).
+        // fresh countdown at any later instant (ADR-0070 §2) **and** broadcast the fresh
+        // remaining as a live frame so an already-attached client re-anchors between
+        // snapshots. A poller re-reports a fresh short interval every beat; without the live
+        // push the client's one-time snapshot stamp decays to `0s` and sticks. The frame is
+        // additive over the durable map — a late attach still seeds fresh from the snapshot.
+        let next_ms = remaining.map(|d| d.as_millis() as u64);
+        let line = format!(
+            "{}\n",
+            proto::to_line(&Frame::Event(Event::ServiceNextFire {
+                service: service.to_string(),
+                next_ms,
+            }))
+        );
         let mut inner = lock(&self.shared);
         match remaining {
             Some(d) => {
@@ -972,6 +982,10 @@ impl Reporter for BroadcastReporter {
                 inner.next_fire_at.remove(service);
             }
         }
+        // Best-effort fan-out + prune, the same posture every other broadcaster uses.
+        inner
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 }
 
@@ -2576,6 +2590,59 @@ mod tests {
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn service_next_fire_broadcasts_a_live_frame_every_beat() {
+        // The between-snapshots re-anchor. A poller re-reports a
+        // fresh short interval every beat (and immediately after a `[t]` force-poll), so each
+        // `service_next_fire` must reach an already-attached client as its own frame — not
+        // only on the attach snapshot. Without this the client's one-time snapshot stamp
+        // decays to `~0s` and sticks; the live frame keeps `Next` counting down.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        // First beat: a fresh ~22s interval lands as a live frame carrying the remaining ms.
+        observer.service_next_fire("web", Some(Duration::from_secs(22)));
+        match client.read::<Frame>() {
+            Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+                assert_eq!(service, "web");
+                let ms = next_ms.expect("a live re-anchor carries the remaining ms");
+                assert!(
+                    (21_000..=22_000).contains(&ms),
+                    "the frame carries a fresh ~22s remaining; got {ms}"
+                );
+            }
+            other => panic!("expected a live next-fire frame, got {other:?}"),
+        }
+
+        // Second beat: a *different* fresh interval fires a *second* frame — the push
+        // re-arms every beat, not once (the freeze-at-`0s` bug's fix).
+        observer.service_next_fire("web", Some(Duration::from_secs(18)));
+        match client.read::<Frame>() {
+            Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+                assert_eq!(service, "web");
+                let ms = next_ms.expect("the second beat re-anchors afresh");
+                assert!(
+                    (17_000..=18_000).contains(&ms),
+                    "the second frame carries the re-sampled ~18s; got {ms}"
+                );
+            }
+            other => panic!("expected a second live next-fire frame, got {other:?}"),
+        }
+
+        // A `None` report (the service disarmed) broadcasts a clearing frame.
+        observer.service_next_fire("web", None);
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceNextFire {
+                service: "web".into(),
+                next_ms: None,
+            }),
+        );
+        drop(host);
     }
 
     #[test]

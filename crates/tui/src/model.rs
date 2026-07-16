@@ -2812,6 +2812,19 @@ impl DashboardModel {
         self.cards.iter_mut().find(|c| c.name == service)
     }
 
+    /// Re-anchor a card's next-fire `deadline` from a live `service_next_fire` frame — the
+    /// between-snapshots counterpart to the app-side snapshot seed (ADR-0070 §2). A poller
+    /// re-reports a fresh interval every beat, so this keeps the `Next` cell counting down
+    /// instead of decaying to `0s`; `None` clears it. Stamps unconditionally (no badge
+    /// check), the same as the snapshot seed: the off-`Idle` invariant is upheld elsewhere —
+    /// [`CardModel::enter`] clears the field on any real transition and the `next_cell` render
+    /// gate only paints `Next` on an `Idle` badge. An unknown service (no card) is ignored.
+    pub fn stamp_next_fire(&mut self, service: &str, deadline: Option<Instant>) {
+        if let Some(card) = self.card_mut(service) {
+            card.next_fire_at = deadline;
+        }
+    }
+
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
     /// Unknown service names (a card we were not seeded with) are ignored. A **following**
     /// log view auto-scrolls to the new bottom on the next render (the scroll state is
