@@ -645,11 +645,21 @@ fn footer(
             },
         ) => {
             let (badge, orphan) = (*badge, *orphan);
+            // A force-abandoned (poisoned) `Crashed` card refuses `[s]` (Decision 2); read
+            // the flag off the selected card so both `control_hints` (suppress `[s]`) and the
+            // dispatch gate (`command_for_card`) read the same source of truth.
+            let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
             // The whole hint sequence is one joined vec so spacing stays correct by
             // construction for 0/1/2 live control keys: an empty `control_hints`
             // leaves exactly the `· {label} · [r] restart …` prefix (or `· {label} ·
             // [ctrl-r] reload …` for a transitional card, which omits `[r]`), no gap.
-            let mut hints = control_hints(badge);
+            let mut hints = control_hints(badge, poisoned);
+            // A service wedged in `Stopping` advertises the force-stop gesture (the second
+            // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
+            // `x` there opens the confirm modal rather than sending another `Stop`.
+            if matches!(badge, Badge::Stopping) {
+                hints.push("[x] force-stop");
+            }
             // Any idle service advertises its force-fire key (`t`), state-gated exactly
             // like `[s]`/`[x]`: only when a fire is live (`can_fire`, i.e. Idle), matching
             // the `fire_selected` dispatch so the key is never inert when shown.
@@ -707,10 +717,12 @@ fn footer(
 /// The live `s`/`x` control hints for the selected service's `badge` (ADR-0026 §key
 /// gating): a control key is emitted **only when it applies** and is omitted
 /// otherwise — never rendered as a dimmed hint. `[s] start` is present only when the
-/// service is stopped/ERR; `[x] stop` only when idle/busy. Returns 0, 1, or 2 tokens.
-fn control_hints(badge: Badge) -> Vec<&'static str> {
+/// service is stopped/ERR **and not poisoned** — a force-abandoned (poisoned) `Crashed`
+/// card refuses a re-arm (Decision 2), so its `[s]` is suppressed to match the dispatch
+/// gate; `[x] stop` only when idle/busy. Returns 0, 1, or 2 tokens.
+fn control_hints(badge: Badge, poisoned: bool) -> Vec<&'static str> {
     let mut hints = Vec::new();
-    if badge.can_start() {
+    if badge.can_start() && !poisoned {
         hints.push("[s] start");
     }
     if badge.can_stop() {
@@ -734,6 +746,11 @@ fn group_control_hints(members: &[&CardModel]) -> Vec<&'static str> {
     }
     if members.iter().any(|c| c.badge.can_stop()) {
         hints.push("[x] stop");
+    }
+    // A group with ≥1 member wedged in `Stopping` advertises the fan-out force-stop (the
+    // second `x`, Decision 5): the confirm modal names the blast radius before `y`.
+    if members.iter().any(|c| matches!(c.badge, Badge::Stopping)) {
+        hints.push("[x] force-stop");
     }
     if members.iter().any(|c| c.badge.can_fire()) {
         hints.push("[t] trigger");
@@ -913,6 +930,7 @@ mod tests {
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
                 reason: "init faulted".into(),
+                poisoned: false,
             },
             m.started,
         );
@@ -1782,6 +1800,7 @@ mod tests {
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
                 reason: "init faulted".into(),
+                poisoned: false,
             },
             m.started,
         );
@@ -1790,6 +1809,41 @@ mod tests {
         assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(x)"), "got {:?}", v.footer);
         assert!(!v.footer.contains("(s)"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn footer_advertises_force_stop_for_a_wedged_stopping_card() {
+        // The second `x` gesture (ADR-0026): a service wedged in `Stopping` advertises
+        // `[x] force-stop`, filling the otherwise-empty Stopping footer slot. The plain
+        // `[x] stop` is gone (a `Stopping` card cannot take a fresh stop).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(v.footer.contains("[x] force-stop"), "got {:?}", v.footer);
+        assert!(!v.footer.contains("[x] stop"), "got {:?}", v.footer);
+    }
+
+    #[test]
+    fn footer_suppresses_start_for_a_poisoned_crashed_card() {
+        // A force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2), so its
+        // `[s] start` is suppressed — matching the `command_for_card` dispatch gate. A plain
+        // (non-poisoned) crash still advertises `[s]` (proven above).
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+            m.started,
+        );
+        let v = view(&m, m.started);
+        assert!(!v.footer.contains("[s] start"), "got {:?}", v.footer);
     }
 
     #[test]
@@ -1879,6 +1933,7 @@ mod tests {
                 vec![ServiceEvent::Crashed {
                     service: deploy(),
                     reason: "boom".into(),
+                    poisoned: false,
                 }],
             ),
         ];

@@ -493,6 +493,7 @@ mod tests {
                 Some(ServiceEvent::Crashed {
                     service: "deploy_stage".into(),
                     reason: "init failed".into(),
+                    poisoned: false,
                 }),
                 "Crashed",
             ),

@@ -36,7 +36,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
             "[h/←]       collapse group",
             "[l/→]       expand group",
             "[s]         start service",
-            "[x]         stop service",
+            "[x]         stop service (again while stopping → force-stop)",
             "[t]         trigger an idle service",
             "[r]         restart service",
             "[ctrl-r]    reload config",

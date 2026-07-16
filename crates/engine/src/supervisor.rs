@@ -367,7 +367,25 @@ enum ServiceState {
     Restarting { acks: Vec<AckSender> },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
+    /// **Force-abandoned** ([`Force`](ServiceControl::Force)): the operator gave up on a
+    /// stop that would not complete, so the supervisor stopped waiting on the thread's join
+    /// and force-settled the service here **now**. The thread is **leaked** — it keeps
+    /// running detached (with whatever socket/fd/children it holds) until the daemon exits;
+    /// this state holds no handle to it. Terminal and **poisoned**: a re-`Start` is refused
+    /// (the `Start` guard admits only `Stopped`), because a zombie poller may still hold the
+    /// trigger's board claim and arming a second thread on the same service is a correctness
+    /// hazard — the only cure is restarting the daemon. A late [`Event::Stopped`] from the
+    /// leaked thread finally joining is swallowed by [`finish_stop`] (its non-`Stopping`/
+    /// `Restarting` guard restores this state), so the abandon never double-settles.
+    Abandoned,
 }
+
+/// The poison message a force-abandoned service carries (Decision 1): honest about the
+/// leak and about the real cure — bounding the trigger I/O, not the force key. Rendered by
+/// the front-end as the `Crashed` reason on a poisoned card, and pointed at by the `[s]`
+/// re-arm gate the front-end suppresses.
+pub const FORCE_ABANDON_REASON: &str =
+    "force-stopped; thread abandoned — restart the daemon to reclaim it (the fix is bounding the trigger I/O)";
 
 /// One supervised service the run loop owns: its retained recipe (so a stopped service
 /// is **re-armed**, not rebuilt) paired with its live control [`ServiceState`]. Folding
@@ -828,6 +846,10 @@ fn drain_or_force(
             }
             // Already joined via its off-loaded joiner; contributes nothing.
             ServiceState::Stopped => service.state = ServiceState::Stopped,
+            // Force-abandoned (Decision 3): its thread is leaked, not joined, so the drain
+            // neither waits on it nor counts it — that leaked thread is reaped by the
+            // second-interrupt `kill_all` on exit. Restore the terminal state and move on.
+            ServiceState::Abandoned => service.state = ServiceState::Abandoned,
         }
     }
 
@@ -1004,6 +1026,12 @@ fn spawn_join_notifier(
 ///   trigger via [`Trigger::fire`](crate::trigger::Trigger::fire) (the `[t]` key, which
 ///   forces one run of any idle service). A no-op for a `Stopping`/`Stopped`/unknown
 ///   service — only a live drive can be fired.
+/// - `Force(name)`: the manual abandon (Decision 1) — force-settle a service **wedged in
+///   `Stopping`/`Restarting`** into a terminal poisoned `Abandoned` state now, resolving its
+///   parked waiters `Undelivered` (the stop can no longer be honestly answered) and emitting
+///   `service_abandoned`. The thread is leaked, not joined; a later `Event::Stopped` from it
+///   lands on `Abandoned` and is swallowed by `finish_stop`. A no-op on any other state (a
+///   plain `Stop` handles a live service; a `Stopped` one has nothing to force) or unknown name.
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
@@ -1171,13 +1199,46 @@ fn dispatch_control(
             };
             resolve_ack(ack, outcome);
         }
+        ServiceControl::Force(name) => {
+            // The manual abandon (Decision 1/3): force-settle a service **wedged in a stop**
+            // into a terminal poisoned `Abandoned` state now, without waiting on its (possibly
+            // wedged) thread's join. Valid **only** on `Stopping`/`Restarting` — a live/idle
+            // service takes a plain `Stop`, a `Stopped` one has nothing to force — so every
+            // other state, and an unknown name, is a gated no-op.
+            let Some(service) = services.get_mut(&name) else {
+                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                return;
+            };
+            match std::mem::replace(&mut service.state, ServiceState::Abandoned) {
+                // Force-settle out of the in-flight stop: the parked waiters lose their join
+                // target (the thread is abandoned, not joined), so the stop question can no
+                // longer be honestly answered — resolve them `Undelivered`. The leaked joiner
+                // thread's later `Event::Stopped` lands on `Abandoned` and `finish_stop`
+                // swallows it. Announce the poisoned terminal so the front-end paints it.
+                ServiceState::Stopping { acks } | ServiceState::Restarting { acks } => {
+                    resolve_acks(acks, LifecycleOutcome::Undelivered);
+                    service.spec.report.service_abandoned(FORCE_ABANDON_REASON);
+                    resolve_ack(ack, LifecycleOutcome::Completed);
+                }
+                // Not mid-stop: nothing to force. Restore what was there and no-op (the UI
+                // only offers `Force` on a `Stopping` card, so this is a defensive guard).
+                prev => {
+                    service.state = prev;
+                    resolve_ack(ack, LifecycleOutcome::NoOp);
+                }
+            }
+        }
         ServiceControl::Start { name, recipe } => {
             let Some(service) = services.get_mut(&name) else {
                 resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
                 return;
             };
             // No double-spawn / no racing an unfinished cleanup: only a fully Stopped
-            // entry re-arms. Running or still-Stopping is a clean no-op.
+            // entry re-arms. Running or still-Stopping is a clean no-op — and so is a
+            // force-abandoned `Abandoned` service (Decision 2): its leaked thread may still
+            // hold the trigger's claim, so arming a second is a correctness hazard. The
+            // front-end suppresses `[s]` for a poisoned card, so this is also the daemon-side
+            // backstop against a stale client sending the `Start` anyway.
             if !matches!(service.state, ServiceState::Stopped) {
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
@@ -4980,6 +5041,185 @@ mod tests {
             *events.lock().unwrap()
         );
         assert_eq!(count_of(&events, "armed:svc"), 1);
+    }
+
+    #[test]
+    fn force_abandons_a_wedged_stopping_service_and_refuses_re_arm() {
+        // The manual-abandon Proof (Decision 1/2): a service wedged in `Stopping` (its
+        // stop join blocked on a fire that never drains) is force-settled into a terminal
+        // poisoned `Abandoned` state *now* — its parked `wait true` ack resolves
+        // `Undelivered` (the stop can no longer be honestly answered), a `service_abandoned`
+        // fires, a subsequent `Start` is a no-op (re-arm refused), and the leaked thread's
+        // *late* join lands on `Abandoned` and is swallowed (no double-settle). The daemon
+        // stays up and drains gracefully with nothing left in `Stopping`.
+        let runner = GatedFireRunner::new();
+        let entered = runner.entered_signal();
+        let gate = runner.gate();
+        let loop_stop = runner.loop_stop();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        // A `probe` service gives `barrier` a FIFO witness that the `Force`/`Start` were
+        // dispatched before we assert about them.
+        let supervisor = Supervisor::new(vec![gated_service("svc", runner), probe_service()])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // A fire is in flight and stuck on the gate; it has published this loop's stop token.
+        wait_flag(&entered);
+        let stop = loop_stop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("the in-flight fire publishes its loop stop before signalling entered");
+
+        // Stop the service **with a `wait true` ack** parked on the stop — the fire ignores
+        // the token flip, so the off-loaded joiner blocks and the service pins `Stopping`.
+        let waiter_stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&waiter_stop);
+        sender.send_request(ControlRequest {
+            command: ServiceControl::Stop("svc".into()),
+            ack: Some(ack),
+        });
+        assert!(
+            await_stop_flip(&stop),
+            "the control-Stop must flip the token (the service is now Stopping) before we force it",
+        );
+        // A thread blocks on the parked ack, unbounded (the wedge never joins on its own).
+        let ack_thread = thread::spawn(move || {
+            waiter.wait(&FakeClock::new(vec![Tick::UntilStop]), &waiter_stop, None)
+        });
+
+        // Force the wedged service, then attempt a re-arm — both must be dispatched before
+        // the `barrier` witness settles.
+        sender.send(ServiceControl::Force("svc".into()));
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        barrier(&sender, &events);
+
+        // The abandon fired with the poison reason; the parked ack resolved `Undelivered`.
+        wait_for(&events, &format!("abandoned:svc:{FORCE_ABANDON_REASON}"));
+        assert_eq!(
+            ack_thread.join().unwrap(),
+            LifecycleOutcome::Undelivered,
+            "the parked stop ack loses its join target and resolves Undelivered",
+        );
+        // The `Start` was a no-op: the service did not re-arm (only the one boot `armed`).
+        assert_eq!(
+            count_of(&events, "armed:svc"),
+            1,
+            "a Start on an Abandoned service must not re-arm; saw {:?}",
+            *events.lock().unwrap()
+        );
+
+        // Release the gate: the leaked thread finally joins and posts its late Event::Stopped,
+        // which finish_stop swallows (the service is Abandoned) — no `paused:svc:true` settle.
+        set_flag(&gate);
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(
+            outcome,
+            Shutdown::Graceful,
+            "the daemon stays up and drains gracefully — nothing is left in Stopping",
+        );
+        assert!(!groups.killed());
+        assert_eq!(
+            count_of(&events, "paused:svc:true"),
+            0,
+            "the abandoned service never parks Stopped; the late join is swallowed",
+        );
+    }
+
+    #[test]
+    fn force_on_a_running_service_is_a_noop() {
+        // `Force` is only for a service wedged mid-stop: a live/idle service takes a plain
+        // `Stop`, so a `Force` on a `Running` one touches nothing (it stays armed and is
+        // then stopped normally). The `barrier` proves the `Force` was dispatched.
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor =
+            Supervisor::new(vec![service("svc", vec![Tick::UntilStop]), probe_service()])
+                .with_reporter(reporter)
+                .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        sender.send(ServiceControl::Force("svc".into()));
+        barrier(&sender, &events);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("abandoned")),
+            "a Force on a Running service abandons nothing; saw {:?}",
+            *events.lock().unwrap()
+        );
+        // Still live: a plain Stop then drains it normally.
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "paused:svc:true");
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
+    }
+
+    #[test]
+    fn force_on_an_unknown_service_is_a_noop() {
+        // Uniform with the other verbs: an unknown name dispatches to nothing. The
+        // following `Stop` on the probe is the FIFO witness the `Force` was processed.
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor =
+            Supervisor::new(vec![service("svc", vec![Tick::UntilStop]), probe_service()])
+                .with_reporter(reporter)
+                .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:svc");
+        sender.send(ServiceControl::Force("nope".into()));
+        barrier(&sender, &events);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("abandoned")),
+            "an unknown Force touches nothing; saw {:?}",
+            *events.lock().unwrap()
+        );
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
     }
 
     #[test]

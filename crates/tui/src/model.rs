@@ -310,6 +310,15 @@ pub struct CardModel {
     /// bit — gates the `~` sigil the `Next` cell prepends. A plain bool, so the pure render
     /// layer needs zero trigger-kind knowledge.
     pub is_poller: bool,
+    /// Whether this service was **force-abandoned** into a poisoned terminal (Decision 1/2):
+    /// a `Crashed` card carrying this flag is **non-re-armable** (its leaked thread may still
+    /// hold the trigger's claim). A **flag**, not a distinct [`Badge`], so the fold stays
+    /// single-pathed on `Crashed`; read at the two sites that gate `[s]` — the footer legend
+    /// (`layout.rs`) and the client's `command_for_card` dispatch (`top.rs`). Set by the
+    /// `Crashed { poisoned: true }` fold and re-seeded from the snapshot on reconnect, so the
+    /// poison survives a disconnect (blocking #2). A plain init-fault `Crashed` leaves it
+    /// `false` and stays re-armable.
+    pub poisoned: bool,
 }
 
 impl CardModel {
@@ -371,6 +380,9 @@ impl CardModel {
             // (`seed_from_snapshot`) / the `Added`/`Changed` fold; a bare seed has neither.
             next_fire_at: None,
             is_poller: false,
+            // A fresh card is never poisoned; the `Crashed { poisoned }` fold and the
+            // snapshot re-seed (`top.rs`) set it when a service is force-abandoned.
+            poisoned: false,
         }
     }
 
@@ -1196,6 +1208,15 @@ pub struct DashboardModel {
     /// The pure local UI state (selection + filter). Survives event folds; the shell
     /// drives it via [`apply_intent`](DashboardModel::apply_intent).
     pub ui: UiState,
+    /// The **force-stop confirm modal**'s captured targets (ADR-0026): the names of the
+    /// `Stopping` services the pending `y` would force-abandon, captured when the second `x`
+    /// opened the modal ([`request_force`](Self::request_force)). Non-empty **iff** the modal
+    /// is up ([`is_confirming_force`](Self::is_confirming_force)) — the modal only opens with
+    /// ≥1 target, and it takes precedence over every other surface while open. A **reusable**
+    /// surface: the sibling group-`t` card raises the same modal. Cleared by
+    /// [`confirm_force`](Self::confirm_force) / [`cancel_force`](Self::cancel_force) and by
+    /// [`begin_quitting`](Self::begin_quitting) (the drain frame owns the screen).
+    force_targets: Vec<String>,
 }
 
 impl DashboardModel {
@@ -1224,6 +1245,7 @@ impl DashboardModel {
             run_state: RunState::Running,
             flash: None,
             ui: UiState::default(),
+            force_targets: Vec::new(),
         };
         model.select_initial();
         model
@@ -1293,8 +1315,46 @@ impl DashboardModel {
         self.ui.view = ViewMode::List;
         // Clear any active filter typing so `is_filter_typing()` is false while quitting.
         self.ui.filter = Filter::Off;
-        // The drain frame owns the screen: drop the help overlay.
+        // The drain frame owns the screen: drop the help overlay and the force modal.
         self.ui.help_open = false;
+        self.force_targets.clear();
+    }
+
+    /// Whether the **force-stop confirm modal** is up (ADR-0026): the second `x` on a
+    /// `Stopping` service raised it via [`request_force`](Self::request_force). The shell
+    /// draws it and routes keys through the capturing confirm translator (it takes precedence
+    /// over every other surface). Derived from the captured target set: the modal only opens
+    /// with ≥1 target, so `is_confirming_force ⟺ !force_targets.is_empty()`.
+    pub fn is_confirming_force(&self) -> bool {
+        !self.force_targets.is_empty()
+    }
+
+    /// The `Stopping` services the pending `y` would force-abandon — the modal's blast
+    /// radius (Decision 5). Empty iff the modal is closed.
+    pub fn force_targets(&self) -> &[String] {
+        &self.force_targets
+    }
+
+    /// Raise the force-stop confirm modal (ADR-0026), capturing `targets` — the `Stopping`
+    /// services the second `x` selected. A **no-op with an empty set** (nothing to force),
+    /// which keeps the `is_confirming_force ⟺ non-empty` invariant. Reusable: the sibling
+    /// group-`t` card raises the same modal with its own target set.
+    pub fn request_force(&mut self, targets: Vec<String>) {
+        if !targets.is_empty() {
+            self.force_targets = targets;
+        }
+    }
+
+    /// Confirm the force-stop (`y`): clear the modal and hand back the captured targets so
+    /// the caller can emit one `Force` per name. Returns an empty vec if the modal was not up.
+    pub fn confirm_force(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.force_targets)
+    }
+
+    /// Dismiss the force-stop confirm modal (`n`/`Esc`) without forcing anything — clears the
+    /// captured targets. A no-op when the modal is not up.
+    pub fn cancel_force(&mut self) {
+        self.force_targets.clear();
     }
 
     /// Whether the `?` help overlay is open (the shell draws it on top of the current
@@ -2514,16 +2574,28 @@ impl DashboardModel {
                     card.last_error = Some(reason);
                 }
             }
-            ServiceEvent::Crashed { service, reason } => {
+            ServiceEvent::Crashed {
+                service,
+                reason,
+                poisoned,
+            } => {
                 if let Some(card) = self.card_mut(&service) {
-                    // An **involuntary** exit (an `init` fault): the service is no longer
-                    // running. Unlike a transient fault this DOES change state — to the
-                    // terminal `Crashed` alarm, which `s` (can_start) recovers. Also bump
-                    // the Errors count + record the reason so the crash is legible in the
-                    // Errors column and the info view's "last error" line.
+                    // An **involuntary** exit: the service is no longer running. Unlike a
+                    // transient fault this DOES change state — to the terminal `Crashed`
+                    // alarm. An init-fault crash is re-armable (`s`, can_start); a **poisoned**
+                    // force-abandon is not — the `poisoned` flag gates `[s]` off at the two
+                    // sites that read it (the footer and the dispatch, Decision 2). Also bump
+                    // the Errors count + record the reason so it is legible in the Errors
+                    // column and the info view's "last error" line.
                     card.errors += 1;
                     card.enter(Badge::Crashed, at);
                     card.in_flight_since = None;
+                    // Set-only: a poisoned card never un-poisons (the leaked thread is never
+                    // reclaimed short of a daemon restart), so a later plain Crashed can't
+                    // clear it.
+                    if poisoned {
+                        card.poisoned = true;
+                    }
                     card.breadcrumb.clone_from(&reason);
                     card.last_error = Some(reason);
                 }
@@ -4108,6 +4180,7 @@ mod tests {
             ServiceEvent::Crashed {
                 service: "svc".into(),
                 reason: "init failed: boom".into(),
+                poisoned: false,
             },
             Instant::now(),
         );
@@ -4117,6 +4190,111 @@ mod tests {
         assert_eq!(c.errors, 1);
         assert_eq!((c.fires, c.fail), (0, 0));
         assert_eq!(c.last_error.as_deref(), Some("init failed: boom"));
+        // An init-fault crash is NOT poisoned — it stays re-armable.
+        assert!(!c.poisoned, "a plain init-fault crash is not poisoned");
+    }
+
+    #[test]
+    fn a_poisoned_crash_is_terminal_and_marks_the_card_non_re_armable() {
+        // A force-abandon (Decision 1/2) folds to the same terminal `Crashed` badge as a
+        // plain crash, but sets `poisoned` — the flag the footer and dispatch read to gate
+        // `[s]` off. The badge itself still reports `can_start` (badge-only); the poison is
+        // the extra gate.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Crashed);
+        assert!(
+            c.poisoned,
+            "a poisoned abandon marks the card non-re-armable"
+        );
+        assert_eq!(
+            c.last_error.as_deref(),
+            Some("force-stopped; thread abandoned")
+        );
+    }
+
+    #[test]
+    fn a_poison_bit_is_set_only_and_a_later_plain_crash_cannot_clear_it() {
+        // Set-only (the leaked thread is never reclaimed short of a daemon restart): once
+        // poisoned, a subsequent plain `Crashed { poisoned: false }` leaves the flag set.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "force-stopped".into(),
+                poisoned: true,
+            },
+            Instant::now(),
+        );
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "again".into(),
+                poisoned: false,
+            },
+            Instant::now(),
+        );
+        assert!(
+            card(&m, "svc").poisoned,
+            "poison is never cleared by a plain crash"
+        );
+    }
+
+    #[test]
+    fn force_confirm_modal_captures_targets_and_confirm_returns_them() {
+        // The reusable confirm surface (ADR-0026): `request_force` captures the target set
+        // (opening the modal), `is_confirming_force` reports it up, and `confirm_force` hands
+        // the captured names back and closes the modal.
+        let mut m = five();
+        assert!(!m.is_confirming_force(), "no modal by default");
+        m.request_force(vec!["deploy_stage".into(), "nightly_docs".into()]);
+        assert!(m.is_confirming_force(), "request_force opens the modal");
+        assert_eq!(
+            m.force_targets(),
+            ["deploy_stage".to_string(), "nightly_docs".to_string()]
+        );
+        let confirmed = m.confirm_force();
+        assert_eq!(
+            confirmed,
+            vec!["deploy_stage".to_string(), "nightly_docs".to_string()]
+        );
+        assert!(!m.is_confirming_force(), "confirm_force closes the modal");
+    }
+
+    #[test]
+    fn request_force_with_no_targets_is_a_noop_and_cancel_closes_the_modal() {
+        // The `is_confirming_force ⟺ non-empty` invariant: an empty request never opens the
+        // modal, and `cancel_force` clears a raised one without forcing anything.
+        let mut m = five();
+        m.request_force(Vec::new());
+        assert!(!m.is_confirming_force(), "an empty request opens no modal");
+        m.request_force(vec!["deploy_stage".into()]);
+        assert!(m.is_confirming_force());
+        m.cancel_force();
+        assert!(!m.is_confirming_force(), "cancel_force clears the modal");
+        assert!(m.force_targets().is_empty());
+    }
+
+    #[test]
+    fn begin_quitting_clears_a_raised_force_modal() {
+        // The drain frame owns the screen: entering quitting drops the force modal (like the
+        // help overlay), so a stale confirm never survives into the drain.
+        let mut m = five();
+        m.request_force(vec!["deploy_stage".into()]);
+        assert!(m.is_confirming_force());
+        m.begin_quitting();
+        assert!(
+            !m.is_confirming_force(),
+            "begin_quitting clears the force modal"
+        );
     }
 
     #[test]
@@ -4383,6 +4561,7 @@ mod tests {
             ServiceEvent::Crashed {
                 service: "svc".into(),
                 reason: "init failed, skipping its work: boom".into(),
+                poisoned: false,
             },
             Instant::now(),
         );

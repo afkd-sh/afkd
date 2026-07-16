@@ -79,6 +79,13 @@ pub enum Control {
     /// running service onto the current config, stop-and-drops an orphan, or starts a
     /// stopped one — neutral here (the app resolves the selected name + state).
     RestartSelected,
+    /// The force-stop confirm modal's `y`: the user confirmed the force-abandon of the
+    /// wedged `Stopping` service(s) (ADR-0026). The app emits one `Command::Force` per
+    /// captured target. Only reachable while the modal is up.
+    ForceConfirmed,
+    /// The force-stop confirm modal's `n`/`Esc`: the user declined. The app dismisses the
+    /// modal (`cancel_force`); nothing reaches the wire.
+    ForceCancelled,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
     /// No actionable control this tick.
@@ -540,15 +547,18 @@ impl Shell {
     }
 
     /// Poll for a key for up to `timeout`, translating it to a [`Control`]. The surface
-    /// flags all come from the model (`is_help_open`/`is_filter_typing`/`is_log_view`/
-    /// `is_info_view`/`is_tree_view`) — the single source of truth for which surface owns the keys; the
-    /// shell holds no parallel flag. The capturing help overlay (`is_help`) takes
-    /// precedence over the base views. `/` begins filter typing; while typing, characters
-    /// feed the filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired
-    /// one) it returns [`Control::Continue`].
+    /// flags all come from the model (`is_confirming_force`/`is_help_open`/`is_filter_typing`/
+    /// `is_log_view`/`is_info_view`/`is_tree_view`) — the single source of truth for which
+    /// surface owns the keys; the shell holds no parallel flag. The **force-stop confirm
+    /// modal** (`is_confirm`) takes precedence over every other surface, then the capturing
+    /// help overlay (`is_help`). `/` begins filter typing; while typing, characters feed the
+    /// filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired one) it
+    /// returns [`Control::Continue`].
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_control(
         &mut self,
         timeout: Duration,
+        is_confirm: bool,
         is_help: bool,
         is_typing: bool,
         is_log: bool,
@@ -560,7 +570,7 @@ impl Shell {
         }
         match event::read()? {
             Event::Key(key) => Ok(translate_key(
-                is_help, is_typing, is_log, is_info, is_tree, key,
+                is_confirm, is_help, is_typing, is_log, is_info, is_tree, key,
             )),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
             _ => Ok(Control::Continue),
@@ -1110,6 +1120,35 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
             Line::from(RECONNECTING_LINE),
         ];
         render_popup(frame, "disconnected", lines, color);
+    } else if model.is_confirming_force() {
+        // The force-stop confirm modal (ADR-0026). It carries three distinct lines before
+        // the legend, because the "do not oversell it" bar requires the limitation to be
+        // stated *before* `y`: (1) the blast-radius count — how many stuck services `y`
+        // hits (Decision 5); and (2) the leak warning — force cannot kill a wedged thread
+        // or a still-draining fire, it *abandons and leaks* it (with its socket/fds/children)
+        // and the daemon must be restarted to reclaim it. Both concerns are present so a
+        // future edit that drops the honesty line fails the render test.
+        let count = model.force_targets().len();
+        let mut lines: Vec<Line> = vec![
+            Line::from(format!("force-stop {count} stuck service(s)?")),
+            Line::from(""),
+        ];
+        for name in model.force_targets() {
+            lines.push(Line::from(format!("  {name}")));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "force abandons & leaks the thread — restart the daemon to reclaim it",
+        ));
+        lines.push(Line::from(""));
+        // Only the legend line is scanned for `[key]` whitening; the count/name/warning
+        // lines above stay base (a bracketed service name is never dressed as a key).
+        lines.push(Line::from(legend_spans(
+            "[y] force  [n] cancel",
+            Style::default(),
+            color,
+        )));
+        render_popup(frame, "force stop", lines, color);
     } else if model.is_help_open() {
         // Each help line is a legend row: the bracketed key cell whitens, the `!` orphan
         // sigil row carries no brackets and so stays bare (the scanner naturally excludes it).
@@ -1482,13 +1521,17 @@ fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) ->
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
-/// Precedence (highest first): the **help** overlay, then the base views (**log**,
-/// **info**, filter **typing**, **list**). The help overlay is *capturing* — while it is
-/// up the whole key event routes through its translator, which binds only its own dismiss
-/// keys and returns [`Control::Continue`] for everything else. **Pure** (no terminal, no
-/// shell state), so it is unit-tested directly. The emitted [`UiIntent`]s are applied to
+/// Precedence (highest first): the **force-stop confirm** modal, the **help** overlay,
+/// then the base views (**log**, **info**, filter **typing**, **list**). The confirm modal
+/// and the help overlay are *capturing* — while one is up the whole key event routes
+/// through its translator, which binds only its own dismiss/confirm keys and returns
+/// [`Control::Continue`] for everything else. The confirm modal is checked **first** so a
+/// key meant for it can never leak to another surface (Decision 2). **Pure** (no terminal,
+/// no shell state), so it is unit-tested directly. The emitted [`UiIntent`]s are applied to
 /// the model by the caller.
+#[allow(clippy::too_many_arguments)]
 fn translate_key(
+    is_confirm: bool,
     is_help: bool,
     is_typing: bool,
     is_log: bool,
@@ -1496,7 +1539,11 @@ fn translate_key(
     is_tree: bool,
     key: KeyEvent,
 ) -> Control {
-    if is_help {
+    if is_confirm {
+        // The force-stop confirm modal captures the whole surface: only y/n/Esc act; every
+        // other key is inert (a stray key must never force the abandon — a hard gate).
+        translate_confirm_key(key)
+    } else if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
         translate_help_key(key)
     } else if is_log {
@@ -1515,6 +1562,17 @@ fn translate_key(
         translate_filter_key(key)
     } else {
         translate_list_key(key)
+    }
+}
+
+/// Force-stop confirm modal keys (ADR-0026): `y` confirms the force-abandon, `n`/`Esc`
+/// cancel. **Every other key is inert** — a stray key must never force the abandon, so the
+/// modal is a hard gate. Capturing: nothing passes through to another surface.
+fn translate_confirm_key(key: KeyEvent) -> Control {
+    match key.code {
+        KeyCode::Char('y') => Control::ForceConfirmed,
+        KeyCode::Char('n') | KeyCode::Esc => Control::ForceCancelled,
+        _ => Control::Continue,
     }
 }
 
@@ -1717,32 +1775,38 @@ mod tests {
     /// Translate in list mode (the common case): no overlay, not typing, not in the
     /// log/info/tree view.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, key)
+        translate_key(false, false, false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, false, key)
+        translate_key(false, false, true, false, false, false, key)
     }
 
     /// Translate while the log view is open (ADR-0027).
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, false, key)
+        translate_key(false, false, false, true, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, false, key)
+        translate_key(false, false, false, false, true, false, key)
     }
 
     /// Translate while the run-tree view is open (ADR-0068).
     fn treeview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, true, key)
+        translate_key(false, false, false, false, false, true, key)
     }
 
     /// Translate while the `?` help overlay is open: the capturing surface.
     fn help(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, false, key)
+        translate_key(false, true, false, false, false, false, key)
+    }
+
+    /// Translate while the force-stop confirm modal is up (ADR-0026): the capturing surface,
+    /// checked first of all.
+    fn confirm(key: KeyEvent) -> Control {
+        translate_key(true, false, false, false, false, false, key)
     }
 
     #[test]
@@ -1826,6 +1890,32 @@ mod tests {
         );
         assert_eq!(help(key('q')), Control::Continue);
         assert_eq!(help(key('j')), Control::Continue);
+    }
+
+    #[test]
+    fn confirm_modal_only_y_forces_n_esc_cancel_else_inert() {
+        // The force-stop confirm modal is a hard gate (ADR-0026, Decision 2): `y` confirms,
+        // `n`/`Esc` cancel, and EVERY other key is inert — a stray key must never force the
+        // abandon (pressing `x` three times cannot skip the confirmation).
+        assert_eq!(confirm(key('y')), Control::ForceConfirmed);
+        assert_eq!(confirm(key('n')), Control::ForceCancelled);
+        assert_eq!(confirm(code(KeyCode::Esc)), Control::ForceCancelled);
+        // Stray keys (even `x`/`q`/Ctrl-C) are captured, not acted on.
+        assert_eq!(confirm(key('x')), Control::Continue);
+        assert_eq!(confirm(key('q')), Control::Continue);
+        assert_eq!(confirm(ctrl('c')), Control::Continue);
+        assert_eq!(confirm(key('z')), Control::Continue);
+    }
+
+    #[test]
+    fn confirm_modal_outranks_every_other_surface() {
+        // The confirm flag is checked FIRST in `translate_key`, so even with the help/log/
+        // info/tree/typing flags also set, a `y` routes to the modal's confirm — the modal
+        // is the top-precedence capturing overlay (Decision 2).
+        assert_eq!(
+            translate_key(true, true, true, true, true, true, key('y')),
+            Control::ForceConfirmed,
+        );
     }
 
     #[test]
@@ -3472,6 +3562,7 @@ mod tests {
             ServiceEvent::Crashed {
                 service: "crashy".into(),
                 reason: "init failed: boom".into(),
+                poisoned: false,
             },
             m.started,
         );
@@ -3574,6 +3665,53 @@ mod tests {
             .flat_map(|y| (0..w).map(move |x| (x, y)))
             .map(|(x, y)| glyph(buf, x, y))
             .collect()
+    }
+
+    #[test]
+    fn force_confirm_modal_states_the_blast_radius_and_the_leak_warning() {
+        // Blocking #1 ("do not oversell it"): the force-stop confirm modal must state BOTH
+        // the blast-radius count AND the leak-honesty warning *before* `y` — a `[y] force`
+        // key that looks like it kills a thread but only abandons+leaks it is exactly the
+        // failure this change and the rip-out warn against. Asserted on the real render, so a
+        // future edit that drops the warning line fails.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("noodles_dev", "trello", false)],
+        );
+        m.request_force(vec!["noodles_dev".into()]);
+        assert!(m.is_confirming_force());
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        // (1) the blast-radius count and the named target.
+        assert!(
+            screen.contains("force-stop 1 stuck service(s)?"),
+            "the modal names the blast radius: {screen}"
+        );
+        assert!(
+            screen.contains("noodles_dev"),
+            "the modal names the stuck service: {screen}"
+        );
+        // (2) the leak-honesty warning — force abandons & leaks the thread, restart to reclaim.
+        assert!(
+            screen.contains("abandons") && screen.contains("leaks"),
+            "the modal warns the thread is abandoned/leaked: {screen}"
+        );
+        assert!(
+            screen.contains("restart the daemon to reclaim"),
+            "the modal states the real cure (restart the daemon): {screen}"
+        );
+        // The confirm legend.
+        assert!(
+            screen.contains("[y] force") && screen.contains("[n] cancel"),
+            "the modal carries the y/n legend: {screen}"
+        );
     }
 
     /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh

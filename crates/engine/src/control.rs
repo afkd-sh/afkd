@@ -66,6 +66,14 @@ use crate::sync::StopToken;
 ///   drive loop runs once. A no-op if the service is not currently running (a
 ///   parked/again-arming service has no live drive to fire; the UI already gates it to a
 ///   running, idle service).
+/// - [`Force`](ServiceControl::Force) — the **manual abandon** the STOP_JOIN_GRACE
+///   rip-out queued: force-settle a service **stuck in `Stopping`/`Restarting`** into a
+///   terminal *poisoned* state **now**, without waiting for its (possibly wedged) thread
+///   to join. Rust cannot kill a thread, so the abandoned thread is **leaked** — with
+///   whatever socket/fd/children it holds — until the daemon exits; the service is marked
+///   poisoned and refuses a re-arm, and the reason string tells the operator to restart
+///   the daemon to reclaim it. A no-op on any state that is not mid-stop (a `Running`/`Idle`
+///   service takes a plain `Stop`; a `Stopped` one has nothing to force) or an unknown name.
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
@@ -99,6 +107,10 @@ pub enum ServiceControl {
         /// The service whose trigger to fire.
         name: String,
     },
+    /// Force-abandon a service stuck mid-stop into a terminal **poisoned** state now,
+    /// leaking its (possibly wedged) thread rather than waiting on the join. A no-op
+    /// unless the service is `Stopping`/`Restarting`.
+    Force(String),
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
@@ -119,6 +131,7 @@ impl std::fmt::Debug for ServiceControl {
                 f.debug_struct("Restart").field("name", name).finish()
             }
             ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
+            ServiceControl::Force(name) => f.debug_tuple("Force").field(name).finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
         }
     }
@@ -452,6 +465,9 @@ mod tests {
 
         let restart = format!("{:?}", ServiceControl::Restart { name: "web".into() });
         assert_eq!(restart, r#"Restart { name: "web" }"#);
+
+        let force = format!("{:?}", ServiceControl::Force("web".into()));
+        assert_eq!(force, r#"Force("web")"#);
 
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);

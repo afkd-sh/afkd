@@ -227,12 +227,22 @@ pub enum Event {
         /// The diagnostic message.
         reason: String,
     },
-    /// [`Reporter::service_crashed`](afkd_engine::report::Reporter::service_crashed).
+    /// [`Reporter::service_crashed`](afkd_engine::report::Reporter::service_crashed) —
+    /// **and** the manual-abandon terminal
+    /// ([`Reporter::service_abandoned`](afkd_engine::report::Reporter::service_abandoned)):
+    /// a force-abandoned service rides this same event with `poisoned: true` (Decision 1),
+    /// so the tui fold stays single-pathed (a plain crash carries `poisoned: false`).
     ServiceCrashed {
         /// The service the event is about.
         service: String,
-        /// The crash message.
+        /// The crash / poison message.
         reason: String,
+        /// Whether this is a **poisoned** force-abandon rather than an init-fault crash: a
+        /// poisoned card is non-re-armable (the client suppresses `[s]`). `#[serde(default)]`
+        /// so an older daemon's frame omits it and it decodes `false` (a plain re-armable
+        /// crash) — additive, no [`PROTO_VERSION`] bump (ADR-0060 §3).
+        #[serde(default)]
+        poisoned: bool,
     },
     /// An unrecognised event tag — ignored by the receiver (§3).
     #[serde(other)]
@@ -266,6 +276,18 @@ pub enum Command {
     /// Force a fire on an idle service.
     Fire {
         /// The service to fire.
+        service: String,
+    },
+    /// **Force-abandon** a service wedged in `Stopping`/`Restarting` (ADR-0026, the
+    /// manual-abandon the STOP_JOIN_GRACE rip-out queued): the daemon force-settles it into
+    /// a terminal poisoned state now, leaking its (possibly wedged) thread rather than
+    /// waiting on the join. Maps to
+    /// [`ServiceControl::Force`](afkd_engine::control::ServiceControl::Force). Additive
+    /// variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and ignores
+    /// it (§3 skew) — **no [`PROTO_VERSION`] bump** (it stays `1`), the same rule a dropped
+    /// tag rode.
+    Force {
+        /// The service to force-abandon.
         service: String,
     },
     /// Ask the daemon to re-read **its own** config and reconcile — the wire
@@ -480,6 +502,15 @@ pub struct ServiceState {
     /// to `0`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub turns: u64,
+    /// Whether this service is **poisoned** — force-abandoned into a terminal state its
+    /// leaked thread may still hold the trigger's claim behind (Decision 1/2). Made durable
+    /// on the snapshot entry (not only the live [`Event::ServiceCrashed`] edge) so a
+    /// disconnect/reconnect brings the card back poisoned — `[s]` stays suppressed and the
+    /// re-arm gate still refuses — rather than as a plain re-armable crash. `#[serde(default)]`
+    /// so an older daemon's snapshot decodes to `false`; additive, so no `PROTO_VERSION` bump
+    /// (ADR-0060 §3).
+    #[serde(default)]
+    pub poisoned: bool,
 }
 
 /// Which standard stream a [`Log`] line came from (ADR-0063 §1). A proto-local
@@ -809,11 +840,18 @@ mod tests {
             Event::ServiceCrashed {
                 service: "a".into(),
                 reason: "init faulted".into(),
+                poisoned: false,
+            },
+            // The poisoned force-abandon rides the same event with `poisoned: true`.
+            Event::ServiceCrashed {
+                service: "a".into(),
+                reason: "force-stopped".into(),
+                poisoned: true,
             },
         ];
-        // Every per-service `Reporter` method has a carrying wire variant here; the
-        // daemon-wide drain edge rides `Meta::Quitting`, not an `Event`.
-        assert_eq!(events.len(), 10);
+        // Every per-service `Reporter` method has a carrying wire variant here (the abandon
+        // reuses `ServiceCrashed`); the daemon-wide drain edge rides `Meta::Quitting`.
+        assert_eq!(events.len(), 11);
         for ev in events {
             round_trip_event(ev);
         }
@@ -898,12 +936,67 @@ mod tests {
             Command::Fire {
                 service: "a".into(),
             },
+            Command::Force {
+                service: "a".into(),
+            },
             Command::Reload,
         ] {
             let frame = Frame::Command(cmd.clone());
             let back: Frame = from_line(&to_line(&frame)).unwrap();
             assert_eq!(frame, back);
         }
+    }
+
+    #[test]
+    fn force_is_additive_and_no_version_bump() {
+        // The manual-abandon verb is additive (Decision 4): it serializes tagged `force`
+        // with just a `service`, an older daemon decodes an unknown tag to `Unknown`, and
+        // `PROTO_VERSION` does **not** move — the same rule a dropped tag rode.
+        let line = to_line(&Frame::Command(Command::Force {
+            service: "web".into(),
+        }));
+        assert_eq!(
+            line,
+            r#"{"type":"command","command":"force","service":"web"}"#
+        );
+        assert_eq!(
+            PROTO_VERSION, 1,
+            "the Force verb is additive — no version bump"
+        );
+    }
+
+    #[test]
+    fn poisoned_defaults_false_on_an_older_frame() {
+        // Both carriers of the poison bit — the live `ServiceCrashed` event and the durable
+        // `ServiceState` snapshot field — are `#[serde(default)]`, so an older daemon's frame
+        // (no `poisoned` key) decodes to a plain, re-armable `false` (Decision 4, blocking #2).
+        let frame: Frame = from_line(
+            r#"{"type":"event","event":"service_crashed","service":"web","reason":"boom"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                frame,
+                Frame::Event(Event::ServiceCrashed {
+                    poisoned: false,
+                    ..
+                })
+            ),
+            "an older ServiceCrashed decodes poisoned=false"
+        );
+        // A bare snapshot entry (no `poisoned` key) decodes to `false` too.
+        let state: ServiceState = from_line(r#"{"name":"web","state":"crashed"}"#).unwrap();
+        assert!(
+            !state.poisoned,
+            "an older snapshot entry decodes poisoned=false"
+        );
+        // And a `poisoned: true` snapshot entry round-trips (the reconnect-re-seed path).
+        let poisoned = ServiceState {
+            poisoned: true,
+            ..state
+        };
+        let back: ServiceState = from_line(&to_line(&poisoned)).unwrap();
+        assert!(back.poisoned, "a poisoned snapshot entry round-trips true");
     }
 
     #[test]
@@ -979,6 +1072,7 @@ mod tests {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: false,
                 },
                 ServiceState {
                     name: "worker".into(),
@@ -995,6 +1089,7 @@ mod tests {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: false,
                 },
             ],
             quitting: false,
@@ -1036,6 +1131,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             }],
             changed: vec![ServiceState {
                 name: "api".into(),
@@ -1052,6 +1148,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             }],
             orphaned: vec!["worker".into()],
             adopted: vec!["cron".into()],
@@ -1090,8 +1187,8 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
-        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`/`tokens`/`cost`/`turns`)
-        // — which a client seeds its dashboard from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`is_poller`/`tokens`/`cost`/`turns`/
+        // `poisoned`) — which a client seeds its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1108,13 +1205,14 @@ mod tests {
                 tokens: 20_078,
                 cost: 0.05,
                 turns: 3,
+                poisoned: false,
             }],
             quitting: false,
             uptime_ms: 3_600_000,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1156,6 +1254,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             }],
             quitting: false,
             uptime_ms: 0,
@@ -1198,6 +1297,7 @@ mod tests {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: false,
                 }],
                 quitting: false,
                 uptime_ms: 0,

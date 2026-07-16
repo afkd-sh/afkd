@@ -605,6 +605,10 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
         let polled = shell
             .poll_control(
                 TICK,
+                // While detached there is no daemon to force-stop against, so the confirm
+                // modal never captures here — pass `false` so `q` always detaches even if a
+                // modal was open at the disconnect (the reseed on reconnect clears it anyway).
+                false,
                 model.is_help_open(),
                 model.is_filter_typing(),
                 model.is_log_view(),
@@ -702,6 +706,7 @@ where
         let polled = shell
             .poll_control(
                 TICK,
+                model.is_confirming_force(),
                 model.is_help_open(),
                 model.is_filter_typing(),
                 model.is_log_view(),
@@ -919,7 +924,10 @@ fn command_for_card(
 ) -> Option<(proto::Command, Option<ServiceEvent>)> {
     let name = card.name.clone();
     match control {
-        Control::StartSelected if card.badge.can_start() => Some((
+        // A **poisoned** (force-abandoned) card refuses a re-arm (Decision 2): its leaked
+        // thread may still hold the trigger's claim, so `[s]` is gated off here as well as
+        // suppressed in the footer — the client never sends a `Start` the daemon would no-op.
+        Control::StartSelected if card.badge.can_start() && !card.poisoned => Some((
             Command::Start {
                 service: name.clone(),
             },
@@ -931,6 +939,12 @@ fn command_for_card(
             },
             Some(ServiceEvent::Stopping { service: name }),
         )),
+        // The confirmed force-stop fans out over the selected targets, keeping only the
+        // members actually wedged in `Stopping` (Decision 5) — a mixed group forces just the
+        // stuck ones. No optimistic edge: the poisoned `Crashed` settles from the event.
+        Control::ForceConfirmed if matches!(card.badge, Badge::Stopping) => {
+            Some((Command::Force { service: name }, None))
+        }
         Control::FireSelected if card.badge.can_fire() => {
             Some((Command::Fire { service: name }, None))
         }
@@ -975,6 +989,51 @@ fn dispatch_top_control(
         // quitting, so there is no drain frame to gate against).
         Ok(Control::Intent(intent)) => {
             model.apply_intent(intent.clone());
+            true
+        }
+        // The **second `x`** — a `Stop` gesture whose selection includes ≥1 service already
+        // wedged in `Stopping` — opens the force-stop confirm modal instead of writing (the
+        // first press already sent the `Stop`; ADR-0026). A mixed group captures only its
+        // `Stopping` members (Decision 5). A `Stop` on a live `Idle`/`Busy` card (no
+        // `Stopping` target) falls through to the plain-stop wire path below.
+        Ok(Control::StopSelected)
+            if !model.is_quitting()
+                && model
+                    .selected_targets()
+                    .iter()
+                    .any(|c| matches!(c.badge, Badge::Stopping)) =>
+        {
+            let targets: Vec<String> = model
+                .selected_targets()
+                .iter()
+                .filter(|c| matches!(c.badge, Badge::Stopping))
+                .map(|c| c.name.clone())
+                .collect();
+            model.request_force(targets);
+            true
+        }
+        // The confirm modal's `y`: fan out one `Force` per still-`Stopping` captured target
+        // (via `command_for_card`), close the modal, and write each. No optimistic edge — the
+        // poisoned `Crashed` settles from the daemon's event.
+        Ok(Control::ForceConfirmed) => {
+            let commands = top_command(&Control::ForceConfirmed, model);
+            model.confirm_force();
+            for (command, edge) in commands {
+                if writer(&command).is_err() {
+                    return Dispatched {
+                        step: Step::Lost,
+                        redraw: false,
+                    };
+                }
+                if let Some(edge) = edge {
+                    model.apply(edge, now);
+                }
+            }
+            true
+        }
+        // The confirm modal's `n`/`Esc`: dismiss it, nothing reaches the wire.
+        Ok(Control::ForceCancelled) => {
+            model.cancel_force();
             true
         }
         // The operator subset: resolve the wire command + optimistic edge, write it, fold.
@@ -1052,6 +1111,11 @@ fn seed_from_snapshot(
             // both light it — not only a client attached at the reload instant.
             card.orphan = svc.orphan;
             card.badge = badge_from_state(&svc.state);
+            // Re-seed the poison bit from the snapshot so a reconnect brings a force-abandoned
+            // service back poisoned — `[s]` stays suppressed and the re-arm dispatch still
+            // refuses it — rather than as a plain re-armable `Crashed` (blocking #2). Set
+            // directly (like the badge), not via a fold, so it survives the seed.
+            card.poisoned = svc.poisoned;
             // The poller bit rides the wire (ADR-0070 §4b): mirror it onto the card so the
             // `Next` cell prepends `~` for a poller. Set directly (like the badge), not via a
             // fold, so it survives the seed.
@@ -1181,7 +1245,15 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             cost,
         },
         Event::ServiceError { service, reason } => ServiceEvent::Errored { service, reason },
-        Event::ServiceCrashed { service, reason } => ServiceEvent::Crashed { service, reason },
+        Event::ServiceCrashed {
+            service,
+            reason,
+            poisoned,
+        } => ServiceEvent::Crashed {
+            service,
+            reason,
+            poisoned,
+        },
         Event::Unknown => return None,
     })
 }
@@ -1467,11 +1539,27 @@ mod tests {
         assert_eq!(
             event_to_service_event(Event::ServiceCrashed {
                 service: "a".into(),
-                reason: "init faulted".into()
+                reason: "init faulted".into(),
+                poisoned: false,
             }),
             Some(ServiceEvent::Crashed {
                 service: "a".into(),
-                reason: "init faulted".into()
+                reason: "init faulted".into(),
+                poisoned: false,
+            })
+        );
+        // A poisoned force-abandon crosses the same event with `poisoned: true`, folding to a
+        // poisoned `Crashed` (Decision 1).
+        assert_eq!(
+            event_to_service_event(Event::ServiceCrashed {
+                service: "a".into(),
+                reason: "force-stopped".into(),
+                poisoned: true,
+            }),
+            Some(ServiceEvent::Crashed {
+                service: "a".into(),
+                reason: "force-stopped".into(),
+                poisoned: true,
             })
         );
         // An unknown event folds to nothing (the §3 skew rule).
@@ -1534,6 +1622,7 @@ mod tests {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: false,
                 }],
                 changed: vec![ServiceState {
                     name: "web".into(),
@@ -1550,6 +1639,7 @@ mod tests {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: false,
                 }],
                 orphaned: vec!["gone".into()],
                 adopted: Vec::new(),
@@ -1798,6 +1888,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -1830,6 +1921,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
             ServiceState {
                 name: "worker".into(),
@@ -1846,6 +1938,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
         ];
         let model = seed_from_snapshot(
@@ -1928,6 +2021,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
             ServiceState {
                 name: "tick".into(),
@@ -1944,6 +2038,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
         ];
         let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
@@ -2006,6 +2101,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
             ServiceState {
                 name: "healthy".into(),
@@ -2022,6 +2118,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             },
         ];
         let model = seed_from_snapshot(
@@ -2058,6 +2155,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let model = seed_from_snapshot(
             &services,
@@ -2089,6 +2187,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }
     }
 
@@ -2203,6 +2302,7 @@ mod tests {
             tokens,
             cost,
             turns,
+            poisoned: false,
         }
     }
 
@@ -2493,6 +2593,165 @@ mod tests {
     }
 
     #[test]
+    fn a_second_stop_on_a_stopping_card_opens_the_modal_without_writing() {
+        // The `x x` gesture (ADR-0026): a `StopSelected` whose selected card is already
+        // `Stopping` opens the force-stop confirm modal instead of writing another `Stop`.
+        let mut model = model_with(vec![card("a", Badge::Stopping)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::StopSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+            assert!(d.redraw, "opening the modal repaints");
+        }
+        assert!(recorded.is_empty(), "the second x writes no wire command");
+        assert!(model.is_confirming_force(), "the modal is up");
+        assert_eq!(model.force_targets(), ["a".to_string()]);
+    }
+
+    #[test]
+    fn a_first_stop_on_a_live_card_still_writes_stop_not_the_modal() {
+        // The first `x` on a live Idle/Busy card is unchanged — it writes `Stop` and never
+        // opens the modal (only a `Stopping` target does).
+        let mut model = model_with(vec![card("a", Badge::Idle)]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            dispatch_top_control(
+                Ok(Control::StopSelected),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+        }
+        assert_eq!(
+            recorded,
+            vec![Command::Stop {
+                service: "a".into()
+            }]
+        );
+        assert!(!model.is_confirming_force(), "a live card opens no modal");
+    }
+
+    #[test]
+    fn confirming_the_force_fans_out_force_and_closes_the_modal() {
+        // The confirm `y`: one `Command::Force` per captured `Stopping` target, the modal
+        // then closed. No optimistic edge — the poisoned Crashed settles from the event.
+        let mut model = model_with(vec![card("a", Badge::Stopping)]);
+        model.request_force(vec!["a".into()]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            let d = dispatch_top_control(
+                Ok(Control::ForceConfirmed),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+            assert_eq!(d.step, Step::Continue);
+        }
+        assert_eq!(
+            recorded,
+            vec![Command::Force {
+                service: "a".into()
+            }]
+        );
+        assert!(!model.is_confirming_force(), "confirming closes the modal");
+    }
+
+    #[test]
+    fn cancelling_the_force_closes_the_modal_without_writing() {
+        // The confirm `n`/`Esc`: dismiss, nothing on the wire.
+        let mut model = model_with(vec![card("a", Badge::Stopping)]);
+        model.request_force(vec!["a".into()]);
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        {
+            let mut writer = |c: &proto::Command| -> io::Result<()> {
+                recorded.push(c.clone());
+                Ok(())
+            };
+            dispatch_top_control(
+                Ok(Control::ForceCancelled),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+            );
+        }
+        assert!(recorded.is_empty(), "cancel writes nothing");
+        assert!(!model.is_confirming_force(), "cancel closes the modal");
+    }
+
+    #[test]
+    fn a_group_force_confirm_fans_out_only_to_stopping_members() {
+        // Decision 5: a group `ForceConfirmed` writes one `Force` per **Stopping** member and
+        // skips the rest (a mixed group forces only the stuck ones).
+        let model = grouped_model(vec![
+            card("a", Badge::Stopping),
+            card("b", Badge::Idle),
+            card("c", Badge::Stopping),
+        ]);
+        let commands = top_command(&Control::ForceConfirmed, &model);
+        assert_eq!(
+            commands.into_iter().map(|(c, _)| c).collect::<Vec<_>>(),
+            vec![
+                Command::Force {
+                    service: "a".into()
+                },
+                Command::Force {
+                    service: "c".into()
+                },
+            ],
+            "only the Stopping members are forced"
+        );
+    }
+
+    #[test]
+    fn a_reconnect_snapshot_reseeds_the_poison_and_keeps_start_refused() {
+        // Blocking #2 (client half): a re-attach must bring a force-abandoned service back
+        // **poisoned** — the snapshot carries `poisoned: true`, `seed_from_snapshot` re-seeds
+        // `card.poisoned`, and `command_for_card` still refuses `StartSelected`. Without the
+        // persisted field the card would come back a plain re-armable `Crashed`.
+        let mut svc = usage_seed_service("web", 0, 0.0, 0);
+        svc.state = "crashed".into();
+        svc.poisoned = true;
+        let model = seed_from_snapshot(&[svc], "9.9.9", &Target::Uds("/tmp/sock".into()), false, 0);
+        let card = &model.cards[0];
+        assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
+        assert!(card.poisoned, "the reconnect re-seeds the poison bit");
+        assert_eq!(
+            command_for_card(&Control::StartSelected, card),
+            None,
+            "a re-seeded poisoned card still refuses Start"
+        );
+    }
+
+    #[test]
+    fn command_for_card_refuses_start_on_a_poisoned_card() {
+        // Decision 2: a poisoned (force-abandoned) Crashed card refuses `StartSelected` — the
+        // client never sends a `Start` the daemon would no-op.
+        let mut poisoned = card("a", Badge::Crashed);
+        poisoned.poisoned = true;
+        assert_eq!(command_for_card(&Control::StartSelected, &poisoned), None);
+        // A plain (non-poisoned) Crashed card still starts.
+        let plain = card("a", Badge::Crashed);
+        assert!(command_for_card(&Control::StartSelected, &plain).is_some());
+    }
+
+    #[test]
     fn dispatch_quit_stops_the_loop() {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut writer = |_: &proto::Command| -> io::Result<()> { Ok(()) };
@@ -2680,6 +2939,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -2833,6 +3093,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),

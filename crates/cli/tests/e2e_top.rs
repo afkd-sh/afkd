@@ -1582,6 +1582,124 @@ fn top_trigger_key_fires_a_none_service_once() {
     detach_and_drain(tui, daemon);
 }
 
+/// The force-stop Proof (ADR-0026): a service wedged in a `Stopping` it cannot
+/// leave — its fire blocked on a FIFO the stop can never drain — is force-abandoned by the
+/// `x` `x` `y` gesture and reaches its **terminal poisoned `Crashed`** state without the
+/// daemon dying. The daemon stays up (it still drains cleanly at the end). Also gates the
+/// **second `x`**: while the service is a live `Busy` (running) the footer offers `[x] stop`
+/// and **no** force; only once it is wedged `Stopping` does `[x] force-stop` appear.
+///
+/// At teardown the test opens the FIFO for write, releasing the leaked fire so it exits
+/// cleanly and the daemon drains exit 0 (proving liveness end to end).
+#[test]
+fn top_force_stops_a_wedged_stopping_service() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = dir_with_config(
+        r#"
+        service wedged {
+          trigger none
+          run { run_cmd "cat wedge.fifo" }
+        }
+        "#,
+    );
+    // The FIFO the wedged fire blocks on: `cat` blocks on open until a writer appears, so the
+    // fire is genuinely in flight and a cooperative stop can never drain it.
+    let fifo = dir.path().join("wedge.fifo");
+    let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
+    assert_eq!(
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed"
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Step onto the service member (the group header carries no per-service footer keys).
+    tui.send(b"j");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("wedged")
+            && s.contains("Idle")
+            && s.contains("[t] trigger")),
+        "wedged never armed Idle with the trigger hint; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `t` fires the `none` service → its `cat wedge.fifo` blocks → the card goes `Busy`.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Busy")),
+        "wedged never went Busy after `t`; last screen:\n{}",
+        tui.screen()
+    );
+    // The second-`x` gate: a live (Busy/running) service offers `[x] stop`, never `[x]
+    // force-stop` — force is only for a wedged `Stopping`.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("[x] stop")
+            && !s.contains("[x] force-stop")),
+        "a running service must offer [x] stop, not force; last screen:\n{}",
+        tui.screen()
+    );
+
+    // First `x`: a wire `Stop`. The fire ignores the flipped token (blocked on the FIFO), so
+    // the service pins `Stopping` — the wedge. Now the footer advertises `[x] force-stop`.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopping")
+            && s.contains("[x] force-stop")),
+        "wedged never pinned Stopping with the force-stop hint; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Second `x`: opens the confirm modal, which states the blast radius AND the leak warning
+    // before `y` (the "do not oversell it" bar).
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("force-stop 1 stuck service(s)?")
+            && s.contains("abandons")
+            && s.contains("reclaim")),
+        "the force-stop confirm modal never rendered its count + leak warning; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `y`: confirm → wire `Force` → the daemon abandons the wedged thread and settles the card
+    // into its terminal poisoned `Crashed` — reached without the daemon dying (no reconnect).
+    tui.send(b"y");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Crashed")
+            && !s.contains("reconnecting")
+            && !s.contains("lost connection")),
+        "wedged never reached terminal Crashed after force (or the daemon died); last screen:\n{}",
+        tui.screen()
+    );
+
+    // Release the wedge: opening the FIFO for write lets the leaked `cat` exit, so its
+    // abandoned thread completes cleanly and the daemon can drain with nothing left behind.
+    std::fs::write(&fifo, b"").expect("release the wedged fire via the fifo");
+
+    // The client detaches (exit 0), and the daemon — still alive after the force — drains
+    // cleanly on SIGINT (exit 0). A daemon that had died at force time could not do this.
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon stays up and drains cleanly (exit 0) after the force; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The width-derived column set over the wire (from `narrow_terminal_hides_the_runs_and_
 /// errors_columns`): layout is a pure client-side render of the pinned PTY width, so it ports
 /// directly. One daemon, two **sequential** attaches — at 86 cols the list drops

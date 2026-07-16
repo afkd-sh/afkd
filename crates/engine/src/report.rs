@@ -88,6 +88,19 @@ pub trait Reporter: Send + Sync {
     /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
     fn service_crashed(&self, service: &str, reason: &str);
 
+    /// The service was **force-abandoned** (a manual `Force` on a service wedged in
+    /// `Stopping`/`Restarting`, ADR-0026): the supervisor stopped waiting on its (possibly
+    /// wedged) thread and force-settled it into a terminal **poisoned** state, leaking the
+    /// thread until the daemon exits. `reason` is the poison message the front-end shows;
+    /// unlike a plain [`service_crashed`](Reporter::service_crashed), a poisoned service is
+    /// **not** re-armable (`s` is refused) — a zombie thread may still hold the trigger's
+    /// claim, so the only cure is restarting the daemon. Defaulted to a no-op so every
+    /// existing `Reporter` (and test-double) keeps compiling untouched — only the observing
+    /// front-end reporters override it.
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        let _ = (service, reason);
+    }
+
     /// The `afkd_quit` step ran and raised **daemon-wide** quit intent
     /// (ADR-0049 §4): the drive loop folds this onto the same interrupt/`StopToken`
     /// drain `q` uses. The daemon drains and exits 0; the process manager
@@ -162,6 +175,7 @@ impl Reporter for NoopReporter {
     }
     fn service_error(&self, _service: &str, _reason: &str) {}
     fn service_crashed(&self, _service: &str, _reason: &str) {}
+    fn service_abandoned(&self, _service: &str, _reason: &str) {}
     fn quit_requested(&self, _service: &str) {}
     fn reload_requested(&self, _service: &str) {}
     fn draining(&self) {}
@@ -265,6 +279,11 @@ impl ReportHandle {
         self.reporter.service_crashed(&self.service, reason);
     }
 
+    /// Forward [`Reporter::service_abandoned`] for the bound service.
+    pub fn service_abandoned(&self, reason: &str) {
+        self.reporter.service_abandoned(&self.service, reason);
+    }
+
     /// Forward [`Reporter::quit_requested`] for the bound service.
     pub fn quit_requested(&self) {
         self.reporter.quit_requested(&self.service);
@@ -353,6 +372,12 @@ mod tests {
                 .unwrap()
                 .push(format!("crashed:{service}:{reason}"));
         }
+        fn service_abandoned(&self, service: &str, reason: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("abandoned:{service}:{reason}"));
+        }
         fn draining(&self) {
             self.0.lock().unwrap().push("draining".to_string());
         }
@@ -376,6 +401,7 @@ mod tests {
         handle.fire_failed("boom", Duration::from_millis(7));
         handle.agent_finished(Some(3), Some(20_078), Some(0.05));
         handle.service_error("board unreachable");
+        handle.service_abandoned("force-stopped; thread abandoned");
         handle.next_fire(Some(Duration::from_millis(1800)));
         handle.next_fire(None);
         assert_eq!(
@@ -391,6 +417,7 @@ mod tests {
                 // The per-run usage forwards verbatim through the handle.
                 "agent:svc:Some(3):Some(20078):Some(0.05)",
                 "service_error:svc:board unreachable",
+                "abandoned:svc:force-stopped; thread abandoned",
                 // The next-fire countdown forwards through the handle, `Some` and `None`.
                 "next_fire:svc:Some(1800)",
                 "next_fire:svc:None",
@@ -412,6 +439,8 @@ mod tests {
         reporter.fire_failed("svc", "boom", Duration::from_millis(7));
         reporter.agent_finished("svc", Some(1), Some(100), Some(0.01));
         reporter.service_error("svc", "board unreachable");
+        reporter.service_crashed("svc", "init failed");
+        reporter.service_abandoned("svc", "force-stopped; thread abandoned");
         reporter.draining();
         reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_fire("svc", None);

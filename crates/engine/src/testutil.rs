@@ -1127,6 +1127,11 @@ impl Reporter for RecordingReporter {
     fn service_crashed(&self, service: &str, reason: &str) {
         lock(&self.events).push(format!("crashed:{service}:{reason}"));
     }
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        // Fires only on a manual `Force`, never on a drain, so recording it does not
+        // perturb the drain-spanning exact-match vectors.
+        lock(&self.events).push(format!("abandoned:{service}:{reason}"));
+    }
     fn quit_requested(&self, service: &str) {
         // Fires only on the `afkd_quit` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.

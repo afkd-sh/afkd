@@ -664,6 +664,11 @@ impl BroadcastReporter {
             )),
             _ => None,
         };
+        // A poisoned force-abandon rides `ServiceCrashed { poisoned: true }`: capture the bit
+        // before `event` moves into the frame, so it can be made durable on the stored entry
+        // (below) under the same lock that guards the attach snapshot — a reconnect then reads
+        // the poison from the snapshot, not only the transient live edge (blocking #2).
+        let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
         let line = format!("{}\n", proto::to_line(&Frame::Event(event)));
         let mut inner = lock(&self.shared);
         if let Some((turns, tokens, cost)) = usage {
@@ -681,7 +686,15 @@ impl BroadcastReporter {
             // metadata intact. A reload-added service the seed never saw is appended
             // with default metadata (name + state only) so its events still surface.
             match inner.services.iter_mut().find(|s| s.name == service) {
-                Some(entry) => entry.state = state.to_string(),
+                Some(entry) => {
+                    entry.state = state.to_string();
+                    // Persist the poison bit on the entry so the attach snapshot carries it
+                    // (blocking #2). Set-only: a service is never un-poisoned, so a later
+                    // plain state fold never clears it.
+                    if poison {
+                        entry.poisoned = true;
+                    }
+                }
                 None => inner.services.push(ServiceState {
                     name: service.to_string(),
                     state: state.to_string(),
@@ -697,6 +710,7 @@ impl BroadcastReporter {
                     tokens: 0,
                     cost: 0.0,
                     turns: 0,
+                    poisoned: poison,
                 }),
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
@@ -859,6 +873,24 @@ impl Reporter for BroadcastReporter {
             Event::ServiceCrashed {
                 service: service.to_string(),
                 reason: reason.to_string(),
+                poisoned: false,
+            },
+        );
+    }
+
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        self.inner.service_abandoned(service, reason);
+        // A force-abandon rides the same coarse `crashed` state + `ServiceCrashed` event as a
+        // plain crash, but carries `poisoned: true` — so the client renders a Crashed card
+        // that refuses `[s]`, and `emit` makes the poison durable on the stored entry (so a
+        // reconnect re-seeds it from the snapshot, blocking #2).
+        self.emit(
+            service,
+            Some("crashed"),
+            Event::ServiceCrashed {
+                service: service.to_string(),
+                reason: reason.to_string(),
+                poisoned: true,
             },
         );
     }
@@ -1486,6 +1518,7 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Stop { service } => format!("stop {service}"),
         Command::Restart { service } => format!("restart {service}"),
         Command::Fire { service } => format!("fire {service}"),
+        Command::Force { service } => format!("force {service}"),
         Command::Reload => "reload".to_string(),
         Command::Unknown => return None,
     })
@@ -1503,6 +1536,7 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Stop { service } => Some(ServiceControl::Stop(service)),
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
         Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
+        Command::Force { service } => Some(ServiceControl::Force(service)),
         // Reload is intercepted by the mux before this maps (it is not a
         // `ServiceControl`, §2); the arm keeps the match total.
         Command::Reload => None,
@@ -1569,6 +1603,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             })
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
@@ -1609,6 +1644,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             })
             .collect();
         let tcp = TcpEndpoint {
@@ -1834,6 +1870,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let mut client = TestClient::connect(&path);
@@ -1870,6 +1907,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -1922,8 +1960,37 @@ mod tests {
                 Frame::Event(Event::ServiceCrashed {
                     service: "web".into(),
                     reason: "boom".into(),
+                    poisoned: false,
                 })
             );
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn a_force_abandon_persists_the_poison_onto_the_snapshot() {
+        // Blocking #2 (daemon half): `service_abandoned` broadcasts the live
+        // `ServiceCrashed { poisoned: true }` edge AND makes the poison **durable** on the
+        // stored entry, so a client attaching *after* the abandon (the reconnect case) reads
+        // `state: "crashed"` + `poisoned: true` from the snapshot — not a plain re-armable
+        // crash. Without the persisted field a reconnect would drop the poison.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.service_abandoned("web", "force-stopped; thread abandoned");
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                let web = services
+                    .iter()
+                    .find(|s| s.name == "web")
+                    .expect("web entry");
+                assert_eq!(web.state, "crashed", "the abandon folds the coarse state");
+                assert!(web.poisoned, "the snapshot carries the durable poison bit");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
         }
         drop(host);
     }
@@ -2006,6 +2073,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         };
         host.broadcast_reload_result(
             "config reloaded (2 change(s) applied)".to_string(),
@@ -2068,6 +2136,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             });
         }
         let full = ServiceState {
@@ -2085,6 +2154,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2145,6 +2215,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         };
         host.broadcast_reload_result(
             "config reloaded (1 change(s) applied)".to_string(),
@@ -2210,6 +2281,7 @@ mod tests {
                 tokens: 0,
                 cost: 0.0,
                 turns: 0,
+                poisoned: false,
             });
         }
 
@@ -2606,6 +2678,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));

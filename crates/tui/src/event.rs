@@ -100,13 +100,19 @@ pub enum ServiceEvent {
         /// The diagnostic's message.
         reason: String,
     },
-    /// [`Reporter::service_crashed`]: the service exited involuntarily (its `init`
-    /// faulted), so it is no longer running — folded to the terminal `crashed` badge.
+    /// [`Reporter::service_crashed`] **and** [`Reporter::service_abandoned`]: the service
+    /// is no longer running — either its `init` faulted (a plain, re-armable crash) or it
+    /// was force-abandoned mid-stop (a **poisoned**, non-re-armable terminal). Both fold to
+    /// the terminal `crashed` badge; `poisoned` carries the abandon so the model suppresses
+    /// `[s]` and the re-arm dispatch refuses it (Decision 1/2).
     Crashed {
         /// The service that crashed.
         service: String,
-        /// The crash's message (the init-fault reason).
+        /// The crash / poison message.
         reason: String,
+        /// Whether this is a poisoned force-abandon (non-re-armable) rather than an
+        /// init-fault crash (re-armable).
+        poisoned: bool,
     },
     /// [`Reporter::service_stopping`]: a graceful drain is transitioning this running
     /// service to stopping. Distinct from the optimistic `Stopping` below: this one is
@@ -311,6 +317,17 @@ impl Reporter for ChannelReporter {
         self.emit(ServiceEvent::Crashed {
             service: service.to_string(),
             reason: reason.to_string(),
+            poisoned: false,
+        });
+    }
+
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        // A force-abandon folds to the same terminal `Crashed` badge as a plain crash, but
+        // poisoned: the card refuses `[s]` and the daemon refuses a re-arm (Decision 1/2).
+        self.emit(ServiceEvent::Crashed {
+            service: service.to_string(),
+            reason: reason.to_string(),
+            poisoned: true,
         });
     }
 
@@ -340,6 +357,7 @@ mod tests {
         reporter.service_stopping("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
+        reporter.service_abandoned("svc", "force-stopped; thread abandoned");
         let got: Vec<ServiceEvent> = rx.try_iter().collect();
         assert_eq!(
             got,
@@ -384,7 +402,13 @@ mod tests {
                 },
                 ServiceEvent::Crashed {
                     service: "svc".into(),
-                    reason: "init failed: boom".into()
+                    reason: "init failed: boom".into(),
+                    poisoned: false,
+                },
+                ServiceEvent::Crashed {
+                    service: "svc".into(),
+                    reason: "force-stopped; thread abandoned".into(),
+                    poisoned: true,
                 },
             ]
         );

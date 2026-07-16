@@ -655,6 +655,9 @@ fn service_state(
         tokens: 0,
         cost: 0.0,
         turns: 0,
+        // A boot/added service is never poisoned; the poison bit is folded onto the entry
+        // by the host's `service_abandoned` reporter when a service is force-abandoned.
+        poisoned: false,
     }
 }
 
@@ -1285,6 +1288,7 @@ mod tests {
             tokens: 0,
             cost: 0.0,
             turns: 0,
+            poisoned: false,
         };
         let recoloured = ServiceState {
             icon: "🚀".into(),
