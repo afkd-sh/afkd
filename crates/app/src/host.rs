@@ -66,21 +66,13 @@ use afkd_engine::trace::{
 
 use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
-    OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
+    OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE, PROTO_VERSION,
 };
 use crate::DaemonLog;
 
 /// How long the accept loop parks between stop checks, so a flipped shutdown flag is
 /// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
 const STOP_POLL: Duration = Duration::from_millis(50);
-
-/// The most bytes the daemon buffers for a single inbound line (handshake or command)
-/// before it stops growing the read buffer. An unauthenticated peer (a pre-`Hello` TCP
-/// client) that sends a huge line with no newline would otherwise make
-/// `BufReader::read_line` buffer unboundedly — a memory-exhaustion DoS. Mirrors the
-/// webhook seam's `MAX_BODY` cap (`webhook::MAX_BODY`, 64 KiB): no legitimate handshake
-/// or command line comes anywhere near it.
-const MAX_LINE: usize = 64 * 1024;
 
 /// How long the daemon waits for a freshly-accepted connection to send its `Hello`
 /// before dropping it. Without this a silent peer (one that connects and never speaks)

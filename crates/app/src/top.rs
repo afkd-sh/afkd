@@ -863,13 +863,25 @@ fn apply_frame<F>(
     }
 }
 
+/// Read one `\n`-delimited line, capping the buffer at [`proto::MAX_LINE`] the same way
+/// the daemon does (`host.rs` handshake / mux loop). A hostile or buggy daemon — the real
+/// threat model for `afkd top <remote-tcp>` — could otherwise send a huge line with no
+/// newline and make `BufReader::read_line` grow the client's buffer unboundedly. `take`
+/// bounds each read to `MAX_LINE` bytes, so an over-cap line is drained in bounded chunks
+/// that each fail to decode (skipped in [`read_loop`]) or error the handshake
+/// ([`read_frame`]) — never buffered whole. Generic over `BufRead` so it is unit-testable
+/// with an in-memory cursor.
+fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result<usize> {
+    reader.by_ref().take(proto::MAX_LINE as u64).read_line(line)
+}
+
 /// The reader thread body: decode each `\n`-delimited line to a [`Frame`] and forward
 /// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
 /// once the receiver is gone.
 fn read_loop(mut reader: BufReader<ClientStream>, frames: mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
-        match reader.read_line(&mut line) {
+        match read_capped_line(&mut reader, &mut line) {
             Ok(0) => return, // EOF: the daemon closed the connection
             Ok(_) => {
                 if let Ok(frame) = proto::from_line::<Frame>(line.trim_end()) {
@@ -1485,7 +1497,7 @@ fn read_frame<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<ClientStream>,
 ) -> Result<T, io::Error> {
     let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
+    if read_capped_line(reader, &mut line)? == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "daemon closed the connection during the handshake",
@@ -1509,6 +1521,52 @@ mod tests {
     /// A model whose selection sits on row 0, for the control-gating tests.
     fn model_with(cards: Vec<CardModel>) -> DashboardModel {
         DashboardModel::seed("sock", Instant::now(), cards)
+    }
+
+    #[test]
+    fn read_capped_line_bounds_an_oversized_line_but_still_reads_a_following_frame() {
+        // The client mirror of the daemon's over-cap guard (`host.rs`): a hostile daemon
+        // sends a line far larger than `MAX_LINE` with no newline, then a well-formed frame.
+        // The first read is bounded at `MAX_LINE` (never the full input, so no unbounded
+        // grow → no OOM), and the following frame still decodes cleanly.
+        let mut wire = vec![b'x'; proto::MAX_LINE * 2];
+        wire.push(b'\n');
+        let good = proto::to_line(&Frame::Meta(Meta::Quitting));
+        wire.extend_from_slice(good.as_bytes());
+        wire.push(b'\n');
+        let mut reader = io::BufReader::new(io::Cursor::new(wire));
+
+        // (a) The over-cap line is truncated to at most `MAX_LINE` bytes — bounded, not buffered whole.
+        let mut line = String::new();
+        let n = read_capped_line(&mut reader, &mut line).unwrap();
+        assert_eq!(n, proto::MAX_LINE, "the first read is capped at MAX_LINE");
+        assert_eq!(
+            line.len(),
+            proto::MAX_LINE,
+            "the buffer never grows past the cap"
+        );
+        assert!(
+            proto::from_line::<Frame>(line.trim_end()).is_err(),
+            "the truncated garbage fails to decode and is skipped, per the skew rule"
+        );
+
+        // (b) The next well-formed frame — the tail of the truncated garbage plus the real
+        // line — still yields a decodable `Frame` once the cap boundary is crossed.
+        let mut found = None;
+        for _ in 0..3 {
+            let mut next = String::new();
+            if read_capped_line(&mut reader, &mut next).unwrap() == 0 {
+                break;
+            }
+            if let Ok(frame) = proto::from_line::<Frame>(next.trim_end()) {
+                found = Some(frame);
+                break;
+            }
+        }
+        assert!(
+            matches!(found, Some(Frame::Meta(Meta::Quitting))),
+            "a well-formed frame after an over-cap line still decodes"
+        );
     }
 
     #[test]

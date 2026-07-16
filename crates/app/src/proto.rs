@@ -40,6 +40,15 @@ use serde::{Deserialize, Serialize};
 /// needs no bump.
 pub const PROTO_VERSION: u32 = 1;
 
+/// The most bytes either end buffers for a single inbound JSONL frame before it stops
+/// growing the read buffer. A peer that sends a huge line with no newline would otherwise
+/// make `BufReader::read_line` buffer unboundedly — a memory-exhaustion DoS. Both ends cap
+/// their reads at this via `reader.by_ref().take(MAX_LINE)`: an over-cap line is read in
+/// `MAX_LINE`-bounded chunks that each fail to decode and are skipped, never buffered
+/// whole. Mirrors the webhook seam's `MAX_BODY` cap (64 KiB): no legitimate handshake,
+/// command, or event frame comes anywhere near it.
+pub const MAX_LINE: usize = 64 * 1024;
+
 /// A codec fault. `to_line` cannot produce one (every wire type is plainly
 /// serializable), so it returns `String` directly; these arise only on the
 /// decode / version-check side.
