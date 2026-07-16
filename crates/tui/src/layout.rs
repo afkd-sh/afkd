@@ -1580,7 +1580,7 @@ mod tests {
             Badge::Stopped,
             Badge::Crashed,
         ] {
-            assert!(['●', '▶', '✕', '◐', '○', '◌'].contains(&b.glyph()));
+            assert!(['●', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
         }
     }
 
@@ -1589,7 +1589,7 @@ mod tests {
         // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN — it ties each
         // state-cell glyph to a known codepoint so a careless swap is caught. This set is
         // the deliberate authored vocabulary and is NOT uniformly East Asian Width Narrow:
-        // `▶`(U+25B6), `◐`(U+25D0), `○`(U+25CB) and the pre-existing `●`(U+25CF) are
+        // `▶`(U+25B6), `■`(U+25A0), `□`(U+25A1) and the pre-existing `●`(U+25CF) are
         // EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
         // double-width. The single-width guarantee is therefore best-effort (holds on
         // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
@@ -1602,8 +1602,8 @@ mod tests {
             (Badge::Idle, '●', 0x25CF), // BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
             (Badge::Busy, '▶', 0x25B6), // BLACK RIGHT-POINTING TRIANGLE (EAW=Ambiguous)
             (Badge::Crashed, '✕', 0x2715), // MULTIPLICATION X (EAW=N)
-            (Badge::Stopping, '◐', 0x25D0), // CIRCLE WITH LEFT HALF BLACK (EAW=Ambiguous)
-            (Badge::Stopped, '○', 0x25CB), // WHITE CIRCLE (EAW=Ambiguous)
+            (Badge::Stopping, '■', 0x25A0), // BLACK SQUARE (EAW=Ambiguous)
+            (Badge::Stopped, '□', 0x25A1), // WHITE SQUARE (EAW=Ambiguous)
             (Badge::Starting, '◌', 0x25CC), // DOTTED CIRCLE (EAW=N)
         ];
         for (badge, glyph, codepoint) in pinned {
@@ -2670,7 +2670,7 @@ mod tests {
             .unwrap();
         assert_eq!(badge_of(row), Badge::Stopping);
         assert_eq!(badge_of(row).label(), "Stopping");
-        assert_eq!(badge_of(row).glyph(), '◐');
+        assert_eq!(badge_of(row).glyph(), '■');
         // The row renders the card's REAL badge (no remap): the stored badge is `Stopping`.
         let card = m.cards.iter().find(|c| c.name == "deploy_stage").unwrap();
         assert_eq!(card.badge, Badge::Stopping);
@@ -2680,9 +2680,9 @@ mod tests {
     fn global_quit_drives_every_unsettled_card_to_stopping() {
         // No card ever renders as a distinct quit-drain state. As the engine drains
         // every running service (`service_stopping` → `ServiceEvent::Draining`), every
-        // not-yet-settled card — busy or idle — displays `stopping` (glyph `◐`), and only a
+        // not-yet-settled card — busy or idle — displays `stopping` (glyph `■`), and only a
         // card the engine has settled (`Paused(true)` → `Stopped`) shows `stopped` (glyph
-        // `○`). A whole-view property, complementing the per-card render.
+        // `□`). A whole-view property, complementing the per-card render.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -2730,7 +2730,7 @@ mod tests {
         for row in service_rows(&v) {
             if row.service.ends_with("weekly_report") {
                 assert_eq!(badge_of(row), Badge::Stopped, "the settled card is stopped");
-                assert_eq!(badge_of(row).glyph(), '○');
+                assert_eq!(badge_of(row).glyph(), '□');
             } else {
                 assert_eq!(
                     badge_of(row),
@@ -2738,7 +2738,7 @@ mod tests {
                     "the unsettled {} card is stopping",
                     row.service
                 );
-                assert_eq!(badge_of(row).glyph(), '◐');
+                assert_eq!(badge_of(row).glyph(), '■');
             }
             // No row ever renders the superseded stopping/stopped glyphs.
             assert_ne!(

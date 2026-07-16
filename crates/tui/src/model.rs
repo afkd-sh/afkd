@@ -122,13 +122,14 @@ impl Badge {
         )
     }
 
-    /// The leading status glyph for the `state` cell: `●` idle, `▶` busy, `✕` crashed,
-    /// `◐` stopping (half-filled = draining/in-transition), `○` stopped, `◌` starting
-    /// (dotted circle = forming/not-yet-armed).
+    /// The leading status glyph for the `state` cell: `◌` starting (dotted circle =
+    /// forming/not-yet-armed), `●` idle (full circle = armed), `▶` busy, `■` stopping
+    /// (filled square = actively draining), `□` stopped (hollow square = emptied/terminal),
+    /// `✕` crashed. Circles arm, squares tear down.
     ///
     /// Alignment matters, but this set is **not** uniformly East Asian Width *Narrow*:
-    /// `▶` (U+25B6) and `◐` (U+25D0) are EAW *Ambiguous* with emoji-presentation, and
-    /// `○` (U+25CB) and the pre-existing `●` (U+25CF) are EAW *Ambiguous* too — an
+    /// `▶` (U+25B6) is EAW *Ambiguous* with emoji-presentation, and `■` (U+25A0),
+    /// `□` (U+25A1) and the pre-existing `●` (U+25CF) are EAW *Ambiguous* too — an
     /// emoji-first or CJK-wide terminal may render any of them double-width and shift the
     /// columns to their right. The single-width guarantee is therefore **best-effort**:
     /// it holds on non-CJK terminals and on any terminal configured ambiguous=narrow (the
@@ -140,8 +141,8 @@ impl Badge {
             Badge::Starting => '◌',
             Badge::Idle => '●',
             Badge::Busy => '▶',
-            Badge::Stopping => '◐',
-            Badge::Stopped => '○',
+            Badge::Stopping => '■',
+            Badge::Stopped => '□',
             Badge::Crashed => '✕',
         }
     }

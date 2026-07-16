@@ -632,15 +632,16 @@ fn color_enabled() -> bool {
 }
 
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
-/// unconditionally (`crashed` bolds; `stopped` dims) so the no-color render still carries
-/// the signal. When `color`, the palette fg is layered on **additively** (the modifier
-/// stays): the live/transitional states (`starting`/`busy`/`stopping`) are bright white,
-/// `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral. All `Color`
-/// decisions live here, never on the neutral `Row`.
+/// unconditionally (`crashed` and `busy` bold; `stopped` dims) so the no-color render
+/// still carries the signal. When `color`, the palette fg is layered on **additively**
+/// (the modifier stays): `starting`/`stopping` are bright white, `busy` is cyan (the one
+/// accent), `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral. All
+/// `Color` decisions live here, never on the neutral `Row`.
 fn badge_style(badge: Badge, color: bool) -> Style {
     let base = match badge {
-        // `crashed` is the alarm — bold so it reads even with color off.
-        Badge::Crashed => Style::default().add_modifier(Modifier::BOLD),
+        // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
+        // read even with color off.
+        Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
         // A voluntarily `stopped` service reads dimmed.
         Badge::Stopped => Style::default().add_modifier(Modifier::DIM),
         _ => Style::default(),
@@ -649,8 +650,10 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         return base;
     }
     match badge {
-        // The active/transitional states pop in bright white against the dimmed table.
-        Badge::Starting | Badge::Busy | Badge::Stopping => base.fg(Color::White),
+        // The arming/draining states pop in bright white against the dimmed table.
+        Badge::Starting | Badge::Stopping => base.fg(Color::White),
+        // `busy` is the lone accent — cyan reads "in progress", not a health verdict.
+        Badge::Busy => base.fg(Color::Cyan),
         Badge::Crashed => base.fg(Color::Red),
         Badge::Stopped => base.fg(Color::DarkGray),
         Badge::Idle => base,
@@ -2448,9 +2451,12 @@ mod tests {
 
     #[test]
     fn badge_styling_keeps_the_modifier_baseline_with_color_off() {
-        // With color OFF the signal survives in the modifier: crashed bolds, stopped
-        // dims, idle plain.
+        // With color OFF the signal survives in the modifier: crashed and busy bold,
+        // stopped dims, idle plain.
         assert!(badge_style(Badge::Crashed, false)
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert!(badge_style(Badge::Busy, false)
             .add_modifier
             .contains(Modifier::BOLD));
         assert!(badge_style(Badge::Stopped, false)
@@ -2477,11 +2483,16 @@ mod tests {
             stopped.add_modifier.contains(Modifier::DIM),
             "stopped keeps dim under color"
         );
-        // The live/transitional states pop bright white; stopped dark-gray; idle stays
-        // neutral.
+        // The arming/draining states pop bright white; busy is the lone cyan accent
+        // (keeping its bold); stopped dark-gray; idle stays neutral.
         assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::White));
-        assert_eq!(badge_style(Badge::Busy, true).fg, Some(Color::White));
         assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::White));
+        let busy = badge_style(Badge::Busy, true);
+        assert_eq!(busy.fg, Some(Color::Cyan));
+        assert!(
+            busy.add_modifier.contains(Modifier::BOLD),
+            "busy keeps bold under color"
+        );
         assert_eq!(badge_style(Badge::Idle, true).fg, None);
     }
 
