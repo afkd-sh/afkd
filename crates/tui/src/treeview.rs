@@ -820,7 +820,7 @@ pub(crate) fn footer(following: bool) -> String {
     };
     format!(
         "[esc] back  [j/k] move  [ctrl-u/d] ½page  [enter] toggle  [h/l] collapse/expand  \
-         [o] log  [E/A] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
+         [o] log  [E/C] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
     )
 }
 
@@ -1241,7 +1241,7 @@ mod tests {
             "[enter] toggle",
             "[h/l] collapse/expand",
             "[o] log",
-            "[E/A] expand/collapse all",
+            "[E/C] expand/collapse all",
             "[g/G] top/frontier",
             "[f] follow",
             "[?] help",

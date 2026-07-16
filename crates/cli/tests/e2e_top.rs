@@ -462,6 +462,93 @@ fn top_group_key_fans_out_to_every_member() {
     );
 }
 
+/// Bulk fold over the wire: `E` expands **every** group and `C` collapses every group from
+/// the list view (the run tree already had this; the list view is the new half). A daemon
+/// runs three autostart services across two explicit groups (`alpha` {one, two}, `beta`
+/// {three}); the client attaches on the two collapsed headers with every member hidden. `E`
+/// opens both groups (all three members render); the group-header footer advertises the new
+/// `[E/C] fold all` hint. `C` folds them all back — the members vanish, the headers stay.
+/// `q` detaches cleanly and the daemon drains on SIGINT, unaffected by the observer.
+#[test]
+fn top_e_and_c_bulk_fold_every_group() {
+    let dir = dir_with_config(
+        r#"
+        service one {
+          group "alpha"
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service two {
+          group "alpha"
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service three {
+          group "beta"
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Both groups boot collapsed (ADR-0066): the two headers render, every member hidden.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha")
+            && s.contains("beta")
+            && !s.contains("one")
+            && !s.contains("three")),
+        "the client never rendered both collapsed group headers; last screen:\n{}",
+        tui.screen()
+    );
+    // The boot-selected header footer advertises the new bulk-fold hint.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("[E/C] fold all")),
+        "the group footer never advertised `[E/C] fold all`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `E` expands every group at once — all three members from both groups render.
+    tui.send(b"E");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("one")
+            && s.contains("two")
+            && s.contains("three")),
+        "`E` never expanded every group; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `C` collapses every group back — the members vanish, the headers stay.
+    tui.send(b"C");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha")
+            && s.contains("beta")
+            && !s.contains("one")
+            && !s.contains("three")),
+        "`C` never collapsed every group; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly, unaffected by the client's detach"
+    );
+}
+
 /// Two `top` clients concurrently controlling one service, end-to-end (the card's named
 /// e2e gap). A daemon runs one autostart `interval { every 1h }` service `svc`; two PTY
 /// clients A and B attach against the same `HOME` and both render `svc Idle`. A sends `x`

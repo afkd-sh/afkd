@@ -631,6 +631,7 @@ fn footer(
             let mut hints = group_control_hints(&model.selected_targets());
             hints.extend([
                 hint,
+                "[E/C] fold all",
                 "[ctrl-r] reload",
                 "[ctrl-u/d] ½page",
                 "[/] find",
@@ -1287,6 +1288,8 @@ mod tests {
             "got {:?}",
             v.footer
         );
+        // The bulk-fold hint is advertised on a group row (the fold context lives here).
+        assert!(v.footer.contains("[E/C] fold all"), "got {:?}", v.footer);
         // The half-page nav key is advertised on a group row too (bound in the list view).
         assert!(v.footer.contains("[ctrl-u/d] ½page"), "got {:?}", v.footer);
         assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);

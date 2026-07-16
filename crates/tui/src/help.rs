@@ -36,6 +36,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
             "[enter/spc] collapse/expand group",
             "[h/←]       collapse group",
             "[l/→]       expand group",
+            "[E/C]       expand all / collapse all groups",
             "[s]         start service",
             "[x]         stop service (again while stopping → force-stop)",
             "[t]         trigger an idle service",
@@ -71,7 +72,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
             "[h/←]        collapse / to parent",
             "[l/→]        expand / to child",
             "[o]          open output in the log view",
-            "[E/A]        expand all / collapse all",
+            "[E/C]        expand all / collapse all",
             "[g/G]        top / bottom",
             "[esc]        back to list",
             "[q]          quit",
@@ -114,6 +115,8 @@ mod tests {
             "collapse/expand group",
             "collapse group",
             "expand group",
+            // The bulk-fold row (`E`/`C`) the list view now binds.
+            "expand all / collapse all groups",
         ] {
             assert!(
                 list.contains(needle),

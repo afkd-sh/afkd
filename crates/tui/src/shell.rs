@@ -1659,7 +1659,7 @@ fn translate_info_key(key: KeyEvent) -> Control {
 /// Run-tree-view keys (ADR-0068): `Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
 /// reload, `k`/`↑` and `j`/`↓` move the cursor, `Enter`/`Space` toggle collapse, `h`/`←`
 /// collapse (else step to parent), `l`/`→` expand (else step to first child), `g` top,
-/// `f` toggle follow, `G` follow the frontier, `E`/`A` expand-all/collapse-all, `?` help.
+/// `f` toggle follow, `G` follow the frontier, `E`/`C` expand-all/collapse-all, `?` help.
 /// `o` drills into the flat log (at the cursor node, or the whole-service log when the tree
 /// is empty — the empty-tree escape). Everything else is inert. The tree is the **default**
 /// run view — the open key (`o`) lives in [`translate_list_key`]. Emits pure [`UiIntent`]s
@@ -1693,9 +1693,9 @@ fn translate_tree_key(key: KeyEvent) -> Control {
         // here — unlike the static list, where `G` is the last row (`g` is uniformly first).
         KeyCode::Char('f') => Control::Intent(UiIntent::TreeFollowToggle),
         KeyCode::Char('G') => Control::Intent(UiIntent::TreeFollowFrontier),
-        // Expand-all / collapse-all (`E`/`A`, ADR-0068 divergence from the ADR's `L`/`H`).
+        // Expand-all / collapse-all (`E`/`C`, mnemonic + matching the list view's bulk fold).
         KeyCode::Char('E') => Control::Intent(UiIntent::TreeExpandAll),
-        KeyCode::Char('A') => Control::Intent(UiIntent::TreeCollapseAll),
+        KeyCode::Char('C') => Control::Intent(UiIntent::TreeCollapseAll),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
         _ => Control::Continue,
     }
@@ -1750,7 +1750,8 @@ fn translate_log_key(key: KeyEvent) -> Control {
 /// service (`r`) / reload the config
 /// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
 /// `Enter`/`Space` to toggle the selected group's collapse and `h`/`←`/`l`/`→` to
-/// collapse/expand it directionally (ADR-0066), `/` to begin filtering, Esc to
+/// collapse/expand it directionally, `E`/`C` to expand-all/collapse-all every group
+/// (ADR-0066), `/` to begin filtering, Esc to
 /// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
 /// unconditionally here (the app gates/resolves them by the selected service's state);
 /// `o` drills into the selected service's run tree — the default run view (ADR-0068
@@ -1803,6 +1804,10 @@ fn translate_list_key(key: KeyEvent) -> Control {
         // `selected_group_target`; never a no-op on a leaf.
         KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::GroupCollapse),
         KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::GroupExpand),
+        // E/C bulk-fold every group (the mnemonic twin of `l`/`h`), mirroring the run tree's
+        // `E`/`C`. A hidden cursor re-settles onto the nearest visible row (see the handlers).
+        KeyCode::Char('E') => Control::Intent(UiIntent::GroupExpandAll),
+        KeyCode::Char('C') => Control::Intent(UiIntent::GroupCollapseAll),
         KeyCode::Char('/') => Control::Intent(UiIntent::FilterBegin),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
@@ -2211,6 +2216,9 @@ mod tests {
             list(code(KeyCode::Right)),
             Control::Intent(UiIntent::GroupExpand)
         );
+        // E/C bulk-fold every group (the mnemonic twin of `l`/`h`, mirroring the run tree).
+        assert_eq!(list(key('E')), Control::Intent(UiIntent::GroupExpandAll));
+        assert_eq!(list(key('C')), Control::Intent(UiIntent::GroupCollapseAll));
         assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
         assert_eq!(list(key('?')), Control::Intent(UiIntent::HelpToggle));
         assert_eq!(
@@ -2294,10 +2302,12 @@ mod tests {
             Control::Intent(UiIntent::TreeFollowFrontier)
         );
         assert_eq!(treeview(key('E')), Control::Intent(UiIntent::TreeExpandAll));
+        // Collapse-all is `C` (mnemonic, matching the list view); the old `A` is now inert.
         assert_eq!(
-            treeview(key('A')),
+            treeview(key('C')),
             Control::Intent(UiIntent::TreeCollapseAll)
         );
+        assert_eq!(treeview(key('A')), Control::Continue);
         assert_eq!(treeview(key('?')), Control::Intent(UiIntent::HelpToggle));
         assert_eq!(treeview(key('q')), Control::Quit);
         assert_eq!(treeview(ctrl('c')), Control::Quit);

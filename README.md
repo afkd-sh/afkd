@@ -277,6 +277,7 @@ prints that transcript to your terminal as before.
 | `Enter` / `Space` | Collapse / expand the selected group         |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
 | `l` / `→`   | Expand the group                                   |
+| `E` / `C`   | Expand all / collapse all groups                   |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |

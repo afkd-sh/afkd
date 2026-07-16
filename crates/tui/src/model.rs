@@ -498,6 +498,18 @@ pub enum UiIntent {
     /// [`GroupCollapse`](UiIntent::GroupCollapse). On a service row it moves the selection
     /// onto the (already-expanded) parent header rather than acting as a silent no-op.
     GroupExpand,
+    /// Expand **every** group in the list view (`E`, the bulk twin of
+    /// [`GroupExpand`](UiIntent::GroupExpand)): insert every group name into the `expanded`
+    /// set, then re-settle the cursor. Acts only on the **group** `expanded` set — never on
+    /// per-service run-tree state (a future service-activity peek), so bulk fold and a peek
+    /// never fight. A no-op outside the list.
+    GroupExpandAll,
+    /// Collapse **every** group in the list view (`C`, the bulk twin of
+    /// [`GroupCollapse`](UiIntent::GroupCollapse)): clear the `expanded` set (empty ⇒ all
+    /// collapsed, the default), then re-settle the cursor onto the nearest visible row (a
+    /// hidden member falls back to its group header). Acts only on the **group** `expanded`
+    /// set — never on per-service run-tree state. A no-op outside the list.
+    GroupCollapseAll,
     /// Open the run-tree view for the **selected** service (`o`, ADR-0068 amendment): enter
     /// `Tree{name}` from the list. The tree is the **default** run view — drilling into a
     /// service from the list lands here, and the flat log is a drill-down reached from a tree
@@ -547,7 +559,7 @@ pub enum UiIntent {
     /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set. A no-op outside
     /// the tree.
     TreeExpandAll,
-    /// Collapse every run-tree parent (`A`, ADR-0068): collapse every node with children.
+    /// Collapse every run-tree parent (`C`, ADR-0068): collapse every node with children.
     /// A no-op outside the tree.
     TreeCollapseAll,
 }
@@ -1167,6 +1179,14 @@ impl UiState {
         } else {
             self.expanded.insert(name);
         }
+    }
+
+    /// Collapse every group at once (`C`, ADR-0066): clear the `expanded` set so an empty
+    /// set leaves every group at its collapsed default. The bulk twin of
+    /// [`set_collapsed`](Self::set_collapsed) — one code path over the same set, not a
+    /// parallel structure.
+    fn collapse_all_groups(&mut self) {
+        self.expanded.clear();
     }
 }
 
@@ -1962,6 +1982,8 @@ impl DashboardModel {
             UiIntent::ToggleCollapse => self.toggle_selected_collapse(),
             UiIntent::GroupCollapse => self.collapse_selected_group(),
             UiIntent::GroupExpand => self.expand_selected_group(),
+            UiIntent::GroupExpandAll => self.expand_all_groups(),
+            UiIntent::GroupCollapseAll => self.collapse_all_groups(),
             UiIntent::TreeOpen => self.enter_tree_view(),
             UiIntent::TreeExit => self.exit_tree_view(),
             UiIntent::TreeCursorUp => {
@@ -2131,6 +2153,76 @@ impl DashboardModel {
         if let Some((name, row)) = self.selected_group_target() {
             self.ui.select_to(row);
             self.ui.set_collapsed(name, false);
+        }
+    }
+
+    /// Expand **every** group (`E`, ADR-0066): insert each visible group name into the
+    /// `expanded` set, then re-settle the cursor. Anchors on the selected row first so the
+    /// selection follows its shifted index when groups above open.
+    fn expand_all_groups(&mut self) {
+        let anchor = self.fold_anchor();
+        let names: Vec<String> = self
+            .visible_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                VisibleRow::Group { name, .. } => Some(name.to_string()),
+                VisibleRow::Service { .. } => None,
+            })
+            .collect();
+        for name in names {
+            self.ui.set_collapsed(name, false);
+        }
+        self.settle_after_group_fold(anchor);
+    }
+
+    /// Collapse **every** group (`C`, ADR-0066): clear the `expanded` set (empty ⇒ all
+    /// collapsed), then re-settle the cursor onto the nearest visible row. A member row
+    /// hidden by the fold falls back to its group header.
+    fn collapse_all_groups(&mut self) {
+        let anchor = self.fold_anchor();
+        self.ui.collapse_all_groups();
+        self.settle_after_group_fold(anchor);
+    }
+
+    /// The stable identity of the selected row before a bulk fold, as `(group, service)`:
+    /// a group header ⇒ `(Some(name), None)`; a top-level (`group none`) service ⇒
+    /// `(None, Some(name))`; a grouped service ⇒ `(Some(group), Some(name))`; an empty set ⇒
+    /// `(None, None)`. Owned strings so the `visible_rows()` borrow ends before the fold
+    /// mutates `self.ui`. See [`settle_after_group_fold`](Self::settle_after_group_fold).
+    fn fold_anchor(&self) -> (Option<String>, Option<String>) {
+        match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Group { name, .. }) => (Some(name.to_string()), None),
+            Some(VisibleRow::Service {
+                card, top_level, ..
+            }) => {
+                let group = (!top_level).then(|| card.group.clone());
+                (group, Some(card.name.clone()))
+            }
+            None => (None, None),
+        }
+    }
+
+    /// Re-settle the selection after a bulk group fold: re-find the anchored row in the new
+    /// [`visible_rows`](Self::visible_rows). A still-visible service keeps the selection (at
+    /// its shifted index — the `E` case); an anchored service now hidden under a collapsed
+    /// group falls back to its group header (the nearest visible ancestor — the `C` case);
+    /// otherwise the clamped `selected` stands. Owns only a `usize` across the borrow.
+    fn settle_after_group_fold(&mut self, (group, service): (Option<String>, Option<String>)) {
+        let rows = self.visible_rows();
+        let target = service
+            .as_deref()
+            .and_then(|s| {
+                rows.iter().position(
+                    |row| matches!(row, VisibleRow::Service { card, .. } if card.name == s),
+                )
+            })
+            .or_else(|| {
+                let g = group.as_deref()?;
+                rows.iter()
+                    .position(|row| matches!(row, VisibleRow::Group { name, .. } if *name == g))
+            });
+        if let Some(idx) = target {
+            self.ui.select_to(idx);
         }
     }
 
@@ -2347,7 +2439,7 @@ impl DashboardModel {
         self.resettle_tree_cursor();
     }
 
-    /// Collapse every run-tree parent (`A`, ADR-0068): record a **collapsed** override on every
+    /// Collapse every run-tree parent (`C`, ADR-0068): record a **collapsed** override on every
     /// node with children, then re-settle the cursor onto the nearest visible row (a deep
     /// cursor is now hidden under a collapsed ancestor).
     fn tree_collapse_all(&mut self) {
@@ -5150,6 +5242,94 @@ mod tests {
         assert!(
             !m.ui.is_collapsed("web.conf"),
             "still expanded (idempotent)"
+        );
+    }
+
+    #[test]
+    fn bulk_fold_collapses_and_expands_every_group() {
+        // `C` collapses every group (only headers left), `E` expands every group back.
+        let mut m = grouped(); // web.conf {s1,s2} + workers.conf {s3}, both expanded (5 rows)
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        let rows = m.visible_rows();
+        assert!(
+            rows.iter().all(|r| matches!(r, VisibleRow::Group { .. })),
+            "collapse-all leaves only headers: {rows:?}",
+        );
+        assert_eq!(rows.len(), 2, "both group headers stay");
+        m.apply_intent(UiIntent::GroupExpandAll);
+        assert_eq!(m.visible_rows().len(), 5, "expand-all brings members back");
+        assert!(
+            !m.ui.is_collapsed("web.conf") && !m.ui.is_collapsed("workers.conf"),
+            "every group is expanded",
+        );
+    }
+
+    #[test]
+    fn bulk_collapse_resettles_a_hidden_member_onto_its_header() {
+        // A collapse-all that hides the cursor's member row re-settles onto the nearest
+        // visible ancestor — its group header.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::SelectFirst);
+        m.apply_intent(UiIntent::SelectDown); // s1, a member under web.conf
+        assert_eq!(m.selected_card().unwrap().name, "s1");
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        assert!(
+            m.selected_card().is_none(),
+            "selection is no longer on a (now-hidden) member",
+        );
+        assert!(
+            matches!(
+                m.visible_rows().get(m.selected_index()),
+                Some(VisibleRow::Group {
+                    name: "web.conf",
+                    collapsed: true,
+                    ..
+                })
+            ),
+            "selection fell back to the web.conf header",
+        );
+    }
+
+    #[test]
+    fn bulk_expand_keeps_the_selected_header_across_the_index_shift() {
+        // A header selection survives an expand-all that opens groups above it,
+        // shifting its row index — the re-anchor follows the header, not the raw index.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::GroupCollapseAll); // rows: [web.conf, workers.conf]
+        m.apply_intent(UiIntent::SelectDown); // workers.conf header, index 1
+        assert!(matches!(
+            m.visible_rows().get(m.selected_index()),
+            Some(VisibleRow::Group {
+                name: "workers.conf",
+                ..
+            })
+        ));
+        m.apply_intent(UiIntent::GroupExpandAll); // web.conf's members reappear above
+        assert_eq!(m.selected_index(), 3, "workers.conf shifted down two rows");
+        assert!(
+            matches!(
+                m.visible_rows().get(m.selected_index()),
+                Some(VisibleRow::Group {
+                    name: "workers.conf",
+                    collapsed: false,
+                    ..
+                })
+            ),
+            "the selection still sits on the workers.conf header",
+        );
+    }
+
+    #[test]
+    fn bulk_fold_touches_only_the_group_set_not_per_service_state() {
+        // `E`/`C` write only the group `expanded` set — never the per-service
+        // run-tree overrides a future service-activity peek would use. Guards against a bulk
+        // fold fighting the peek.
+        let mut m = grouped();
+        m.apply_intent(UiIntent::GroupExpandAll);
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        assert!(
+            m.ui.tree_overrides.is_empty() && m.ui.tree_body_expanded.is_empty(),
+            "bulk group fold left the run-tree state untouched",
         );
     }
 
