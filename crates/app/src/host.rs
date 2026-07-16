@@ -261,11 +261,36 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// The bound depth of each client's outbound queue. A client that falls this far
-/// behind is pruned on the next broadcast rather than buffered unboundedly — the
-/// ADR's stated posture (a slow client is dropped, never trades the supervisor's
-/// memory for a laggard). Reconnect is the client card's story.
-const CLIENT_QUEUE: usize = 1024;
+/// The bound depth of each client's outbound queue. A client that fills this
+/// whole queue is pruned on the next *event* broadcast rather than buffered
+/// unboundedly — the ADR's stated posture (a slow client is dropped, never
+/// trades the supervisor's memory for a laggard). Reconnect is the client card's
+/// story.
+///
+/// **Backpressure decision (daemon↔top audit, seam 4).** The event fan-out keeps
+/// **drop-client-on-full**, not drop-a-frame. A client's card model is a *fold*
+/// over the event stream seeded from the attach snapshot, so a *lost* event
+/// (whether the oldest or newest) desyncs that fold and leaves the card
+/// permanently wrong until the next reseed — strictly worse than a clean
+/// reconnect, which rebuilds a correct model via `seed_from_snapshot`. That is
+/// why the reporter diverges from the log/trace sinks (see [`BroadcastLogSink`]),
+/// which *can* drop a frame because logs/traces are lossy. Drop-frame is thus
+/// rejected for events, and drop-client stays as the memory-exhaustion floor.
+///
+/// The one sound softening is a **deeper queue**: it raises the threshold so a
+/// normal event storm (a reload/reconcile burst, many concurrent fires, a brief
+/// writer-thread stall) no longer trips the prune, while a persistently-unread
+/// client still fills even the deeper bound and is reclaimed. 4096 absorbs a
+/// ~680-service reconcile burst (~6 lifecycle frames/service) plus wakeup
+/// latency — comfortably past any realistic local config.
+///
+/// This is **not** free: a bounded `sync_channel::<String>(n)` pre-allocates its
+/// whole ring at creation (~32 B/slot), so every connected client pays ~128 KiB
+/// up front at connect (`4096 * 32 B`), backed up or not; a fully-stalled client
+/// additionally holds up to ~4096 framed lines before it is pruned. For a local
+/// dashboard's handful of clients that fixed cost is small — the reason 4096 is
+/// preferred over 16384 (~512 KiB/client) for headroom no local config needs.
+const CLIENT_QUEUE: usize = 4096;
 
 /// One attached client: its stable id (for pruning by identity on disconnect) and the
 /// sender onto its writer thread's queue. Lines are **pre-framed** (`\n`-terminated).
@@ -3357,6 +3382,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_client_backed_up_within_the_queue_survives_but_a_full_queue_reclaims_it() {
+        // Backpressure decision (audit seam 4): the deeper `CLIENT_QUEUE` softens the event
+        // prune so an alive-but-behind client is not dropped on a *transient* full queue, while
+        // a client that never drains is still reclaimed (the memory floor). Deterministic, no
+        // socket; `_rx` kept alive so a failed `try_send` is `Full`, not `Disconnected`. The
+        // test references `CLIENT_QUEUE` so it tracks the constant rather than a hardcoded depth.
+        let (tx, _rx) = sync_channel::<String>(CLIENT_QUEUE);
+        for _ in 0..CLIENT_QUEUE - 1 {
+            tx.try_send("prefill".into()).unwrap(); // backed up to one slot short of full
+        }
+        let shared: Shared = Arc::new(Mutex::new(Inner {
+            clients: vec![Client { id: 0, tx }],
+            services: Vec::new(),
+            fire_started_at: HashMap::new(),
+            next_fire_at: HashMap::new(),
+            started_at: Instant::now(),
+            next_id: 1,
+            quitting: false,
+            daemon_log: None,
+        }));
+
+        let reporter = BroadcastReporter {
+            inner: Arc::new(NoopReporter),
+            shared: Arc::clone(&shared),
+        };
+
+        // One event still finds a free slot: a backed-up-but-alive client is not pruned.
+        reporter.service_armed("web");
+        assert_eq!(
+            lock(&shared).clients.len(),
+            1,
+            "a client backed up within the queue keeps its slot"
+        );
+
+        // The queue is now genuinely full; the next event prunes it (the memory floor).
+        reporter.service_armed("web");
+        assert_eq!(
+            lock(&shared).clients.len(),
+            0,
+            "a client that never drains is reclaimed once its queue fills"
+        );
+    }
+
     // --- Trace broadcast (ADR-0068) ------------------------------------------------
 
     /// A civil stamp for the trace tests.
@@ -3491,7 +3560,7 @@ mod tests {
 
     #[test]
     fn a_slow_client_survives_a_trace_burst_but_an_event_burst_drops_it() {
-        const BURST: u64 = 8192; // past the 1024 queue + the socket send buffer
+        const BURST: u64 = CLIENT_QUEUE as u64 + 8192; // past the queue + the socket send buffer
 
         // Trace burst: the slow client is kept.
         let (host, path, _rx, _dir) = started(&["web"]);
