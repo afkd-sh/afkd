@@ -37,6 +37,10 @@
 //!   the OS watch to arm time so the absent-root check stays out of hermetic config
 //!   `validate` (ADR-0016 §9).
 //! - [`signals::SignalListener`] — [`afkd_engine::interrupt::SignalSource`].
+//! - [`cgroup::sweep_own_cgroup`] — the daemon's empty-cgroup guarantee at final
+//!   exit (ADR-0058): a `--managed` afkd SIGKILLs every other member of its own
+//!   cgroup as its last act, so a leaked straggler cannot stall the next
+//!   self-update restart. Inert for any non-managed (dev / test / manual) run.
 //! - [`service::ServiceRunner`] — [`afkd_engine::step::StepsRunner`],
 //!   bridging a trigger to the interpreter with per-run context setup.
 //! - [`readiness::probe_host`] — the system-side host-readiness probe executor
@@ -50,6 +54,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod cgroup;
 pub mod clock;
 pub mod command;
 pub mod fs;

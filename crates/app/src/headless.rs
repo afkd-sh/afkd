@@ -74,6 +74,7 @@ pub fn run_headless(
     config_path: &Path,
     format: LogFormat,
     _lock: InstanceLock,
+    managed: bool,
 ) -> Result<Outcome, ConfigError> {
     // coverage: Category-A effectful exclusion — this body needs a live supervisor
     // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`) and real
@@ -388,6 +389,19 @@ pub fn run_headless(
     // exits 0 (Graceful → Success), and the process manager (`Restart=always`) owns
     // the relaunch into the freshly-installed binary.
     let outcome = outcome_of(shutdown);
+
+    // Empty-cgroup guarantee (ADR-0058): strictly AFTER `handle.join()` — every drain
+    // is complete and every fire's process group already reaped — a `--managed` daemon
+    // SIGKILLs any straggler pinned in its own cgroup (a leaked e2e test daemon, a tool
+    // orphaned by a watchdog) so systemd relaunches the self-update within `RestartSec`
+    // instead of stalling `TimeoutStopSec` waiting for the cgroup to empty. The sweep is
+    // inert unless the systemd unit launched us with `--managed`, so a dev / test /
+    // manual run never touches a sibling process; it is the daemon's final act, once,
+    // and can never race in-flight work. Swept pids are logged so a leak is visible.
+    for pid in afkd_system::cgroup::sweep_own_cgroup(managed) {
+        daemon.swept(pid);
+    }
+
     // The exit, always and above all (ADR-0065): the last line names the reason and the
     // exit code, so a daemon that wound down never leaves nothing behind. (A SIGKILL /
     // panic-abort never reaches here — the panic hook covers the latter, the lock/status

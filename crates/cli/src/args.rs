@@ -34,6 +34,12 @@ pub(crate) enum Route {
         /// Whether `--log-format=json` was given (ADR-0059): the headless run emits
         /// one JSON object per line instead of the plain console stream.
         json: bool,
+        /// Whether `--managed` was given (ADR-0058): the daemon is under a process
+        /// manager (the systemd unit sets it in `ExecStart`), so it may sweep its own
+        /// cgroup empty as its last act. Off for every dev / test / manual run — the
+        /// explicit, non-inherited guard that keeps the sweep from ever firing for a
+        /// transient `afkd`.
+        managed: bool,
     },
     /// Offline validation (ADR-0010): load + construct the config and report,
     /// without starting the supervisor. `None` ⇒ the default `afkd.conf`;
@@ -115,6 +121,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // is the resolved choice. An unknown value refuses with the offending token.
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
+    // The `--managed` flag (ADR-0058), run-only: this daemon is under a process
+    // manager and may sweep its own cgroup empty at exit. `seen` records it for the
+    // subcommand misuse refusal; `managed` is the resolved choice.
+    let mut managed_seen = false;
+    let mut managed = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
@@ -133,6 +144,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     "console" => json = false,
                     other => unrecognized.push(format!("--log-format={other}")),
                 }
+            }
+            Long("managed") => {
+                managed_seen = true;
+                managed = true;
             }
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
@@ -183,6 +198,11 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         if let Some(flag) = log_format_seen {
             unrecognized.push(flag);
         }
+        // `--managed` is likewise run-only (it governs the daemon's exit-time cgroup
+        // sweep): with any command word it is unrecognized input.
+        if managed_seen {
+            unrecognized.push("--managed".to_string());
+        }
     }
     // `status` and `unpack-skills` take no positional (both act on the per-home tree, not
     // a config file): a value after either is a surplus refusal. (`top` DOES take one
@@ -208,6 +228,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         None => Ok(Route::Run {
             path: positional,
             json,
+            managed,
         }),
         Some(Command::Validate) => Ok(Route::Validate(positional)),
         // `doctor` mirrors `validate`'s optional-PATH handling exactly.
@@ -244,7 +265,8 @@ mod tests {
             route(&[]),
             Route::Run {
                 path: None,
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -258,7 +280,8 @@ mod tests {
             route(&["run"]),
             Route::Run {
                 path: Some("run".into()),
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -284,21 +307,24 @@ mod tests {
             route(&["--log-format=json"]),
             Route::Run {
                 path: None,
-                json: true
+                json: true,
+                managed: false
             }
         );
         assert_eq!(
             route(&["--log-format", "json", "other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                json: true
+                json: true,
+                managed: false
             }
         );
         assert_eq!(
             route(&["--log-format=console"]),
             Route::Run {
                 path: None,
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -323,6 +349,43 @@ mod tests {
         assert_eq!(
             route(&["doctor", "--log-format=console"]),
             Route::Unrecognized(vec!["--log-format".into()])
+        );
+    }
+
+    #[test]
+    fn managed_flag_sets_the_managed_bool_on_the_run() {
+        // ADR-0058: `--managed` marks the daemon as process-manager-supervised, so it
+        // may sweep its own cgroup at exit. It is run-only and composes with a PATH and
+        // `--log-format`; a bare `afkd` is `managed: false`.
+        assert_eq!(
+            route(&["--managed"]),
+            Route::Run {
+                path: None,
+                json: false,
+                managed: true
+            }
+        );
+        assert_eq!(
+            route(&["--managed", "--log-format=json", "other.conf"]),
+            Route::Run {
+                path: Some("other.conf".into()),
+                json: true,
+                managed: true
+            }
+        );
+    }
+
+    #[test]
+    fn managed_is_rejected_with_a_command_word() {
+        // `--managed` is run-only, like `--log-format`: with a subcommand it is
+        // unrecognized input, refused with the flag name.
+        assert_eq!(
+            route(&["validate", "--managed"]),
+            Route::Unrecognized(vec!["--managed".into()])
+        );
+        assert_eq!(
+            route(&["top", "--managed"]),
+            Route::Unrecognized(vec!["--managed".into()])
         );
     }
 
@@ -513,7 +576,8 @@ mod tests {
             route(&["other.conf"]),
             Route::Run {
                 path: Some("other.conf".into()),
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -526,7 +590,8 @@ mod tests {
             route(&["./validate"]),
             Route::Run {
                 path: Some("./validate".into()),
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -554,7 +619,8 @@ mod tests {
             route(&["help"]),
             Route::Run {
                 path: Some("help".into()),
-                json: false
+                json: false,
+                managed: false
             }
         );
     }
@@ -573,7 +639,8 @@ mod tests {
             route(&["frobnicate"]),
             Route::Run {
                 path: Some("frobnicate".into()),
-                json: false
+                json: false,
+                managed: false
             }
         );
     }

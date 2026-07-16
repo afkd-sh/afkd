@@ -65,7 +65,11 @@ fn run() -> Result<Outcome> {
             render::refusal(&words);
             Ok(Outcome::Usage)
         }
-        Route::Run { path, json } => {
+        Route::Run {
+            path,
+            json,
+            managed,
+        } => {
             // Running is the default action: the headless (console) supervisor — the
             // server/daemon path. `--log-format` governs afkd's *own* records — the
             // headless stdout stream AND the `~/.afkd/daemon.log` file (ADR-0065) —
@@ -77,7 +81,7 @@ fn run() -> Result<Outcome> {
             } else {
                 afkd_app::LogFormat::Console
             };
-            run_mode(path, format)
+            run_mode(path, format, managed)
         }
         Route::Validate(path) => validate_mode(path),
         Route::Doctor(path) => doctor_mode(path),
@@ -248,7 +252,7 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 /// `~/.afkd/afkd.conf` (ADR-0020 §2) that `validate`/`doctor` default to
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
-fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome> {
+fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
     // ADR-0020 §3 / ADR-0062 §3: seed `~/.afkd/` (config template + reconcile the
     // afkd-owned system-skills tier) BEFORE
     // resolving/loading — the run only (validate/doctor are read-only diagnostics and
@@ -318,7 +322,9 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat) -> Result<Outcome
             if matches!(format, afkd_app::LogFormat::Console) {
                 render::service_plan(&services);
             }
-            Ok(afkd_app::run_headless(config, &path, format, lock)?)
+            Ok(afkd_app::run_headless(
+                config, &path, format, lock, managed,
+            )?)
         }
     }
 }

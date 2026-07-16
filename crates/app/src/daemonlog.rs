@@ -234,6 +234,14 @@ impl DaemonLog {
         self.event(&format!("exited: reason={reason} code={code}"));
     }
 
+    /// A cgroup straggler SIGKILLed at final exit (ADR-0058): a process still pinned in
+    /// the daemon's own cgroup after every drain completed (a leaked e2e test daemon, a
+    /// watchdog-orphaned tool). Logged so a leak is visible in the transcript rather than
+    /// vanishing silently at the moment it would otherwise have stalled the next restart.
+    pub(crate) fn swept(&self, pid: i32) {
+        self.event(&format!("swept cgroup straggler at exit: pid={pid}"));
+    }
+
     /// A panic reached the hook: its formatted message (a panicking daemon must not die
     /// silently).
     pub(crate) fn panic(&self, info: &str) {

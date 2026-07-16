@@ -62,6 +62,34 @@ pub fn bin_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 
+/// Arm `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
+/// daemon the moment its spawning *thread* exits — the backstop for the abnormal
+/// deaths the [`Daemon`] `Drop` guard cannot reach (a SIGKILLed or orphaned test
+/// binary never unwinds, so its `Drop` never runs). Every real-`afkd` spawn path
+/// routes through here.
+///
+/// Two subtleties a future reader should not "fix":
+///
+/// - **Fires on spawning-*thread* exit, not process exit.** On the orderly path that
+///   thread is the test's own body, which ends *after* `Drop`/[`wait_or_kill`] has
+///   already reaped — so pdeathsig only ever bites the abnormal deaths, which is
+///   exactly its job. It does not replace the `Drop` guard; it backstops it.
+/// - **Survives the child's `execve` of `target/*/afkd`.** `execve` clears the
+///   pdeathsig disposition only for set-uid / set-gid / file-capability images; the
+///   dev `afkd` is none of those, so the arming outlives the exec — it is not a
+///   non-bug to be removed.
+fn arm_pdeathsig(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the forked child before `execve`, so it must be
+    // async-signal-safe — a single `prctl` is. It never touches the parent's memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+}
+
 /// A spawned real `afkd` process that **kills and reaps itself on `Drop`** —
 /// including on unwind. **The rule this type exists to enforce: a test that spawns a
 /// real process owns its lifetime, and must tear it down in `Drop`.**
@@ -425,16 +453,16 @@ pub fn spawn_captured_sized(
     // The child's stdout is a *second* handle onto the same slave, so its
     // alternate-screen paint flows to the master (stdin is the slave itself).
     let slave_out = slave.try_clone().expect("dup pty slave for stdout");
-    let child = Command::new(bin_path())
-        .current_dir(dir)
+    let mut cmd = Command::new(bin_path());
+    cmd.current_dir(dir)
         .env("HOME", dir)
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::from(slave))
         .stdout(Stdio::from(slave_out))
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn afkd");
+        .stderr(Stdio::piped());
+    arm_pdeathsig(&mut cmd);
+    let child = cmd.spawn().expect("spawn afkd");
     // Both slave handles were moved into the child; the parent now holds neither, so the
     // child is the sole slave owner and the master reads `EIO` once it exits.
 
@@ -476,16 +504,14 @@ pub fn spawn_captured_sized(
 /// Run a one-shot subcommand-style spawn with piped stdio (no PTY) — the historic
 /// helper kept for callers that do not drive the interactive TUI.
 pub fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
-    Daemon::new(
-        Command::new(bin_path())
-            .current_dir(dir)
-            .env("HOME", dir)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn afkd"),
-    )
+    let mut cmd = Command::new(bin_path());
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    arm_pdeathsig(&mut cmd);
+    Daemon::new(cmd.spawn().expect("spawn afkd"))
 }
 
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
@@ -526,19 +552,17 @@ pub fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
 /// stub-led `PATH` (resolve a fake `claude`). [`spawn_headless`] delegates here with an
 /// empty slice, so existing callers are byte-identical.
 pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Daemon {
-    Daemon::new(
-        Command::new(bin_path())
-            .current_dir(dir)
-            .env("HOME", dir)
-            .env_remove("AFKD_HOME")
-            .envs(extra_env.iter().copied())
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn afkd (headless)"),
-    )
+    let mut cmd = Command::new(bin_path());
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env_remove("AFKD_HOME")
+        .envs(extra_env.iter().copied())
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    arm_pdeathsig(&mut cmd);
+    Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
 }
 
 /// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
