@@ -272,6 +272,7 @@ prints that transcript to your terminal as before.
 |-------------|----------------------------------------------------|
 | `j` / `k`   | Move the selection                                 |
 | `g` / `G`   | Jump to the first / last service                   |
+| `Ctrl-U` / `Ctrl-D` | Move half a page (also the log and run tree)|
 | `1`–`9`     | Jump to a service by number                        |
 | `Enter` / `Space` | Collapse / expand the selected group         |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
@@ -293,7 +294,7 @@ to fold.
 The per-service run-tree view is the **default** run view (`o` to enter from the list,
 `Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls
 to keep the deepest active node in view. `f` toggles follow, `G` jumps to the frontier
-and follows, any manual move (`j` / `k` / `g`) disengages, and a `●` / `○` in the footer
+and follows, any manual move (`j` / `k` / `g` / `Ctrl-U` / `Ctrl-D`) disengages, and a `●` / `○` in the footer
 shows the state — the same discipline as the log view's follow mode. The flat log is a
 **drill-down** from the tree: `o` on a node opens that node's raw output (an empty tree's
 `o` opens the whole-service log), and `o` / `Esc` in the log pops back to the tree.

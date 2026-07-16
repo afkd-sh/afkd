@@ -445,9 +445,17 @@ impl Shell {
     /// Render the **list** view (the default, and the log/info fallback). `Service` is the
     /// lone flex sink (ADR-0070), so ratatui lays out the fixed columns and gives `Service`
     /// the leftover; the layout still owns the vertical flex/pin.
-    fn draw_list(&mut self, model: &DashboardModel, now: Instant) -> io::Result<()> {
-        let term_w = self.terminal.size()?.width;
+    fn draw_list(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        let size = self.terminal.size()?;
+        let term_w = size.width;
         let view = list_view(model, now);
+        // Stamp the list body height so the half-page selection step (`Ctrl-U`/`Ctrl-D`) knows
+        // how far half a screen is (mirrors `draw_log`/`draw_tree`). The footer height comes
+        // from the same pure `footer_rows` the render uses, and the table eats one extra row for
+        // its column-header line, so the selectable body is `log_body_height(..) - 1`.
+        let footer_h = footer_rows(&view.footer, size.width, size.height).len() as u16;
+        let body_h = log_body_height(size.height, footer_h).saturating_sub(1);
+        model.set_list_viewport(body_h);
         // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
         let color = self.color;
@@ -1659,6 +1667,14 @@ fn translate_info_key(key: KeyEvent) -> Control {
 fn translate_tree_key(key: KeyEvent) -> Control {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-U/Ctrl-D move the cursor half a viewport, mirroring the log; checked before the
+        // bare-char arms so their control-modified forms page rather than reading a bare key.
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::TreeHalfPageUp)
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::TreeHalfPageDown)
+        }
         // Ctrl-R reloads the config globally, live in every base view.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         KeyCode::Char('q') => Control::Quit,
@@ -1673,7 +1689,8 @@ fn translate_tree_key(key: KeyEvent) -> Control {
         KeyCode::Char('o') => Control::Intent(UiIntent::TreeOpenLogAtNode),
         KeyCode::Char('g') => Control::Intent(UiIntent::TreeFirst),
         // `f` toggles follow; `G` jumps to the frontier and follows (ADR-0068), mirroring
-        // the log view's `f`/`G`.
+        // the log view's `f`/`G`. The tree is a tail-able **stream**, so `G` engages follow
+        // here — unlike the static list, where `G` is the last row (`g` is uniformly first).
         KeyCode::Char('f') => Control::Intent(UiIntent::TreeFollowToggle),
         KeyCode::Char('G') => Control::Intent(UiIntent::TreeFollowFrontier),
         // Expand-all / collapse-all (`E`/`A`, ADR-0068 divergence from the ADR's `L`/`H`).
@@ -1714,10 +1731,16 @@ fn translate_log_key(key: KeyEvent) -> Control {
         KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::LogScrollDown),
         KeyCode::PageUp => Control::Intent(UiIntent::LogPageUp),
         KeyCode::PageDown => Control::Intent(UiIntent::LogPageDown),
+        // `g` tops, `G` bottoms + follows: the log is a tail-able **stream**, so `G` engages
+        // follow (unlike the static list's `G` = last row). `g` is uniformly first/top.
         KeyCode::Char('g') => Control::Intent(UiIntent::LogTop),
         KeyCode::Char('G') => Control::Intent(UiIntent::LogBottom),
         KeyCode::Char('f') => Control::Intent(UiIntent::LogFollowToggle),
         KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+        // `h`/`l` are intentionally **unbound** here: the log wraps and never truncates, so it
+        // has no horizontal axis to scroll. Do not add horizontal scroll (they fall through to
+        // `Continue`); the asymmetry with the list/tree (where `h`/`l` collapse/expand) is by
+        // design.
         _ => Control::Continue,
     }
 }
@@ -1739,6 +1762,14 @@ fn translate_log_key(key: KeyEvent) -> Control {
 fn translate_list_key(key: KeyEvent) -> Control {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
+        // Ctrl-U/Ctrl-D move the selection half a viewport, mirroring the log; checked before
+        // the bare-char arms so their control-modified forms page rather than reading a bare key.
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::SelectHalfPageUp)
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Control::Intent(UiIntent::SelectHalfPageDown)
+        }
         // Ctrl-R reloads the config (ADR-0028); checked before the bare `r` restart arm.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         // q = quit (raises the graceful drain).
@@ -1759,7 +1790,9 @@ fn translate_list_key(key: KeyEvent) -> Control {
         KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
         KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
         KeyCode::Down | KeyCode::Char('j') => Control::Intent(UiIntent::SelectDown),
-        // g/G jump to the first/last visible row.
+        // g/G jump to the first/last visible row. The list is a **static** table, so `G` is the
+        // last row here — unlike a tail-able stream (log/tree), where `G` engages follow at the
+        // live bottom. `g` is uniformly first/top across all three views.
         KeyCode::Char('g') => Control::Intent(UiIntent::SelectFirst),
         KeyCode::Char('G') => Control::Intent(UiIntent::SelectLast),
         // Enter/Space toggle the selected group's collapse state (ADR-0066); a no-op on a
@@ -2156,6 +2189,12 @@ mod tests {
         assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
         assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
         assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
+        // Ctrl-U/Ctrl-D page the selection half a viewport (mirroring the log/tree).
+        assert_eq!(list(ctrl('u')), Control::Intent(UiIntent::SelectHalfPageUp));
+        assert_eq!(
+            list(ctrl('d')),
+            Control::Intent(UiIntent::SelectHalfPageDown)
+        );
         assert_eq!(
             list(code(KeyCode::Enter)),
             Control::Intent(UiIntent::ToggleCollapse)
@@ -2212,6 +2251,15 @@ mod tests {
         assert_eq!(
             treeview(code(KeyCode::Down)),
             Control::Intent(UiIntent::TreeCursorDown)
+        );
+        // Ctrl-U/Ctrl-D page the cursor half a viewport (mirroring the log/list).
+        assert_eq!(
+            treeview(ctrl('u')),
+            Control::Intent(UiIntent::TreeHalfPageUp)
+        );
+        assert_eq!(
+            treeview(ctrl('d')),
+            Control::Intent(UiIntent::TreeHalfPageDown)
         );
         assert_eq!(
             treeview(code(KeyCode::Enter)),
@@ -2285,6 +2333,10 @@ mod tests {
         // `o` pops back to the origin — the tree or the list (ADR-0068 amendment, routed by
         // `log_from_tree`); `l` is now inert here.
         assert_eq!(logview(key('o')), Control::Intent(UiIntent::LogToggle));
+        // `h`/`l` are intentionally unbound in the log: it wraps and never truncates, so it
+        // has no horizontal axis. The asymmetry with the list/tree (`h`/`l` collapse/
+        // expand there) is by design — pinned here so a future reader does not "fix" it.
+        assert_eq!(logview(key('h')), Control::Continue);
         assert_eq!(logview(key('l')), Control::Continue);
         assert_eq!(
             logview(code(KeyCode::Esc)),
@@ -4707,7 +4759,10 @@ mod tests {
     fn render_row_emits_name_sigils_not_word_tags() {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
-        let (w, h) = (100u16, 24u16);
+        // Wide enough that the (dense) selected-service footer stays on a single row — the
+        // ½page nav key pushed it past 100 cols — so the last-row exclusion below still peels
+        // off the whole footer.
+        let (w, h) = (120u16, 24u16);
 
         // The table-body rows as one string, for substring scans. The footer (last row) is
         // excluded: a selected orphan service spells the word out *there* by design
@@ -4897,7 +4952,9 @@ mod tests {
 
     #[test]
     fn content_fills_the_reclaimed_edges() {
-        let (w, h) = (100u16, 24u16);
+        // Wide enough that the (dense) selected-service footer stays on a single row — the
+        // ½page nav key pushed it past 100 cols — so the footer pins to the last row below.
+        let (w, h) = (120u16, 24u16);
         let terminal = render_list_buf(&one_service_model(), w, h, false);
         let buf = terminal.backend().buffer();
 

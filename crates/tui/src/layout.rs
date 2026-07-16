@@ -629,7 +629,14 @@ fn footer(
             // pre-group-key footer (regression-safe). The whole sequence is one joined vec
             // so spacing stays correct by construction for 0..4 leading operator keys.
             let mut hints = group_control_hints(&model.selected_targets());
-            hints.extend([hint, "[ctrl-r] reload", "[/] find", "[?] help", "[q] quit"]);
+            hints.extend([
+                hint,
+                "[ctrl-r] reload",
+                "[ctrl-u/d] ½page",
+                "[/] find",
+                "[?] help",
+                "[q] quit",
+            ]);
             let footer = format!(
                 "{} · {}   {}{affordance}",
                 row.service,
@@ -676,6 +683,7 @@ fn footer(
                 "[ctrl-r] reload",
                 "[o] tree",
                 "[i] info",
+                "[ctrl-u/d] ½page",
                 "[/] find",
                 "[?] help",
                 "[q] quit",
@@ -1279,6 +1287,8 @@ mod tests {
             "got {:?}",
             v.footer
         );
+        // The half-page nav key is advertised on a group row too (bound in the list view).
+        assert!(v.footer.contains("[ctrl-u/d] ½page"), "got {:?}", v.footer);
         assert!(v.footer.contains("[q] quit"), "got {:?}", v.footer);
         // Inert keys are absent.
         for absent in ["[l] log", "[i] info", "[s] start", "[r] restart"] {
@@ -1663,6 +1673,8 @@ mod tests {
         // the contextual footer.
         assert!(v.footer.contains("[o] tree"), "got {:?}", v.footer);
         assert!(v.footer.contains("[i] info"), "got {:?}", v.footer);
+        // The half-page nav key (bound in the list view) is advertised on a service row too.
+        assert!(v.footer.contains("[ctrl-u/d] ½page"), "got {:?}", v.footer);
         // Each hint wraps its key in `[…]` now, and a compound key is one unit
         // (`[ctrl-r]`, never `[ctrl]-r`).
         assert!(

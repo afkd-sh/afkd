@@ -31,6 +31,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
     match view {
         ViewMode::List => vec![
             "[↑/k  ↓/j]  move selection",
+            "[ctrl-u/d]  half page up / down",
             "[g/G]       first / last",
             "[enter/spc] collapse/expand group",
             "[h/←]       collapse group",
@@ -65,6 +66,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<&'static str> {
         ],
         ViewMode::Tree { .. } => vec![
             "[k/↑  j/↓]   move cursor",
+            "[ctrl-u/d]   half page up / down",
             "[enter/spc]  toggle collapse / leaf output",
             "[h/←]        collapse / to parent",
             "[l/→]        expand / to child",
@@ -97,6 +99,9 @@ mod tests {
             "trigger",
             "restart",
             "g/G",
+            // The list now binds the half-page nav keys (ctrl-u/d), so the legend names them.
+            "ctrl-u/d",
+            "half page",
             "ctrl-r",
             "esc",
             "log",
@@ -208,6 +213,9 @@ mod tests {
         .join("\n");
         for needle in [
             "move cursor",
+            // The tree now binds the half-page nav keys (ctrl-u/d), so the legend names them.
+            "ctrl-u/d",
+            "half page",
             "toggle collapse",
             "collapse / to parent",
             "expand / to child",

@@ -819,8 +819,8 @@ pub(crate) fn footer(following: bool) -> String {
         "[f] follow ○"
     };
     format!(
-        "[esc] back  [j/k] move  [enter] toggle  [h/l] collapse/expand  [o] log  \
-         [E/A] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
+        "[esc] back  [j/k] move  [ctrl-u/d] ½page  [enter] toggle  [h/l] collapse/expand  \
+         [o] log  [E/A] expand/collapse all  [g/G] top/frontier  {follow}  [?] help  [q] quit"
     )
 }
 
@@ -1237,6 +1237,7 @@ mod tests {
         for needle in [
             "[esc] back",
             "[j/k] move",
+            "[ctrl-u/d] ½page",
             "[enter] toggle",
             "[h/l] collapse/expand",
             "[o] log",

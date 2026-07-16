@@ -412,8 +412,17 @@ pub enum UiIntent {
     SelectDown,
     /// Jump the selection to the first visible row (`g`).
     SelectFirst,
-    /// Jump the selection to the last visible row (`G`).
+    /// Jump the selection to the last visible row (`G`). The list is a **static** table, so
+    /// `G` means the last row here — unlike a tail-able stream (log/tree), where `G` jumps to
+    /// the live bottom and engages follow ([`LogBottom`](UiIntent::LogBottom)/
+    /// [`TreeFollowFrontier`](UiIntent::TreeFollowFrontier)). `g` is uniformly first/top.
     SelectLast,
+    /// Move the selection up half a viewport (`Ctrl-U`), clamped at the top; the list twin of
+    /// [`LogHalfPageUp`](UiIntent::LogHalfPageUp).
+    SelectHalfPageUp,
+    /// Move the selection down half a viewport (`Ctrl-D`), clamped at the bottom; the list twin
+    /// of [`LogHalfPageDown`](UiIntent::LogHalfPageDown).
+    SelectHalfPageDown,
     /// Begin filter typing: prime an empty filter so the footer shows the prompt and
     /// every service stays visible until a character is typed (`/`).
     FilterBegin,
@@ -502,6 +511,14 @@ pub enum UiIntent {
     TreeCursorUp,
     /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
     TreeCursorDown,
+    /// Move the run-tree cursor up half a viewport (`Ctrl-U`), clamped at the top and
+    /// disengaging follow (a manual move); the tree twin of
+    /// [`LogHalfPageUp`](UiIntent::LogHalfPageUp). A no-op outside the tree.
+    TreeHalfPageUp,
+    /// Move the run-tree cursor down half a viewport (`Ctrl-D`), clamped at the bottom and
+    /// disengaging follow; the tree twin of [`LogHalfPageDown`](UiIntent::LogHalfPageDown). A
+    /// no-op outside the tree.
+    TreeHalfPageDown,
     /// Toggle collapse on the run-tree cursor node (`Enter`/`Space`, ADR-0068): a node with
     /// children flips its collapse; a `Cmd`/`Tool` leaf flips its own body. A no-op outside
     /// the tree.
@@ -936,6 +953,12 @@ pub struct UiState {
     /// The selected row, indexed over the **visible** (filtered) set. Clamped to the
     /// visible count on every query; defaults to the first row.
     selected: usize,
+    /// The most recent list-view viewport height (visible service/group rows), stamped by
+    /// the shell each frame via [`DashboardModel::set_list_viewport`] so the half-page
+    /// selection step (`Ctrl-U`/`Ctrl-D`) knows how far half a screen is — the list twin of
+    /// [`log_viewport`](Self::log_viewport)/[`tree_viewport`](Self::tree_viewport). `0`/unknown
+    /// is treated as one row so the step never stalls.
+    list_viewport: usize,
     /// The filter state (the single source of truth for filtering).
     filter: Filter,
     /// Which view is shown — the list (default) or a service's log (ADR-0027).
@@ -1091,6 +1114,24 @@ impl UiState {
     /// Jump to the last visible row (`G`); the empty set stays at `0`.
     fn select_last(&mut self, visible: usize) {
         self.selected = visible.saturating_sub(1);
+    }
+
+    /// Move the selection up `step` rows (`Ctrl-U`), clamped at the top (no wrap); `step`
+    /// is half a viewport ([`half_page`]). Mirrors [`select_up`](Self::select_up).
+    fn select_half_up(&mut self, step: usize, visible: usize) {
+        let cur = self.clamped_selected(visible);
+        self.selected = cur.saturating_sub(step);
+    }
+
+    /// Move the selection down `step` rows (`Ctrl-D`), clamped at the bottom (no wrap); `step`
+    /// is half a viewport ([`half_page`]). Mirrors [`select_down`](Self::select_down).
+    fn select_half_down(&mut self, step: usize, visible: usize) {
+        if visible == 0 {
+            self.selected = 0;
+            return;
+        }
+        let cur = self.clamped_selected(visible);
+        self.selected = (cur + step).min(visible - 1);
     }
 
     /// Set the selection to an already-resolved visible-row index (used by the group
@@ -1665,6 +1706,15 @@ impl DashboardModel {
         self.ui.log_viewport = height;
     }
 
+    /// Stamp the list view's viewport height (visible service/group rows), called by the shell
+    /// each frame so the half-page selection step (`Ctrl-U`/`Ctrl-D`, in
+    /// [`apply_intent`](Self::apply_intent)) knows how far half a screen is — the list twin of
+    /// [`set_log_viewport`](Self::set_log_viewport)/[`set_tree_viewport`](Self::set_tree_viewport).
+    /// The model holds no terminal; this is the data hand-off.
+    pub fn set_list_viewport(&mut self, height: usize) {
+        self.ui.list_viewport = height;
+    }
+
     /// Stamp the log view's content width (display columns a wrapped line may use),
     /// called by the shell each frame beside [`set_log_viewport`](Self::set_log_viewport)
     /// so the physical-row eviction math in [`apply_log`](Self::apply_log) knows the
@@ -1839,6 +1889,12 @@ impl DashboardModel {
             UiIntent::SelectDown => self.ui.select_down(visible),
             UiIntent::SelectFirst => self.ui.select_first(),
             UiIntent::SelectLast => self.ui.select_last(visible),
+            UiIntent::SelectHalfPageUp => self
+                .ui
+                .select_half_up(half_page(self.ui.list_viewport), visible),
+            UiIntent::SelectHalfPageDown => self
+                .ui
+                .select_half_down(half_page(self.ui.list_viewport), visible),
             UiIntent::FilterBegin => self.ui.filter.begin(),
             UiIntent::FilterPush(c) => self.ui.filter.push(c),
             UiIntent::FilterPop => self.ui.filter.pop(),
@@ -1916,6 +1972,19 @@ impl DashboardModel {
             UiIntent::TreeCursorDown => {
                 if self.ui.view.is_tree() {
                     self.move_tree_cursor(|cur, n| (cur + 1).min(n - 1));
+                }
+            }
+            UiIntent::TreeHalfPageUp => {
+                if self.ui.view.is_tree() {
+                    // `move_tree_cursor` clamps to `[0, n-1]` and freezes follow on the move.
+                    let step = half_page(self.ui.tree_viewport);
+                    self.move_tree_cursor(|cur, _| cur.saturating_sub(step));
+                }
+            }
+            UiIntent::TreeHalfPageDown => {
+                if self.ui.view.is_tree() {
+                    let step = half_page(self.ui.tree_viewport);
+                    self.move_tree_cursor(|cur, n| (cur + step).min(n - 1));
                 }
             }
             UiIntent::TreeFirst => {
@@ -3234,6 +3303,57 @@ mod tests {
         m.apply_intent(UiIntent::TreeFollowFrontier);
         m.apply_intent(UiIntent::TreeFirst);
         assert!(!m.ui.tree_scroll().is_following(), "g disengages follow");
+    }
+
+    #[test]
+    fn tree_half_page_moves_cursor_by_half_viewport() {
+        // Ctrl-U/Ctrl-D move the run-tree cursor half a viewport, clamp at the ends, and
+        // disengage follow (a manual move) — mirroring the log/list. A root with 11 children is
+        // 12 node rows; a viewport of 6 gives a half-page step of 3.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "root");
+        for c in 2..=12 {
+            topen(&mut m, "svc", c, Some(1), &format!("child-{c}"));
+        }
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_tree_viewport(6); // half_page(6) == 3
+        assert_eq!(
+            node_row(&m, m.ui.tree_cursor.unwrap()),
+            0,
+            "cursor starts at row 0"
+        );
+        assert!(
+            m.ui.tree_scroll().is_following(),
+            "a fresh tree opens following"
+        );
+        // Down a half-page: row 0 → 3, and follow disengages on the manual move.
+        m.apply_intent(UiIntent::TreeHalfPageDown);
+        assert_eq!(node_row(&m, m.ui.tree_cursor.unwrap()), 3);
+        assert!(
+            !m.ui.tree_scroll().is_following(),
+            "a half-page move disengages follow"
+        );
+        m.apply_intent(UiIntent::TreeHalfPageDown);
+        assert_eq!(node_row(&m, m.ui.tree_cursor.unwrap()), 6);
+        // Keep going until it clamps at the last row (11).
+        m.apply_intent(UiIntent::TreeHalfPageDown);
+        m.apply_intent(UiIntent::TreeHalfPageDown);
+        assert_eq!(
+            node_row(&m, m.ui.tree_cursor.unwrap()),
+            11,
+            "clamps at the last row"
+        );
+        // Up half-pages mirror and clamp at the top.
+        m.apply_intent(UiIntent::TreeHalfPageUp);
+        assert_eq!(node_row(&m, m.ui.tree_cursor.unwrap()), 8);
+        for _ in 0..4 {
+            m.apply_intent(UiIntent::TreeHalfPageUp);
+        }
+        assert_eq!(
+            node_row(&m, m.ui.tree_cursor.unwrap()),
+            0,
+            "clamps at the top"
+        );
     }
 
     #[test]
@@ -5256,6 +5376,32 @@ mod tests {
         assert!(m.selected_card().is_none(), "row 0 is the group header");
         m.apply_intent(UiIntent::SelectUp);
         assert_eq!(m.selected_index(), 0);
+    }
+
+    #[test]
+    fn list_half_page_moves_selection_by_half_viewport() {
+        // Ctrl-U/Ctrl-D move the list selection half a viewport and clamp at the ends —
+        // the list twin of the log's half-page scroll. `five()` renders 6 rows (a header + 5
+        // services); a viewport of 4 gives a half-page step of 2.
+        let mut m = five();
+        m.set_list_viewport(4); // half_page(4) == 2
+        m.apply_intent(UiIntent::SelectLast);
+        assert_eq!(m.selected_index(), 5); // rebuild_docs, the last row
+        m.apply_intent(UiIntent::SelectHalfPageUp);
+        assert_eq!(m.selected_index(), 3); // up 2 → poll_inbox
+        m.apply_intent(UiIntent::SelectHalfPageUp);
+        assert_eq!(m.selected_index(), 1); // up 2 → deploy_stage
+        m.apply_intent(UiIntent::SelectHalfPageUp);
+        assert_eq!(m.selected_index(), 0, "clamps at the top (the header row)");
+        // Down half-pages mirror and clamp at the last row.
+        m.apply_intent(UiIntent::SelectHalfPageDown);
+        assert_eq!(m.selected_index(), 2);
+        m.apply_intent(UiIntent::SelectHalfPageDown);
+        assert_eq!(m.selected_index(), 4);
+        m.apply_intent(UiIntent::SelectHalfPageDown);
+        assert_eq!(m.selected_index(), 5, "clamps at the last row");
+        m.apply_intent(UiIntent::SelectHalfPageDown);
+        assert_eq!(m.selected_index(), 5);
     }
 
     #[test]
