@@ -664,8 +664,11 @@ fn footer(
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
         // globals. The `service`/`trigger` cells are reused (chevron+icon+name, member
-        // count); the 3-space gap before the hints mirrors the drain footer so the legend
-        // scanner keeps the prose dim (ADR-0066).
+        // count); a ` · ` connector before the hints matches the service-row footer. Keys
+        // whiten structurally as `Hint::Key`, so the dot inside the `Bare` prefix stays dim
+        // regardless — the old worry about a scanner mis-whitening punctuation no longer
+        // applies (ADR-0066). (The drain footer keeps a plain space gap: it has no trailing
+        // keys to separate.)
         Some(
             row @ Row {
                 kind: RowKind::Group { collapsed, .. },
@@ -680,11 +683,11 @@ fn footer(
             } else {
                 Hint::key("Enter/h", "collapse")
             };
-            // The prefix names the group + trigger with the ADR-0066 3-space gap baked into
-            // a glued `Bare`. Operator hints lead (mirroring the service row's order), each
-            // advertised only when ≥1 member can take it (ADR-0064); then the collapse
-            // toggle and the globals.
-            let mut hints = vec![Hint::bare(format!("{} · {}   ", row.service, row.trigger))];
+            // The prefix names the group + trigger, ending in a ` · ` connector (matching the
+            // service row) baked into a glued `Bare`. Operator hints lead (mirroring the
+            // service row's order), each advertised only when ≥1 member can take it (ADR-0064);
+            // then the collapse toggle and the globals.
+            let mut hints = vec![Hint::bare(format!("{} · {} · ", row.service, row.trigger))];
             hints.extend(group_control_hints(&model.selected_targets()));
             hints.push(collapse);
             hints.extend([
@@ -1364,6 +1367,14 @@ mod tests {
         );
         assert!(
             v.footer_text().contains("2 services"),
+            "got {:?}",
+            v.footer_text()
+        );
+        // The prefix ends in a ` · ` connector before the keys, matching the service-row
+        // footer — the boot selection advertises no operator key, so the collapse toggle
+        // leads; assert the connector, not the following key.
+        assert!(
+            v.footer_text().contains("services · "),
             "got {:?}",
             v.footer_text()
         );
