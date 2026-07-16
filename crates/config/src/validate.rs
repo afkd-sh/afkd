@@ -38,11 +38,10 @@ pub(crate) const MAX_INSTANCES: usize = 10;
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// The inclusive upper bound on an explicit icon's measured display width. A value
-/// wider than this is a hard `InvalidIcon` fault: `service_col_width` clamps the
-/// Service column to `SERVICE_COL_MAX` (24), so a sprawling icon would silently clip
-/// the name out of the visible cell. `8` comfortably admits the legal `"🧩🧩🧩"` (6
-/// cells) with headroom for the name. Referenced by
-/// [`crate::error::ConfigError::InvalidIcon`]'s hint too.
+/// wider than this is a hard `InvalidIcon` fault: the icon prefixes the name in the tui's
+/// Service cell, so a sprawling icon would silently clip the name out of the visible
+/// column. `8` comfortably admits the legal `"🧩🧩🧩"` (6 cells) with headroom for the
+/// name. Referenced by [`crate::error::ConfigError::InvalidIcon`]'s hint too.
 pub(crate) const MAX_ICON_WIDTH: usize = 8;
 
 /// The two env vars baked onto each expanded instance copy's `env` baseline

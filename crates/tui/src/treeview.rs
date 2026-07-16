@@ -575,40 +575,50 @@ pub fn tree_view(
 /// OUT/TOOK/ST), never a leaf's body lines.
 pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<String> {
     let rows = flatten(tree, &BTreeMap::new(), None);
-    let (show_out, show_took) = tree_columns(pane_w);
     rows.iter()
-        .map(|row| offline_row(row, pane_w, show_out, show_took, now))
+        .map(|row| offline_row(row, pane_w, now))
         .collect()
 }
 
-/// Assemble one flattened [`TreeRow`] into a plain-text line for [`render_offline`],
-/// mirroring the shell's `tree_row_line` layout: the [`gutter`], the width-budgeted
-/// label, a pad, then the right-flushed rail cells (`OUT`/`TOOK` — empty when the narrow
-/// pane shed them — and the always-present `ST` glyph) joined by [`RAIL_GAP`] gaps. The
-/// label budget and pad read the same `gutter`/[`rail_width`] the shell does, so the text
-/// dump aligns exactly as the styled view.
-fn offline_row(
-    row: &TreeRow,
+/// Assemble one flattened [`TreeRow`] into a plain-text line for [`render_offline`], the
+/// thin [`TreeRow`] wrapper over the shared [`rail_line`] layout: the [`gutter`], the
+/// width-budgeted label, a pad, then the right-flushed rail cells. Its layout is
+/// byte-identical to the shell's `tree_row_line` and to the service-view [`peek_row_line`]
+/// because all three share `rail_line`.
+fn offline_row(row: &TreeRow, pane_w: usize, now: StampTime) -> String {
+    rail_line(&gutter(row), &row.label, row, row.recovered, pane_w, now)
+}
+
+/// The shared full-width line layout for a rail-bearing row ([`TreeRow`] or [`PeekLine`]):
+/// the `gutter`, the width-budgeted `label` (sheds to `…` first), a pad, then the
+/// right-flushed rail cells (`OUT`/`TOOK` — empty when the narrow pane shed them via
+/// [`tree_columns`] — and the always-present `ST` glyph) joined by [`RAIL_GAP`] gaps. The
+/// label budget and pad read the same [`rail_width`] the shell does, so the rail's `ST`
+/// lands on the fixed rightmost column at `pane_w` — the single layout the offline text
+/// dump, the styled tree view, and the activity peek all reuse, so they cannot drift.
+fn rail_line<R: RailNode>(
+    gutter: &str,
+    label: &str,
+    node: &R,
+    recovered: bool,
     pane_w: usize,
-    show_out: bool,
-    show_took: bool,
     now: StampTime,
 ) -> String {
+    let (show_out, show_took) = tree_columns(pane_w);
     let out_cell = if show_out {
-        format!("{:>RAIL_OUT_W$}", out_content(row))
+        format!("{:>RAIL_OUT_W$}", out_content(node))
     } else {
         String::new()
     };
     let took_cell = if show_took {
-        format!("{:>RAIL_TOOK_W$}", took_content(row, now))
+        format!("{:>RAIL_TOOK_W$}", took_content(node, now))
     } else {
         String::new()
     };
     let rail_w = rail_width(&out_cell, &took_cell);
-    let gutter = gutter(row);
-    let gutter_w = UnicodeWidthStr::width(gutter.as_str());
+    let gutter_w = UnicodeWidthStr::width(gutter);
     let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
-    let label = truncate_width(&row.label, budget);
+    let label = truncate_width(label, budget);
     let label_w = UnicodeWidthStr::width(label.as_str());
     let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
     // The present rail cells, in OUT ▸ TOOK ▸ ST order, joined by the two-space gap — the
@@ -620,7 +630,7 @@ fn offline_row(
     if !took_cell.is_empty() {
         cells.push(took_cell);
     }
-    cells.push(status_glyph(row.status, row.recovered).to_string());
+    cells.push(status_glyph(node.status(), recovered).to_string());
     format!(
         "{gutter}{label}{}{}",
         " ".repeat(pad),
@@ -888,7 +898,8 @@ pub fn node_line(node: &Node) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeekLine {
     /// The untruncated peek label: the kind glyph then the shared `label · detail`
-    /// ([`node_line`]). [`peek_rail`] budget-truncates it so the rail lands after it.
+    /// ([`node_line`]). [`peek_row_line`] budget-truncates it so the right-flushed rail
+    /// lands after it.
     pub label: String,
     /// The node's kind — the [`RailNode`] fact the OUT cell's branch reads.
     kind: NodeKind,
@@ -942,56 +953,31 @@ impl RailNode for PeekLine {
     }
 }
 
-/// The minimum label width the peek reserves before it starts shedding a rail cell — below
-/// it the label would be all `…`, so `OUT` (then `TOOK`) drops instead. The tree's shed
-/// **policy** (OUT first, then TOOK, never ST), fitted to the narrow Service sub-column
-/// rather than the tree's pane-calibrated [`TREE_RAIL_SHOW_OUT`]/[`TREE_RAIL_SHOW_TOOK`]
-/// thresholds (those bake in a full-pane label reserve and would collapse the peek to ST-only).
-const MIN_PEEK_LABEL: usize = 3;
-
-/// The compact rail suffix for a service-view peek line (ADR-0068/ADR-0070), drawn from the
-/// same OUT/TOOK/ST helpers ([`out_content`]/[`took_content`]/[`status_glyph`]) the run tree
-/// uses so the two surfaces cannot drift. Returns `(rail_text, label_budget)`:
-///
-/// - `rail_text` is a leading [`RAIL_GAP`] then the kept cells (OUT ▸ TOOK ▸ ST) joined by
-///   [`RAIL_GAP`] — **unpadded** (option (a), a flat inline suffix: the peek row occupies only
-///   the flex Service column, so there is no right edge to flush against), ready to append
-///   after the truncated label.
-/// - `label_budget` is the Service-column room left for the label after the rail, so the
-///   label sheds to `…` first and the rail always renders whole.
-///
-/// It applies the tree's shed **order** against `avail` (the Service cells left after the peek
-/// gutter): keep every present cell while the rail plus a [`MIN_PEEK_LABEL`] reserve fits; else
-/// drop `OUT`; else `TOOK`; **`ST` is never shed** (it is the last cell, so truncation can't
-/// eat the result glyph).
+/// The full-width service-view peek line (ADR-0068/ADR-0070): the finished `String` the
+/// shell overpaints into the row's full-content-width rect. A thin wrapper over the shared
+/// [`rail_line`], so the peek's `gutter` + width-budgeted label + right-flushed OUT/TOOK/ST
+/// rail land on exactly the same columns as the run tree (`ST` on the rightmost content
+/// column at `pane_w`, `OUT`/`TOOK` shed via [`tree_columns`], the label sheds to `…`
+/// first) — the same layout, not a parallel rail. A peek is never a recovered rollup, so
+/// `recovered = false`.
 ///
 /// `now` is the client's civil clock a **running** node's ticking TOOK measures against;
 /// `None` (before the shell's first `draw_list` has stamped a clock) anchors it on the node's
 /// own `at`, so a still-open node reads ~`0.0s` for at most one frame rather than a bogus span.
-pub(crate) fn peek_rail(line: &PeekLine, now: Option<StampTime>, avail: usize) -> (String, usize) {
-    let out_cell = out_content(line);
-    let took_cell = took_content(line, now.unwrap_or(line.at));
-    let gap = " ".repeat(RAIL_GAP);
-    // Candidate cells in OUT ▸ TOOK ▸ ST order; a blank OUT/TOOK cell is simply absent, and
-    // ST (last) is always present. Shed from the front until the rail (with its leading gap)
-    // plus a minimum label reserve fits `avail` — but never drop the sole remaining ST cell.
-    let mut cells: Vec<String> = Vec::new();
-    if !out_cell.is_empty() {
-        cells.push(out_cell);
-    }
-    if !took_cell.is_empty() {
-        cells.push(took_cell);
-    }
-    cells.push(status_glyph(line.status, false).to_string());
-    loop {
-        let rail = format!("{gap}{}", cells.join(&gap));
-        let rail_w = UnicodeWidthStr::width(rail.as_str());
-        if cells.len() == 1 || avail >= MIN_PEEK_LABEL + rail_w {
-            let budget = avail.saturating_sub(rail_w).max(1);
-            return (rail, budget);
-        }
-        cells.remove(0);
-    }
+pub(crate) fn peek_row_line(
+    line: &PeekLine,
+    now: Option<StampTime>,
+    pane_w: usize,
+    gutter: &str,
+) -> String {
+    rail_line(
+        gutter,
+        &line.label,
+        line,
+        false,
+        pane_w,
+        now.unwrap_or(line.at),
+    )
 }
 
 /// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
@@ -1766,55 +1752,54 @@ mod tests {
     }
 
     #[test]
-    fn peek_rail_at_a_wide_width_joins_the_shared_tree_cells() {
+    fn peek_row_line_at_a_wide_width_joins_the_shared_tree_cells() {
         // AC "rail drawn from the tree's shared helpers, not a parallel impl": at a comfortable
-        // width the peek rail is the tree's OUT/TOOK/ST cells verbatim (a leading gap then the
-        // cells joined by the rail gap), so the two surfaces cannot drift.
+        // full width the finished peek line is right-flushed and its rail segment is the tree's
+        // fixed-width OUT/TOOK/ST cells joined by the rail gap, so the two surfaces cannot drift.
         let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
         line.out = Some(OutSize::Lines(16));
         line.elapsed_ms = 1_200;
-        let (rail, budget) = peek_rail(&line, Some(stamp()), 60);
+        let out = format!("{:>RAIL_OUT_W$}", out_content(&line));
+        let took = format!("{:>RAIL_TOOK_W$}", took_content(&line, stamp()));
         let gap = " ".repeat(RAIL_GAP);
-        let expected = format!(
-            "{gap}{}{gap}{}{gap}{}",
-            out_content(&line),
-            took_content(&line, stamp()),
-            status_glyph(line.status, false)
+        let expected_rail = format!("{out}{gap}{took}{gap}{}", status_glyph(line.status, false));
+        let pane_w = 80;
+        let out_line = peek_row_line(&line, Some(stamp()), pane_w, "▏ ");
+        assert!(
+            out_line.ends_with(&expected_rail),
+            "the rail segment is the shared fixed-width cells joined by the gap: {out_line:?}"
         );
         assert_eq!(
-            rail, expected,
-            "the rail is the shared cells joined by the gap"
+            UnicodeWidthStr::width(out_line.as_str()),
+            pane_w,
+            "the line spans the full pane width (right-flushed)"
         );
         assert!(
-            rail.contains("16 ln") && rail.contains("1.2s") && rail.ends_with("✓\u{fe0e}"),
-            "result + duration + output all show: {rail:?}"
-        );
-        assert!(
-            budget > 0 && budget < 60,
-            "the label keeps room after the rail"
+            out_line.contains("16 ln") && out_line.contains("1.2s"),
+            "result + duration + output all show: {out_line:?}"
         );
     }
 
     #[test]
-    fn peek_rail_sheds_out_then_took_but_never_st() {
-        // AC "OUT shed first, then TOOK, never ST" — the tree's shed *order*, fitted to the
-        // narrow Service sub-column. As the available width shrinks OUT drops, then TOOK, but
-        // the result glyph always remains (it is the last cell, so truncation can't eat it).
+    fn peek_row_line_sheds_out_then_took_but_never_st() {
+        // AC "OUT shed first, then TOOK, never ST" — now the tree's own shed via `tree_columns`
+        // (no parallel peek shed). As the pane narrows OUT drops (below 64), then TOOK (below
+        // 44), but the result glyph always remains as the rightmost cell.
         let mut line = peek_line(NodeKind::Cmd, NodeStatus::Ok);
         line.out = Some(OutSize::Lines(16));
         line.elapsed_ms = 1_200;
-        let (wide, _) = peek_rail(&line, Some(stamp()), 60);
+        let wide = peek_row_line(&line, Some(stamp()), 80, "▏ ");
         assert!(
             wide.contains("16 ln") && wide.contains("1.2s") && wide.ends_with("✓\u{fe0e}"),
             "wide: all three cells: {wide:?}"
         );
-        let (mid, _) = peek_rail(&line, Some(stamp()), 12);
+        let mid = peek_row_line(&line, Some(stamp()), 50, "▏ ");
         assert!(!mid.contains("16 ln"), "OUT sheds first: {mid:?}");
         assert!(
             mid.contains("1.2s") && mid.ends_with("✓\u{fe0e}"),
             "TOOK + ST remain: {mid:?}"
         );
-        let (tiny, _) = peek_rail(&line, Some(stamp()), 4);
+        let tiny = peek_row_line(&line, Some(stamp()), 30, "▏ ");
         assert!(
             !tiny.contains("16 ln") && !tiny.contains("1.2s"),
             "OUT and TOOK both shed: {tiny:?}"
@@ -1823,14 +1808,35 @@ mod tests {
     }
 
     #[test]
-    fn peek_rail_falls_back_to_the_node_at_when_no_clock_stamped() {
+    fn peek_row_line_falls_back_to_the_node_at_when_no_clock_stamped() {
         // Before the shell's first `draw_list` stamps a civil clock (`now: None`), a running
         // node's ticking TOOK anchors on its own `at`, reading ~0.0s — never a bogus span.
         let running = peek_line(NodeKind::Cmd, NodeStatus::Running);
-        let (rail, _) = peek_rail(&running, None, 60);
+        let line = peek_row_line(&running, None, 80, "▏ ");
         assert!(
-            rail.contains("0.0s"),
-            "cold-start TOOK reads ~0.0s: {rail:?}"
+            line.contains("0.0s"),
+            "cold-start TOOK reads ~0.0s: {line:?}"
+        );
+    }
+
+    #[test]
+    fn peek_row_line_shares_the_tree_rail_line_layout() {
+        // AC "column-aligned like the full run tree, not a parallel impl": a peek line and a
+        // tree row with identical facts + gutter produce byte-identical layout, because both
+        // route through the shared `rail_line` (the structural no-fork guarantee).
+        let mut pl = peek_line(NodeKind::Cmd, NodeStatus::Ok);
+        pl.label = "⚙ cargo test".into();
+        pl.out = Some(OutSize::Lines(16));
+        pl.elapsed_ms = 1_200;
+        let mut tr = row(NodeKind::Cmd, NodeStatus::Ok);
+        tr.label = "⚙ cargo test".into();
+        tr.out = Some(OutSize::Lines(16));
+        tr.elapsed_ms = 1_200;
+        let g = "▏ ";
+        assert_eq!(
+            peek_row_line(&pl, Some(stamp()), 80, g),
+            rail_line(g, &tr.label, &tr, false, 80, stamp()),
+            "the peek reuses the shared rail_line layout, aligned with the tree"
         );
     }
 

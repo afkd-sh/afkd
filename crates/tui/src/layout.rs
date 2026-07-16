@@ -369,8 +369,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 let elapsed = elapsed_cell(card, now);
                 let next = next_cell(card, now);
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
-                // visible member of the group, `├─ ` otherwise. It is part of the measured
-                // Service cell (`service_col_width`), so it never clips. A **top-level**
+                // visible member of the group, `├─ ` otherwise. It is part of the flex Service
+                // cell, which grows to fill the leftover width, so it never clips. A **top-level**
                 // (`group none`) row has no parent group, so it carries no connector and no
                 // indent — its icon sits at column 0, a peer of the group headers (ADR-0066
                 // amendment).
@@ -408,36 +408,39 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 top_level,
                 last,
             } => {
-                // The peek line sits inside the flex Service column: gutter (indent one level
-                // under the service) + the activity text. A real node carries the run tree's
-                // OUT/TOOK/ST rail (result/duration/output/cost) via the shared `peek_rail`,
-                // appended after the label so the label sheds to `…` first and the result glyph
-                // is never truncated away; the `None` placeholder is the plain dim-italic
-                // `empty` word. Both budget against the stamped list content width, so the line
-                // never clips past its ellipsis. Every other cell is empty — a peek carries no
-                // state/counts/timing.
+                // The peek line sits one indent level under its service. A **real** node spans
+                // the full list content width like the run tree: the gutter + activity label
+                // left-flush and the OUT/TOOK/ST rail (result/duration/output/cost) right-flushes
+                // to the list's right edge via the shared `peek_row_line`, so the label sheds to
+                // `…` first and the result glyph always lands on its fixed right column. Because a
+                // ratatui `Table` cell clips to its own column, the real peek's Service cell is
+                // emptied at render and this full-width line is overpainted into the row's
+                // full-content-width rect (`render_peek_rails`); the width budgeted here matches
+                // that rect (the stamped full list content width). The `None` placeholder stays a
+                // plain dim-italic `empty` word, budgeted within the Service column (no rail, no
+                // overpaint). Every other cell is empty — a peek carries no state/counts/timing.
                 use unicode_width::UnicodeWidthStr;
                 let empty = line.is_none();
                 let gutter = peek_gutter(top_level, last);
-                let avail = model
-                    .list_content_width()
-                    .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
                 let service = match line {
-                    None => format!(
-                        "{gutter}{}",
-                        crate::treeview::truncate_width(PEEK_EMPTY, avail)
-                    ),
-                    Some(pl) => {
-                        // A running node's TOOK ticks against the shell's per-frame civil clock
-                        // (`None` before the first draw → `peek_rail` anchors it on the node's
-                        // own `at`, so a still-open node reads ~0.0s, never a bogus span).
-                        let (rail, budget) =
-                            crate::treeview::peek_rail(pl, model.civil_now(), avail);
+                    None => {
+                        let avail = model
+                            .list_content_width()
+                            .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
                         format!(
-                            "{gutter}{}{rail}",
-                            crate::treeview::truncate_width(&pl.label, budget)
+                            "{gutter}{}",
+                            crate::treeview::truncate_width(PEEK_EMPTY, avail)
                         )
                     }
+                    // A running node's TOOK ticks against the shell's per-frame civil clock
+                    // (`None` before the first draw → `peek_row_line` anchors it on the node's own
+                    // `at`, so a still-open node reads ~0.0s, never a bogus span).
+                    Some(pl) => crate::treeview::peek_row_line(
+                        pl,
+                        model.civil_now(),
+                        model.list_content_width(),
+                        &gutter,
+                    ),
                 };
                 Row {
                     service,
@@ -542,8 +545,8 @@ pub(crate) fn format_next(d: std::time::Duration) -> String {
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
-/// place the default is applied, shared by the service-cell construction and
-/// `service_col_width` so the rendered cell and the reserved column measure the same text.
+/// place the default is applied, so the rendered service cell always measures the same
+/// icon text (a stable width via `unicode-width`).
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() {
         DEFAULT_ICON
@@ -562,8 +565,8 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
 /// name, rather than stripped. A group name is never empty (a `group none` service is a
 /// top-level row, not a header), so the 📦 branch is reached only by a custom, non-`.conf`
 /// group name. Both emoji have
-/// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so
-/// `service_col_width` measures the icon with `unicode-width` and gets a stable width.
+/// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so the
+/// group cell measures the icon with `unicode-width` and gets a stable width.
 /// Shared with the shell so the inference lives in one place.
 pub(crate) fn group_icon(name: &str) -> &'static str {
     if name.ends_with(".conf") {
@@ -3252,7 +3255,7 @@ mod tests {
             Some(OutSize::Lines(14)),
             None,
         );
-        m.set_list_content_width(60); // wide enough that nothing sheds
+        m.set_list_content_width(80); // wide enough that nothing sheds (OUT shows at ≥64)
         let service = peek_service(&m);
         assert!(service.contains("14 ln"), "OUT (output size): {service:?}");
         assert!(service.contains("1.2s"), "TOOK (duration): {service:?}");
@@ -3276,7 +3279,7 @@ mod tests {
             None,
             Some(0.42),
         );
-        m.set_list_content_width(60);
+        m.set_list_content_width(80);
         let service = peek_service(&m);
         assert!(
             service.contains("$0.42"),
@@ -3347,11 +3350,11 @@ mod tests {
     }
 
     #[test]
-    fn peek_line_truncates_with_an_ellipsis_inside_the_service_column() {
-        // A peek line longer than the stamped list content width sheds the **label** to
-        // `…` **inside** the Service cell (rather than clipping past the ellipsis) while the
-        // metadata rail is appended after it — the result glyph (ST) is never truncated away.
-        // Every other cell of a peek row is empty (no state/counts/timing).
+    fn peek_line_truncates_the_label_and_right_flushes_the_rail() {
+        // A peek line longer than the stamped full content width sheds the **label** to
+        // `…` (never clipping past the ellipsis) while the right-flushed rail keeps the result
+        // glyph (ST) on the last column. The whole line spans the full budget (right-flush), and
+        // every other cell of a peek row is empty (no state/counts/timing).
         use crate::tracetree::NodeStatus;
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service("a-very-long-command-line-that-overruns-the-narrow-column");
@@ -3373,9 +3376,10 @@ mod tests {
             "the result glyph (ST) is the last thing, never truncated away: {:?}",
             peek.service
         );
-        assert!(
-            UnicodeWidthStr::width(peek.service.as_str()) <= 14,
-            "the truncated line stays within the stamped budget: {:?}",
+        assert_eq!(
+            UnicodeWidthStr::width(peek.service.as_str()),
+            14,
+            "the line right-flushes to fill the full stamped budget: {:?}",
             peek.service
         );
         // A peek carries no state/trigger/counts/timing.
@@ -3392,8 +3396,8 @@ mod tests {
     #[test]
     fn peek_line_with_a_detail_truncates_with_an_ellipsis() {
         // A longer `label · detail` (a tool node's shape) still sheds its label to `…`
-        // inside the Service cell at the stamped width — it never reflows onto a second row —
-        // with the rail appended after and the ST glyph surviving at the end.
+        // at the stamped full width — it never reflows onto a second row — with the rail
+        // right-flushed after it and the ST glyph surviving on the last column.
         use crate::tracetree::NodeStatus;
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service_detail("Bash", "cargo test -p afkd-config --all-features");
@@ -3417,9 +3421,10 @@ mod tests {
             "the ST glyph survives at the end of a truncated peek line: {:?}",
             peek.service
         );
-        assert!(
-            UnicodeWidthStr::width(peek.service.as_str()) <= 14,
-            "the truncated line stays within the stamped budget: {:?}",
+        assert_eq!(
+            UnicodeWidthStr::width(peek.service.as_str()),
+            14,
+            "the line right-flushes to fill the full stamped budget: {:?}",
             peek.service
         );
     }

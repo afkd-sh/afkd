@@ -378,28 +378,21 @@ fn column_constraint(col: Column) -> Constraint {
 /// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
 /// (the highlight symbol is always reserved — the list always carries a selection). The
 /// marker is ASCII, so its byte length equals its cell width. The render reserves the gutter
-/// through ratatui's `highlight_spacing`; [`service_col_width`] reads this const to subtract
-/// the same reserve when it computes the flex `Service` column's width.
+/// through ratatui's `highlight_spacing`; [`list_content_width`] subtracts this same reserve
+/// when it computes the table's full content width (the region the fixed columns + gaps +
+/// flex `Service` fill, right of the highlight gutter).
 const SELECTION_MARKER_WIDTH: u16 = SELECTION_MARKER.len() as u16;
 
-/// The display width the flex `Service` column occupies at terminal width `term_w` — the
-/// activity-peek truncation budget. Mirrors ratatui's own `Table` layout exactly (verified
-/// against `get_columns_widths`): the highlight gutter ([`SELECTION_MARKER_WIDTH`]) is carved
-/// off first, then the fixed columns' `Length`s and the `(n-1)` inter-column
-/// [`COLUMN_SPACING`] gaps, and the lone `Constraint::Min` `Service` column absorbs whatever is
-/// left. Purely a function of `term_w` (through [`visible_columns`]/[`column_width`]), so the
-/// budgeted width and the drawn width read one source. Saturating, so a tiny terminal floors to
-/// 0 (the peek then truncates to a bare `…`) rather than underflowing. **Pure** — unit-tested
+/// The display width of the table's **content region** at terminal width `term_w` — the whole
+/// span right of the highlight gutter that the fixed columns, their inter-column gaps, and the
+/// flex `Service` column together fill (so its right edge is the terminal's right edge, exactly
+/// where the run tree flushes its rail). The activity peek budgets its full-width line against
+/// this and the shell overpaints the line into a rect of this width, so the peek's right-flushed
+/// `ST` lands on the last content column. Just the highlight gutter ([`SELECTION_MARKER_WIDTH`])
+/// carved off `term_w`; saturating, so a tiny terminal floors to 0. **Pure** — unit-tested
 /// without a terminal.
-fn service_col_width(term_w: u16) -> usize {
-    let cols: Vec<Column> = visible_columns(term_w).collect();
-    let n = cols.len() as u16;
-    let fixed: u16 = cols.iter().filter_map(|c| column_width(*c)).sum();
-    let spacing = COLUMN_SPACING * n.saturating_sub(1);
-    (term_w as usize)
-        .saturating_sub(SELECTION_MARKER_WIDTH as usize)
-        .saturating_sub(fixed as usize)
-        .saturating_sub(spacing as usize)
+fn list_content_width(term_w: u16) -> usize {
+    (term_w as usize).saturating_sub(SELECTION_MARKER_WIDTH as usize)
 }
 
 /// The floor for the `Service` flex column (`Constraint::Min`). It must hold the
@@ -470,10 +463,11 @@ impl Shell {
     fn draw_list(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
         let size = self.terminal.size()?;
         let term_w = size.width;
-        // Stamp the flex `Service` column width before laying out, so the activity-peek renderer
-        // budgets each line's `…` truncation against the real column width (mirrors `draw_log`'s
-        // `set_log_content_width`). Pure column math, so the budget and the drawn width agree.
-        model.set_list_content_width(service_col_width(term_w));
+        // Stamp the full list content width before laying out, so the activity-peek renderer
+        // budgets each full-width line against the region the overpaint fills (mirrors
+        // `draw_log`'s `set_log_content_width`). Pure column math, so the budget and the drawn
+        // width agree and the right-flushed rail lands on the last content column.
+        model.set_list_content_width(list_content_width(term_w));
         // Stamp the civil clock too, so the activity-peek rail measures a running node's
         // ticking TOOK against a fresh `now` (mirrors `draw_tree`'s `tree_now` hand-off). Read
         // once per frame and threaded as data — the pure core stays clock-free.
@@ -892,6 +886,12 @@ fn render_list(
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
+    // Overpaint each real activity-peek row's full-width line into its full-content-width rect,
+    // so the OUT/TOOK/ST rail right-flushes to the list's right edge (a `Table` cell clips to
+    // its column, so the peek must escape the grid). Read the table's scroll offset *after* the
+    // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
+    render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
+
     // Each wrapped row is styled independently via `hint_line`: the `▸ … state · ` prefix
     // and the trailing ` · /needle (esc)` affordance are glued `Bare` hints (never
     // whitened), the keys whiten structurally, and wrap keeps the affordance on the last row.
@@ -901,6 +901,53 @@ fn render_list(
         .map(|row| hint_line(row, dim, color))
         .collect();
     frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+/// Overpaint each **real** activity-peek row's pre-rendered full-width line
+/// ([`peek_row_line`](crate::treeview)) into its full-content-width rect, so the OUT/TOOK/ST
+/// rail right-flushes to the list's right edge like the run tree. A ratatui `Table` cell clips
+/// to its own column, so a peek that must reach the terminal's right edge cannot live in the
+/// flex `Service` cell (which stops at the Service-column boundary); the pure layer builds the
+/// line full-width (label left, rail right-flushed to the stamped list content width) and this
+/// paints it over the emptied Service cell into a rect the width of that same content region.
+///
+/// `table` is the body chunk ([`render_list`]'s `chunks[1]`) and `offset` is the table's scroll
+/// offset read **after** its render (ratatui clamps the selected row visible, so the offset is
+/// authoritative). A peek row's screen `y` is the body top, plus one for the column header, plus
+/// its distance below the scroll offset. The `empty` placeholder has no rail and is left to the
+/// normal Service cell (no overpaint).
+fn render_peek_rails(
+    frame: &mut ratatui::Frame,
+    view: &ListView,
+    table: Rect,
+    offset: usize,
+    color: bool,
+) {
+    let gutter = SELECTION_MARKER_WIDTH;
+    for (d, row) in view.rows.iter().enumerate() {
+        if !matches!(row.kind, RowKind::Peek { empty: false }) {
+            continue;
+        }
+        // Only rows in the visible window (below the scroll offset, above the body floor). The
+        // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
+        if d < offset {
+            continue;
+        }
+        let below_header = 1 + (d - offset) as u16;
+        if below_header >= table.height {
+            continue;
+        }
+        let rect = Rect {
+            x: table.x + gutter,
+            y: table.y + below_header,
+            width: table.width.saturating_sub(gutter),
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(row.service.as_str()).style(peek_line_style(false, color)),
+            rect,
+        );
+    }
 }
 
 /// Render the neutral [`LogView`] into the frame (ADR-0027): a pinned title line, the
@@ -1417,10 +1464,15 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
                 }
                 Cell::from(Line::from(service))
             }
-            // A group cell and a peek cell both carry their pre-rendered `service` string raw
-            // (no orphan sigil): the group its icon-prefixed name, the peek its gutter +
-            // width-truncated activity line.
-            RowKind::Group { .. } | RowKind::Peek { .. } => Cell::from(row.service.as_str()),
+            // A group cell carries its icon-prefixed name raw (no orphan sigil). An **empty**
+            // peek carries its plain `gutter + empty` word within the Service column. A **real**
+            // peek's Service cell is emptied: its full-width line right-flushes past the Service
+            // column boundary (a `Table` cell clips to its column), so `render_peek_rails`
+            // overpaints the pre-rendered `service` line into the row's full-content-width rect.
+            RowKind::Group { .. } | RowKind::Peek { empty: true } => {
+                Cell::from(row.service.as_str())
+            }
+            RowKind::Peek { empty: false } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         Column::Runs => Cell::from(row.runs.as_str()),
@@ -4060,17 +4112,14 @@ mod tests {
     }
 
     #[test]
-    fn service_col_width_matches_the_flex_service_column() {
-        // The peek truncation budget must equal what ratatui gives the lone `Constraint::Min`
-        // Service column: `term − highlight-gutter − Σ fixed lengths − (n−1)·spacing`. Pinned
-        // at a wide width (all 7 columns) and a narrow one (Runs/Errors dropped ⇒ 5 columns),
-        // so a future column change is loud rather than a silent budget drift.
-        assert_eq!(visible_columns(120).count(), 7);
-        // 120 − 2 (gutter) − 53 (11+16+6+6+6+8 fixed) − 6 (6 gaps) = 59.
-        assert_eq!(service_col_width(120), 59);
-        assert_eq!(visible_columns(80).count(), 5);
-        // 80 − 2 − 41 (11+16+6+8) − 4 (4 gaps) = 33.
-        assert_eq!(service_col_width(80), 33);
+    fn list_content_width_is_the_terminal_less_the_highlight_gutter() {
+        // The peek's full-width budget (and the overpaint rect width) is the whole content
+        // region right of the highlight gutter: `term − SELECTION_MARKER_WIDTH`. Its right edge
+        // is the terminal's right edge, exactly where the run tree flushes its rail.
+        assert_eq!(list_content_width(120), 118);
+        assert_eq!(list_content_width(80), 78);
+        // A terminal narrower than the gutter floors to 0 rather than underflowing.
+        assert_eq!(list_content_width(1), 0);
     }
 
     #[test]
@@ -4111,9 +4160,9 @@ mod tests {
         m.select_initial(); // row 0 — the service
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
-        // Stamp the flex Service width exactly as `draw_list` does, so the peek renders its real
-        // (untruncated-at-this-width) line rather than a bare `…`.
-        m.set_list_content_width(service_col_width(w));
+        // Stamp the full list content width exactly as `draw_list` does, so the peek renders its
+        // real (untruncated-at-this-width) line rather than a bare `…`.
+        m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -4185,7 +4234,7 @@ mod tests {
         m.select_initial();
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(service_col_width(w));
+        m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
         let py = (0..h)
@@ -4198,6 +4247,67 @@ mod tests {
         );
         assert!(text.contains("1.2s"), "TOOK (duration) renders: {text:?}");
         assert!(text.contains('✓'), "ST (result glyph) renders: {text:?}");
+        // The rail is right-flushed to the list's right edge, not left-packed after the
+        // label. The ST glyph lands on the rightmost content column, and a run of blanks
+        // separates the left label from the right-flushed rail.
+        let st_col = (0..w)
+            .filter(|&x| !glyph(buf, x, py).trim().is_empty())
+            .max()
+            .expect("the peek row has content");
+        assert_eq!(
+            st_col,
+            w - 1,
+            "the ST glyph is flush to the right content edge: {text:?}"
+        );
+        assert!(
+            glyph(buf, st_col, py).contains('✓'),
+            "the rightmost glyph is ST: {text:?}"
+        );
+        let label_start = text_col(buf, py, w, "cargo test").expect("the label renders");
+        let label_end = label_start + "cargo test".len() as u16 - 1;
+        assert!(
+            st_col - label_end > 3,
+            "a run of blanks separates the left label from the right-flushed rail: {text:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_peek_placeholder_is_not_right_flushed() {
+        // An expanded service with **no** captured activity shows only the left dim-italic
+        // `empty` placeholder within the Service column — no right-flushed rail (it is not
+        // overpainted). The content edge stays blank, so nothing lands on the right column.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)], // seeded, no trace → empty peek
+        );
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let py = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("empty"))
+            .expect("the empty placeholder renders");
+        let text = row_text(buf, py, w);
+        // The `empty` word sits near the left; the rest of the row is blank — no rail, no
+        // overpaint, so nothing reaches the right content edge.
+        let rightmost = (0..w)
+            .filter(|&x| !glyph(buf, x, py).trim().is_empty())
+            .max()
+            .expect("the empty peek row has content");
+        assert!(
+            rightmost < 20,
+            "an empty peek carries no right-flushed rail: {text:?}"
+        );
+        // The placeholder is italic (the deliberate-absence style) — not overpainted plain.
+        let ex = first_glyph_col(buf, py, w, "e").expect("the `e` of empty renders");
+        assert!(
+            cell_mod(buf, ex, py).contains(Modifier::ITALIC),
+            "the empty placeholder stays italic: {text:?}"
+        );
     }
 
     #[test]

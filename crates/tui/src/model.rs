@@ -1083,13 +1083,14 @@ pub struct UiState {
     /// Held here beside [`log_viewport`](Self::log_viewport) so the pure core has the
     /// render geometry without owning a terminal.
     log_content_width: usize,
-    /// The most recent list-view **content width** (display columns the flex `Service` column
-    /// occupies), stamped by the shell each frame via
-    /// [`DashboardModel::set_list_content_width`]. The activity-peek renderer reads it as the
-    /// truncation budget so each peek line ends in `…` **inside** the Service column rather than
-    /// being clipped by ratatui without an ellipsis. The list twin of
-    /// [`log_content_width`](Self::log_content_width); `0` (before the first draw) budgets to
-    /// nothing (the layout saturates).
+    /// The most recent list-view **full content width** (the display columns right of the
+    /// highlight gutter — the whole region the fixed columns + gaps + flex `Service` fill),
+    /// stamped by the shell each frame via [`DashboardModel::set_list_content_width`]. The
+    /// activity-peek renderer reads it as the full-width budget so a real peek line right-flushes
+    /// its OUT/TOOK/ST rail to the list's right edge (the label shedding to `…` first) like the
+    /// run tree, and the shell overpaints the finished line into a rect of this width. The list
+    /// twin of [`log_content_width`](Self::log_content_width); `0` (before the first draw) budgets
+    /// to nothing (the layout saturates).
     list_content_width: usize,
     /// The client's civil clock (`hh:mm:ss`), stamped by the shell each frame via
     /// [`DashboardModel::set_civil_now`] just like [`list_content_width`](Self::list_content_width).
@@ -1932,17 +1933,17 @@ impl DashboardModel {
         self.ui.log_content_width
     }
 
-    /// Stamp the list view's content width (display columns the flex `Service` column
-    /// occupies), called by the shell each frame before [`list_view`](crate::layout::list_view)
-    /// so the activity-peek renderer budgets each line's `…` truncation against the real column
-    /// width (the list twin of [`set_log_content_width`](Self::set_log_content_width)). The
-    /// model holds no terminal; this is the data hand-off.
+    /// Stamp the list view's full content width (the columns right of the highlight gutter),
+    /// called by the shell each frame before [`list_view`](crate::layout::list_view) so the
+    /// activity-peek renderer budgets each full-width line against the region the overpaint fills
+    /// (the list twin of [`set_log_content_width`](Self::set_log_content_width)). The model holds
+    /// no terminal; this is the data hand-off.
     pub fn set_list_content_width(&mut self, width: usize) {
         self.ui.list_content_width = width;
     }
 
-    /// The last list-view content width the shell stamped (`0` before the first draw). The
-    /// activity-peek truncation reads this; exposed for the shell's frame geometry tests.
+    /// The last list-view full content width the shell stamped (`0` before the first draw). The
+    /// activity-peek layout reads this; exposed for the shell's frame geometry tests.
     pub fn list_content_width(&self) -> usize {
         self.ui.list_content_width
     }

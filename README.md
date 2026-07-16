@@ -298,11 +298,12 @@ peeks it, exactly like a grouped service.
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
 last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —
-non-selectable rows the cursor jumps over, refreshed once a second. Each peek line
-carries the run tree's `OUT` / `TOOK` / `ST` metadata rail beside its label (result glyph,
-duration, and output/cost where the node has them), so the peek reads as a compact slice
-of the `o` tree — the result glyph is always shown, and a running node's duration ticks on
-the heartbeat. A service with no captured activity yet (e.g. just after attach) shows a
+non-selectable rows the cursor jumps over, refreshed once a second. Each peek line spans
+the full list width like the run tree: the label left-flushes (shedding to `…` first) and
+the `OUT` / `TOOK` / `ST` metadata rail (result glyph, duration, and output/cost where the
+node has them) right-flushes on a fixed right column, aligned with the `o` tree — so the
+peek reads as a compact slice of it. The result glyph is always shown, and a running node's
+duration ticks on the heartbeat. A service with no captured activity yet (e.g. just after attach) shows a
 single dim-italic `empty` placeholder instead. It is the ambient glance: for the full
 picture, `o` opens the run tree and its `o` drills into the log's whole scrollback.
 
