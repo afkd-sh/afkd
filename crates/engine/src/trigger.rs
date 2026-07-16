@@ -518,6 +518,10 @@ pub fn drive_poll_loop(
             FireWait::Interrupted => return,
             // A native poll tick or an operator `[t]` force-fire both poll now.
             FireWait::Elapsed | FireWait::Fired => {
+                // The wait's deadline is consumed: clear the dashboard countdown while the
+                // poll/claim runs (seconds-to-tens for a vendor trigger). An Idle badge with
+                // a dead countdown is a lie (ADR-0070 §5); the loop head re-arms fresh.
+                report.next_fire(None);
                 next = if tick() {
                     Duration::ZERO
                 } else {
@@ -1442,8 +1446,9 @@ mod tests {
     fn poll_loop_reports_the_next_check_countdown() {
         // A poller exports its next **check** as the countdown (ADR-0070 §1 pollers): the
         // first beat reports the sampled interval, a working beat's immediate re-poll
-        // reports `ZERO`. Same `[true, false]` script as the cadence test, read back as
-        // reported countdowns rather than recorded waits.
+        // reports `ZERO`. Each fired beat first clears the countdown (`None`) while the
+        // poll/claim runs, before the loop head re-reports fresh. Same `[true, false]`
+        // script as the cadence test, read back as reported countdowns rather than waits.
         let recorder = Arc::new(NextFireRecorder::default());
         let gate = FireGate::new();
         let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
@@ -1458,12 +1463,47 @@ mod tests {
             &recording_handle(&recorder),
             || did.pop_front().unwrap_or(false),
         );
-        // interval (first beat) → ZERO (worked) → interval (idle beat, before the stop).
+        // interval → (fire) None → ZERO (worked) → (fire) None → interval (idle, pre-stop).
         assert_eq!(
             recorder.reports(),
             vec![
                 Some(Duration::from_secs(180)),
+                None,
                 Some(Duration::ZERO),
+                None,
+                Some(Duration::from_secs(180)),
+            ],
+        );
+    }
+
+    #[test]
+    fn poll_loop_clears_the_countdown_on_a_forced_beat() {
+        // Pressing `[t]` on an idle poller blanks its `Next` cell immediately — the
+        // moment the wait ends, the loop clears the countdown (`None`) for the duration of
+        // the poll/claim, then re-arms fresh at the next loop head. A pre-`request()`ed
+        // gate wakes the first `UntilStop` beat as a `Fired`, the tick polls empty
+        // (`false`), and the second beat sees the stop.
+        let recorder = Arc::new(NextFireRecorder::default());
+        let gate = FireGate::new();
+        gate.request(); // operator pressed `t` before the loop parks
+        let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &recording_handle(&recorder),
+            || false, // empty poll: the claimed unit did no work
+        );
+        // Some(interval) → (forced fire) None → Some(interval): the `[t]` beat's blank
+        // sits between the two loop-head reports, and the empty poll re-arms fresh.
+        assert_eq!(
+            recorder.reports(),
+            vec![
+                Some(Duration::from_secs(180)),
+                None,
                 Some(Duration::from_secs(180)),
             ],
         );
