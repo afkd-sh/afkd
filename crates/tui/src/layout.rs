@@ -615,7 +615,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// `s`/`x` are **active and gated** by the selected service's state (ADR-0026): the
 /// live key reads `s`/`x` and is shown only when it applies — `s` only when the
 /// service is stopped/ERR, `x` only when idle/busy; an inactive control key is
-/// omitted, not dimmed. `ctrl-r` reloads the config (ADR-0028), `o` opens the log
+/// omitted, not dimmed. `Ctrl+R` reloads the config (ADR-0028), `o` opens the log
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
 ///
@@ -672,13 +672,13 @@ fn footer(
                 ..
             },
         ) => {
-            // The collapse hint names both `enter` and the directional key for the current
+            // The collapse hint names both `Enter` and the directional key for the current
             // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
             // verb flips with state exactly as `s`/`x` do. Arrows stay in the help overlay.
             let collapse = if *collapsed {
-                Hint::key("enter/l", "expand")
+                Hint::key("Enter/l", "expand")
             } else {
-                Hint::key("enter/h", "collapse")
+                Hint::key("Enter/h", "collapse")
             };
             // The prefix names the group + trigger with the ADR-0066 3-space gap baked into
             // a glued `Bare`. Operator hints lead (mirroring the service row's order), each
@@ -689,8 +689,8 @@ fn footer(
             hints.push(collapse);
             hints.extend([
                 Hint::key("E/C", "fold all"),
-                Hint::key("ctrl-r", "reload"),
-                Hint::key("ctrl-u/d", "½page"),
+                Hint::key("Ctrl+R", "reload"),
+                Hint::key("Ctrl+U/D", "½page"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
@@ -748,10 +748,10 @@ fn footer(
                 hints.push(Hint::key("r", "restart"));
             }
             hints.extend([
-                Hint::key("ctrl-r", "reload"),
+                Hint::key("Ctrl+R", "reload"),
                 Hint::key("o", "tree"),
                 Hint::key("i", "info"),
-                Hint::key("ctrl-u/d", "½page"),
+                Hint::key("Ctrl+U/D", "½page"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
@@ -768,7 +768,7 @@ fn footer(
             ..
         }) => {
             let mut hints = vec![
-                Hint::key("ctrl-r", "reload"),
+                Hint::key("Ctrl+R", "reload"),
                 Hint::key("o", "tree"),
                 Hint::key("i", "info"),
                 Hint::key("/", "find"),
@@ -1368,7 +1368,7 @@ mod tests {
             v.footer_text()
         );
         assert!(
-            v.footer_text().contains("enter/h collapse"),
+            v.footer_text().contains("Enter/h collapse"),
             "got {:?}",
             v.footer_text()
         );
@@ -1380,7 +1380,7 @@ mod tests {
         );
         // The half-page nav key is advertised on a group row too (bound in the list view).
         assert!(
-            v.footer_text().contains("ctrl-u/d ½page"),
+            v.footer_text().contains("Ctrl+U/D ½page"),
             "got {:?}",
             v.footer_text()
         );
@@ -1401,7 +1401,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let v = view(&m, m.started);
         assert!(
-            v.footer_text().contains("enter/l expand"),
+            v.footer_text().contains("Enter/l expand"),
             "got {:?}",
             v.footer_text()
         );
@@ -1423,8 +1423,8 @@ mod tests {
             "x stop",
             "t trigger",
             "r restart",
-            "enter/h collapse",
-            "ctrl-r reload",
+            "Enter/h collapse",
+            "Ctrl+R reload",
             "q quit",
         ] {
             assert!(
@@ -1435,7 +1435,7 @@ mod tests {
         }
         // Operator hints lead the collapse toggle, mirroring the service-row order.
         let ops = v.footer_text().find("s start").unwrap();
-        let collapse = v.footer_text().find("enter/h collapse").unwrap();
+        let collapse = v.footer_text().find("Enter/h collapse").unwrap();
         assert!(ops < collapse, "operator hints lead: {:?}", v.footer_text());
     }
 
@@ -1760,8 +1760,24 @@ mod tests {
     }
 
     #[test]
+    fn footer_key_glyphs_stay_canonical() {
+        // Drift guard (keybinding-glyph casing card): every named/modifier key in the list
+        // footer spells its glyph in the help overlay's canonical Title-case form — no
+        // lowercase `ctrl-`/`enter`/`esc` may creep back into a `Hint::Key` cell. Cover the
+        // group footer expanded (`Enter/h`) and collapsed (`Enter/l`) plus the service footer
+        // (`Ctrl+R`, `Ctrl+U/D`).
+        let mut g = grouped();
+        g.apply_intent(crate::model::UiIntent::SelectFirst); // group header, expanded
+        crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
+        g.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapsed → `Enter/l`
+        crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
+        let m = model(); // a service row is selected
+        crate::legend::assert_canonical_key_glyphs(&view(&m, m.started).footer);
+    }
+
+    #[test]
     fn footer_advertises_reload_and_restart() {
-        // The overhaul re-labels reload to `ctrl-r` and keeps restart (`r`); the
+        // The overhaul re-labels reload to `Ctrl+R` and keeps restart (`r`); the
         // footer also advertises `? help` now. Arm the selected card to a settled
         // (Idle) state first — `[r] restart` is now omitted while it is Starting.
         let mut m = model();
@@ -1774,7 +1790,7 @@ mod tests {
         let v = view(&m, m.started);
         assert!(v.footer_text().contains("quit"));
         assert!(
-            v.footer_text().contains("ctrl-r reload"),
+            v.footer_text().contains("Ctrl+R reload"),
             "got {:?}",
             v.footer_text()
         );
@@ -1797,12 +1813,12 @@ mod tests {
         );
         // The half-page nav key (bound in the list view) is advertised on a service row too.
         assert!(
-            v.footer_text().contains("ctrl-u/d ½page"),
+            v.footer_text().contains("Ctrl+U/D ½page"),
             "got {:?}",
             v.footer_text()
         );
         // Keys whiten structurally now — no bracket survives, and a compound key
-        // (`ctrl-r`) stays one unit (a `Hint::Key`, never split).
+        // (`Ctrl+R`) stays one unit (a `Hint::Key`, never split).
         assert!(
             !v.footer_text().contains('['),
             "no bracket in the footer: {:?}",
@@ -2188,7 +2204,7 @@ mod tests {
         // The default seeded/selected card is `Starting` (both control gates false, and
         // restart now gated too): neither control key nor `[r] restart` shows, the
         // always-on keys do, and spacing stays clean — the empty control segment leaves
-        // exactly the `· Starting · [ctrl-r] reload` prefix.
+        // exactly the `· Starting · Ctrl+R reload` prefix.
         let m = model();
         let v = view(&m, m.started);
         assert!(
@@ -2217,7 +2233,7 @@ mod tests {
             v.footer_text()
         );
         assert!(
-            v.footer_text().contains("ctrl-r reload"),
+            v.footer_text().contains("Ctrl+R reload"),
             "got {:?}",
             v.footer_text()
         );
@@ -2233,7 +2249,7 @@ mod tests {
             v.footer_text()
         );
         assert!(
-            v.footer_text().contains("· Starting · ctrl-r reload"),
+            v.footer_text().contains("· Starting · Ctrl+R reload"),
             "got {:?}",
             v.footer_text()
         );
@@ -2268,7 +2284,7 @@ mod tests {
             v.footer_text()
         );
         assert!(
-            v.footer_text().contains("ctrl-r reload"),
+            v.footer_text().contains("Ctrl+R reload"),
             "got {:?}",
             v.footer_text()
         );
@@ -2441,7 +2457,7 @@ mod tests {
         );
         // Still shows the global keys, with clean spacing (no doubled-gap run).
         assert!(
-            ev.footer_text().contains("ctrl-r reload"),
+            ev.footer_text().contains("Ctrl+R reload"),
             "got {:?}",
             ev.footer_text()
         );

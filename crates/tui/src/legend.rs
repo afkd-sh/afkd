@@ -24,7 +24,7 @@ pub enum Hint {
     /// A pressable key: `keys` (whitened by the styler) + `label`, rendered `keys label`
     /// with **no** brackets.
     Key {
-        /// The key glyph(s) — whitened structurally by the styler (`q`, `ctrl-r`, `k/j or ↑↓`).
+        /// The key glyph(s) — whitened structurally by the styler (`q`, `Ctrl+R`, `k/j or ↑↓`).
         keys: String,
         /// The action label, rendered in the calm base tone.
         label: String,
@@ -64,6 +64,26 @@ impl Hint {
     /// A free-prose, glued hint (dynamic drain/filter/flash text or a list prefix/affordance).
     pub(crate) fn bare(s: impl Into<String>) -> Self {
         Hint::Bare(s.into())
+    }
+}
+
+/// Test-only drift guard: assert every `Hint::Key` glyph in a footer uses the help
+/// overlay's canonical Title-case spelling for named/modifier keys — the lowercase forms
+/// (`ctrl-`, `enter`, `esc`, `pgup`, `pgdn`) must never reappear in a key cell. Scoped to
+/// the `keys` field so the deliberately-lowercase `(esc)` filter affordance (a `Bare`) is
+/// untouched. Each surface's footer test calls this so a re-drift fails a unit test.
+#[cfg(test)]
+pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
+    for hint in footer {
+        if let Hint::Key { keys, .. } = hint {
+            for bad in ["ctrl-", "enter", "esc", "pgup", "pgdn"] {
+                assert!(
+                    !keys.contains(bad),
+                    "footer key glyph {keys:?} contains lowercase {bad:?}; use the canonical \
+                     Title-case form (Ctrl+R / Enter / Esc / PgUp / PgDn)"
+                );
+            }
+        }
     }
 }
 
@@ -198,9 +218,27 @@ mod tests {
     fn key_width_is_brackets_free() {
         // `keys label` with a single joining space, no bracket columns reserved.
         assert_eq!(hint_width(&Hint::key("q", "quit")), 1 + 1 + 4);
-        assert_eq!(hint_width(&Hint::key("ctrl-r", "reload")), 6 + 1 + 6);
+        assert_eq!(hint_width(&Hint::key("Ctrl+R", "reload")), 6 + 1 + 6);
         assert_eq!(hint_width(&Hint::note("!", "orphan")), 1 + 1 + 6);
         assert_eq!(hint_width(&Hint::bare("Quitting…")), 9);
+    }
+
+    #[test]
+    fn canonical_glyph_guard_passes_on_title_case_and_ignores_bare() {
+        // The canonical key glyphs pass; a lowercase `(esc)` filter affordance is a `Bare`,
+        // not a `Hint::Key`, so it is (deliberately) ignored by the guard.
+        assert_canonical_key_glyphs(&[
+            Hint::key("Ctrl+U/D", "½page"),
+            Hint::key("o/Esc", "back"),
+            Hint::key("Enter/l", "expand"),
+            Hint::bare(" · /dep (esc)"),
+        ]);
+    }
+
+    #[test]
+    #[should_panic(expected = "lowercase")]
+    fn canonical_glyph_guard_fires_on_a_lowercase_key() {
+        assert_canonical_key_glyphs(&[Hint::key("ctrl-r", "reload")]);
     }
 
     #[test]
@@ -216,7 +254,7 @@ mod tests {
 
     #[test]
     fn fits_case_is_identity_single_row() {
-        let hints = vec![Hint::key("o/esc", "back"), Hint::key("q", "quit")];
+        let hints = vec![Hint::key("o/Esc", "back"), Hint::key("q", "quit")];
         let rows = wrap_hints(&hints, 80);
         assert_eq!(rows, vec![hints]);
     }
@@ -224,7 +262,7 @@ mod tests {
     #[test]
     fn wraps_to_multiple_rows_without_splitting_a_hint() {
         let hints = vec![
-            Hint::key("o/esc", "back"),
+            Hint::key("o/Esc", "back"),
             Hint::key("k/j", "scroll"),
             Hint::key("q", "quit"),
         ];

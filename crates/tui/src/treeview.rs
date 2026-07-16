@@ -819,10 +819,10 @@ pub(crate) fn footer(following: bool) -> Vec<Hint> {
         "follow ○"
     };
     vec![
-        Hint::key("esc", "back"),
+        Hint::key("Esc", "back"),
         Hint::key("j/k", "move"),
-        Hint::key("ctrl-u/d", "½page"),
-        Hint::key("enter", "toggle"),
+        Hint::key("Ctrl+U/D", "½page"),
+        Hint::key("Enter", "toggle"),
         Hint::key("h/l", "collapse/expand"),
         Hint::key("o", "log"),
         Hint::key("E/C", "expand/collapse all"),
@@ -1245,10 +1245,10 @@ mod tests {
         // structurally — no brackets survive in the rendered text.
         let f = crate::legend::render_text(&footer(false));
         for needle in [
-            "esc back",
+            "Esc back",
             "j/k move",
-            "ctrl-u/d ½page",
-            "enter toggle",
+            "Ctrl+U/D ½page",
+            "Enter toggle",
             "h/l collapse/expand",
             "o log",
             "E/C expand/collapse all",
@@ -1262,6 +1262,10 @@ mod tests {
         assert!(!f.contains('['), "no bracket survives: {f}");
         // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
         assert!(f.contains("  "), "hints are two-space joined: {f}");
+        // Drift guard: the tree footer's named/modifier keys stay canonical Title-case
+        // (`Esc`, `Ctrl+U/D`, `Enter`) — no lowercase glyph creeps back into a `Hint::Key`.
+        crate::legend::assert_canonical_key_glyphs(&footer(false));
+        crate::legend::assert_canonical_key_glyphs(&footer(true));
     }
 
     #[test]

@@ -161,10 +161,10 @@ pub(crate) fn footer(following: bool, back_to_tree: bool) -> Vec<Hint> {
     };
     let back = if back_to_tree { "tree" } else { "back" };
     vec![
-        Hint::key("o/esc", back),
+        Hint::key("o/Esc", back),
         Hint::key("k/j or ↑↓", "scroll"),
-        Hint::key("ctrl-u/d", "½page"),
-        Hint::key("pgup/pgdn", "page"),
+        Hint::key("Ctrl+U/D", "½page"),
+        Hint::key("PgUp/PgDn", "page"),
         Hint::key("g/G", "top/bot"),
         Hint::key("f", follow),
         Hint::key("?", "help"),
@@ -735,10 +735,10 @@ mod tests {
         let v = log_view(&m, m.started, 10, 70).unwrap();
         let ft = crate::legend::render_text(&v.footer);
         // The keys whiten structurally now — no brackets anywhere, `back` joins tightly.
-        assert!(ft.contains("o/esc back"), "got {ft:?}");
+        assert!(ft.contains("o/Esc back"), "got {ft:?}");
         assert!(!ft.contains('['), "no brackets survive: {ft:?}");
         assert!(
-            v.footer.contains(&Hint::key("o/esc", "back")),
+            v.footer.contains(&Hint::key("o/Esc", "back")),
             "got {:?}",
             v.footer
         );
@@ -754,10 +754,10 @@ mod tests {
         assert!(ft.contains("k/j"), "got {ft:?}");
         assert!(ft.contains("? help"), "got {ft:?}");
         assert!(!ft.contains("i/j"), "got {ft:?}");
-        // ADR-0032: the paging keys read lowercase, matching the help legend's spelling,
-        // and the old capitalized caret form (`^U/^D`) is gone.
-        assert!(ft.contains("ctrl-u/d"), "got {ft:?}");
-        assert!(ft.contains("pgup/pgdn"), "got {ft:?}");
+        // The paging keys use the canonical Title-case glyphs, matching the help legend's
+        // spelling, and the old capitalized caret form (`^U/^D`) is gone.
+        assert!(ft.contains("Ctrl+U/D"), "got {ft:?}");
+        assert!(ft.contains("PgUp/PgDn"), "got {ft:?}");
         assert!(!ft.contains("^U"), "got {ft:?}");
         // Hints are separated by exactly two spaces — the `·` sub-group separator is
         // folded away and no 3-space run survives.
@@ -782,17 +782,29 @@ mod tests {
         // The back hint advertises where `o`/`Esc` returns to — the run **tree** when the
         // log was drilled into from it, else the plain `back` to the list.
         assert!(
-            footer(false, true).contains(&Hint::key("o/esc", "tree")),
+            footer(false, true).contains(&Hint::key("o/Esc", "tree")),
             "drilled from the tree names the tree route",
         );
         assert!(
-            !footer(false, true).contains(&Hint::key("o/esc", "back")),
+            !footer(false, true).contains(&Hint::key("o/Esc", "back")),
             "the tree route replaces the plain back hint",
         );
         assert!(
-            footer(false, false).contains(&Hint::key("o/esc", "back")),
+            footer(false, false).contains(&Hint::key("o/Esc", "back")),
             "a whole-service log keeps the plain back-to-list hint",
         );
+    }
+
+    #[test]
+    fn footer_key_glyphs_stay_canonical() {
+        // Drift guard: the log footer's named/modifier keys stay canonical Title-case
+        // (`o/Esc`, `Ctrl+U/D`, `PgUp/PgDn`) — no lowercase glyph creeps back into a
+        // `Hint::Key`. Cover both the follow states and both back-route provenances.
+        for following in [false, true] {
+            for from_tree in [false, true] {
+                crate::legend::assert_canonical_key_glyphs(&footer(following, from_tree));
+            }
+        }
     }
 
     #[test]

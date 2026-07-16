@@ -712,7 +712,7 @@ fn skew_style(color: bool) -> Style {
 /// - `color` → the text outside `[…]` and the bracket glyphs themselves render `base`; the
 ///   run **between** a `[` and its matching `]` renders bright `Color::White` (no DIM, so
 ///   the key pops against the dim label), whitened as a whole so a compound token
-///   (`ctrl-r`, `k/j or ↑↓`) is one accent.
+///   (`Ctrl+R`, `k/j or ↑↓`) is one accent.
 ///
 /// A stray `[` with no closing `]` falls through as `base` prose — no panic, no `unwrap`.
 fn legend_spans(s: &str, base: Style, color: bool) -> Vec<Span<'static>> {
@@ -2794,7 +2794,7 @@ mod tests {
 
         // Every hint lands intact on exactly one row — no row breaks inside a hint.
         for hint in [
-            "ctrl-r reload",
+            "Ctrl+R reload",
             "o tree",
             "i info",
             "/ find",
@@ -3167,7 +3167,7 @@ mod tests {
             title: "afkd › svc · idle".to_string(),
             rows: vec![("state".to_string(), "idle".to_string())],
             footer: vec![
-                Hint::key("i/esc", "back"),
+                Hint::key("i/Esc", "back"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
             ],
@@ -4179,7 +4179,7 @@ mod tests {
             "the pinned title renders: {screen}"
         );
         assert!(
-            screen.contains("esc back"),
+            screen.contains("Esc back"),
             "the footer legend renders: {screen}"
         );
     }
@@ -4864,7 +4864,7 @@ mod tests {
             title: "afkd › svc · idle · — · 1–2/2".to_string(),
             lines: vec!["alpha".to_string(), "beta".to_string()],
             scrollbar: None,
-            footer: vec![Hint::key("l/esc", "back"), Hint::key("q", "quit")],
+            footer: vec![Hint::key("l/Esc", "back"), Hint::key("q", "quit")],
         }
     }
 
@@ -4876,7 +4876,7 @@ mod tests {
                 ("state".to_string(), "idle".to_string()),
                 ("runs".to_string(), "3".to_string()),
             ],
-            footer: vec![Hint::key("i/esc", "back"), Hint::key("q", "quit")],
+            footer: vec![Hint::key("i/Esc", "back"), Hint::key("q", "quit")],
         }
     }
 
@@ -5482,7 +5482,7 @@ mod tests {
                 thumb_start: 3,
                 thumb_len: 4,
             }),
-            footer: vec![Hint::key("l/esc", "back"), Hint::key("q", "quit")],
+            footer: vec![Hint::key("l/Esc", "back"), Hint::key("q", "quit")],
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal

@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn help_key_cells_have_no_spaced_slash() {
-        // Multi-key joins inside a key cell stay tight (`g/G`, `i/esc`, `k/↑  j/↓`)
+        // Multi-key joins inside a key cell stay tight (`g/G`, `i/Esc`, `k/↑  j/↓`)
         // — a spaced ` / ` there would be wrong. A spaced ` / ` inside an *action label*
         // (`first / last`, `top / bottom`, …) is wording and must survive — so the check is
         // scoped to the `Key.keys` cell, not the label.

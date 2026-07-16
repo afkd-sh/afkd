@@ -186,11 +186,11 @@ fn format_hm(tod: u32) -> String {
     format!("{:02}:{:02}", tod / 3600, (tod % 3600) / 60)
 }
 
-/// The info-view footer (ADR-0030): `i`/`esc` back to the list, `?` help, `q` quits.
+/// The info-view footer (ADR-0030): `i`/`Esc` back to the list, `?` help, `q` quits.
 /// Static — the info view is a detail page with no scroll/follow surface.
 fn footer() -> Vec<Hint> {
     vec![
-        Hint::key("i/esc", "back"),
+        Hint::key("i/Esc", "back"),
         Hint::key("?", "help"),
         Hint::key("q", "quit"),
     ]
@@ -409,20 +409,27 @@ mod tests {
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
         // The keys whiten structurally now — no brackets. The rendered text pins the
-        // bracket-free keys, the tight `i/esc` join, and the two-space separators; the
+        // bracket-free keys, the tight `i/Esc` join, and the two-space separators; the
         // structural check proves each entry is a `Hint::Key` (never a bracketed string).
         assert_eq!(
             crate::legend::render_text(&v.footer),
-            "i/esc back  ? help  q quit",
+            "i/Esc back  ? help  q quit",
         );
         assert_eq!(
             v.footer,
             vec![
-                Hint::key("i/esc", "back"),
+                Hint::key("i/Esc", "back"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
             ],
         );
+    }
+
+    #[test]
+    fn footer_key_glyphs_stay_canonical() {
+        // Drift guard: the info footer's named/modifier keys stay in the canonical
+        // Title-case form (`i/Esc`) — no lowercase glyph creeps back into a `Hint::Key`.
+        crate::legend::assert_canonical_key_glyphs(&footer());
     }
 
     // ---- ADR-0034 timing rows: State / Started / Last fire --------------------

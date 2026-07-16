@@ -321,7 +321,7 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
 /// drill-down from it, observed over the wire. A daemon fires a short-interval service that
 /// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the
 /// **tree** — proven by the tree-only footer `o log` (which no other view shows). `o` on
-/// the failing leaf drills into the flat log — proven by the log footer's `o/esc tree`
+/// the failing leaf drills into the flat log — proven by the log footer's `o/Esc tree`
 /// back-route (naming the tree it came from) with `FAILOUT` in the body. `Esc` pops back to
 /// the tree (`o log` again). The footers are the load-bearing discriminator: they differ
 /// by construction, so the assertion cannot confuse the two surfaces even when both show the
@@ -359,13 +359,13 @@ fn top_drills_list_to_tree_to_log_and_back() {
         tui.screen()
     );
 
-    // `o` on the failing leaf drills into its flat log — the log footer's `o/esc tree`
+    // `o` on the failing leaf drills into its flat log — the log footer's `o/Esc tree`
     // back-route names the tree it came from, and `FAILOUT` shows in the body.
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("o/esc tree")
+        tui.wait_until(BUDGET, |s| s.contains("o/Esc tree")
             && s.contains("FAILOUT")),
-        "`o` on the leaf never drilled into the log (no `o/esc tree` footer + FAILOUT); \
+        "`o` on the leaf never drilled into the log (no `o/Esc tree` footer + FAILOUT); \
          last screen:\n{}",
         tui.screen()
     );
@@ -375,7 +375,7 @@ fn top_drills_list_to_tree_to_log_and_back() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
             && s.contains("o log")
-            && !s.contains("o/esc tree")),
+            && !s.contains("o/Esc tree")),
         "`Esc` never popped back to the tree; last screen:\n{}",
         tui.screen()
     );
@@ -2128,7 +2128,7 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
 /// empty-tree escape: list `o` opens the (empty) tree, and a second `o` opens the
 /// whole-service log following the tail. The log is a titled `afkd › svc` pane with the
 /// log-view legend (`f follow`) in its footer — chrome the list never shows — and its
-/// back-route names the tree it drilled from (`o/esc tree`). `o` pops back to the tree,
+/// back-route names the tree it drilled from (`o/Esc tree`). `o` pops back to the tree,
 /// then `Esc` to the list (whose `Service` column header the log/tree panes lack). All
 /// client-local `UiIntent`s, no daemon round-trip.
 #[test]
@@ -2170,24 +2170,24 @@ fn top_log_view_opens_and_renders_the_service_log() {
     );
 
     // A second `o` escapes the empty tree into the whole-service log: its `f follow`
-    // legend is unique to this pane, and its back-route names the tree (`o/esc tree`).
+    // legend is unique to this pane, and its back-route names the tree (`o/Esc tree`).
     tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
             && s.contains("f follow")
-            && s.contains("o/esc tree")),
-        "the flat log never rendered its `f follow` + `o/esc tree` footer; \
+            && s.contains("o/Esc tree")),
+        "the flat log never rendered its `f follow` + `o/Esc tree` footer; \
          last screen:\n{}",
         tui.screen()
     );
 
     // `o` pops back to the tree, then `Esc` returns to the list — the `Service` header
     // returns and the run-view chrome is gone. (Both the tree and log footers carry
-    // `f follow`, so the tree-only `o log` / log-only `o/esc tree` are the
+    // `f follow`, so the tree-only `o log` / log-only `o/Esc tree` are the
     // discriminators.)
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("o log") && !s.contains("o/esc tree")),
+        tui.wait_until(BUDGET, |s| s.contains("o log") && !s.contains("o/Esc tree")),
         "the log never popped back to the tree; last screen:\n{}",
         tui.screen()
     );
@@ -2256,7 +2256,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     // `Esc` returns to the list — the `Service` column header comes back.
     tui.send(b"\x1b");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service") && !s.contains("esc back")),
+        tui.wait_until(BUDGET, |s| s.contains("Service") && !s.contains("Esc back")),
         "the tree view never returned to the list; last screen:\n{}",
         tui.screen()
     );
