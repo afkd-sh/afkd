@@ -59,7 +59,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             // "keys you press" and "glyphs you'll see" must not blur together.
             Hint::bare(""),
             Hint::note("!", "Orphan (removed from config)"),
-            Hint::note("*", "stale (new config; press r to adopt)"),
+            Hint::note("*", "Stale (new config; press r to adopt)"),
         ],
         ViewMode::Log { .. } => vec![
             Hint::key("k/↑  j/↓", "Scroll line"),
@@ -132,7 +132,7 @@ mod tests {
             // ADR-0028 restored: a changed running service is staged, not bounced, and the
             // legend documents the `*` stale sigil that says "press r to adopt".
             "*",
-            "stale",
+            "Stale",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
             // the Enter/Space toggle (which folds a group *or* peeks a service's activity)
             // plus the directional `h`/`l` rows.
