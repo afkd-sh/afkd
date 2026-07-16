@@ -284,12 +284,13 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// ~680-service reconcile burst (~6 lifecycle frames/service) plus wakeup
 /// latency — comfortably past any realistic local config.
 ///
-/// This is **not** free: a bounded `sync_channel::<String>(n)` pre-allocates its
-/// whole ring at creation (~32 B/slot), so every connected client pays ~128 KiB
-/// up front at connect (`4096 * 32 B`), backed up or not; a fully-stalled client
-/// additionally holds up to ~4096 framed lines before it is pruned. For a local
-/// dashboard's handful of clients that fixed cost is small — the reason 4096 is
-/// preferred over 16384 (~512 KiB/client) for headroom no local config needs.
+/// This is **not** free: a bounded `sync_channel::<Arc<str>>(n)` pre-allocates
+/// its whole ring at creation (~16 B/slot for the fat pointer), so every
+/// connected client pays ~64 KiB up front at connect (`4096 * 16 B`), backed up
+/// or not; a fully-stalled client additionally holds up to ~4096 framed lines
+/// before it is pruned. For a local dashboard's handful of clients that fixed
+/// cost is small — the reason 4096 is preferred over 16384 (~256 KiB/client) for
+/// headroom no local config needs.
 const CLIENT_QUEUE: usize = 4096;
 
 /// One attached client: its stable id (for pruning by identity on disconnect) and the
@@ -298,7 +299,7 @@ struct Client {
     /// A monotonic id assigned at registration, used to prune this client on EOF.
     id: u64,
     /// The bounded queue its dedicated writer thread drains to the socket.
-    tx: SyncSender<String>,
+    tx: SyncSender<Arc<str>>,
 }
 
 /// The shared registry: the attached clients plus the per-service seed the snapshot
@@ -505,10 +506,11 @@ impl SocketHost {
     /// full or gone client is pruned on a failed `try_send`, and a broadcast with
     /// zero clients attached is a no-op.
     pub(crate) fn broadcast_reload(&self, message: String) {
-        let line = format!(
+        let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::reloaded(message)))
-        );
+        )
+        .into();
         lock(&self.shared)
             .clients
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
@@ -549,7 +551,7 @@ impl SocketHost {
         dropped: Vec<String>,
         stale: Vec<String>,
     ) {
-        let line = format!(
+        let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Reloaded {
                 message,
@@ -560,7 +562,8 @@ impl SocketHost {
                 dropped: dropped.clone(),
                 stale: stale.clone(),
             }))
-        );
+        )
+        .into();
         let mut inner = lock(&self.shared);
         // Upsert each added service's full metadata so a late attach snapshots it
         // correctly: overwrite a pre-existing (husk) entry's fields on a name match,
@@ -704,7 +707,7 @@ impl BroadcastReporter {
         // (below) under the same lock that guards the attach snapshot — a reconnect then reads
         // the poison from the snapshot, not only the transient live edge (blocking #2).
         let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
-        let line = format!("{}\n", proto::to_line(&Frame::Event(event)));
+        let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Event(event))).into();
         let mut inner = lock(&self.shared);
         if let Some((turns, tokens, cost)) = usage {
             // Accumulate onto the seed entry (the preceding `busy` state event created it via
@@ -964,7 +967,7 @@ impl Reporter for BroadcastReporter {
         // after this seeds `Quitting` from the snapshot) and broadcast the announcement
         // once to every attached client, pruning any whose queue is full or gone — the same
         // best-effort fan-out `emit` uses.
-        let line = format!("{}\n", proto::to_line(&Frame::Meta(Meta::Quitting)));
+        let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Meta(Meta::Quitting))).into();
         let mut inner = lock(&self.shared);
         inner.quitting = true;
         inner
@@ -981,13 +984,14 @@ impl Reporter for BroadcastReporter {
         // push the client's one-time snapshot stamp decays to `0s` and sticks. The frame is
         // additive over the durable map — a late attach still seeds fresh from the snapshot.
         let next_ms = remaining.map(|d| d.as_millis() as u64);
-        let line = format!(
+        let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Event(Event::ServiceNextFire {
                 service: service.to_string(),
                 next_ms,
             }))
-        );
+        )
+        .into();
         let mut inner = lock(&self.shared);
         match remaining {
             Some(d) => {
@@ -1064,7 +1068,7 @@ impl BroadcastLogSink {
     fn broadcast(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
-        let line = format!(
+        let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Log(Log {
                 service: self.service.clone(),
@@ -1072,7 +1076,8 @@ impl BroadcastLogSink {
                 line: trimmed.to_string(),
                 node,
             }))
-        );
+        )
+        .into();
         let inner = lock(&self.shared);
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
@@ -1167,13 +1172,14 @@ impl TraceSink for BroadcastTraceSink {
         //    fan-out is purely additive.
         self.inner.emit(ev.clone());
         // 2. Fan the event out as a `trace` frame, tagged with this sink's service.
-        let line = format!(
+        let line: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Trace(Trace {
                 service: self.service.clone(),
                 event: trace_event_to_wire(ev),
             }))
-        );
+        )
+        .into();
         let inner = lock(&self.shared);
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
@@ -1407,27 +1413,28 @@ fn handle_connection(
     //    the connection used), then under the one lock enqueue the seed `Snapshot` and
     //    register this client — atomically, so Welcome→Snapshot→events ordering holds and no
     //    event slips between the snapshot and registration.
-    let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE);
+    let (tx, rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
     std::thread::Builder::new()
         .name("afkd-host-write".into())
         .spawn(move || writer_loop(write_half, rx))
         .ok();
 
-    let welcome = format!(
+    let welcome: Arc<str> = format!(
         "{}\n",
         proto::to_line(&Handshake::Welcome {
             proto: PROTO_VERSION,
             daemon: env!("CARGO_PKG_VERSION").to_string(),
             auth: auth_used,
         })
-    );
+    )
+    .into();
     if tx.try_send(welcome).is_err() {
         return; // the writer already went away — abandon this connection
     }
 
     // A sender back to this client, set when it registers below — used only by the mux's
     // drain refusal to reply `Meta::Error` on the very connection whose command it drops.
-    let refuse_tx: SyncSender<String>;
+    let refuse_tx: SyncSender<Arc<str>>;
     let id = {
         let mut inner = lock(&shared);
         let now = Instant::now();
@@ -1460,14 +1467,15 @@ fn handle_connection(
         // daemon `Instant` as `busy_ms` above — one clock, no cross-machine subtraction) so
         // the client can anchor the header `up` to the daemon it watches.
         let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
-        let snapshot = format!(
+        let snapshot: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot {
                 services,
                 quitting,
                 uptime_ms
             }))
-        );
+        )
+        .into();
         if tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
         }
@@ -1519,12 +1527,13 @@ fn handle_connection(
                         // silently — the client's own gate is optimistic, so the daemon must
                         // not depend on a well-behaved one.
                         _ if lock(&shared).quitting => {
-                            let refusal = format!(
+                            let refusal: Arc<str> = format!(
                                 "{}\n",
                                 proto::to_line(&Frame::Meta(Meta::Error {
                                     message: "the daemon is shutting down".to_string(),
                                 }))
-                            );
+                            )
+                            .into();
                             let _ = refuse_tx.try_send(refusal);
                         }
                         Command::Reload => reload(),
@@ -1551,7 +1560,7 @@ fn handle_connection(
 /// Drain a client's pre-framed line queue to its socket, exiting when the queue
 /// disconnects (the client was pruned / disconnected) or a write faults. Runs on its
 /// own detached thread, off the supervisor's hot path.
-fn writer_loop(mut socket: ServerStream, rx: std::sync::mpsc::Receiver<String>) {
+fn writer_loop(mut socket: ServerStream, rx: std::sync::mpsc::Receiver<Arc<str>>) {
     for line in rx {
         if socket.write_all(line.as_bytes()).is_err() || socket.flush().is_err() {
             break;
@@ -3345,7 +3354,7 @@ mod tests {
         // client), whereas the SAME full client is PRUNED by an event (a lost event
         // desyncs its fold). Deterministic, no socket. `_rx` is kept alive so the failed
         // `try_send` is `Full`, not `Disconnected`.
-        let (tx, _rx) = sync_channel::<String>(1);
+        let (tx, _rx) = sync_channel::<Arc<str>>(1);
         tx.try_send("prefill".into()).unwrap(); // the one slot is now full
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
@@ -3392,7 +3401,7 @@ mod tests {
         // a client that never drains is still reclaimed (the memory floor). Deterministic, no
         // socket; `_rx` kept alive so a failed `try_send` is `Full`, not `Disconnected`. The
         // test references `CLIENT_QUEUE` so it tracks the constant rather than a hardcoded depth.
-        let (tx, _rx) = sync_channel::<String>(CLIENT_QUEUE);
+        let (tx, _rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
         for _ in 0..CLIENT_QUEUE - 1 {
             tx.try_send("prefill".into()).unwrap(); // backed up to one slot short of full
         }
@@ -3522,7 +3531,7 @@ mod tests {
         // event rule — a client whose queue is full loses the TRACE FRAME but keeps its slot
         // (the fold reconciles the loss), whereas the SAME full client is PRUNED by an event.
         // Deterministic, no socket; `_rx` kept alive so the failed `try_send` is `Full`.
-        let (tx, _rx) = sync_channel::<String>(1);
+        let (tx, _rx) = sync_channel::<Arc<str>>(1);
         tx.try_send("prefill".into()).unwrap(); // the one slot is now full
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: vec![Client { id: 0, tx }],
