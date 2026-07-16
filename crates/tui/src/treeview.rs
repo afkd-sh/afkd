@@ -884,11 +884,41 @@ pub(crate) fn footer(following: bool) -> Vec<Hint> {
 /// (`model::refresh_peek`) so the two surfaces cannot drift. Each caller prepends
 /// [`kind_glyph`] itself (the tree row carries `kind` separately; the peek stringifies it).
 pub fn node_line(node: &Node) -> String {
-    if node.detail.is_empty() {
+    let composed = if node.detail.is_empty() {
         node.label.clone()
     } else {
         format!("{} · {}", node.label, node.detail)
+    };
+    sanitize_label(&composed)
+}
+
+/// Flatten a composed node label to a single logical line so the two surfaces render
+/// identically. The tree render puts the label in a ratatui `Span` (which collapses an embedded
+/// `\n` inline) while the peek puts it in a table `Cell` (which honours the `\n` but clips to the
+/// one-row height) — same raw string, different output. Folding here, upstream of every
+/// [`truncate_width`] call on both surfaces, kills the drift and lets the width budget and `…`
+/// land on the final text. Each whitespace-or-control char folds to a single space and
+/// consecutive such chars collapse to one, so a continuation line's indentation doesn't leave a
+/// long gap; single spaces inside the command (and the ` · ` separator) are preserved.
+fn sanitize_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
     }
+    // Trim the single trailing fold, if any; leading was never emitted.
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
 /// The service-view activity peek's per-line render datum (ADR-0068/ADR-0070): the untruncated
@@ -1320,6 +1350,42 @@ mod tests {
             "builder · 20-plan-build.md"
         );
         assert_eq!(node_line(tree.get(2).unwrap()), "test -f blocked");
+    }
+
+    #[test]
+    fn node_line_flattens_embedded_newlines() {
+        // A multi-line shell command: the continuation line's leading indentation must collapse
+        // to a single space (no long gap), while single spaces inside the command survive.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "d=/x; \\\n    git -C $d fetch --quiet"));
+        assert_eq!(
+            node_line(tree.get(1).unwrap()),
+            "d=/x; \\ git -C $d fetch --quiet",
+            "\\n + indentation collapses to one space; interior single spaces kept"
+        );
+        assert!(!node_line(tree.get(1).unwrap()).contains('\n'));
+    }
+
+    #[test]
+    fn peek_and_tree_agree_on_multiline_label() {
+        // The card's required shared test: from one tree with a `\n`-containing label, the tree
+        // row label and the peek label body must be byte-identical single lines. The peek
+        // prepends its own kind glyph, so strip that before comparing.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "a=1; \\\n\tb=2; echo $a $b"));
+        let node = tree.get(1).unwrap();
+
+        let tree_label = flatten(&tree, &none(), None)[0].label.clone();
+        let peek = PeekLine::from_node(node);
+        let glyph_prefix = format!("{} ", kind_glyph(node.kind));
+        let peek_body = peek.label.strip_prefix(&glyph_prefix).unwrap();
+
+        assert_eq!(tree_label, peek_body, "peek == tree for a multi-line label");
+        assert!(
+            !tree_label.contains('\n'),
+            "the shared label is single-line"
+        );
+        assert_eq!(tree_label, "a=1; \\ b=2; echo $a $b");
     }
 
     #[test]
