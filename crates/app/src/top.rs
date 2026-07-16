@@ -1206,9 +1206,10 @@ fn seed_from_snapshot(
             // refuses it — rather than as a plain re-armable `Crashed` (blocking #2). Set
             // directly (like the badge), not via a fold, so it survives the seed.
             card.poisoned = svc.poisoned;
-            // The poller bit rides the wire (ADR-0070 §4b): mirror it onto the card so the
-            // `Next` cell prepends `~` for a poller. Set directly (like the badge), not via a
-            // fold, so it survives the seed.
+            // The poller bit rides the wire (ADR-0070 §4b): mirror it onto the card. It is
+            // render-unused since the `~` sigil was dropped, but stays plumbed for a possible
+            // future poller/scheduler view. Set directly (like the badge), not via a fold, so
+            // it survives the seed.
             card.is_poller = svc.is_poller;
             // Seed the cumulative usage from the daemon's per-service totals,
             // so the header `tok`/`$` and the info-view per-service usage reflect the daemon's
@@ -2282,9 +2283,10 @@ mod tests {
     fn seed_from_snapshot_anchors_the_next_fire_deadline_and_poller_bit() {
         // ADR-0070: the wire's remaining `next_ms` re-anchors to a **local** deadline
         // (`now + next_ms`) so the `Next` cell counts down skew-free, and the additive
-        // `is_poller` bit rides onto the card to drive the `~` sigil. An armed **poller**
-        // with a countdown renders `~<token>` end-to-end (short of a PTY); an armed
-        // scheduler with no countdown leaves the deadline `None` → a blank `Next`.
+        // `is_poller` bit rides onto the card (render-unused since the `~` sigil was dropped).
+        // An armed **poller** with a countdown renders the bare `<token>` end-to-end (short of
+        // a PTY), identical to a scheduler; an armed scheduler with no countdown leaves the
+        // deadline `None` → a blank `Next`.
         let services = vec![
             ServiceState {
                 name: "poll".into(),
@@ -2343,8 +2345,9 @@ mod tests {
         assert!(!tick.is_poller);
         assert_eq!(tick.next_fire_at, None, "no next_ms ⇒ no local deadline");
 
-        // Render both through the pure layout: the poller's `Next` is the `~`-marked
-        // countdown, the scheduler's is blank — the whole chain (wire → seed → render).
+        // Render both through the pure layout: the poller's `Next` is the bare countdown
+        // (same form as a scheduler), the scheduler's is blank — the whole chain
+        // (wire → seed → render).
         let view = afkd_tui::list_view(&model, model.started);
         let cell = |name: &str| {
             view.rows
@@ -2355,8 +2358,8 @@ mod tests {
         };
         assert_eq!(
             cell("poll"),
-            "~40s",
-            "the poller renders a ~-marked countdown"
+            "40s",
+            "the poller renders the bare countdown, same as a scheduler"
         );
         assert_eq!(cell("tick"), "", "a scheduler with no countdown is blank");
     }

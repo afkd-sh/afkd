@@ -674,8 +674,9 @@ fn service_state(
 /// fires at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`:
 /// the seven vendor trigger kinds (trello, and the issue/review pairs of gitea/gitlab/
 /// github). Referenced by their imported consts, not string literals, so a vendor kind
-/// rename flows through automatically. Feeds [`ServiceState::is_poller`], which drives the
-/// tui's `~` sigil on the `Next` cell (ADR-0070 §4b). The built-in schedulers
+/// rename flows through automatically. Feeds [`ServiceState::is_poller`], which crosses the
+/// wire and lands on the card but is now **render-unused** — the `~` sigil it once drove on
+/// the `Next` cell was dropped (ADR-0070 §4b). The built-in schedulers
 /// (interval/daily/hourly/monthly) and the fire-on-event kinds (fswatch/webhook/none)
 /// are **not** pollers.
 fn is_poller(kind: &str) -> bool {
@@ -1183,7 +1184,8 @@ mod tests {
     fn service_state_stamps_the_poller_bit_from_the_trigger_kind() {
         // The seed path sets `is_poller` from the trigger kind (ADR-0070 §4b): a `trello`
         // service crosses the wire with `is_poller: true`, an `interval` scheduler with
-        // `false` — so the tui marks the `~` sigil without ever learning a kind exists.
+        // `false`. The bit lands on the card (render-unused since the `~` sigil was dropped)
+        // without the tui ever learning a kind exists.
         let config = load_src(
             r#"
             service poll { trigger trello { board "b" } run { run_cmd "true" } }
@@ -1207,9 +1209,9 @@ mod tests {
 
     #[test]
     fn is_poller_is_true_for_exactly_the_vendor_poll_kinds() {
-        // ADR-0070 §4b: the seven `drive_poll_loop`-driven vendor kinds are pollers (their
-        // `Next` carries the `~` sigil); the built-in schedulers and fire-on-event kinds are
-        // not. Pins the set so a scheduler never sprouts a `~` and a poller never loses one.
+        // ADR-0070 §4b: the seven `drive_poll_loop`-driven vendor kinds are pollers; the
+        // built-in schedulers and fire-on-event kinds are not. Pins the classification set
+        // (still carried on the wire, though render-unused since the `~` sigil was dropped).
         for kind in [
             afkd_trello::TRIGGER_KIND,
             afkd_gitea::ISSUE_TRIGGER_KIND,

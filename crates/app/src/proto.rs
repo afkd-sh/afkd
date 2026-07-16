@@ -522,11 +522,12 @@ pub struct ServiceState {
     pub next_ms: Option<u64>,
     /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
     /// a cadence — trello/gitea/gitlab/github) rather than a **scheduler** that fires at a
-    /// promised time (interval/daily/…). Drives the `~` sigil the tui prepends to the
-    /// `Next` cell (ADR-0070 §4b): a poller's `Next` is the time to its next *check*, not a
-    /// promised fire. Decided app-side from the trigger kind so the tui stays kind-blind.
-    /// `#[serde(default)]` so an older daemon's snapshot (no field) still decodes to
-    /// `false`; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
+    /// promised time (interval/daily/…). **Render-unused** by the tui: the `~` sigil it once
+    /// drove on the `Next` cell was dropped (ADR-0070 §4b, visual noise) — a poller now
+    /// renders the bare countdown, identical to a scheduler. Still decided app-side from the
+    /// trigger kind and carried for a possible future view. `#[serde(default)]` so an older
+    /// daemon's snapshot (no field) still decodes to `false`; additive, so no `PROTO_VERSION`
+    /// bump (ADR-0060 §3).
     #[serde(default)]
     pub is_poller: bool,
     /// The service's **cumulative** tokens consumed across the daemon's whole session

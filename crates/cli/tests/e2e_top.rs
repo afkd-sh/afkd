@@ -177,9 +177,9 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// (`host::service_next_fire`), so the countdown **re-arms** and jumps back up rather than
 /// freezing/blanking at `0s`. Exercises the whole live chain: daemon `service_next_fire` →
 /// `ServiceNextFire` frame → client `stamp_next_fire` → `next_cell` render, on top of the
-/// snapshot seed and `enter`'s clear-on-fire. (The per-`~`-sigil poller render is left to the
-/// deterministic unit tests, per the plan — the `~` render + its wire crossing are unit- and
-/// headless-proven.)
+/// snapshot seed and `enter`'s clear-on-fire. (A poller renders the identical bare countdown —
+/// the `~` sigil was dropped, ADR-0070 §4b — unit-proven by the layout test and headless-proven
+/// by `top.rs`'s seed-fold test.)
 #[test]
 fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // A 5 s interval fires `true` instantly, so it re-arms every ~5 s (two full cycles inside

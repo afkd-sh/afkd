@@ -36,7 +36,7 @@ pub enum Column {
     /// (`Row::fails`, `FAILS_COL_WIDTH`); only the *label* is `Errors` (ADR-0030).
     Errors,
     /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
-    /// coarse duration for a scheduler, `~`-prefixed for a poller (ADR-0070). Blank in
+    /// coarse duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
     /// every other case (running, stopped, crashed, no-schedule idle, group header): the
     /// complement of [`Elapsed`](Column::Elapsed), so exactly one timing cell is live per row.
     Next,
@@ -140,7 +140,7 @@ pub struct Row {
     /// (ADR-0024 boundary): the neutral `Row` carries only `String`/`u64`, never a hue.
     pub fail_count: u64,
     /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
-    /// next check (ADR-0070), `~`-prefixed for a poller, empty in every other case. The
+    /// next check (ADR-0070), a bare coarse duration, empty in every other case. The
     /// complement of [`elapsed`](Self::elapsed) — a row is either running (Elapsed, no Next)
     /// or parked (Next, no Elapsed) — so exactly one timing cell is live. Pre-rendered from
     /// the card's local `next_fire_at` deadline against the front-end clock.
@@ -468,20 +468,16 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
 /// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
 /// [`next_fire_at`](crate::model::CardModel::next_fire_at) deadline — the complementary
 /// timing rule (§5), made explicit here and belt-and-suspenders with `enter` clearing the
-/// deadline off-`Idle`. A **poller** gets the ADR §4b leading `~` (its `Next` is a *check*,
-/// not a promised fire); a scheduler renders the bare countdown. Every other case — running,
+/// deadline off-`Idle`. Every armed service renders the bare countdown, poller or scheduler
+/// alike — `is_poller` is no longer read here (ADR-0070 §4b dropped the poller `~` sigil; the
+/// field is retained on the card but render-unused). Every other case — running,
 /// stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`, which never report a
 /// next fire) — renders blank, never a `—`. The countdown ticks for free off the shell's
 /// 1 Hz heartbeat repaint (the same `now` that ticks [`elapsed_cell`]).
 fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.next_fire_at {
         Some(deadline) if card.badge == Badge::Idle => {
-            let token = format_next(deadline.saturating_duration_since(now));
-            if card.is_poller {
-                format!("~{token}")
-            } else {
-                token
-            }
+            format_next(deadline.saturating_duration_since(now))
         }
         _ => String::new(),
     }
@@ -493,7 +489,7 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
 /// that shows a seconds field jitters every tick (`9m 0s → 8m 59s`), whereas the coarse
 /// single unit is glanceable and low-jitter (ADR-0070 §3) and, being content-narrow, keeps
 /// the column from reflowing as it descends `10m → 9m → 59s`. A long-interval next-fire
-/// reads `365d`; a poller's `~`-prefix is budgeted by the column width, not this string.
+/// reads `365d`.
 ///
 /// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test so the
 /// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
@@ -1492,14 +1488,15 @@ mod tests {
     }
 
     #[test]
-    fn armed_poller_renders_a_tilde_countdown() {
-        // ADR-0070 §4b: an Idle **poller**'s `Next` is the time to its next *check*, marked
-        // with a leading `~` — the one case that distinguishes a poll from a promised fire.
+    fn armed_poller_renders_a_bare_countdown() {
+        // ADR-0070 §4b (sigil dropped): an Idle **poller**'s `Next` renders the bare
+        // single-unit countdown, identical in form to a scheduler's — `is_poller` is no longer
+        // read by `next_cell`, so the two forms are the same.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
         m.cards[0].next_fire_at = Some(now + Duration::from_secs(40));
         m.cards[0].is_poller = true;
-        assert_eq!(next_of(&m, now), "~40s");
+        assert_eq!(next_of(&m, now), "40s");
     }
 
     #[test]

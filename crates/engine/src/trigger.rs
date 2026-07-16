@@ -510,7 +510,8 @@ pub fn drive_poll_loop(
     loop {
         // Report the next **check** as the dashboard countdown (ADR-0070 §1 pollers): a
         // jittered interval, or the `ZERO` immediate re-poll after a working beat. It is
-        // a poll, not a promised fire — the client marks it with the `~` sigil.
+        // a poll, not a promised fire — but the client reports it as the bare `Next`
+        // countdown (the poll/fire distinction leans on the `Trigger` cell, not a sigil).
         report.next_fire(Some(next));
         match wait_or_fire(gate, clock, next, stop) {
             // Stop arrived during the wait: end the loop, no further poll.

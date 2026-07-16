@@ -334,8 +334,10 @@ pub struct CardModel {
     /// by construction (the sibling of [`in_flight_since`](Self::in_flight_since)).
     pub next_fire_at: Option<Instant>,
     /// Whether this service's trigger is a **poller** (ADR-0070 §4b), mirroring the wire
-    /// bit — gates the `~` sigil the `Next` cell prepends. A plain bool, so the pure render
-    /// layer needs zero trigger-kind knowledge.
+    /// bit. **Render-unused**: the `~` sigil it once gated on the `Next` cell was dropped
+    /// (visual noise) — a poller now renders the bare countdown, identical to a scheduler.
+    /// Retained on the card (a plain bool, no trigger-kind knowledge in the render layer)
+    /// for a possible future poller/scheduler view.
     pub is_poller: bool,
     /// Whether this service was **force-abandoned** into a poisoned terminal (Decision 1/2):
     /// a `Crashed` card carrying this flag is **non-re-armable** (its leaked thread may still

@@ -302,10 +302,10 @@ const TRIGGER_COL_WIDTH: u16 = 16;
 const RUNS_COL_WIDTH: u16 = 6;
 /// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
 /// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
-/// (4 — ratatui does not auto-fit headers), the widest bare single-unit scheduler value
-/// (`59s`/`59m`/`23h`/`365d`, ≤ 4), **and** the widest `~`-prefixed poller value (`~59m` at
-/// 4 — pollers count in minutes, never days). The leading `~` is budgeted (+1 cell); `6`
-/// keeps the `Runs`/`Elapsed` slack. A `Constraint::Length` cell truncates without an
+/// (4 — ratatui does not auto-fit headers) and the widest bare single-unit value
+/// (`59s`/`59m`/`23h`/`365d`, ≤ 4) — poller and scheduler render the identical bare token.
+/// Content-wise 4 would fit; `6` is kept to hold the `Runs`/`Elapsed` slack and glance room,
+/// not for any sigil budget. A `Constraint::Length` cell truncates without an
 /// ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
 const NEXT_COL_WIDTH: u16 = 6;
 /// The `Elapsed` column width (`"elapsed"` is 7 chars, fits).
@@ -3381,23 +3381,17 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
 
         // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Next` countdown can render — **both** the bare scheduler form and the `~`-prefixed
-        // poller form — must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the
+        // `Next` countdown can render — the bare single-unit token, poller and scheduler
+        // alike — must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the
         // whole failure mode of the column, ADR-0070). The width is format-**derived**, not
         // content-derived, so it never reflows as the countdown descends `10m → 9m → 59s`.
         // Cover the boundary of every unit plus a long-interval upper bound.
         let bounds = [0u64, 59, 60, 59 * 60, 3600, 23 * 3600, 86_400, 365 * 86_400];
         for secs in bounds {
             let bare = format_next(Duration::from_secs(secs));
-            let poller = format!("~{bare}");
             assert!(
                 UnicodeWidthStr::width(bare.as_str()) as u16 <= NEXT_COL_WIDTH,
                 "the bare Next cell {bare:?} must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
-            );
-            assert!(
-                UnicodeWidthStr::width(poller.as_str()) as u16 <= NEXT_COL_WIDTH,
-                "the ~-prefixed poller cell {poller:?} must fit NEXT_COL_WIDTH \
-                 ({NEXT_COL_WIDTH}) — the leading sigil is budgeted",
             );
         }
         // The `Next` header must itself fit, or the title clips instead of the values.
