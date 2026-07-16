@@ -2487,6 +2487,12 @@ pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
 #[cfg(test)]
 mod reconcile_matrix;
 
+// The surface-parity guardrails (see the module docs): peek↔tree label parity and
+// backfill↔live tree parity over one shared adversarial fixture. A sibling test module
+// because it is the specification of a cross-surface invariant, not of this file.
+#[cfg(test)]
+mod parity;
+
 #[cfg(test)]
 mod tests {
     use super::*;
