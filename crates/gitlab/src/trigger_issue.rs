@@ -23,7 +23,7 @@ use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::Clock;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
-use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
+use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
@@ -70,6 +70,9 @@ pub struct GitlabIssueTrigger {
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
+    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
+    /// the vendor-seam sibling of `run_log`.
+    trace_sink: Option<Arc<JsonlTraceSink>>,
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a unit runs iff one is eligible right then).
     gate: FireGate,
@@ -109,6 +112,7 @@ impl GitlabIssueTrigger {
             report: ReportHandle::noop(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
+            trace_sink: None,
             gate: FireGate::new(),
             claim_journal: None,
         }
@@ -158,6 +162,12 @@ impl GitlabIssueTrigger {
     /// (ADR-0050 §4).
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
+        self
+    }
+
+    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068).
+    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
+        self.trace_sink = trace_sink;
         self
     }
 
@@ -364,7 +374,12 @@ impl GitlabIssueTrigger {
             n,
         );
         let scratch = self.prepare_scratch(unit, &name);
-        let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
+        let _run_log = RunFileLog::open(
+            self.run_log.as_ref(),
+            self.trace_sink.as_ref(),
+            &self.scratch_root,
+            &name,
+        );
         let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();

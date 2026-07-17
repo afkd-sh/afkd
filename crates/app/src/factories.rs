@@ -137,6 +137,11 @@ pub(crate) struct ServiceCtx {
     /// each fire's `run.log` into. `Some` on the run path, `None` on the
     /// `validate`/`doctor` build (which never fires).
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
+    /// The per-run trace sink (ADR-0068) a vendor `CallerPrepared` trigger arms each fire's
+    /// `trace.jsonl` on, beside its `run.log`. The **same** `Arc<JsonlTraceSink>` the
+    /// service's `TraceHandle` fans events to, so whichever seam fires arms/clears one sink.
+    /// `Some` on the run path, `None` on the `validate`/`doctor` build (which never fires).
+    pub(crate) trace_sink: Option<Arc<afkd_engine::log::JsonlTraceSink>>,
     /// Whether a `webhook` trigger (ADR-0055) should register against the shared inbound
     /// server and thus arm a real bound socket. `true` on the run path; `false` on the
     /// hermetic `validate`/`doctor` build, which constructs the trigger only to read its
@@ -718,6 +723,9 @@ fn trello_trigger_factory(
     .with_report(ctx.report.clone())
     .with_naming_clock(Arc::clone(&ctx.naming_clock))
     .with_run_log(ctx.run_log.clone())
+    // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+    // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+    .with_trace_sink(ctx.trace_sink.clone())
     // The claim journal (ADR-0059): record/release/reap claimed cards.
     .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -751,6 +759,9 @@ fn gitea_issue_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -781,6 +792,9 @@ fn gitea_pr_review_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed PRs.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -812,6 +826,9 @@ fn gitlab_issue_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -842,6 +859,9 @@ fn gitlab_mr_review_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed MRs.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -872,6 +892,9 @@ fn github_issue_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -902,6 +925,9 @@ fn github_pr_review_trigger_factory(
             // attempt's `run.log` into the same tee sitting below the service sink.
             .with_naming_clock(Arc::clone(&ctx.naming_clock))
             .with_run_log(ctx.run_log.clone())
+            // Arm each fire's `trace.jsonl` beside its `run.log` (ADR-0068): the vendor
+            // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
+            .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed PRs.
             .with_claim_journal(claim_tracker(ctx));
     Ok(BuiltTrigger {
@@ -1093,6 +1119,7 @@ mod tests {
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
+            trace_sink: None,
             webhook_bind: false,
         }
     }
@@ -1517,6 +1544,7 @@ mod tests {
             report: afkd_engine::report::ReportHandle::noop(),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
+            trace_sink: None,
             webhook_bind: false,
         };
         let groups = ChildProcessGroups::new();

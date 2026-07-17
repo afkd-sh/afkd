@@ -693,6 +693,23 @@ pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
     logs
 }
 
+/// The `trace.jsonl` paths under every attempt dir of `service` (ADR-0068), the trace
+/// sibling of [`run_logs`]. Existential like `run_logs`: a service's later polls may mint
+/// extra run dirs, so callers `find` the attempt that did the work rather than index.
+pub fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
+    let runs = root.join(".afkd").join("runs").join(service);
+    let Ok(entries) = std::fs::read_dir(&runs) else {
+        return Vec::new();
+    };
+    let mut traces: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path().join("trace.jsonl"))
+        .filter(|p| p.is_file())
+        .collect();
+    traces.sort();
+    traces
+}
+
 /// Read a produced artifact (relative to `dir`), trimmed of trailing newline.
 pub fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))

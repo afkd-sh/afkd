@@ -456,6 +456,7 @@ fn build_service_trigger(
         // file-log tee (ADR-0050).
         naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
         run_log: None,
+        trace_sink: None,
         // Hermetic: a `webhook` trigger here uses a detached source and never binds a
         // socket (ADR-0055) — the same never-fire posture as `run_log: None`.
         webhook_bind: false,
@@ -1845,6 +1846,13 @@ fn build_service(
         // `doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
+        // The per-run trace sink the vendor `CallerPrepared` triggers arm each fire's
+        // `trace.jsonl` on (ADR-0068). The SAME `Arc<JsonlTraceSink>` the service's
+        // `TraceHandle` fans events to (minted just above) and the same one moved into the
+        // keyless runner's `.with_trace_sink` below: only one seam fires per service, so
+        // whichever path fires arms/clears the one shared sink. `None` on the
+        // `validate`/`doctor` build.
+        trace_sink: trace_sink.clone(),
         // A `webhook` trigger binds its shared server only on an actual run —
         // interactive OR headless (ADR-0055/0059). `running` (`reporter.is_some()`) is
         // that signal; the hermetic `validate`/`doctor` build reaches here with no

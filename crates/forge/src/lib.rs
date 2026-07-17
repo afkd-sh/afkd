@@ -7,7 +7,7 @@
 //! and names no vendor concept: the per-attempt [`RunFileLog`], the run-name mint
 //! ([`unit_run_name`]), the poison-recovering [`lock`], the panic-payload
 //! renderer ([`panic_message`]), and the fixed scratch/run filenames
-//! ([`RUN_LOG_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]). Those live
+//! ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]). Those live
 //! here so the three vendors re-export one copy instead of maintaining three.
 //!
 //! This is the *base*, not the variant. The claim semantics — the credential
@@ -23,10 +23,11 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use afkd_engine::log::RunFileTee;
+use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 
@@ -38,6 +39,12 @@ pub const TASK_FILE: &str = "task.md";
 /// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
 /// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
 pub const RUN_LOG_FILE: &str = "run.log";
+
+/// The per-run trace transcript afkd writes inside each attempt's run directory
+/// (ADR-0068): one JSON line per trace event (node opened/closed), a fixed name
+/// beside [`RUN_LOG_FILE`] since the dir already carries the timestamp/kind/id.
+/// Reserved — no agent artifact may claim it.
+pub const TRACE_FILE: &str = "trace.jsonl";
 
 /// The scratch sub-location holding the bare issue number/iid (issue trigger), so
 /// the bundled skills can find which issue a run belongs to.
@@ -71,32 +78,60 @@ pub fn unit_run_name(
     )
 }
 
-/// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
-/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared)
-/// and installs it into the per-service tee; [`Drop`] clears the tee so the handle is
-/// closed at attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
-/// build, which never fires) or the file cannot be created (best-effort — a run is never
-/// faulted by a missing transcript).
-pub struct RunFileLog<'a>(Option<&'a RunFileTee>);
+/// A per-attempt file guard (ADR-0050 §3/§4, ADR-0068): [`open`](Self::open) creates
+/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared) and
+/// installs it into the per-service tee, and arms the fire's `trace.jsonl` on the
+/// per-service trace sink beside it; [`Drop`] clears both so the handles are closed at
+/// attempt end even on a fault. Each leg is a no-op when its sink is unwired (the
+/// `validate`/`doctor` build, which never fires) or the file cannot be created (best-effort
+/// — a run is never faulted by a missing transcript). The vendor `CallerPrepared` triggers
+/// own their own per-attempt dir-mint seam, so — unlike the keyless [`ServiceRunner`] path —
+/// this is where the trace sink learns each fire's `trace.jsonl` target.
+pub struct RunFileLog<'a> {
+    tee: Option<&'a RunFileTee>,
+    trace: Option<&'a JsonlTraceSink>,
+}
 
 impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `run.log` into `tee`, if a tee is wired.
-    pub fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &Path, name: &str) -> Self {
-        if let Some(tee) = tee {
-            let path = scratch_root.join(name).join(RUN_LOG_FILE);
-            if let Ok(file) = std::fs::File::create(&path) {
+    /// Open and install this attempt's `run.log` into `tee`, and arm its `trace.jsonl` on
+    /// `trace`, for whichever sinks are wired. `run.log` opens eagerly; the trace file is
+    /// opened **lazily** by the sink on the first emitted node (the factory does the
+    /// `std::fs::File::create`, keeping the engine free of `std::fs`), so a fire that opens
+    /// no node leaves no empty `trace.jsonl`.
+    pub fn open(
+        tee: Option<&'a Arc<RunFileTee>>,
+        trace: Option<&'a Arc<JsonlTraceSink>>,
+        scratch_root: &Path,
+        name: &str,
+    ) -> Self {
+        let dir = scratch_root.join(name);
+        let tee = tee.and_then(|tee| {
+            let path = dir.join(RUN_LOG_FILE);
+            std::fs::File::create(&path).ok().map(|file| {
                 tee.install(Box::new(file));
-                return Self(Some(tee));
-            }
-        }
-        Self(None)
+                &**tee
+            })
+        });
+        let trace = trace.map(|trace| {
+            let path = dir.join(TRACE_FILE);
+            trace.install(Box::new(move || {
+                std::fs::File::create(&path)
+                    .ok()
+                    .map(|f| Box::new(f) as Box<dyn Write + Send>)
+            }));
+            &**trace
+        });
+        Self { tee, trace }
     }
 }
 
 impl Drop for RunFileLog<'_> {
     fn drop(&mut self) {
-        if let Some(tee) = self.0 {
+        if let Some(tee) = self.tee {
             tee.clear();
+        }
+        if let Some(trace) = self.trace {
+            trace.clear();
         }
     }
 }
@@ -124,5 +159,125 @@ mod tests {
         assert_eq!(panic_message(&"boom"), "boom");
         assert_eq!(panic_message(&"boom".to_string()), "boom");
         assert_eq!(panic_message(&42i32), "non-string panic payload");
+    }
+
+    use afkd_engine::log::{LogSink, LogStream};
+    use afkd_engine::logclock::EpochLogClock;
+    use afkd_engine::trace::{NodeKind, NodeStatus, TraceHandle};
+
+    /// A primary sink that discards — so the tee's file branch (the leg under test) is the
+    /// only observable output and the test writes nothing to the real stdout.
+    struct NullSink;
+    impl LogSink for NullSink {
+        fn write_line(&self, _stream: LogStream, _line: &[u8]) {}
+    }
+
+    /// The vendor-seam guard (ADR-0068): [`RunFileLog::open`] wired with **both** a
+    /// [`RunFileTee`] and a [`JsonlTraceSink`] over one attempt dir opens `run.log` eagerly
+    /// and arms `trace.jsonl` lazily; a node emitted through a [`TraceHandle`] over the same
+    /// sink lands in `trace.jsonl`, and — the point of the guard — a `Drop` clears **both**,
+    /// so a line written / a node emitted after the fire ends reaches neither file. This is
+    /// the trace sibling of the `run.log` arming the keyless [`ServiceRunner`] path already
+    /// had; it is what makes a vendor `CallerPrepared` (card-board) run persist a trace.
+    #[test]
+    fn open_arms_both_run_log_and_trace_then_clears_on_drop() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // The vendor trigger has already minted the attempt's run dir; `open` writes inside it.
+        let name = "260717-114749-card-abc-1";
+        std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        let run_log_path = dir.path().join(name).join(RUN_LOG_FILE);
+        let trace_path = dir.path().join(name).join(TRACE_FILE);
+
+        let clock: Arc<dyn afkd_engine::logclock::LogClock> = Arc::new(EpochLogClock);
+        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), Arc::new(NullSink)));
+        let sink = Arc::new(JsonlTraceSink::new());
+        // A handle over the SAME sink, exactly as the composition root stamps onto every
+        // fire's context — the only thing that reaches the armed file.
+        let handle = TraceHandle::new(
+            Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "svc",
+            clock,
+        );
+
+        {
+            let _guard = RunFileLog::open(Some(&tee), Some(&sink), dir.path(), name);
+            // `run.log` opens eagerly; `trace.jsonl` is armed but not yet on disk (lazy).
+            assert!(run_log_path.exists(), "run.log opens eagerly");
+            assert!(
+                !trace_path.exists(),
+                "trace.jsonl is lazy — no node emitted yet"
+            );
+
+            // A nested-workflow shape: a Workflow node with a Cmd child under it.
+            let outer = handle.opened(None, NodeKind::Workflow, "task".into(), String::new());
+            let inner = handle.opened(
+                Some(outer),
+                NodeKind::Workflow,
+                "implement".into(),
+                String::new(),
+            );
+            let leaf = handle.opened(
+                Some(inner),
+                NodeKind::Cmd,
+                "cargo build".into(),
+                String::new(),
+            );
+            handle.closed(leaf, NodeStatus::Ok, 0, None, None, None, None);
+            tee.write_line(LogStream::Stdout, b"a run.log line");
+        }
+
+        // After the guard drops, both files hold what the fire wrote and no more.
+        let trace = std::fs::read_to_string(&trace_path).unwrap();
+        assert!(trace.contains("\"kind\":\"workflow\""), "{trace}");
+        assert!(trace.contains("\"kind\":\"cmd\""), "{trace}");
+        // The nested shape: the inner workflow parents onto the outer, the cmd onto the inner.
+        assert!(
+            trace.contains("\"parent\":null") && trace.contains("\"kind\":\"cmd\""),
+            "trace holds the full workflow → sub-workflow → cmd tree: {trace}"
+        );
+        let run_log = std::fs::read_to_string(&run_log_path).unwrap();
+        assert!(run_log.contains("a run.log line"), "{run_log}");
+
+        // The clear is the point: post-drop the sinks are Idle, so a further node / line
+        // reaches neither file (the tee cleared, the trace sink back to Idle).
+        handle.opened(None, NodeKind::Cmd, "after".into(), String::new());
+        tee.write_line(LogStream::Stdout, b"after-drop line");
+        assert_eq!(
+            std::fs::read_to_string(&trace_path).unwrap(),
+            trace,
+            "trace cleared on drop"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&run_log_path).unwrap(),
+            run_log,
+            "run.log cleared on drop"
+        );
+    }
+
+    /// The `trace: None` arm (the `validate`/`doctor` build, which never fires) arms nothing:
+    /// `open` with a `run.log` tee but no trace sink leaves the passed-in sink Idle, so a node
+    /// emitted through a handle over it writes no `trace.jsonl` — the parity of the `run_log:
+    /// None` no-op the tee leg already had.
+    #[test]
+    fn open_with_no_trace_sink_arms_no_trace_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let name = "260717-114749-card-abc-1";
+        std::fs::create_dir_all(dir.path().join(name)).unwrap();
+
+        let clock: Arc<dyn afkd_engine::logclock::LogClock> = Arc::new(EpochLogClock);
+        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), Arc::new(NullSink)));
+        let sink = Arc::new(JsonlTraceSink::new());
+        let handle = TraceHandle::new(
+            Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "svc",
+            clock,
+        );
+
+        let _guard = RunFileLog::open(Some(&tee), None, dir.path(), name);
+        handle.opened(None, NodeKind::Cmd, "x".into(), String::new());
+        assert!(
+            !dir.path().join(name).join(TRACE_FILE).exists(),
+            "no trace sink wired — nothing armed"
+        );
     }
 }

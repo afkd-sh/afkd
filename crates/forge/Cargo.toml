@@ -8,3 +8,6 @@ description = "afkd forge base layer: the vendor-blind drive scaffold shared byt
 
 [dependencies]
 afkd-engine.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

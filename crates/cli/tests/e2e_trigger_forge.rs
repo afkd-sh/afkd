@@ -313,6 +313,145 @@ fn gitea_run_writes_a_per_attempt_file_log() {
     );
 }
 
+/// A gitea config whose claimed attempt runs a **nested** `run_workflow`. The service `run`s `run_workflow outer`, `outer` `run_workflow`s
+/// `inner`, and `inner` runs the `run_cmd` leaf. A vendor `CallerPrepared` trigger owns its
+/// own per-attempt dir-mint seam, and before this fix it armed only `run.log` there — so
+/// every card-board pipeline (selfdev, the `*_dev`/`*_grooming` services) persisted **0**
+/// `trace.jsonl` despite a live-broadcast tree. `done.marker` guards idempotency across the
+/// interval's polls.
+fn dir_for_gitea_nested(forge: &Loopback) -> tempfile::TempDir {
+    let dir = dir_with_config("placeholder");
+    let config = format!(
+        r#"
+        workflow inner {{
+          run_cmd "echo fired > out.txt"
+          run_cmd "touch done.marker"
+        }}
+        workflow outer {{
+          run_workflow inner
+        }}
+        service worker {{
+          work_dir "{root}"
+          trigger gitea {{
+            base_url "{base}"
+            repo "acme/widgets"
+            token "PAT"
+            source_label "afkd/ready"
+            poll_interval 100ms
+            on_claim {{ assign_me }}
+          }}
+          run {{ if run_cmd "test ! -f done.marker" {{ run_workflow outer }} }}
+        }}
+        "#,
+        root = dir.path().display(),
+        base = forge.base_url(),
+    );
+    std::fs::write(dir.path().join(".afkd").join("afkd.conf"), config)
+        .expect("write nested gitea config");
+    dir
+}
+
+/// The `opened` trace events of one `trace.jsonl` as `(id, parent, kind, label)`, the shape
+/// the client fold reads. `closed` lines are dropped (the tree structure lives in `opened`).
+fn opened_nodes(trace: &str) -> Vec<(u64, Option<u64>, String, String)> {
+    trace
+        .lines()
+        .filter_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            if v["ev"] != "opened" {
+                return None;
+            }
+            Some((
+                v["id"].as_u64()?,
+                v["parent"].as_u64(),
+                v["kind"].as_str()?.to_string(),
+                v["label"].as_str().unwrap_or_default().to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// This is the seam-level equivalent of a develop service (same `CallerPrepared` +
+/// nested-`run_workflow` shape), driven through the whole binary against a loopback gitea.
+/// Before the fix the attempt armed only `run.log`, so `run_traces` came back empty; the
+/// single-level/keyless controls live in `e2e_run`.
+#[test]
+fn gitea_nested_run_workflow_writes_a_full_trace() {
+    let forge = forge_with(ELIGIBLE);
+    let dir = dir_for_gitea_nested(&forge);
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The vendor CallerPrepared attempt now arms a `trace.jsonl` — the disk leg that was
+    // dropped for every nested-workflow pipeline.
+    let traces = run_traces(dir.path(), "worker");
+    assert!(
+        !traces.is_empty(),
+        "the claimed attempt left no `trace.jsonl` under `.afkd/runs/worker/` — the vendor trace seam is unarmed"
+    );
+
+    // Existential: a later empty-guard poll may mint its own (nodeless) run dir, and the
+    // collision-suffixed names do not sort chronologically — so `find` the attempt that ran
+    // the work, then assert the nested tree inside it.
+    let (trace_path, nodes) = traces
+        .iter()
+        .map(|p| {
+            (
+                p,
+                opened_nodes(&std::fs::read_to_string(p).expect("read trace")),
+            )
+        })
+        .find(|(_, nodes)| {
+            nodes
+                .iter()
+                .any(|(_, _, kind, label)| kind == "cmd" && label == "echo fired > out.txt")
+        })
+        .unwrap_or_else(|| panic!("no attempt trace holds the run's leaf cmd: {traces:?}"));
+
+    // The nested shape: an `outer` Workflow node, an `inner` Workflow node parented onto it
+    // (a `run_workflow` inside another `run_workflow`), and the leaf Cmd parented onto
+    // `inner` — the full workflow → sub-workflow → tool structure the run tree/peek folds.
+    let find = |kind: &str, label: &str| {
+        nodes
+            .iter()
+            .find(|(_, _, k, l)| k == kind && l == label)
+            .map(|(id, parent, _, _)| (*id, *parent))
+    };
+    let outer = find("workflow", "outer")
+        .unwrap_or_else(|| panic!("no `outer` workflow node in {trace_path:?}: {nodes:?}"));
+    let inner = find("workflow", "inner")
+        .unwrap_or_else(|| panic!("no `inner` workflow node in {trace_path:?}: {nodes:?}"));
+    let leaf = find("cmd", "echo fired > out.txt")
+        .unwrap_or_else(|| panic!("no leaf cmd node in {trace_path:?}: {nodes:?}"));
+    assert_eq!(
+        inner.1,
+        Some(outer.0),
+        "the inner `run_workflow` nests under the outer one: {nodes:?}"
+    );
+    assert_eq!(
+        leaf.1,
+        Some(inner.0),
+        "the leaf cmd runs inside the inner sub-workflow: {nodes:?}"
+    );
+
+    // Parity of the two disk legs: the same attempt dir also holds a `run.log` (the tee the
+    // trace seam mirrors), so the fix armed both, not one.
+    assert!(
+        trace_path
+            .parent()
+            .expect("trace sits in an attempt dir")
+            .join("run.log")
+            .is_file(),
+        "the attempt holds both `run.log` and `trace.jsonl`"
+    );
+}
+
 /// Move-on-start: the `on_claim { label_add }` claim reflection posts the claimed
 /// label to the issue before the steps run — observed as a captured `POST` to the
 /// issue's labels endpoint, alongside the produced marker.

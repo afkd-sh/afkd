@@ -42,7 +42,7 @@ use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fire::FireGate;
-use afkd_engine::log::{stdio_sink, LogSink, LogStream, RunFileTee};
+use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
 use afkd_engine::report::ReportHandle;
 use afkd_engine::run_ref;
@@ -88,6 +88,11 @@ pub const TASK_FILE: &str = "task.md";
 /// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
 /// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
 const RUN_LOG_FILE: &str = "run.log";
+
+/// The per-run trace transcript afkd writes inside each attempt's run directory
+/// (ADR-0068): one JSON line per trace event, a fixed name beside [`RUN_LOG_FILE`].
+/// Reserved — no agent artifact may claim it.
+const TRACE_FILE: &str = "trace.jsonl";
 
 // --- Environment merged into the worker child (credential + locator names are
 // internal). ---
@@ -195,6 +200,9 @@ pub struct TrelloTrigger {
     naming_clock: Arc<dyn LogClock>,
     /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
     run_log: Option<Arc<RunFileTee>>,
+    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
+    /// the vendor-seam sibling of `run_log`.
+    trace_sink: Option<Arc<JsonlTraceSink>>,
     /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
     /// immediate forced poll (a card is claimed/run iff one is eligible right then).
     gate: FireGate,
@@ -249,6 +257,7 @@ impl TrelloTrigger {
             report: ReportHandle::noop(),
             naming_clock: Arc::new(EpochLogClock),
             run_log: None,
+            trace_sink: None,
             gate: FireGate::new(),
             claim_journal: None,
         }
@@ -266,6 +275,12 @@ impl TrelloTrigger {
     /// (ADR-0050 §4).
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
+        self
+    }
+
+    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068).
+    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
+        self.trace_sink = trace_sink;
         self
     }
 
@@ -762,7 +777,12 @@ impl TrelloTrigger {
             |candidate| self.scratch_root.join(candidate).exists(),
         );
         let scratch = self.prepare_scratch(card, comments, &name);
-        let _run_log = RunFileLog::open(self.run_log.as_ref(), &self.scratch_root, &name);
+        let _run_log = RunFileLog::open(
+            self.run_log.as_ref(),
+            self.trace_sink.as_ref(),
+            &self.scratch_root,
+            &name,
+        );
         let token = RunToken::new(name);
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
@@ -943,32 +963,61 @@ fn sanitize(id: &str) -> String {
     }
 }
 
-/// A per-attempt file-log guard (ADR-0050 §3/§4): [`open`](Self::open) creates
-/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared)
-/// and installs it into the per-service tee; [`Drop`] clears the tee so the handle is
-/// closed at attempt end even on a fault. A no-op when no tee is wired (the `validate`/`doctor`
-/// build, which never fires) or the file cannot be created (best-effort — a run is never
-/// faulted by a missing transcript).
-struct RunFileLog<'a>(Option<&'a RunFileTee>);
+/// A per-attempt file guard (ADR-0050 §3/§4, ADR-0068): [`open`](Self::open) creates
+/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared) and
+/// installs it into the per-service tee, and arms the fire's `trace.jsonl` on the
+/// per-service trace sink beside it; [`Drop`] clears both so the handles are closed at
+/// attempt end even on a fault. Each leg is a no-op when its sink is unwired (the
+/// `validate`/`doctor` build, which never fires) or the file cannot be created (best-effort
+/// — a run is never faulted by a missing transcript). The trello `CallerPrepared` trigger
+/// owns its own per-attempt dir-mint seam, so — unlike the keyless `ServiceRunner` path —
+/// this is where the trace sink learns each fire's `trace.jsonl` target. Mirrors
+/// `forge::RunFileLog` (the two guards stay parallel; trello keeps its own copy rather than
+/// depend on `afkd-forge`).
+struct RunFileLog<'a> {
+    tee: Option<&'a RunFileTee>,
+    trace: Option<&'a JsonlTraceSink>,
+}
 
 impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `run.log` into `tee`, if a tee is wired.
-    fn open(tee: Option<&'a Arc<RunFileTee>>, scratch_root: &std::path::Path, name: &str) -> Self {
-        if let Some(tee) = tee {
-            let path = scratch_root.join(name).join(RUN_LOG_FILE);
-            if let Ok(file) = std::fs::File::create(&path) {
+    /// Open and install this attempt's `run.log` into `tee`, and arm its `trace.jsonl` on
+    /// `trace`, for whichever sinks are wired. `run.log` opens eagerly; the trace file is
+    /// opened **lazily** by the sink on the first emitted node, so a fire that opens no node
+    /// leaves no empty `trace.jsonl`.
+    fn open(
+        tee: Option<&'a Arc<RunFileTee>>,
+        trace: Option<&'a Arc<JsonlTraceSink>>,
+        scratch_root: &std::path::Path,
+        name: &str,
+    ) -> Self {
+        let dir = scratch_root.join(name);
+        let tee = tee.and_then(|tee| {
+            let path = dir.join(RUN_LOG_FILE);
+            std::fs::File::create(&path).ok().map(|file| {
                 tee.install(Box::new(file));
-                return Self(Some(tee));
-            }
-        }
-        Self(None)
+                &**tee
+            })
+        });
+        let trace = trace.map(|trace| {
+            let path = dir.join(TRACE_FILE);
+            trace.install(Box::new(move || {
+                std::fs::File::create(&path)
+                    .ok()
+                    .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+            }));
+            &**trace
+        });
+        Self { tee, trace }
     }
 }
 
 impl Drop for RunFileLog<'_> {
     fn drop(&mut self) {
-        if let Some(tee) = self.0 {
+        if let Some(tee) = self.tee {
             tee.clear();
+        }
+        if let Some(trace) = self.trace {
+            trace.clear();
         }
     }
 }
