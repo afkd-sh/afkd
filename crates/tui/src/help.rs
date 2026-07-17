@@ -61,7 +61,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::note("!", "Orphan (removed from config)"),
             Hint::note("*", "Stale (new config; press r to adopt)"),
             Hint::note("🔷", "Executing now (init/run/cleanup)"),
-            Hint::note("🔸", "Had failed fires (clears on restart)"),
+            Hint::note("🔸", "Failed fires or crashed (clears on restart)"),
         ],
         ViewMode::Log { .. } => vec![
             Hint::key("k/↑  j/↓", "Scroll line"),
@@ -144,9 +144,10 @@ mod tests {
             "Expand group",
             // The bulk-fold row (`E`/`C`) the list view now binds.
             "Expand all / collapse all groups",
-            // The default-icon legend: 🔷 grows while service code runs, 🔸 once a fire failed.
+            // The default-icon legend: 🔷 grows while service code runs, 🔸 once a fire failed
+            // or the service crashed.
             "Executing now (init/run/cleanup)",
-            "Had failed fires (clears on restart)",
+            "Failed fires or crashed (clears on restart)",
         ] {
             assert!(
                 list.contains(needle),

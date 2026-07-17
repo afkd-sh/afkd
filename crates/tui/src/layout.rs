@@ -550,12 +550,15 @@ pub(crate) fn format_next(d: std::time::Duration) -> String {
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// The warning twin of [`DEFAULT_ICON`] — 🔸 (U+1F538), the small *orange* diamond — shown in
-/// place of the default whenever a card has had a failed fire since it started (`card.fail > 0`).
-/// Same 2-cell emoji width class as 🔹 (asserted by the column-position tests), so swapping one
-/// for the other leaves `service_col_width` and the tree layout untouched. The cue rides the
-/// existing fail counter's lifetime: it appears on the first failed fire and clears exactly when
-/// the counter resets (service/daemon restart). A custom `icon` is left alone (the operator chose
-/// it — the info view's `Failures` row is the truth for those); only the default flips.
+/// place of the default whenever a card is in *trouble*: it has had a failed fire since it started
+/// (`card.fail > 0`) **or** is in the crash fault (`Badge::Crashed`). Same 2-cell emoji width class
+/// as 🔹 (asserted by the column-position tests), so swapping one for the other leaves
+/// `service_col_width` and the tree layout untouched. The cue rides the fault's lifetime: it appears
+/// on the first failed fire or the crash and clears exactly when the trouble does — the fail counter
+/// resets and the badge leaves `Crashed` on service/daemon restart. Deliberately redundant with the
+/// `✕ Crashed` badge (the icon strip is the glanceable left-edge echo), so do not "deduplicate" it
+/// away. A custom `icon` is left alone (the operator chose it — the info view's `Failures` row is
+/// the truth for those); only the default flips.
 pub(crate) const WARN_ICON: &str = "🔸";
 
 /// The **executing** twin of [`DEFAULT_ICON`] — 🔷 (U+1F537), the *large* blue diamond — shown
@@ -577,17 +580,19 @@ pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 /// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
 /// place the default is applied, so the rendered service cell always measures the same
 /// icon text (a stable width via `unicode-width`). A card wearing the **default** icon
-/// carries two independent cues, a 2×2 over `(fail > 0, is_executing())`:
+/// carries two independent cues, a 2×2 over `(trouble, is_executing())`, where *trouble* is
+/// `fail > 0 || badge == Crashed`:
 ///
-/// | | clean | failed fires (`fail > 0`) |
+/// | | clean | trouble (`fail > 0` **or** `Crashed`) |
 /// | --- | --- | --- |
 /// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
 /// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
 ///
 /// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing))
-/// and turns *orange* once a fire has failed (clearing when the fail counter resets on restart).
-/// A custom icon is returned verbatim (the operator chose it — the info view's `Failures` row
-/// is the truth, and its icon is never resized).
+/// and turns *orange* once a fire has failed **or** the service crashes (clearing when the fail
+/// counter resets and the badge leaves `Crashed` on restart). A crash is terminal, so it can only
+/// select the small orange 🔸, never the large 🔶. A custom icon is returned verbatim (the operator
+/// chose it — the info view's `Failures` row is the truth, and its icon is never resized).
 ///
 /// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
 /// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-config`'s `validate`),
@@ -595,9 +600,15 @@ pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 /// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        match (card.fail > 0, card.is_executing()) {
+        // The health axis reads *trouble* broadly: a failed fire (`fail > 0`) **or** the crash
+        // fault (`Badge::Crashed`). A crash is not a fire failure — it leaves `fail == 0` — but is
+        // just as much a fault, so it must colour the diamond orange too. A crashed service is
+        // terminal (`is_executing() == false`), so the crash leg only ever selects the small
+        // `WARN_ICON`, never the large `EXEC_WARN_ICON`.
+        let trouble = card.fail > 0 || card.badge == Badge::Crashed;
+        match (trouble, card.is_executing()) {
             (false, false) => DEFAULT_ICON, // 🔹 parked, clean
-            (true, false) => WARN_ICON,     // 🔸 parked, failed
+            (true, false) => WARN_ICON,     // 🔸 parked, troubled (failed or crashed)
             (false, true) => EXEC_ICON,     // 🔷 executing, clean
             (true, true) => EXEC_WARN_ICON, // 🔶 executing, failed
         }
@@ -1352,6 +1363,31 @@ mod tests {
         m.cards[0].in_flight_since = None;
         assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // settling drain ⇒ small
 
+        // The crash leg of the health axis: a crash is not a fire failure (`fail` stays 0), yet the
+        // terminal `Crashed` fault must still colour the diamond orange. Drive the *real* crash and
+        // re-arm folds so the badge transition — not a hand-set field — flips the glyph.
+        m.apply(
+            crate::event::ServiceEvent::Crashed {
+                service: "s1".into(),
+                reason: "init failed: boom".into(),
+                poisoned: false,
+            },
+            m.started,
+        );
+        assert_eq!(
+            m.cards[0].fail, 0,
+            "a crash is not a fire failure — fail stays 0"
+        );
+        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, crashed (fail == 0)
+                                                            // A restart re-arms the crashed service: badge leaves `Crashed`, so the orange clears.
+        m.apply(
+            crate::event::ServiceEvent::Armed {
+                service: "s1".into(),
+            },
+            m.started,
+        );
+        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 recovered ⇒ small blue
+
         // The clean default-icon s2 is a parked control — unaffected by s1's churn.
         m.cards[2].badge = Badge::Idle; // park it (a bare seed is `Starting` → large)
         assert_only(&view(&m, m.started), "s2", DEFAULT_ICON);
@@ -1364,6 +1400,7 @@ mod tests {
             (Badge::Busy, Some(m.started), 0),
             (Badge::Busy, Some(m.started), 5),
             (Badge::Stopping, Some(m.started), 0),
+            (Badge::Crashed, None, 0), // the crash leg is gated behind the default-icon `if` too
         ] {
             m.cards[1].badge = badge;
             m.cards[1].in_flight_since = in_flight;

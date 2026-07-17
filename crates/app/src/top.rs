@@ -3304,6 +3304,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_snapshot_seeds_a_plain_crashed_service_with_fail_zero() {
+        // Durability leg of the orange-diamond AC: a service that crashed while the client was
+        // disconnected must come back `Crashed` — and, since a crash is an init fault, not a fire
+        // failure — with `fail == 0`. That state (and only that state) crosses the wire: the icon
+        // predicate reads `fail > 0 || Crashed`, so the crash leg has to ride the badge, because
+        // `ServiceState` carries no `fail` field to seed the counter from. The freshly-attached
+        // client then renders 🔸 (asserted in the tui crate's `card_icon` 2×2).
+        let mut svc = usage_seed_service("web", 0, 0.0, 0);
+        svc.state = "crashed".into();
+        let model = seed_from_snapshot(&[svc], "9.9.9", &Target::Uds("/tmp/sock".into()), false, 0);
+        let card = &model.cards[0];
+        assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
+        assert_eq!(
+            card.fail, 0,
+            "a crash is not a fire failure — the counter seeds 0"
+        );
+        assert!(
+            !card.poisoned,
+            "a plain crash re-seeds re-armable, not poisoned"
+        );
+    }
+
+    #[test]
     fn command_for_card_refuses_start_on_a_poisoned_card() {
         // Decision 2: a poisoned (force-abandoned) Crashed card refuses `StartSelected` — the
         // client never sends a `Start` the daemon would no-op.

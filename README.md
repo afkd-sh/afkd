@@ -298,10 +298,12 @@ peeks it, exactly like a grouped service.
 A default-icon service's diamond carries two cues, health × activity. It **grows** to
 the large diamond (🔹 → 🔷) while the service is executing its own code — `init` (arming),
 a fire (`run`), or cleanup — and shrinks back when parked; it turns **orange** (🔹/🔷 →
-🔸/🔶) while it has had a failed fire since it started, clearing when the fail counter
-resets on restart. So the leftmost icon strip alone answers "is anything running?" and
-"has anything failed?": 🔹 parked-clean, 🔸 parked-failed, 🔷 executing-clean, 🔶
-executing-failed. A custom `icon` is left as chosen — never recolored or resized.
+🔸/🔶) while it has had a failed fire **or** crashed since it started, clearing when the
+fault does — the fail counter resets and the crash re-arms on restart. So the leftmost
+icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
+parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
+executing-failed. A crash is terminal (never executing), so it only ever shows the small
+🔸, never the large 🔶. A custom `icon` is left as chosen — never recolored or resized.
 
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
