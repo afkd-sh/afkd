@@ -23,6 +23,7 @@ use std::thread;
 
 use afkd_config::Step;
 
+use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::control::{
@@ -418,6 +419,13 @@ pub struct Supervisor {
     /// (ADR-0052 §5). Both receivers get their own forwarder thread; headless therefore
     /// parks one extra forwarder, through which every lifecycle step dispatches.
     control: Option<mpsc::Receiver<ControlRequest>>,
+    /// The service → active-run-token registry the Force arm reads to SIGKILL a
+    /// wedged service's in-flight child group (ADR-0026). Defaults to an empty
+    /// registry — so [`Supervisor::new`] and every test are unchanged — and is set
+    /// to the **shared** `Arc` the run path writes (minted by `build_first`) via
+    /// [`Supervisor::with_active_runs`]. The two must be the *same* object: the
+    /// runners register a fire's token into it, and Force resolves the token here.
+    active_runs: Arc<ActiveRuns>,
 }
 
 /// The one event the `run` select loop blocks on: an interrupt (the shutdown
@@ -457,6 +465,7 @@ impl Supervisor {
             services,
             reporter: Arc::new(NoopReporter),
             control: None,
+            active_runs: ActiveRuns::new(),
         }
     }
 
@@ -473,6 +482,16 @@ impl Supervisor {
     /// internal channel (ADR-0052 §5) is unaffected either way.
     pub fn with_control(mut self, control: Option<mpsc::Receiver<ControlRequest>>) -> Self {
         self.control = control;
+        self
+    }
+
+    /// Attach the **shared** service → active-run-token registry the run path
+    /// writes (ADR-0026), so the Force arm can resolve a wedged service's in-flight
+    /// run token(s) and SIGKILL the child group. Must be the same `Arc` handed to
+    /// every [`ServiceRunner`] (minted once by `build_first`); with the default
+    /// empty registry Force finds no token and abandons the thread as before.
+    pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
+        self.active_runs = active_runs;
         self
     }
 
@@ -519,7 +538,17 @@ impl Supervisor {
         // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
         // first interrupt arrives. The reporter is threaded through so a recipe-carrying
         // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
-        if run_until_interrupt(&rx, &tx, &mut services, &self.reporter, &self_tx).is_none() {
+        if run_until_interrupt(
+            &rx,
+            &tx,
+            &mut services,
+            &self.reporter,
+            &self_tx,
+            groups,
+            &self.active_runs,
+        )
+        .is_none()
+        {
             // Every sender gone without an interrupt (cannot happen while a forwarder
             // holds a sender): treat as a completed drain.
             return Shutdown::Graceful;
@@ -719,6 +748,8 @@ fn run_until_interrupt(
     services: &mut HashMap<String, Service>,
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
+    groups: &dyn ProcessGroups,
+    active_runs: &Arc<ActiveRuns>,
 ) -> Option<()> {
     loop {
         // Block indefinitely for the next event: a cooperative stop is unbounded, so an
@@ -726,7 +757,15 @@ fn run_until_interrupt(
         // joiner posts `Event::Stopped`, however long the fire takes (ADR-0026).
         match rx.recv() {
             Ok(Event::Control(request)) => {
-                dispatch_control(request, services, tx, reporter, control);
+                dispatch_control(
+                    request,
+                    services,
+                    tx,
+                    reporter,
+                    control,
+                    groups,
+                    active_runs,
+                );
             }
             // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
             // completed: finish the transition — parking a `Stopping` service, re-arming a
@@ -1065,6 +1104,8 @@ fn dispatch_control(
     tx: &mpsc::Sender<Event>,
     reporter: &Arc<dyn Reporter>,
     sender: &ControlSender,
+    groups: &dyn ProcessGroups,
+    active_runs: &Arc<ActiveRuns>,
 ) {
     let ControlRequest { command, ack } = request;
     match command {
@@ -1207,9 +1248,11 @@ fn dispatch_control(
         ServiceControl::Force(name) => {
             // The manual abandon (Decision 1/3): force-settle a service **wedged in a stop**
             // into a terminal poisoned `Abandoned` state now, without waiting on its (possibly
-            // wedged) thread's join. Valid **only** on `Stopping`/`Restarting` — a live/idle
-            // service takes a plain `Stop`, a `Stopped` one has nothing to force — so every
-            // other state, and an unknown name, is a gated no-op.
+            // wedged) thread's join — and SIGKILL its in-flight run's child group first, so the
+            // live agent and everything it spawned dies instead of running on to act on the world
+            // after the operator killed it. Valid **only** on `Stopping`/`Restarting` — a
+            // live/idle service takes a plain `Stop`, a `Stopped` one has nothing to force — so
+            // every other state, and an unknown name, is a gated no-op.
             let Some(service) = services.get_mut(&name) else {
                 resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
                 return;
@@ -1222,6 +1265,16 @@ fn dispatch_control(
                 // swallows it. Announce the poisoned terminal so the front-end paints it.
                 ServiceState::Stopping { acks } | ServiceState::Restarting { acks } => {
                     resolve_acks(acks, LifecycleOutcome::Undelivered);
+                    // Resolve the token(s) via `active_runs` (the run path registered them for
+                    // the fire's extent, and a wedge never deregistered) and SIGKILL each
+                    // **now** through the same `ProcessGroups` registry `kill_all` reaps — no
+                    // escalation grace, so the agent gets no window to finish its mail-send
+                    // (ADR-0026). A wedged thread whose child already exited leaves
+                    // `tokens_for` empty / the kill a no-op, and the abandon proceeds exactly
+                    // as before.
+                    for token in active_runs.tokens_for(&name) {
+                        groups.kill_group_now(&token);
+                    }
                     service.spec.report.service_abandoned(FORCE_ABANDON_REASON);
                     resolve_ack(ack, LifecycleOutcome::Completed);
                 }
@@ -5213,9 +5266,14 @@ mod tests {
         let (sender, inbox) = control_channel();
         // A `probe` service gives `barrier` a FIFO witness that the `Force`/`Start` were
         // dispatched before we assert about them.
+        // Pre-seed the shared registry with the wedged service's in-flight run token, as the
+        // run path would have on the stuck fire: Force must resolve it and cut the group.
+        let active_runs = ActiveRuns::new();
+        active_runs.register("svc", "tok-svc");
         let supervisor = Supervisor::new(vec![gated_service("svc", runner), probe_service()])
             .with_reporter(reporter)
-            .with_control(Some(inbox));
+            .with_control(Some(inbox))
+            .with_active_runs(Arc::clone(&active_runs));
 
         let signals = Arc::new(GatedSignals::new());
         let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
@@ -5285,6 +5343,17 @@ mod tests {
             "the daemon stays up and drains gracefully — nothing is left in Stopping",
         );
         assert!(!groups.killed());
+        // The core fix: Force resolved the wedged service's in-flight run token via the
+        // shared registry and cut its child group through the same `ProcessGroups` seam
+        // `kill_all` reaps — so the live agent dies instead of running on. (`killed()`
+        // tracks only the whole-daemon `kill_all`, which never fired; the per-token cut
+        // is recorded in `killed_groups`.)
+        assert_eq!(
+            groups.killed_groups(),
+            vec!["tok-svc".to_string()],
+            "Force must SIGKILL the wedged service's in-flight run group; saw {:?}",
+            groups.killed_groups(),
+        );
         assert_eq!(
             count_of(&events, "paused:svc:true"),
             0,
@@ -5333,6 +5402,11 @@ mod tests {
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
+        assert!(
+            groups.killed_groups().is_empty(),
+            "a Force that abandons nothing cuts no child group; saw {:?}",
+            groups.killed_groups(),
+        );
     }
 
     #[test]
@@ -5372,6 +5446,11 @@ mod tests {
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
+        assert!(
+            groups.killed_groups().is_empty(),
+            "an unknown Force cuts no child group; saw {:?}",
+            groups.killed_groups(),
+        );
     }
 
     #[test]

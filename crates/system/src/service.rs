@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
+use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::interp::Interpreter;
@@ -168,6 +169,15 @@ pub struct ServiceRunner {
     /// to, via [`Self::with_trace_sink`]); `None` on the `validate`/`doctor` build and in
     /// the tests that omit it.
     trace_sink: Option<Arc<JsonlTraceSink>>,
+    /// The shared service → active-run-token registry the supervisor's Force arm reads
+    /// to SIGKILL a wedged service's in-flight child group (ADR-0026). `Some` on the run
+    /// path — the wiring hands every runner the **same** `Arc` the Supervisor reads
+    /// (minted by `build_first`), so a fire registers its token here for the fire's extent
+    /// via [`Self::install_active_run`]. `None` on the `validate`/`doctor` build and in
+    /// every test that omits it (no Supervisor, so registration would be inert): the
+    /// registration is then a no-op, leaving behaviour and all `ServiceRunner::new` call
+    /// sites unchanged.
+    active_runs: Option<Arc<ActiveRuns>>,
 }
 
 impl ServiceRunner {
@@ -238,6 +248,7 @@ impl ServiceRunner {
             naming_clock: Arc::new(SystemLogClock::new()),
             run_log: None,
             trace_sink: None,
+            active_runs: None,
         }
     }
 
@@ -343,6 +354,16 @@ impl ServiceRunner {
     /// trace file) on the `validate`/`doctor` build.
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
+        self
+    }
+
+    /// Set the shared service → active-run-token registry a fire registers its run token
+    /// into for the fire's extent (ADR-0026), so the supervisor's Force arm can resolve
+    /// and SIGKILL a wedged service's in-flight child group. The run wiring passes the
+    /// **same** `Arc` it hands the Supervisor (minted by `build_first`); left `None` on the
+    /// `validate`/`doctor` build and in tests, where registration is a no-op.
+    pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
+        self.active_runs = Some(active_runs);
         self
     }
 
@@ -479,6 +500,44 @@ impl ServiceRunner {
         }));
         Some(TraceGuard(sink))
     }
+
+    /// Register this fire's `(service, run_token)` in the shared [`ActiveRuns`] registry
+    /// for the fire's extent (ADR-0026), returning a guard that deregisters on drop — the
+    /// `active_runs` sibling of [`Self::install_run_log`]/[`Self::install_trace`], and the
+    /// link that lets the supervisor's Force arm find and SIGKILL a wedged service's
+    /// in-flight child group. `None` (no registration) when no registry is wired (the
+    /// `validate`/`doctor` build, every test) or `ctx.service` is absent (no service to
+    /// key on — a bare `run_workflow`/`load`); the token registered is `ctx.run_token`,
+    /// the **same** one the child's process group is tracked under. The guard's `Drop`
+    /// clears the entry on a normal/faulting/panicking fire — but a *wedge* never drops
+    /// it, so the token stays registered and Force can still reach the live group.
+    fn install_active_run(&self, ctx: &RunContext) -> Option<ActiveRunGuard<'_>> {
+        let active_runs = self.active_runs.as_ref()?;
+        let service = ctx.service.as_ref()?;
+        active_runs.register(service, ctx.run_token.as_str());
+        Some(ActiveRunGuard {
+            active_runs,
+            service: service.clone(),
+            token: ctx.run_token.as_str().to_string(),
+        })
+    }
+}
+
+/// Deregisters this fire's `(service, token)` from the shared [`ActiveRuns`] registry
+/// when dropped, so a run's token is cleared at run end even on an early return or panic
+/// (ADR-0026) — the `active_runs` sibling of [`TeeGuard`]/[`TraceGuard`]. A *wedged* fire
+/// never reaches its drop, deliberately leaving the token registered so Force can find
+/// the live child group to kill.
+struct ActiveRunGuard<'a> {
+    active_runs: &'a ActiveRuns,
+    service: String,
+    token: String,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        self.active_runs.deregister(&self.service, &self.token);
+    }
 }
 
 /// Clears the per-service [`RunFileTee`] when dropped, so a fire's `run.log` is
@@ -531,6 +590,10 @@ impl StepsRunner for ServiceRunner {
         let ctx = self.context_for(base);
         let _run_log = self.install_run_log(&ctx);
         let _trace = self.install_trace(&ctx);
+        // Register this fire's run token so a Force on a wedged stop can resolve and
+        // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
+        // wedge never drops it — leaving the token for Force, by design.
+        let _active_run = self.install_active_run(&ctx);
         Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -560,6 +623,10 @@ impl StepsRunner for ServiceRunner {
         // open/close at their own dir-mint seam.
         let _run_log = self.install_run_log(&ctx);
         let _trace = self.install_trace(&ctx);
+        // Register this fire's run token so a Force during an `init`/`cleanup` wedge can
+        // resolve and SIGKILL its child group (ADR-0026), the same as an `on_trigger` fire;
+        // the guard deregisters on the way out, but a wedge never drops it.
+        let _active_run = self.install_active_run(&ctx);
         Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -748,6 +815,89 @@ mod tests {
         )
         .with_trace_sink(Some(Arc::new(JsonlTraceSink::new())));
         assert!(caller_prepared.install_trace(&ctx).is_none());
+    }
+
+    /// ADR-0026: a fire registers its run token in the shared [`ActiveRuns`] registry for
+    /// exactly the fire's extent — present while a child could be live (so a Force can find
+    /// and kill it), cleared once the fire ends. Drive a `run_cmd` that blocks on a marker
+    /// file on its own thread: while it blocks, the service's token is registered under the
+    /// keyless run name; once the marker releases it and the fire returns, the guard's drop
+    /// has deregistered it. With **no** registry wired (the `validate`/`doctor` build) the
+    /// registration is inert — the second half asserts that too.
+    #[test]
+    fn a_fire_registers_its_run_token_for_its_extent() {
+        let dir = TempDir::new().unwrap();
+        let release = dir.path().join("release");
+        let active_runs = ActiveRuns::new();
+        let runner = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock())
+        .with_active_runs(Arc::clone(&active_runs));
+
+        // A `run_cmd` that spins until the marker file appears — a deterministic barrier
+        // that holds the fire (and thus its registration) open while we observe it.
+        let body = vec![Step::RunCmd {
+            cmd: format!("while [ ! -f {} ]; do sleep 0.01; done", release.display()),
+            timeout: None,
+            detached: false,
+        }];
+        let base = base_in(&dir).with_service("svc");
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| runner.run_body(&base, &body));
+
+            // Spin until the token appears (bounded), proving the fire registered it.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while active_runs.tokens_for("svc").is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the in-flight fire never registered its run token",
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                active_runs.tokens_for("svc"),
+                vec![FIXED_NAME.to_string()],
+                "the live fire's token is the keyless run name, keyed under its service",
+            );
+
+            // Release the barrier; the fire returns and its guard deregisters the token.
+            std::fs::write(&release, b"go").unwrap();
+            assert_eq!(handle.join().unwrap(), Signal::Proceed);
+        });
+
+        assert!(
+            active_runs.tokens_for("svc").is_empty(),
+            "the finished fire's token is deregistered on the guard's drop",
+        );
+
+        // No registry wired: `install_active_run` is a no-op (the token minted here is
+        // irrelevant — nothing records it), so the `validate`/`doctor`/test builds are inert.
+        let unwired = ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("svc"),
+        )
+        .with_naming_clock(fixed_clock());
+        let ctx = unwired.context_for(&base_in(&dir).with_service("svc"));
+        assert!(unwired.install_active_run(&ctx).is_none());
     }
 
     #[test]

@@ -33,6 +33,7 @@ use std::thread;
 use std::time::Duration;
 
 use afkd_config::{Config, ConfigError, Service};
+use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::report::Reporter;
@@ -248,12 +249,13 @@ pub fn run_headless(
     // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
     // validated + constructed this same config up front, so a construct fault is caught
     // before this is reached.
-    let (process_groups, services) =
+    let (process_groups, active_runs, services) =
         match build_first(&config, None, Some(Arc::clone(&observer)), format)? {
             FirstBuild::Ready {
                 process_groups,
+                active_runs,
                 services,
-            } => (process_groups, services),
+            } => (process_groups, active_runs, services),
             // A declared sandbox cannot be honored on this host: refuse to start rather
             // than run unconfined (ADR-0011 §5 fail-closed).
             FirstBuild::Refused(why) => {
@@ -286,7 +288,11 @@ pub fn run_headless(
 
     let supervisor = Supervisor::new(services)
         .with_reporter(Arc::clone(&observer))
-        .with_control(Some(control_rx));
+        .with_control(Some(control_rx))
+        // Hand the Supervisor the SAME active-run registry every built service writes
+        // (minted by `build_first`), so its Force arm resolves a wedged service's in-flight
+        // run token and SIGKILLs the child group through the shared chokepoint (ADR-0026).
+        .with_active_runs(Arc::clone(&active_runs));
     let signals: Arc<dyn SignalSource + Send + Sync> =
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
     let groups = Arc::clone(&process_groups);
@@ -361,6 +367,7 @@ pub fn run_headless(
         headless_reload(
             config_path,
             &process_groups,
+            &active_runs,
             &control_sender,
             &reporter,
             &mut cor,
@@ -427,6 +434,7 @@ pub fn run_headless(
 fn headless_reload(
     config_path: &Path,
     process_groups: &Arc<ChildProcessGroups>,
+    active_runs: &Arc<ActiveRuns>,
     control: &ControlSender,
     reporter: &Arc<HeadlessReporter>,
     cor: &mut ConfigOfRecord,
@@ -437,6 +445,7 @@ fn headless_reload(
     let build = build_reload(
         config_path,
         process_groups,
+        active_runs,
         None,
         Some(Arc::clone(reporter) as Arc<dyn Reporter>),
         format,
@@ -1376,5 +1385,217 @@ mod tests {
         // The summary feeds a one-line daemon-log line and the `afkd top` footer flash,
         // so it must never carry a newline for any verdict mix.
         assert!(!reload_summary(1, 2, 1, 1, 1).contains('\n'));
+    }
+
+    /// A [`Reporter`] recording the services it saw `service_abandoned` for, so a force-stop
+    /// test can prove the service poisoned. Every other callback is inert.
+    #[derive(Default)]
+    struct AbandonRecorder {
+        abandoned: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl AbandonRecorder {
+        fn saw_abandon(&self, service: &str) -> bool {
+            self.abandoned
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|e| e == service)
+        }
+    }
+
+    impl Reporter for AbandonRecorder {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {}
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+        fn service_abandoned(&self, service: &str, _reason: &str) {
+            self.abandoned
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(service.to_string());
+        }
+    }
+
+    /// A running supervisor assembled through the production `build_first` seam, with the
+    /// handles a force-stop test drives: the retained active-run registry, a control sender,
+    /// the interrupt inbox, the abandon recorder, and the run's join handle.
+    struct RunningSupervisor {
+        active_runs: Arc<ActiveRuns>,
+        control: ControlSender,
+        inbox: Arc<InterruptInbox>,
+        reporter: Arc<AbandonRecorder>,
+        handle: thread::JoinHandle<Shutdown>,
+    }
+
+    /// Build and start the supervisor through the production `build_first` seam over `src`,
+    /// exactly as `run_headless` assembles it (so a broken active-run hookup fails these
+    /// tests too): the chokepoint and the registry `build_first` returns are handed to the
+    /// runners AND the supervisor, and the run spins on its own thread.
+    fn spawn_supervisor(src: &str) -> RunningSupervisor {
+        let config = load_src(src);
+        let (process_groups, active_runs, services) =
+            match build_first(&config, None, None, LogFormat::Console).expect("builds") {
+                FirstBuild::Ready {
+                    process_groups,
+                    active_runs,
+                    services,
+                } => (process_groups, active_runs, services),
+                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+            };
+        let reporter = Arc::new(AbandonRecorder::default());
+        let (control, control_rx) = control_channel();
+        let inbox = Arc::new(InterruptInbox::new());
+        let supervisor = Supervisor::new(services)
+            .with_reporter(Arc::clone(&reporter) as Arc<dyn Reporter>)
+            .with_control(Some(control_rx))
+            .with_active_runs(Arc::clone(&active_runs));
+        let signals: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::clone(&process_groups);
+        let handle = thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
+        RunningSupervisor {
+            active_runs,
+            control,
+            inbox,
+            reporter,
+            handle,
+        }
+    }
+
+    /// Spin until `cond` holds, failing after `within` — the deterministic barrier these
+    /// real-fire tests use instead of a fixed sleep.
+    fn wait_until(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while !cond() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    /// ADR-0026: force-stopping a service wedged in a
+    /// stop **SIGKILLs its in-flight run's child process group**, so a side-effecting child
+    /// (the analogue of a `claude` agent still running to send its mail) never completes.
+    ///
+    /// The fire marks itself started, sleeps well past the test window, then WOULD touch a
+    /// `finished` marker (its side effect). We wedge it with a control-`Stop` — the sleep
+    /// ignores the cooperative token, so the stop's join blocks and the service pins
+    /// `Stopping` — then `Force` it. Force must resolve the wedged fire's run token via the
+    /// registry `build_first` returned (and the runner wrote) and cut the child group NOW, so
+    /// `finished.marker` is NEVER written even though we wait past a plausible completion, and
+    /// the service poisons. Building through `build_first` means a wiring miss (an `ActiveRuns`
+    /// minted but not returned, or returned but not handed to the runners) also fails here.
+    #[test]
+    fn force_stopping_a_wedged_fire_kills_the_child_before_its_side_effect() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let work = dir.path().display();
+        let sup = spawn_supervisor(&format!(
+            r#"
+                service worker {{
+                  work_dir "{work}"
+                  trigger interval {{ every "50ms" }}
+                  run {{
+                    if run_cmd "test ! -f started.marker" {{
+                      run_cmd "touch started.marker && sleep 30 && touch finished.marker"
+                    }}
+                  }}
+                }}
+                "#
+        ));
+
+        // The fire is inside the sleep once `started.marker` exists.
+        let started = dir.path().join("started.marker");
+        assert!(
+            wait_until(Duration::from_secs(10), || started.exists()),
+            "the wedged fire never started",
+        );
+
+        // Wedge it: a control-`Stop` the sleep ignores → the join blocks, the service pins
+        // `Stopping`. Give the dispatch time to flip the token and off-load its joiner.
+        sup.control.send(ServiceControl::Stop("worker".into()));
+        thread::sleep(Duration::from_millis(300));
+        // Force it: resolve the wedged fire's run token and SIGKILL its child group NOW.
+        sup.control.send(ServiceControl::Force("worker".into()));
+
+        // The service poisoned (the force-abandon fired) …
+        assert!(
+            wait_until(Duration::from_secs(5), || sup
+                .reporter
+                .saw_abandon("worker")),
+            "the force never abandoned the service",
+        );
+        // … and — the core AC — the child died before its side effect: wait well past the
+        // point a surviving child would have finished (its sleep is 30s, so only a failed kill
+        // could beat this), and assert `finished.marker` was never written.
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            !dir.path().join("finished.marker").exists(),
+            "Force SIGKILLed the child group, so the side-effecting step never completed",
+        );
+
+        // Drain: the leaked joiner's killed fire returns, and the interrupt ends the run.
+        sup.inbox.raise();
+        assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
+    }
+
+    /// The feedback's central wiring risk, asserted directly: the `ActiveRuns` `build_first`
+    /// **returns** is the very one the built [`ServiceRunner`]s **write** into. Drive a real
+    /// fire through the production seam and observe the run token appear in the RETURNED
+    /// registry while the fire is live, then clear once it ends — so a mint-but-don't-return
+    /// (or return-a-different-Arc) mis-wire, which would silently defeat Force, reddens here.
+    #[test]
+    fn a_live_fires_token_appears_in_the_returned_active_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let work = dir.path().display();
+        let sup = spawn_supervisor(&format!(
+            r#"
+                service worker {{
+                  work_dir "{work}"
+                  trigger interval {{ every "50ms" }}
+                  run {{
+                    if run_cmd "test ! -f fired.marker" {{
+                      run_cmd "touch fired.marker && sleep 2"
+                    }}
+                  }}
+                }}
+                "#
+        ));
+
+        // While the (single, guarded) fire runs, its run token is registered under the service
+        // in the returned registry — proof the returned Arc IS the one the runner writes.
+        assert!(
+            wait_until(Duration::from_secs(10), || !sup
+                .active_runs
+                .tokens_for("worker")
+                .is_empty()),
+            "the live fire's token never reached the returned active-run registry",
+        );
+        // Once the fire ends (the sleep elapses, the guard bars a re-fire), the token clears.
+        assert!(
+            wait_until(Duration::from_secs(10), || sup
+                .active_runs
+                .tokens_for("worker")
+                .is_empty()),
+            "the finished fire's token was never deregistered from the returned registry",
+        );
+
+        sup.inbox.raise();
+        assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
     }
 }

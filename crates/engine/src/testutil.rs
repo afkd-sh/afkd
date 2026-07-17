@@ -887,7 +887,7 @@ impl SignalSource for ScriptedSignals {
 }
 
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
-/// run tokens `kill_group` was asked to cut short.
+/// run tokens `kill_group`/`kill_group_now` were asked to cut short.
 #[derive(Default)]
 pub struct MockProcessGroups {
     kills: AtomicUsize,
@@ -916,6 +916,16 @@ impl MockProcessGroups {
 
 impl ProcessGroups for MockProcessGroups {
     fn kill_group(&self, token: &str) {
+        self.killed_groups
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(token.to_string());
+    }
+
+    fn kill_group_now(&self, token: &str) {
+        // The force path records into the same `killed_groups` Vec as `kill_group`
+        // — the supervisor force test reads it to prove the token was cut. Only
+        // the urgency differs in production; the mock records the request alike.
         self.killed_groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -14,6 +14,15 @@ pub trait ProcessGroups {
     /// races each worker against its typed timeout and calls this on expiry).
     fn kill_group(&self, token: &str);
 
+    /// `killpg(SIGKILL)` every group under `token` **immediately** — no
+    /// escalation grace. The operator-confirmed manual force-stop path
+    /// (`ServiceControl::Force`, ADR-0026): the escalation ladder's first SIGINT
+    /// and its multi-second grace is exactly the window in which a killed agent
+    /// finishes its side effect (a mail-send, a commit), so Force skips it and
+    /// goes straight to SIGKILL. This differs from [`Self::kill_group`] only in
+    /// urgency — it signals the **same** tracked groups, not a second registry.
+    fn kill_group_now(&self, token: &str);
+
     /// `killpg(SIGKILL)` every tracked group so no child outlives the parent.
     fn kill_all(&self);
 }

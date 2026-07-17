@@ -1202,13 +1202,13 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
         let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
             ConfirmVerb::Force => {
                 // The force-stop modal carries two honesty lines before the legend, because
-                // the "do not oversell it" bar requires the limitation to be stated *before*
-                // `y`: (1) the blast-radius count — how many stuck services `y` hits
-                // (Decision 5); and (2) the leak warning — force cannot kill a wedged thread
-                // or a still-draining fire, it *abandons and leaks* it (with its
-                // socket/fds/children) and the daemon must be restarted to reclaim it. Both
-                // concerns are present so a future edit that drops the honesty line fails the
-                // render test.
+                // the "do not oversell it" bar requires both the reach and the limitation to
+                // be stated *before* `y`: (1) the blast-radius count — how many stuck services
+                // `y` hits (Decision 5); and (2) what force does and does not do — it SIGKILLs
+                // the running work (the agent + its children, so no orphaned side effect,
+                // ADR-0026) but cannot kill a wedged *thread*, which it abandons/leaks, so the
+                // daemon must be restarted to reclaim that thread. Both halves are present so a
+                // future edit that drops either honesty half fails the render test.
                 let count = pending.targets.len();
                 let mut lines: Vec<Line> = vec![
                     Line::from(format!("force-stop {count} stuck service(s)?")),
@@ -1219,8 +1219,9 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 }
                 lines.push(Line::from(""));
                 lines.push(Line::from(
-                    "force abandons & leaks the thread — restart the daemon to reclaim it",
+                    "force kills the running work & abandons the wedged thread",
                 ));
+                lines.push(Line::from("restart the daemon to reclaim the thread"));
                 lines.push(Line::from(""));
                 lines.push(Line::from(legend_spans(
                     "[y] force  [n] cancel",
@@ -3903,10 +3904,12 @@ mod tests {
     #[test]
     fn force_confirm_modal_states_the_blast_radius_and_the_leak_warning() {
         // Blocking #1 ("do not oversell it"): the force-stop confirm modal must state BOTH
-        // the blast-radius count AND the leak-honesty warning *before* `y` — a `[y] force`
-        // key that looks like it kills a thread but only abandons+leaks it is exactly the
-        // failure this change and the rip-out warn against. Asserted on the real render, so a
-        // future edit that drops the warning line fails.
+        // the blast-radius count AND, before `y`, what force does and does not do — it kills
+        // the running work (the agent + its children die, so no orphaned side effect) but
+        // abandons the wedged *thread*, which only a daemon restart reclaims. A `[y] force`
+        // key that over- or under-sells either half is exactly the failure this change and the
+        // rip-out warn against. Asserted on the real render, so a future edit that drops
+        // either honesty half fails.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -3931,14 +3934,15 @@ mod tests {
             screen.contains("noodles_dev"),
             "the modal names the stuck service: {screen}"
         );
-        // (2) the leak-honesty warning — force abandons & leaks the thread, restart to reclaim.
+        // (2a) the work-killed half — force SIGKILLs the running child, no orphaned agent.
         assert!(
-            screen.contains("abandons") && screen.contains("leaks"),
-            "the modal warns the thread is abandoned/leaked: {screen}"
+            screen.contains("kills the running work"),
+            "the modal states the running work is killed: {screen}"
         );
+        // (2b) the thread-abandon/reclaim honesty half — the wedged thread is still leaked.
         assert!(
-            screen.contains("restart the daemon to reclaim"),
-            "the modal states the real cure (restart the daemon): {screen}"
+            screen.contains("abandons") && screen.contains("reclaim the thread"),
+            "the modal warns the thread is abandoned and names the cure: {screen}"
         );
         // The confirm legend.
         assert!(

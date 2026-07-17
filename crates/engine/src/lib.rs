@@ -89,6 +89,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod active_runs;
 pub mod claimjournal;
 pub mod clock;
 pub mod command;

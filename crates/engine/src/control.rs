@@ -69,11 +69,15 @@ use crate::sync::StopToken;
 /// - [`Force`](ServiceControl::Force) — the **manual abandon** the STOP_JOIN_GRACE
 ///   rip-out queued: force-settle a service **stuck in `Stopping`/`Restarting`** into a
 ///   terminal *poisoned* state **now**, without waiting for its (possibly wedged) thread
-///   to join. Rust cannot kill a thread, so the abandoned thread is **leaked** — with
-///   whatever socket/fd/children it holds — until the daemon exits; the service is marked
-///   poisoned and refuses a re-arm, and the reason string tells the operator to restart
-///   the daemon to reclaim it. A no-op on any state that is not mid-stop (a `Running`/`Idle`
-///   service takes a plain `Stop`; a `Stopped` one has nothing to force) or an unknown name.
+///   to join. First it **SIGKILLs the wedged fire's in-flight run child group** (ADR-0026):
+///   the live agent and everything it spawned die immediately, so a killed service can no
+///   longer act on the world (send its mail, write its file) after the operator stopped it.
+///   Rust cannot kill a *thread*, though, so the abandoned thread itself is still **leaked**
+///   — with whatever socket/fd it holds — until the daemon exits; the service is marked
+///   poisoned and refuses a re-arm, and the reason string tells the operator to restart the
+///   daemon to reclaim that thread. A no-op on any state that is not mid-stop (a
+///   `Running`/`Idle` service takes a plain `Stop`; a `Stopped` one has nothing to force),
+///   on an unknown name, or when the wedged fire's child already exited (no group to cut).
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
@@ -112,8 +116,9 @@ pub enum ServiceControl {
         /// The service whose trigger to fire.
         name: String,
     },
-    /// Force-abandon a service stuck mid-stop into a terminal **poisoned** state now,
-    /// leaking its (possibly wedged) thread rather than waiting on the join. A no-op
+    /// Force-abandon a service stuck mid-stop into a terminal **poisoned** state now:
+    /// SIGKILL its in-flight run's child group (the live agent + descendants, ADR-0026)
+    /// then leak its (possibly wedged) thread rather than waiting on the join. A no-op
     /// unless the service is `Stopping`/`Restarting`.
     Force(String),
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a

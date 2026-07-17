@@ -2368,11 +2368,13 @@ fn top_group_t_confirms_then_fires_every_member() {
 /// **second `x`**: while the service is a live `Busy` (running) the footer offers `x stop`
 /// and **no** force; only once it is wedged `Stopping` does `x force-stop` appear.
 ///
-/// At teardown the test opens the FIFO for write, releasing the leaked fire so it exits
-/// cleanly and the daemon drains exit 0 (proving liveness end to end).
+/// `Force` SIGKILLs `cat`'s process group, so at teardown a **non-blocking** write-open of the FIFO
+/// finds no reader and fails `ENXIO` — proving the child died at force time (not that it leaked).
+/// With `cat` dead the fire already unblocked, so the daemon drains exit 0 (liveness).
 #[test]
 fn top_force_stops_a_wedged_stopping_service() {
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
 
     let dir = dir_with_config(
         r#"
@@ -2435,14 +2437,16 @@ fn top_force_stops_a_wedged_stopping_service() {
         tui.screen()
     );
 
-    // Second `x`: opens the confirm modal, which states the blast radius AND the leak warning
-    // before `y` (the "do not oversell it" bar).
+    // Second `x`: opens the confirm modal, which states the blast radius AND both honesty
+    // halves before `y` (the "do not oversell it" bar) — the running work is killed, the
+    // wedged thread is abandoned and only a daemon restart reclaims it.
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("force-stop 1 stuck service(s)?")
+            && s.contains("kills the running work")
             && s.contains("abandons")
             && s.contains("reclaim")),
-        "the force-stop confirm modal never rendered its count + leak warning; last screen:\n{}",
+        "the force-stop confirm modal never rendered its count + honesty warning; last screen:\n{}",
         tui.screen()
     );
 
@@ -2457,9 +2461,20 @@ fn top_force_stops_a_wedged_stopping_service() {
         tui.screen()
     );
 
-    // Release the wedge: opening the FIFO for write lets the leaked `cat` exit, so its
-    // abandoned thread completes cleanly and the daemon can drain with nothing left behind.
-    std::fs::write(&fifo, b"").expect("release the wedged fire via the fifo");
+    // The child is already dead: `Force` SIGKILLed `cat`'s process group, so its `run_cmd`
+    // unblocked and the abandoned thread completed on its own. Prove it — a *non-blocking*
+    // write-open of the FIFO finds no reader and fails `ENXIO` (a blocking open here would wedge
+    // the test forever, which is exactly what a surviving `cat` would let succeed).
+    let no_reader = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .expect_err("the wedged `cat` must be dead — a reader would let this open succeed");
+    assert_eq!(
+        no_reader.raw_os_error(),
+        Some(libc::ENXIO),
+        "opening the FIFO for write must fail ENXIO (no reader) — force killed `cat`; got {no_reader}"
+    );
 
     // The client detaches (exit 0), and the daemon — still alive after the force — drains
     // cleanly on SIGINT (exit 0). A daemon that had died at force time could not do this.

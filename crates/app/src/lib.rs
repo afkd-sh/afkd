@@ -46,6 +46,7 @@ use afkd_config::{
     LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, Step, StripSpans,
     Workflow,
 };
+use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
@@ -561,7 +562,14 @@ fn load_and_build(
     // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
     let process_groups = ChildProcessGroups::new();
     // Drive both validation layers and return the built services with the warnings.
-    let services = build_services(&config, &process_groups, None, None, LogFormat::Console)?;
+    let services = build_services(
+        &config,
+        &process_groups,
+        &ActiveRuns::new(),
+        None,
+        None,
+        LogFormat::Console,
+    )?;
     Ok((services, warnings))
 }
 
@@ -726,6 +734,13 @@ pub(crate) enum FirstBuild {
         /// **same** Arc a later cold reload builds against and a forced `kill_all` runs
         /// on (so reloaded children never outlive a `Q`).
         process_groups: Arc<ChildProcessGroups>,
+        /// The shared service → active-run-token registry the supervisor's Force arm
+        /// reads to SIGKILL a wedged service's in-flight child group (ADR-0026). Minted
+        /// here — the single production mint point, exactly as `process_groups` is — and
+        /// handed BOTH to every built service (which registers its fires into it) AND to
+        /// the Supervisor (which reads it), so the write and read sides are the same Arc.
+        /// A cold reload builds a reload-added service against this **same** retained Arc.
+        active_runs: Arc<ActiveRuns>,
         /// The constructed services (one supervised loop per service).
         services: Vec<SupervisedService>,
     },
@@ -753,9 +768,20 @@ pub(crate) fn build_first(
         ConfinerSelection::Confiner(confiner) => ChildProcessGroups::with_confiner(confiner),
         ConfinerSelection::Refused(why) => return Ok(FirstBuild::Refused(why.message())),
     };
-    let services = build_services(config, &process_groups, sink_for, reporter, format)?;
+    // Mint the shared active-run registry the same way (and place) as the chokepoint: one
+    // production mint point, handed to every runner below and returned for the Supervisor.
+    let active_runs = ActiveRuns::new();
+    let services = build_services(
+        config,
+        &process_groups,
+        &active_runs,
+        sink_for,
+        reporter,
+        format,
+    )?;
     Ok(FirstBuild::Ready {
         process_groups,
+        active_runs,
         services,
     })
 }
@@ -801,7 +827,11 @@ fn reload_needs_confiner_message() -> String {
 /// **Why the retained chokepoint, not a fresh one:** a forced shutdown calls `kill_all`
 /// on the chokepoint passed to `Supervisor::run`. Reloaded services must spawn through
 /// that **same** chokepoint or their children would survive a `Q`, so the reload builds
-/// against the retained `Arc`.
+/// against the retained `Arc`. The **same** argument holds for `active_runs` (ADR-0026):
+/// a reload-added/replaced service must register its fires into the **same** long-lived
+/// registry the Supervisor's Force arm reads, or a force-stop of that service would find
+/// no token and fail to kill its child — so the retained `active_runs` Arc threads through
+/// here too, exactly as `process_groups` does.
 ///
 /// **The confiner-presence guard (Feedback #1):** the chokepoint's confiner is baked in
 /// at construction. `select_confiner` on the new config is reconciled against
@@ -817,6 +847,7 @@ fn reload_needs_confiner_message() -> String {
 pub(crate) fn build_reload(
     path: impl AsRef<Path>,
     process_groups: &Arc<ChildProcessGroups>,
+    active_runs: &Arc<ActiveRuns>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -834,7 +865,14 @@ pub(crate) fn build_reload(
         // or confinement that the installed confiner can enforce. Build through the
         // shared start-up path so the reload gate and the start-up gate cannot drift.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
-            let services = build_services(&config, process_groups, sink_for, reporter, format)?;
+            let services = build_services(
+                &config,
+                process_groups,
+                active_runs,
+                sink_for,
+                reporter,
+                format,
+            )?;
             Ok(ReloadBuild::Ready {
                 config: Box::new(config),
                 services,
@@ -1428,6 +1466,7 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
 fn build_services(
     config: &Config,
     process_groups: &Arc<ChildProcessGroups>,
+    active_runs: &Arc<ActiveRuns>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -1489,6 +1528,7 @@ fn build_services(
         worker_requirements: &worker_requirements,
         registry: &registry,
         process_groups,
+        active_runs,
         fs: &fs,
         name_width,
         sink_for,
@@ -1521,6 +1561,12 @@ struct ConfigWiring<'a> {
     worker_requirements: &'a [HostRequirement],
     registry: &'a [(String, SandboxPolicy)],
     process_groups: &'a Arc<ChildProcessGroups>,
+    /// The shared service → active-run-token registry every built [`ServiceRunner`]
+    /// registers its fires into (ADR-0026), so the supervisor's Force arm can resolve
+    /// and SIGKILL a wedged service's in-flight child group. The **same** `Arc` the
+    /// Supervisor reads (minted by `build_first`); a throwaway on the hermetic
+    /// `validate`/`doctor` build, where no fire runs so registration is inert.
+    active_runs: &'a Arc<ActiveRuns>,
     /// The real filesystem seam the per-service build reads skill manifests through
     /// (ADR-0044): each service resolves its agents' skills and folds their declared
     /// executables into its host requirements at build time, **read-only** (no
@@ -1605,6 +1651,7 @@ fn build_service(
         worker_requirements,
         registry,
         process_groups,
+        active_runs,
         fs,
         name_width,
         sink_for,
@@ -2008,7 +2055,12 @@ fn build_service(
         // Arm the run-trace seam under the same gate as `run.log` (ADR-0068): the keyless
         // `PerRunSubdir` path opens each fire's `trace.jsonl` on this sink beside the
         // `run.log`, lazily on the first node; `None` on the `validate`/`doctor` build.
-        .with_trace_sink(trace_sink);
+        .with_trace_sink(trace_sink)
+        // Register every fire's run token in the shared registry the supervisor's Force
+        // arm reads (ADR-0026), so a force-stop can SIGKILL a wedged service's in-flight
+        // child group. The **same** `Arc` the Supervisor is handed (via `build_first`);
+        // inert on the `validate`/`doctor` build (a throwaway registry, no fire runs).
+        .with_active_runs(Arc::clone(active_runs));
 
     Ok(SupervisedService {
         name: service.name.clone(),
@@ -2980,8 +3032,15 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
         let config = load(path).expect("the embedded config template parses");
         let process_groups = ChildProcessGroups::new();
-        build_services(&config, &process_groups, None, None, LogFormat::Console)
-            .expect("the embedded config template constructs");
+        build_services(
+            &config,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("the embedded config template constructs");
         validate(path).expect("the embedded config template validates through the public wrapper");
     }
 
@@ -3002,8 +3061,15 @@ mod tests {
             "the active config must run exactly the welcome service, got {names:?}"
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&config, &process_groups, None, None, LogFormat::Console)
-            .expect("the welcome service constructs");
+        let services = build_services(
+            &config,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("the welcome service constructs");
         assert_eq!(
             services.len(),
             1,
@@ -3840,8 +3906,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid providers");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid providers");
         // Both kinds are now wired through the same process-groups + supervisor seam.
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "tick");
@@ -3876,8 +3949,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("constructs");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("constructs");
 
         let confined = services.iter().find(|s| s.name == "confined").unwrap();
         // init: one outermost `in_sandbox locked`, the original inner `in_sandbox`
@@ -3936,8 +4016,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid providers");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -3951,8 +4038,14 @@ mod tests {
             r#"service s { work_dir "/r"; trigger gitea { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
-        else {
+        let Err(err) = build_services(
+            &issue,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad gitea setting to fail validation");
         };
         assert!(
@@ -3964,7 +4057,14 @@ mod tests {
         let pr = load_src(
             r#"service s { work_dir "/r"; trigger gitea_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &pr,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected source_label to be rejected under gitea_pr_review");
         };
         assert!(
@@ -4027,8 +4127,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid providers");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -4064,8 +4171,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid providers");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "issues");
         assert_eq!(services[1].name, "reviews");
@@ -4079,8 +4193,14 @@ mod tests {
             r#"service s { work_dir "/r"; trigger gitlab { project "g/w" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
-        else {
+        let Err(err) = build_services(
+            &issue,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad gitlab setting to fail validation");
         };
         assert!(
@@ -4090,7 +4210,14 @@ mod tests {
         let mr = load_src(
             r#"service s { work_dir "/r"; trigger gitlab_mr_review { project "g/w" source_label "x" } run { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&mr, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &mr,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected source_label to be rejected under gitlab_mr_review");
         };
         assert!(
@@ -4107,8 +4234,14 @@ mod tests {
             r#"service s { work_dir "/r"; trigger github { repo "a/b" bogus "x" } run { run_cmd "t" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&issue, &process_groups, None, None, LogFormat::Console)
-        else {
+        let Err(err) = build_services(
+            &issue,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad github setting to fail validation");
         };
         assert!(
@@ -4118,7 +4251,14 @@ mod tests {
         let pr = load_src(
             r#"service s { work_dir "/r"; trigger github_pr_review { repo "a/b" source_label "x" } run { run_cmd "t" } }"#,
         );
-        let Err(err) = build_services(&pr, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &pr,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected source_label to be rejected under github_pr_review");
         };
         assert!(
@@ -4779,8 +4919,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid wall-clock providers");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid wall-clock providers");
         assert_eq!(services.len(), 2);
         assert_eq!(services[0].name, "report");
         assert_eq!(services[1].name, "sweep");
@@ -4792,7 +4939,14 @@ mod tests {
         // kind — the same provider-validation path interval/trello take.
         let cfg = load_src(r#"service r { trigger daily { at "9:00" } run { run_cmd "true" } }"#);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad daily time to fail validation");
         };
         match err {
@@ -4811,7 +4965,14 @@ mod tests {
             r#"service r { trigger hourly { between "08:00" "20:00" } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a missing hourly `at` to fail validation");
         };
         assert!(
@@ -4833,8 +4994,15 @@ mod tests {
             }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("valid watch provider");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("valid watch provider");
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].name, "docs");
     }
@@ -4847,7 +5015,14 @@ mod tests {
             r#"service r { work_dir "/tmp"; trigger fswatch { paths "x"; events touch } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad watch event kind to fail validation");
         };
         assert!(
@@ -4863,7 +5038,14 @@ mod tests {
             r#"service r { work_dir "/tmp"; trigger fswatch { debounce 1s } run { run_cmd "true" } }"#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a missing watch `paths` to fail validation");
         };
         assert!(
@@ -4881,7 +5063,14 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected an unknown-worker-kind error");
         };
         assert!(
@@ -4896,7 +5085,14 @@ mod tests {
         // computed from the registry's registered kinds (no dead `None`).
         let cfg = load_src(r#"service tick { trigger intervl { } }"#);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected an unknown-trigger-kind error");
         };
         match err {
@@ -4930,7 +5126,14 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected the override variant to fail provider validation");
         };
         match err {
@@ -4956,8 +5159,15 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("a valid override variant validates");
+        build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("a valid override variant validates");
     }
 
     #[test]
@@ -5070,7 +5280,14 @@ mod tests {
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        match build_services(&cfg, &process_groups, None, None, LogFormat::Console) {
+        match build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) {
             Err(ConfigError::InvalidSetting { kind, problem, .. }) => {
                 assert_eq!(kind, "sandbox");
                 assert!(
@@ -5089,8 +5306,15 @@ mod tests {
     fn gather_for(src: &str) -> Vec<HostRequirement> {
         let cfg = load_src(src);
         let process_groups = ChildProcessGroups::new();
-        let services = build_services(&cfg, &process_groups, None, None, LogFormat::Console)
-            .expect("constructs");
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("constructs");
         gather_host_requirements(&services)
     }
 
@@ -5279,7 +5503,14 @@ mod tests {
         );
         let cfg = load_src(&src);
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("a malformed skill manifest must fail the build");
         };
         assert!(
@@ -5503,7 +5734,14 @@ from . import helper
             "#,
         );
         let process_groups = ChildProcessGroups::new();
-        let Err(err) = build_services(&cfg, &process_groups, None, None, LogFormat::Console) else {
+        let Err(err) = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) else {
             panic!("expected a bad-setting error");
         };
         match err {
@@ -6064,7 +6302,15 @@ from . import helper
             r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::new();
-        match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
+        match build_reload(
+            &path,
+            &groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("loads + builds")
         {
             ReloadBuild::Ready { config, services } => {
                 assert_eq!(config.services.len(), 1);
@@ -6092,7 +6338,15 @@ from . import helper
             "#,
         );
         let groups = ChildProcessGroups::new(); // started without a confiner
-        let build = build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads");
+        let build = build_reload(
+            &path,
+            &groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("loads");
         assert!(
             matches!(build, ReloadBuild::Refused(_)),
             "a reload that newly needs a confiner the chokepoint lacks must be refused"
@@ -6108,7 +6362,15 @@ from . import helper
             r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        match build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads + builds")
+        match build_reload(
+            &path,
+            &groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("loads + builds")
         {
             ReloadBuild::Ready { .. } => {}
             ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
@@ -6132,7 +6394,15 @@ from . import helper
             "#,
         );
         let groups = ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
-        let build = build_reload(&path, &groups, None, None, LogFormat::Console).expect("loads");
+        let build = build_reload(
+            &path,
+            &groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("loads");
         if bwrap_available() {
             assert!(
                 matches!(build, ReloadBuild::Ready { .. }),
@@ -6152,7 +6422,14 @@ from . import helper
         let groups = ChildProcessGroups::new();
         // `ReloadBuild` is not `Debug` (it carries built services), so match rather than
         // `expect_err`.
-        match build_reload(&path, &groups, None, None, LogFormat::Console) {
+        match build_reload(
+            &path,
+            &groups,
+            &ActiveRuns::new(),
+            None,
+            None,
+            LogFormat::Console,
+        ) {
             Err(ConfigError::UnknownKind { role, .. }) => assert_eq!(role, "trigger"),
             Err(other) => panic!("unexpected error kind: {other:?}"),
             Ok(_) => panic!("a malformed reload must surface a ConfigError, not build"),

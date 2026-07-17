@@ -536,6 +536,17 @@ impl ProcessGroups for ChildProcessGroups {
         }
     }
 
+    /// SIGKILL every group registered under `token` immediately — the
+    /// operator-confirmed force-stop path (ADR-0026). Structurally [`Self::kill_all`]
+    /// filtered by `token`: no escalation grace, so a killed agent gets no window
+    /// to finish a side effect. Best-effort — a group already gone errors and is
+    /// ignored.
+    fn kill_group_now(&self, token: &str) {
+        for group in lock(&self.groups).iter().filter(|g| g.token == token) {
+            let _ = killpg(group.pgid, Signal::SIGKILL);
+        }
+    }
+
     fn kill_all(&self) {
         for group in lock(&self.groups).iter() {
             // Forced shutdown: a single SIGKILL to every tracked group so no
@@ -1034,6 +1045,56 @@ mod tests {
 
         assert!(!status.success(), "killed sleep must not exit success");
         assert!(!group_present(pgid), "group must be gone after kill_group");
+    }
+
+    /// The operator-confirmed force-stop ([`ProcessGroups::kill_group_now`]) must
+    /// SIGKILL the named token's group **immediately** and leave every other
+    /// token's group alive — it is token-scoped, unlike `kill_all`. Spawn two
+    /// real `sleep` groups under different tokens, `kill_group_now` one, and
+    /// assert only that one dies.
+    #[test]
+    fn kill_group_now_kills_only_the_named_token() {
+        let process_groups = ChildProcessGroups::new();
+
+        let spawn = |token: &str| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0);
+            let child = cmd.spawn().expect("spawn sleep");
+            let pgid = Pid::from_raw(child.id() as i32);
+            process_groups.register(token, pgid);
+            (child, pgid)
+        };
+        let (target, target_pgid) = spawn("run-target");
+        let (spared, spared_pgid) = spawn("run-spared");
+
+        // A reaper for the target so its SIGKILL is reaped and the probe sees ESRCH.
+        let reaper = thread::spawn(move || {
+            let mut target = target;
+            target.wait()
+        });
+
+        process_groups.kill_group_now("run-target");
+        let status = reaper.join().expect("reaper joins").expect("waited");
+
+        assert!(!status.success(), "SIGKILLed sleep must not exit success");
+        assert!(
+            RealOps(target_pgid).wait_until_gone(GRACES[0]),
+            "the named token's group must be gone after kill_group_now"
+        );
+        assert!(
+            group_present(spared_pgid),
+            "another token's group must survive a scoped kill_group_now"
+        );
+
+        // Teardown: reap the spared group so the test leaves nothing behind.
+        process_groups.kill_all();
+        let mut spared = spared;
+        let _ = spared.wait();
+        process_groups.deregister(target_pgid);
+        process_groups.deregister(spared_pgid);
     }
 
     /// Forced shutdown (the second interrupt) must kill the whole spawned
