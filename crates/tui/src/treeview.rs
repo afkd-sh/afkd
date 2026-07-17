@@ -71,8 +71,8 @@ pub enum Connector {
 /// One flattened, renderable row of the run tree (ADR-0068): the neutral value the shell
 /// maps to a styled line. It carries only **facts** — the ancestor guides, its own
 /// connector, the collapse chevron, the kind, the label, the display status, and whether
-/// the row is the cursor / a recovered rollup — never a rendered span or a hue (the
-/// `Row.fail_count` idiom: carry the fact, the shell owns the colour).
+/// the row is the cursor / a recovered rollup — never a rendered span or a hue (the neutral
+/// `Row`/`Badge` idiom: carry the fact, the shell owns the colour via `status_style`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeRow {
     /// The node's per-service id — the cursor key, and the identity the model's

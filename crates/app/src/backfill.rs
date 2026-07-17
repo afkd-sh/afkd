@@ -25,6 +25,7 @@
 //! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use afkd_engine::log::LogStream;
 use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY};
@@ -95,7 +96,40 @@ pub(crate) fn backfill_latest_runs(
                 node: None,
             });
         }
+        // Seed the list `Activity` anchor to the run's **recorded** last-output time, overriding
+        // the `now` stamp the replayed folds above left behind (ADR-0030) — else a just-attached
+        // client's backfilled services all read `0s`. The last write on disk is the latest of the
+        // run's `run.log`/`trace.jsonl` mtimes; age it against `now` on this one local machine
+        // (the whole backfill is local-disk-only, so a `now − mtime` subtraction is legitimate, not
+        // the ADR-0060 §3 cross-machine hazard). `Instant::now() − age` re-anchors on the client's
+        // own monotonic clock; `checked_sub` saturates a would-be-negative anchor (an mtime that
+        // predates this process's boot on `CLOCK_MONOTONIC`) back toward now. A file that cannot be
+        // stat'd degrades to skipping the seed, leaving the fold's `now` stamp.
+        if let Some(age) = recorded_activity_age(&run_dir) {
+            let anchor = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            model.seed_activity(&svc.name, anchor);
+        }
     }
+}
+
+/// The age of a run's **last written output** — `now` minus the newest of the run dir's
+/// `run.log`/`trace.jsonl` modification times (ADR-0030). A faithful proxy for "when did this
+/// service last emit", far simpler than parsing the last log line's civil `StampTime` back to an
+/// epoch (no epoch helper on `StampTime`, timezone-fiddly). Best-effort: `None` when neither file
+/// can be stat'd (the caller then leaves the replayed fold's `now` stamp). Same-machine `now −
+/// mtime`, safe because the backfill reads only the local daemon's own disk.
+fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
+    let mtime = [RUN_LOG_FILE, TRACE_FILE]
+        .iter()
+        .filter_map(|f| std::fs::metadata(run_dir.join(f)).ok()?.modified().ok())
+        .max()?;
+    // A clock skew that puts the file "in the future" saturates to ZERO (reads `0s`, honest
+    // enough), never an error.
+    Some(
+        SystemTime::now()
+            .duration_since(mtime)
+            .unwrap_or(Duration::ZERO),
+    )
 }
 
 /// A service's **recent** run sub-directories under `~/.afkd/runs/<service>/`, ordered
@@ -327,6 +361,84 @@ mod tests {
         // The log ring holds both tailed lines, oldest→newest, tag intact.
         let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(lines, vec!["[web] hello", "[web] bye"]);
+    }
+
+    #[test]
+    fn backfilled_activity_is_recorded_time_not_zero() {
+        // ADR-0030: after a client restart, a backfilled service's `Activity` reads an
+        // honest recorded-time age — the run's last-output (file mtime) age — not `0s`. Two
+        // guards, per the CLOCK_MONOTONIC hazard: (b) assert directly on the computed `age`
+        // Duration (independent of the monotonic clock's boot slack), and (a) assert the
+        // rendered cell reads a coarse minute-band token, not `0s`.
+        use afkd_tui::list_view;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = write_run(home.path(), "web", "260714-093015");
+        // Stamp the run's files to ~90s in the past — a modest offset comfortably under any
+        // runner's host uptime, so the seed math never underflows the monotonic clock.
+        let now_epoch = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs();
+        set_mtime(&run_dir.join(RUN_LOG_FILE), now_epoch - 90);
+        set_mtime(&run_dir.join(TRACE_FILE), now_epoch - 90);
+
+        // Guard (b): the recorded age is ~90s, computed from the mtime — not ~0.
+        let age = recorded_activity_age(&run_dir).expect("an age from the run's files");
+        assert!(
+            age >= Duration::from_secs(85),
+            "the age is recorded-time-based (~90s), not now: {age:?}",
+        );
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert!(
+            card.last_activity_at.is_some(),
+            "the backfill seeded the activity anchor"
+        );
+
+        // Guard (a): the rendered `Activity` cell reads the minute band ("1m"), not "0s" —
+        // observed through the real list render. A one-card top-level model puts the service
+        // at row 0.
+        let v = list_view(&model, Instant::now());
+        assert_eq!(
+            v.rows[0].activity, "1m",
+            "the backfilled Activity renders the recorded ~90s age, not 0s: {:?}",
+            v.rows[0].activity,
+        );
+    }
+
+    #[test]
+    fn a_never_run_service_leaves_activity_blank() {
+        // A never-active service (no run dir on disk) is never seeded, so its anchor stays
+        // `None` → the layout renders a blank `Activity` cell. Likewise a busy service, which
+        // the backfill skips entirely (its live stream owns the current run).
+        use afkd_tui::list_view;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        // No runs written for "web" at all.
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        assert!(
+            model.cards[0].last_activity_at.is_none(),
+            "a never-run service is never seeded"
+        );
+        let v = list_view(&model, Instant::now());
+        assert_eq!(
+            v.rows[0].activity, "",
+            "a never-active service renders blank"
+        );
+
+        // A busy service with a run on disk is skipped, so it too stays unseeded.
+        write_run(home.path(), "busy", "260714-093015");
+        let mut busy = model_with_card("busy");
+        backfill_latest_runs(&mut busy, &[service_state("busy", 4200)], Some(home.path()));
+        assert!(
+            busy.cards[0].last_activity_at.is_none(),
+            "a busy service is skipped, so its anchor stays None"
+        );
     }
 
     #[test]

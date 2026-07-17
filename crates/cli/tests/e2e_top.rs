@@ -184,7 +184,9 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // A 5 s interval fires `true` instantly, so it re-arms every ~5 s (two full cycles inside
     // the budget). The label reads `interval 5s`; the countdown tokens {4s,3s,2s,1s} never
-    // collide with the label's `5s`, nor with the `0` Runs/Errors cells.
+    // collide with the label's `5s`. (The `Activity` cell cycles a low age off each fire's trace
+    // and co-exists on the row, but never invalidates the re-arm detection — the countdown
+    // genuinely re-arms daemon-side, and every band it passes through is on screen regardless.)
     let dir = dir_with_config(
         r#"
         service svc {
@@ -456,6 +458,84 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
             .lines()
             .any(|l| l.contains("svc") && l.contains("🔶"))),
         "the svc row never grew to the large orange 🔶 on a re-fire with failed fires; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The list `Activity` column end-to-end (ADR-0030): the coarse age since a service
+/// last emitted observable output, live over the wire, both **ticking** between emissions and
+/// **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its `Next` cell is
+/// blank and — while `Idle` — its `Elapsed` is blank too, leaving `Activity` the *only* duration
+/// token on the row) has a `run` that **echoes output**. The service's arming already counts as
+/// observable output (a persisted trace node the on-attach backfill seeds), so its `Activity`
+/// starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s → 1s → 2s …`).
+/// A force-fire (`t`) then echoes a fresh line, so the client folds `apply_log`/`apply_trace` and
+/// re-stamps `last_activity_at` — the age **drops back to `0s`**. Observing the climb *then* the
+/// reset proves the age is a live signal folded at the real wire chokepoint, not a frozen value.
+#[test]
+fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          run { run_cmd "echo ALIVE''MARK" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // The Activity header renders, and the never-fired `none` svc settles `Idle`.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Activity")
+            && s.lines().any(|l| l.contains("svc") && l.contains("Idle"))),
+        "the svc row never settled Idle under an Activity column; last screen:\n{}",
+        tui.screen()
+    );
+    // The Activity age ticks up off the heartbeat while the svc sits quiet — a `none` service
+    // never self-fires, so it climbs monotonically from its arm-time stamp. Catch it at `3s`,
+    // a clear non-zero band that only the tick can produce.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Idle") && l.contains("3s"))),
+        "the svc row's Activity never ticked up to a live non-zero age; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire it (`t` on the selected member): the `run` echoes a line, so the client folds a
+    // fresh log + trace and re-stamps the anchor — the age drops back to `0s` (a reset only a
+    // real emission can produce, since the quiet climb is monotonic upward).
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("0s"))),
+        "the svc row's Activity never refreshed back to 0s after the fire's output; last \
          screen:\n{}",
         tui.screen()
     );
@@ -2399,14 +2479,14 @@ fn top_force_stops_a_wedged_stopping_service() {
     );
 }
 
-/// The width-derived column set over the wire (from `narrow_terminal_hides_the_runs_and_
-/// errors_columns`): layout is a pure client-side render of the pinned PTY width, so it ports
-/// directly. One daemon, two **sequential** attaches — at 86 cols the list drops
-/// `Runs`/`Errors` so the flexing `Service` column keeps its room; the client detaches; a
-/// re-attach at 87 cols brings both columns back (also exercising the re-attach path). The
-/// boundary is inclusive (86 hides, 87 shows) — the off-by-one is the whole feature.
+/// The `Activity` column survives a narrow terminal over the wire (ADR-0030 retired the narrow
+/// shed): layout is a pure client-side render of the pinned PTY width, so it ports directly. One
+/// daemon, two **sequential** attaches — at 86 cols the six-column set (with `Activity`, never the
+/// removed `Runs`/`Errors`) renders and the flexing `Service` column absorbs the squeeze; the
+/// client detaches; a re-attach at 87 cols shows the same set (also exercising the re-attach path).
+/// The old off-by-one narrow boundary is gone — every column shows at every width.
 #[test]
-fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
+fn top_activity_column_survives_narrow() {
     let dir = dir_with_config(
         r#"
         service svc {
@@ -2422,66 +2502,55 @@ fn top_narrow_terminal_hides_the_runs_and_errors_columns() {
         "the daemon never bound its control socket"
     );
 
-    // The columns that survive at every width — the header row is fully painted once the last
-    // of them lands, so this doubles as the redraw signal.
+    // The header row is fully painted once `Elapsed` lands; `Activity` is the new signal column.
     let painted = |s: &str| s.contains("Service") && s.contains("Elapsed") && s.contains("svc");
 
-    // First attach at 86 cols: Runs/Errors are hidden, Trigger survives. Groups default
-    // collapsed (ADR-0066), so expand the leading header (`l`) to reveal the svc row.
-    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 86, 24);
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains('⊞')),
-        "the collapsed group header never rendered at 86 cols; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"l");
-    assert!(
-        tui.wait_until(BUDGET, painted),
-        "the list never painted at 86 cols; last screen:\n{}",
-        tui.screen()
-    );
-    let narrow = tui.screen();
-    assert!(
-        !narrow.contains("Runs"),
-        "the Runs column must be hidden at 86 cols; screen:\n{narrow}"
-    );
-    assert!(
-        !narrow.contains("Errors"),
-        "the Errors column must be hidden at 86 cols; screen:\n{narrow}"
-    );
-    assert!(
-        narrow.contains("Trigger"),
-        "Trigger survives the narrow layout; screen:\n{narrow}"
-    );
-    tui.send(b"q");
+    // At 86 and 87 cols alike: the full set renders — `Activity`/`Trigger` present, the removed
+    // `Runs`/`Errors` absent. Groups default collapsed (ADR-0066), so expand the leading header
+    // (`l`) to reveal the svc row.
+    for cols in [86u16, 87u16] {
+        let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
+        assert!(
+            tui.wait_until(BUDGET, |s| s.contains('⊞')),
+            "the collapsed group header never rendered at {cols} cols; last screen:\n{}",
+            tui.screen()
+        );
+        tui.send(b"l");
+        assert!(
+            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Activity")),
+            "the list never painted with Activity at {cols} cols; last screen:\n{}",
+            tui.screen()
+        );
+        let screen = tui.screen();
+        assert!(
+            !screen.contains("Runs"),
+            "the removed Runs column must not render at {cols} cols; screen:\n{screen}"
+        );
+        assert!(
+            !screen.contains("Errors"),
+            "the removed Errors column must not render at {cols} cols; screen:\n{screen}"
+        );
+        assert!(
+            screen.contains("Trigger"),
+            "Trigger survives at {cols} cols; screen:\n{screen}"
+        );
+        tui.send(b"q");
+        assert_eq!(
+            tui.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "the {cols}-col client detaches with exit 0"
+        );
+    }
+
+    // Both observer clients detached; the daemon still drains cleanly on SIGINT (exit 0).
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(
-        tui.wait_exit(BUDGET).status.code(),
+        out.status.code(),
         Some(0),
-        "the narrow client detaches with exit 0"
+        "the daemon drains cleanly (exit 0) after both clients detach; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-
-    // Re-attach one cell wider: the full six-column layout is back (and the daemon accepted a
-    // second client after the first detached). Expand the leading header again — a fresh
-    // attach boots fully collapsed (ADR-0066).
-    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 87, 24);
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains('⊞')),
-        "the collapsed group header never rendered at 87 cols; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"l");
-    assert!(
-        tui.wait_until(BUDGET, |s| painted(s) && s.contains("Errors")),
-        "the six-column list never painted at 87 cols on re-attach; last screen:\n{}",
-        tui.screen()
-    );
-    let wide = tui.screen();
-    assert!(
-        wide.contains("Runs"),
-        "the Runs column returns at 87 cols; screen:\n{wide}"
-    );
-
-    detach_and_drain(tui, daemon);
 }
 
 /// The per-service **flat log** as a drill-down from the run tree over the wire (ADR-0068

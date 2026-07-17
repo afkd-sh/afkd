@@ -31,11 +31,12 @@ pub enum Column {
     State,
     /// The trigger·cadence label.
     Trigger,
-    /// The bare total of fires.
-    Runs,
-    /// The bare failure count — still backed by the `fails` identifiers throughout
-    /// (`Row::fails`, `FAILS_COL_WIDTH`); only the *label* is `Errors` (ADR-0030).
-    Errors,
+    /// The coarse **age since the service last emitted observable output** — a child/log line
+    /// or a trace event (ADR-0030): the minute-to-minute liveness signal that replaced the
+    /// `Runs`/`Errors` accumulators (which live on in the info view). Blank for a never-active
+    /// service; a group header rolls up to its most-recent member. Rendered by
+    /// [`activity_cell`] via the shared single-unit [`format_next`] formatter.
+    Activity,
     /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
     /// coarse duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
     /// every other case (running, stopped, crashed, no-schedule idle, group header): the
@@ -47,12 +48,11 @@ pub enum Column {
 
 /// The list columns in render order — the one source the header, the widths, the row
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
-pub(crate) const COLUMN_ORDER: [Column; 7] = [
+pub(crate) const COLUMN_ORDER: [Column; 6] = [
     Column::Service,
     Column::State,
     Column::Trigger,
-    Column::Runs,
-    Column::Errors,
+    Column::Activity,
     Column::Next,
     Column::Elapsed,
 ];
@@ -107,8 +107,7 @@ impl Column {
             Column::State => "State",
             Column::Service => "Service",
             Column::Trigger => "Trigger",
-            Column::Runs => "Runs",
-            Column::Errors => "Errors",
+            Column::Activity => "Activity",
             Column::Next => "Next",
             Column::Elapsed => "Elapsed",
         }
@@ -131,15 +130,12 @@ pub struct Row {
     pub name: String,
     /// The trigger·cadence label.
     pub trigger: String,
-    /// The run-total cell (e.g. `142`) — the bare count of fires.
-    pub runs: String,
-    /// The failure-count cell (e.g. `4`) — the display string only; the shell decides
-    /// its colour from [`fail_count`](Self::fail_count), not by parsing this.
-    pub fails: String,
-    /// The raw failure count, carried as **data** so the shell styles the `fails` cell
-    /// (red when `> 0`) without re-parsing the string. Colour lives in the shell
-    /// (ADR-0024 boundary): the neutral `Row` carries only `String`/`u64`, never a hue.
-    pub fail_count: u64,
+    /// The `activity` cell: the coarse age since the service last emitted observable output
+    /// (ADR-0030), a bare single-unit duration (`5s`/`12m`/`2h`), empty when the service has
+    /// never been active. Pre-rendered from the card's `last_activity_at` anchor against the
+    /// front-end clock (the shared [`format_next`] shape), ticking for free off the heartbeat.
+    /// A group header carries its most-recent member's age; a peek sub-row is blank.
+    pub activity: String,
     /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
     /// next check (ADR-0070), a bare coarse duration, empty in every other case. The
     /// complement of [`elapsed`](Self::elapsed) — a row is either running (Elapsed, no Next)
@@ -296,10 +292,10 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 collapsed,
             } => {
                 // A group header shows chevron + icon + name + member count, plus the
-                // aggregate cells folded from its visible members (ADR-0066/ADR-0064): summed
-                // Runs/Errors and the longest-running member's Elapsed. The rollup is re-derived from the model by
-                // name (VisibleRow::Group carries only the member count), matching
-                // `visible_rows`'s recompute posture.
+                // aggregate cells folded from its visible members (ADR-0066/ADR-0064): the
+                // most-recent member's Activity and the longest-running member's Elapsed. The
+                // rollup is re-derived from the model by name (VisibleRow::Group carries only
+                // the member count), matching `visible_rows`'s recompute posture.
                 let rollup = model.group_rollup(name);
                 // Squared plus/minus (`⊞`/`⊟`), not triangles, for the collapse glyph.
                 // The collapsed `▸` (U+25B8) is a scaled `▶` (U+25B6) — the busy/running
@@ -323,15 +319,14 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     // A group header's footer reads the whole `service` cell, not this.
                     name: String::new(),
                     trigger: format!("{members} {svc_word}"),
-                    // The Runs/Errors totals ride the same Runs/Errors columns a service row
-                    // uses, so on a narrow terminal (≤ NARROW_MAX_WIDTH) they vanish **with**
-                    // those columns — a deliberate decision, not an oversight: the counts are
-                    // non-lossy (they are on the info view), and the one thing that must
-                    // survive a collapse — the `✕` crash badge — lives in the State cell,
-                    // which never drops. No special-casing, one column set for both row kinds.
-                    runs: rollup.runs.to_string(),
-                    fails: rollup.fails.to_string(),
-                    fail_count: rollup.fails,
+                    // The group `Activity` cell is the **most-recent** member's last-output age
+                    // (ADR-0030) — "this group was last alive X ago" — unlike the old summed
+                    // Runs/Errors. Blank when no member has ever been active. Survives a narrow
+                    // terminal like every column now (the narrow shed is gone: Activity is the
+                    // live signal, not a redundant accumulator).
+                    activity: rollup.latest_activity.map_or(String::new(), |a| {
+                        format_next(now.saturating_duration_since(a))
+                    }),
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
                     // countdown is a number that belongs to no member (the `1b1ac8d`
                     // aggregate lesson) — the earliest-firing member is a future change, not a
@@ -351,14 +346,6 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 last,
                 top_level,
             } => {
-                let runs = card.fires.to_string();
-                // The Errors cell is the bare failure count: a healthy service reads a calm
-                // `0`, never a scary secondary number. afkd's own swallowed trigger
-                // diagnostics (the `errors` tally) are deliberately kept out of the list row
-                // and surfaced only in the info view's `Diagnostics (swallowed)` row, so a
-                // background poll hiccup never makes an idle service look broken (ADR-0030 §B).
-                // The shell styles this cell red when `fail > 0`, dim otherwise.
-                let fails = card.fail.to_string();
                 // Render each card by its REAL badge, including during a drain (ADR-0026 quit
                 // frame): the engine emits `service_stopping` at the `Running → Stopping`
                 // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
@@ -388,9 +375,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     service: format!("{connector}{} {}", card_icon(card), card.name),
                     name: card.name.clone(),
                     trigger: card.trigger_label.clone(),
-                    runs,
-                    fails,
-                    fail_count: card.fail,
+                    activity: activity_cell(card, now),
                     next,
                     elapsed,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
@@ -451,9 +436,10 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     service,
                     name: String::new(),
                     trigger: String::new(),
-                    runs: String::new(),
-                    fails: String::new(),
-                    fail_count: 0,
+                    // A peek line is a sub-row of a service, not a service with its own
+                    // last-output age — its per-node liveness lives on the tree's TOOK/ST rail
+                    // (out of scope here), so its `Activity` cell is blank.
+                    activity: String::new(),
                     next: String::new(),
                     elapsed: String::new(),
                     kind: RowKind::Peek { status },
@@ -499,6 +485,19 @@ fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
     }
 }
 
+/// The `Activity` cell: the coarse age since the service last emitted observable output
+/// (ADR-0030), measured from the card's [`last_activity_at`](crate::model::CardModel::last_activity_at)
+/// anchor against the front-end clock. Blank when the service has **never** been active
+/// (`None`) — the "never-active → blank" rule the column turns on; a service active *right
+/// now* reads `0s` (an anchor at `now`), never blank. Ticks for free off the shell's 1 Hz
+/// heartbeat: the same `now` grows the age between emissions (`5s → 6s → 1m`), a quiet
+/// long-running fire's "go look" signal. Reuses [`format_next`]'s single-unit coarse shape.
+fn activity_cell(card: &crate::model::CardModel, now: Instant) -> String {
+    card.last_activity_at.map_or(String::new(), |a| {
+        format_next(now.saturating_duration_since(a))
+    })
+}
+
 /// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
 /// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
 /// [`next_fire_at`](crate::model::CardModel::next_fire_at) deadline — the complementary
@@ -518,13 +517,14 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
     }
 }
 
-/// Format a next-fire countdown as **single-unit coarse** text: the one largest whole
-/// unit, seconds only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. Deliberately
-/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 0s"`): a countdown
-/// that shows a seconds field jitters every tick (`9m 0s → 8m 59s`), whereas the coarse
-/// single unit is glanceable and low-jitter (ADR-0070 §3) and, being content-narrow, keeps
-/// the column from reflowing as it descends `10m → 9m → 59s`. A long-interval next-fire
-/// reads `365d`.
+/// Format a duration as **single-unit coarse** text: the one largest whole unit, seconds
+/// only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. The shared shape for a
+/// next-fire **countdown** ([`next_cell`]) *and* a last-output **age** ([`activity_cell`]) —
+/// one formatter, no fourth divergent variant. Deliberately distinct from [`format_elapsed`]
+/// (which shows two units, e.g. `"12m 0s"`): a value that shows a seconds field jitters every
+/// tick (`9m 0s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter
+/// (ADR-0070 §3) and, being content-narrow, keeps the column from reflowing as it descends
+/// `10m → 9m → 59s`. A long-interval next-fire (or a long-idle age) reads `365d`.
 ///
 /// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test so the
 /// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
@@ -1552,19 +1552,31 @@ mod tests {
     }
 
     #[test]
-    fn group_row_carries_summed_runs_and_fails() {
-        // The group header's Runs/Errors cells are the member totals, and `fail_count`
-        // rides as data for the shell's red-when-nonzero styling.
+    fn group_row_activity_is_the_most_recent_member() {
+        // The group header's Activity cell is the **most-recent** member's last-output
+        // age (max instant / min age), unlike the old summed Runs/Errors. Two members emitted
+        // at different times; the header reads the *newer* one's age. A member never active is
+        // ignored (contributes no instant).
+        let t0 = Instant::now();
         let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
-        m.cards[0].fires = 100;
-        m.cards[0].fail = 3;
-        m.cards[2].fires = 57;
-        m.cards[2].fail = 4;
+        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(300)); // 5m before `now`
+        m.cards[2].last_activity_at = Some(t0 + Duration::from_secs(540)); // 1m before `now` (newer)
+        let now = t0 + Duration::from_secs(600);
+        let v = view(&m, now);
+        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m"`).
+        assert_eq!(v.rows[0].activity, "1m");
+    }
+
+    #[test]
+    fn group_row_activity_is_blank_with_no_active_member() {
+        // The blank boundary: a group whose members have never emitted output carries no
+        // group Activity — the never-active → blank rule folded over a group.
+        let m = grouped();
         let v = view(&m, m.started);
-        // Row 0 is the web.conf header.
-        assert_eq!(v.rows[0].runs, "157");
-        assert_eq!(v.rows[0].fails, "7");
-        assert_eq!(v.rows[0].fail_count, 7);
+        assert_eq!(
+            v.rows[0].activity, "",
+            "no member ever active ⇒ blank group Activity"
+        );
     }
 
     #[test]
@@ -1721,11 +1733,12 @@ mod tests {
 
     #[test]
     fn columns_are_the_adr_target_order() {
-        // Labels are Title Case; the Activity column is gone (ADR-0070), Service is now
-        // the flex sink, `Next` sits between Errors and Elapsed.
+        // Labels are Title Case; Service is the flex sink. The `Runs`/`Errors` accumulator pair
+        // is replaced by a single `Activity` (last-output age) column (ADR-0030), so the order
+        // is Service·State·Trigger·Activity·Next·Elapsed.
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Runs", "Errors", "Next", "Elapsed"]
+            ["Service", "State", "Trigger", "Activity", "Next", "Elapsed"]
         );
     }
 
@@ -1834,6 +1847,68 @@ mod tests {
         assert_eq!(s(23 * 3600), "23h");
         assert_eq!(s(86_400), "1d");
         assert_eq!(s(365 * 86_400), "365d");
+    }
+
+    /// The `activity` cell of the lone service row at `now`.
+    fn activity_of(m: &DashboardModel, now: Instant) -> String {
+        let v = view(m, now);
+        service_rows(&v)[0].activity.clone()
+    }
+
+    #[test]
+    fn activity_is_blank_until_the_service_is_active_then_zero_at_now() {
+        // AC "never-active → blank": the whole column turns on this boundary. A never-active
+        // card (`last_activity_at == None`) renders `""`; a card active *right now* (an anchor
+        // at `now`) renders `"0s"`, NOT blank — active-just-now is distinct from never-active.
+        let mut m = next_model(Badge::Idle);
+        let now = Instant::now();
+        assert_eq!(activity_of(&m, now), "", "never active ⇒ blank");
+        m.cards[0].last_activity_at = Some(now);
+        assert_eq!(
+            activity_of(&m, now),
+            "0s",
+            "active just now ⇒ 0s, not blank"
+        );
+    }
+
+    #[test]
+    fn activity_ticks_on_the_heartbeat_between_emissions() {
+        // AC "refreshes on emission, ticks between": with no new stamp, advancing the shared
+        // `now` grows the cell off the 1 Hz heartbeat — a quiet long-running fire's age climbs
+        // `5s → 1m → 2h` (the coarse single-unit shape), the "go look" signal. A fresh stamp
+        // resets it back toward `0s`. (Forward-only `Instant` arithmetic: the anchor is `t0`
+        // and every read is `t0 + Δ`, so a freshly-booted `CLOCK_MONOTONIC` never underflows.)
+        let mut m = next_model(Badge::Busy);
+        let t0 = Instant::now();
+        m.cards[0].last_activity_at = Some(t0);
+        assert_eq!(
+            activity_of(&m, t0 + Duration::from_secs(5)),
+            "5s",
+            "5s since last output"
+        );
+        // 60s after the stamp, no new emission → the heartbeat ticks the age into the minute band.
+        assert_eq!(
+            activity_of(&m, t0 + Duration::from_secs(60)),
+            "1m",
+            "the age grows off the shared `now` with no new stamp"
+        );
+        // A quiet-for-hours fire reads coarse hours — the wedged-vs-thinking cue.
+        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
+        // A fresh emission re-anchors the age near zero.
+        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(2 * 3600));
+        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "0s");
+    }
+
+    #[test]
+    fn an_idle_service_shows_its_last_run_final_output_age() {
+        // AC "idle → last run's final-output age": an Idle service that last emitted output
+        // (its last run's closing output, seeded live or by backfill) still reads that age —
+        // the anchor is not cleared when the fire completes, so a parked service answers "how
+        // long since anything happened here". Anchor at `t0`, read 2h forward (forward-only).
+        let mut m = next_model(Badge::Idle);
+        let t0 = Instant::now();
+        m.cards[0].last_activity_at = Some(t0);
+        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
     }
 
     #[test]
@@ -1945,7 +2020,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_and_fails_cells_split_fires_and_failures() {
+    fn a_transient_fire_fault_counts_but_keeps_the_service_idle() {
         let mut m = model();
         let t = m.started;
         // One ok, then one failed → 2 fires, 1 fail.
@@ -1978,9 +2053,10 @@ mod tests {
         );
         let v = view(&m, t);
         let sr = service_rows(&v);
-        assert_eq!(sr[0].runs, "2");
-        assert_eq!(sr[0].fails, "1");
-        assert_eq!(sr[0].fail_count, 1);
+        // The fires/fail counters (now info-view-only, ADR-0030) still fold as before; the
+        // list no longer shows them, but the fold's correctness is unchanged.
+        assert_eq!(m.cards[0].fires, 2);
+        assert_eq!(m.cards[0].fail, 1);
         // A transient fire fault does NOT change service state: the service stays armed
         // and returns to `idle`; only the fail count records the fault.
         assert_eq!(badge_of(sr[0]), Badge::Idle);
@@ -1989,15 +2065,15 @@ mod tests {
     }
 
     #[test]
-    fn fails_cell_is_the_bare_failure_count_even_with_diagnostics() {
+    fn a_swallowed_diagnostic_bumps_errors_not_fail_and_keeps_state() {
         let mut m = model();
         let t = m.started;
-        // A healthy card with no failures → a calm bare `0`.
-        assert_eq!(service_rows(&view(&m, t))[0].fails, "0");
-        // A swallowed trigger diagnostic bumps the internal `errors` tally but does NOT
-        // surface in the list row: the Errors cell stays the bare `fail` count, so a
-        // healthy service that merely had a background poll hiccup never reads as broken
-        // (the healthy-service invariant, ADR-0030 §B).
+        // A healthy card with no failures.
+        assert_eq!(m.cards[0].fail, 0);
+        // A swallowed trigger diagnostic bumps the internal `errors` tally but NOT the
+        // per-fire `fail` count, so a healthy service that merely had a background poll
+        // hiccup never reads as broken (the healthy-service invariant, ADR-0030 §B). Both
+        // counters live on the info view now, not the list row.
         m.apply(
             ServiceEvent::Errored {
                 service: "deploy_stage".into(),
@@ -2005,16 +2081,13 @@ mod tests {
             },
             t,
         );
+        assert_eq!(
+            m.cards[0].fail, 0,
+            "a swallowed diagnostic is not a fire fault"
+        );
+        assert_eq!(m.cards[0].errors, 1, "it bumps the separate errors tally");
         let v = view(&m, t);
         let sr = service_rows(&v);
-        assert_eq!(sr[0].fails, "0", "the cell is still the bare fail count");
-        assert_eq!(sr[0].fail_count, 0);
-        // No `· err M` dual number is ever emitted, for any count.
-        assert!(
-            !sr[0].fails.contains("· err") && !sr[0].fails.contains("err "),
-            "no diagnostic suffix in the list row: {:?}",
-            sr[0].fails
-        );
         // A swallowed diagnostic is transient: it does NOT change service state (the card
         // keeps its prior badge).
         assert_eq!(badge_of(sr[0]), Badge::Starting);
@@ -3620,11 +3693,10 @@ mod tests {
             "the line right-flushes to fill the full stamped budget: {:?}",
             peek.service
         );
-        // A peek carries no state/trigger/counts/timing.
+        // A peek carries no state/trigger/activity/timing.
         assert!(
             peek.trigger.is_empty()
-                && peek.runs.is_empty()
-                && peek.fails.is_empty()
+                && peek.activity.is_empty()
                 && peek.next.is_empty()
                 && peek.elapsed.is_empty(),
             "a peek row carries only its Service cell"

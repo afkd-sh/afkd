@@ -357,6 +357,17 @@ pub struct CardModel {
     /// poison survives a disconnect (blocking #2). A plain init-fault `Crashed` leaves it
     /// `false` and stays re-armable.
     pub poisoned: bool,
+    /// The heartbeat-ticked anchor for the list `Activity` cell (ADR-0030): when this
+    /// service last emitted **observable output** — a child/log line (`Frame::Log`) or a
+    /// trace event (`Frame::Trace`), the liveness signal an operator watches to tell a
+    /// still-chugging fire from a wedged one. Stamped `Some(Instant::now())` on every
+    /// [`apply_log`](DashboardModel::apply_log)/[`apply_trace`](DashboardModel::apply_trace)
+    /// fold (the live mechanism, no wire change), or seeded to a **recorded** time by the
+    /// on-attach backfill ([`seed_activity`](DashboardModel::seed_activity)) so a replayed
+    /// run does not read `0s`. `None` = never active → the layout renders a blank cell. A
+    /// clock-free `Instant`, so the layout owns the clock (the ADR-0025 boundary), mirroring
+    /// [`in_flight_since`](Self::in_flight_since).
+    pub last_activity_at: Option<Instant>,
 }
 
 impl CardModel {
@@ -425,6 +436,9 @@ impl CardModel {
             // A fresh card is never poisoned; the `Crashed { poisoned }` fold and the
             // snapshot re-seed (`top.rs`) set it when a service is force-abandoned.
             poisoned: false,
+            // Never active until the first `apply_log`/`apply_trace` fold (live) or a
+            // backfill `seed_activity` — a bare seed renders a blank `Activity` cell.
+            last_activity_at: None,
         }
     }
 
@@ -707,11 +721,12 @@ pub struct GroupRollup {
     /// aggregate (ADR-0064): health is the exception, not the resting state, so a crash is
     /// the one thing that must survive a collapse.
     pub any_crashed: bool,
-    /// The summed fires across members — the group `Runs` cell.
-    pub runs: u64,
-    /// The summed failures across members — the group `Errors` cell (styled red when
-    /// `> 0` via the shell's `fails_style`, the same per-cell path a service row takes).
-    pub fails: u64,
+    /// The **most recent** member [`last_activity_at`](CardModel::last_activity_at) — the
+    /// group `Activity` cell answers "this group was last alive X ago". The *max* instant
+    /// over members (the newest last-output time), the mirror of
+    /// [`oldest_in_flight_since`](Self::oldest_in_flight_since)'s *min*; `None` when no member
+    /// has ever been active. Clock-free — the layout ages it against `now`.
+    pub latest_activity: Option<Instant>,
     /// The **earliest** member [`in_flight_since`](CardModel::in_flight_since), i.e. the
     /// **longest-running** member — the group `Elapsed` cell answers "how long has this
     /// group been stuck". `None` when no member is in flight.
@@ -1842,13 +1857,16 @@ impl DashboardModel {
             .filter(|c| c.group.as_str() == name)
             .collect();
         let mut any_crashed = false;
-        let mut runs = 0u64;
-        let mut fails = 0u64;
+        let mut latest_activity: Option<Instant> = None;
         let mut oldest_in_flight_since: Option<Instant> = None;
         for card in &members {
             any_crashed |= card.badge == Badge::Crashed;
-            runs += card.fires;
-            fails += card.fail;
+            if let Some(at) = card.last_activity_at {
+                latest_activity = Some(match latest_activity {
+                    Some(cur) => cur.max(at),
+                    None => at,
+                });
+            }
             if let Some(since) = card.in_flight_since {
                 oldest_in_flight_since = Some(match oldest_in_flight_since {
                     Some(cur) => cur.min(since),
@@ -1858,8 +1876,7 @@ impl DashboardModel {
         }
         GroupRollup {
             any_crashed,
-            runs,
-            fails,
+            latest_activity,
             oldest_in_flight_since,
         }
     }
@@ -2945,6 +2962,10 @@ impl DashboardModel {
         // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
         if let Some(card) = self.card_mut(&line.service) {
             card.log.push(incoming);
+            // A log line is observable output — stamp the list `Activity` anchor to now (the
+            // live liveness mechanism, ADR-0030). The backfill's replayed folds also land here
+            // stamping `now`, then `seed_activity` overrides them with the recorded time.
+            card.last_activity_at = Some(Instant::now());
         }
         if viewed {
             if let Some(n) = evicted_rows {
@@ -2960,6 +2981,22 @@ impl DashboardModel {
     pub fn apply_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
+            // A trace event (node open/close) is observable output — stamp the list
+            // `Activity` anchor to now, exactly as [`apply_log`](Self::apply_log) does; the
+            // backfill's replayed folds are later overridden by `seed_activity`.
+            card.last_activity_at = Some(Instant::now());
+        }
+    }
+
+    /// Seed a service's list `Activity` anchor to a **recorded** time (ADR-0030), the
+    /// on-attach backfill's override of the `now` stamp its replayed
+    /// [`apply_log`](Self::apply_log)/[`apply_trace`](Self::apply_trace) folds left behind.
+    /// Called once per backfilled service **after** its folds, so the last write wins and the
+    /// cell reads an honest last-output age rather than `0s`. A never-run service is never
+    /// seeded, so its anchor stays `None` (blank). No-op for an unknown service name.
+    pub fn seed_activity(&mut self, service: &str, at: Instant) {
+        if let Some(card) = self.card_mut(service) {
+            card.last_activity_at = Some(at);
         }
     }
 
@@ -5465,20 +5502,23 @@ mod tests {
     }
 
     #[test]
-    fn group_rollup_sums_runs_and_fails_over_members() {
+    fn group_rollup_latest_activity_is_the_most_recent_member() {
+        // ADR-0030: the group Activity rollup is the **most-recent** member
+        // `last_activity_at` (the max instant), not a sum — "this group was last alive X ago".
+        // Three members active at t0 < t1 < t2 ⇒ the rollup is t2; an empty group is `None`.
         let mut m = grouped();
         for c in &mut m.cards {
             c.group = "lunchbox.conf".to_string();
         }
-        m.cards[0].fires = 12;
-        m.cards[0].fail = 0;
-        m.cards[1].fires = 142;
-        m.cards[1].fail = 4;
-        m.cards[2].fires = 3;
-        m.cards[2].fail = 3;
-        let r = m.group_rollup("lunchbox.conf");
-        assert_eq!(r.runs, 157);
-        assert_eq!(r.fails, 7);
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(30);
+        let t2 = t0 + Duration::from_secs(90);
+        m.cards[0].last_activity_at = Some(t1);
+        m.cards[1].last_activity_at = Some(t2); // the newest
+        m.cards[2].last_activity_at = Some(t0);
+        assert_eq!(m.group_rollup("lunchbox.conf").latest_activity, Some(t2));
+        // A group with no ever-active member folds to `None` (blank cell).
+        assert_eq!(m.group_rollup("absent.conf").latest_activity, None);
     }
 
     #[test]
@@ -6853,6 +6893,46 @@ mod tests {
         );
         // An unknown service's line is ignored (no panic, no stray card).
         m.apply_log(log_line("ghost", "x"));
+    }
+
+    #[test]
+    fn apply_log_and_apply_trace_stamp_the_activity_anchor() {
+        // AC (ADR-0030): a log line or a trace event is observable output, so each fold stamps
+        // the list `Activity` anchor to now — the live liveness mechanism. A freshly-seeded
+        // card carries `None` (never active → blank) until the first such fold.
+        let mut m = five();
+        assert!(
+            card(&m, "poll_inbox").last_activity_at.is_none(),
+            "a seeded card is never active"
+        );
+
+        // A log line stamps it.
+        m.apply_log(log_line("poll_inbox", "hello"));
+        let after_log = card(&m, "poll_inbox").last_activity_at;
+        assert!(after_log.is_some(), "a log line stamps the activity anchor");
+
+        // A trace event stamps a different (idle) service too — the structural sibling path.
+        assert!(card(&m, "deploy_stage").last_activity_at.is_none());
+        m.apply_trace(
+            "deploy_stage",
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    label: "true".into(),
+                    detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+        assert!(
+            card(&m, "deploy_stage").last_activity_at.is_some(),
+            "a trace event stamps the activity anchor"
+        );
+
+        // An unknown service is ignored by the trace fold too (no panic, no stray stamp).
+        tclose(&mut m, "ghost", 1, afkd_engine::trace::NodeStatus::Ok);
     }
 
     #[test]

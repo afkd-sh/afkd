@@ -278,28 +278,22 @@ const SELECTION_MARKER: &str = "> ";
 const DISCONNECTED_LINE: &str = "Lost connection to the daemon";
 const RECONNECTING_LINE: &str = "Reconnecting…";
 
-/// The fixed render width of the `Errors` column (still backed by the `fails`
-/// identifiers; only the visible header label moved, ADR-0030). It holds a single bare
-/// failure count, so it is sized to match the parallel `Runs` column ([`RUNS_COL_WIDTH`])
-/// — `fail ≤ fires`, so it can never be wider — and to fit the `"Errors"` header (6
-/// columns) exactly. A `Table` cell at `Constraint::Length` is **truncated without an
-/// ellipsis**, so the width must hold a realistic multi-digit count (≤ 999999); pinned as
-/// a const so [`fails_cell_fits_its_column`] guards it against drift. (The old `· err M`
-/// suffix that once forced this to 11 columns is gone under ADR-0030 §B — the swallowed
-/// diagnostics live in the info view now, not the list row.)
-const FAILS_COL_WIDTH: u16 = 6;
-
 /// The fixed render widths of the list's non-flex columns, read **only** through
 /// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` is
 /// the lone flex sink ([`SERVICE_COL_MIN`]), taking whatever the fixed columns leave
-/// (ADR-0070 — the Activity sparkline that used to be the sink is gone).
+/// (ADR-0070 — the old Activity *sparkline* that used to be the sink is gone; unrelated to the
+/// ADR-0030 `Activity` last-output-age column, which is a fixed-width cell here).
 ///
 /// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
 const STATE_COL_WIDTH: u16 = 11;
 /// The `Trigger` column width.
 const TRIGGER_COL_WIDTH: u16 = 16;
-/// The `Runs` column width (the bare fire total).
-const RUNS_COL_WIDTH: u16 = 6;
+/// The `Activity` column width (ADR-0030): the coarse last-output age. A **format-derived**,
+/// stable reserve — it holds the `"Activity"` header (8; ratatui does not auto-fit headers)
+/// and the widest bare single-unit value ([`format_next`]: `59s`/`59m`/`23h`/`365d`, ≤ 4), so
+/// `8` is header-bound. A `Constraint::Length` cell truncates without an ellipsis, so
+/// [`activity_cell_fits_its_column`] pins this against drift.
+const ACTIVITY_COL_WIDTH: u16 = 8;
 /// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
 /// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
 /// (4 — ratatui does not auto-fit headers) and the widest bare single-unit value
@@ -321,32 +315,22 @@ const COLUMN_SPACING: u16 = 1;
 /// [`heartbeat_due`](Shell::heartbeat_due).
 const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 
-/// The widest terminal that renders the **narrow** list layout: at or below this, `Runs`
-/// and `Errors` are hidden. Inclusive — 86 hides them, 87 shows them.
-///
-/// `Runs`/`Errors` are the two safe to drop on a narrow terminal: both are surfaced in
-/// full on the info view, so hiding them is non-lossy, and dropping them returns their two
-/// `Length`s plus the gaps that vanish with them to the `Service` flex sink so a realistic
-/// name keeps room.
-const NARROW_MAX_WIDTH: u16 = 86;
-
-/// The list columns visible at `term_w`, in [`COLUMN_ORDER`]. **The** definition of the
-/// column set: the header row, the `widths` array, and the body cells ([`row_cell`]) are
-/// all projections of this one iterator, so they cannot drift apart. Purely a function of
-/// the terminal width — no hysteresis, no state: resizing across [`NARROW_MAX_WIDTH`] flips
-/// the layout and back. **Pure** — unit-tested without a terminal.
-fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
-    let narrow = term_w <= NARROW_MAX_WIDTH;
-    COLUMN_ORDER
-        .into_iter()
-        .filter(move |c| !narrow || !matches!(c, Column::Runs | Column::Errors))
+/// The list columns visible in the table, in [`COLUMN_ORDER`]. **The** definition of the
+/// column set: the header row, the `widths` array, and the body cells ([`row_cell`]) are all
+/// projections of this one iterator, so they cannot drift apart. Every column shows at every
+/// width now (ADR-0030 retired the narrow shed: the old `Runs`/`Errors` accumulators it
+/// dropped are gone, and their replacement `Activity` is the live signal — not redundant with
+/// anything, so nothing is "safe to drop"). The `Service` flex sink absorbs the squeeze on a
+/// narrow terminal. **Pure** — unit-tested without a terminal.
+fn visible_columns() -> impl Iterator<Item = Column> {
+    COLUMN_ORDER.into_iter()
 }
 
-/// The list table's visible column count at `term_w` — a test helper pinning the
-/// narrow/wide column sets (the render itself iterates [`visible_columns`] directly).
+/// The list table's visible column count — a test helper pinning the full column set (the
+/// render itself iterates [`visible_columns`] directly).
 #[cfg(test)]
-fn column_count(term_w: u16) -> u16 {
-    visible_columns(term_w).count() as u16
+fn column_count() -> u16 {
+    visible_columns().count() as u16
 }
 
 /// The reserved render width of one column, or `None` for `Service` — the lone flex sink,
@@ -358,8 +342,7 @@ fn column_width(col: Column) -> Option<u16> {
         Column::State => Some(STATE_COL_WIDTH),
         Column::Service => None,
         Column::Trigger => Some(TRIGGER_COL_WIDTH),
-        Column::Runs => Some(RUNS_COL_WIDTH),
-        Column::Errors => Some(FAILS_COL_WIDTH),
+        Column::Activity => Some(ACTIVITY_COL_WIDTH),
         Column::Next => Some(NEXT_COL_WIDTH),
         Column::Elapsed => Some(ELAPSED_COL_WIDTH),
     }
@@ -489,7 +472,7 @@ impl Shell {
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
-            render_list(frame, &view, term_w, table_state, run_state, color);
+            render_list(frame, &view, table_state, run_state, color);
             render_overlays(frame, overlay, color);
         })?;
         Ok(())
@@ -795,7 +778,6 @@ fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
 fn render_list(
     frame: &mut ratatui::Frame,
     view: &ListView,
-    term_w: u16,
     table_state: &mut TableState,
     run_state: RunState,
     color: bool,
@@ -845,11 +827,11 @@ fn render_list(
 
     frame.render_widget(Paragraph::new(title), chunks[0]);
 
-    // The visible column set at this width ([`visible_columns`]: `Runs`/`Errors` drop out at
-    // or below `NARROW_MAX_WIDTH`). The header labels, the width `Constraint`s, and the body
-    // cells are three projections of this one set, so none can drift from what the table
+    // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] at every width —
+    // ADR-0030 retired the narrow shed). The header labels, the width `Constraint`s, and the
+    // body cells are three projections of this one set, so none can drift from what the table
     // lays out.
-    let cols: Vec<Column> = visible_columns(term_w).collect();
+    let cols: Vec<Column> = visible_columns().collect();
 
     // Column widths: every fixed cell is a `Length` ([the named `*_COL_WIDTH` consts]) and
     // `Service` is the lone flex sink — leftover terminal width lands there (ADR-0070), so a
@@ -1433,7 +1415,7 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 ///
 /// When `color`, the signal states layer their hue as the row **fg**, overriding the
 /// selection's White so the tint reads on every cell that sets no fg of its own (the
-/// per-cell `badge_style`/`fails_style`/`tag_style` still patch their own hue over it):
+/// per-cell `badge_style`/`tag_style` still patch their own hue over it):
 ///   - `crashed` → [`Color::Red`] (the alarm),
 ///   - `stopped` → [`Color::DarkGray`] (drained/quiet),
 ///   - `idle`/`starting`/`busy`/`stopping` → **no tint** (idle and the live/transitional
@@ -1458,8 +1440,8 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// One cell of a rendered [`Row`], keyed by its [`Column`] — the projection of the column
 /// vocabulary onto the body, beside [`Column::label`]'s onto the header and
 /// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
-/// state cell, `fails_style` for the error count) live here; they cascade over the row's
-/// own line style. Cells borrow their strings from `row` (no per-frame clones).
+/// state cell) live here; they cascade over the row's own line style. Cells borrow their
+/// strings from `row` (no per-frame clones).
 fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
     match col {
         // A service row's state cell is its badge glyph + label. A group header surfaces
@@ -1499,8 +1481,10 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
-        Column::Runs => Cell::from(row.runs.as_str()),
-        Column::Errors => Cell::from(row.fails.as_str()).style(fails_style(row.fail_count, color)),
+        // The `Activity` cell is neutral: the age reads plain, no per-cell tint or sigil
+        // (ADR-0030 Decision 3 — no alarm-red). The at-a-glance "a fire failed" cue the old
+        // red count carried now rides the 🔸 icon flip + `✕` crash badge, not this column.
+        Column::Activity => Cell::from(row.activity.as_str()),
         Column::Next => Cell::from(row.next.as_str()),
         Column::Elapsed => Cell::from(row.elapsed.as_str()),
     }
@@ -1512,7 +1496,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
 /// (crashed red, stopped dark-gray, idle/live neutral), so a signal state reads across the
 /// whole line. The per-cell styles ([`row_cell`]) still **cascade over** it — the badge is
 /// the single source for the `state` cell (its `badge_style` fg patches over the row tint),
-/// and `fails_style`/`tag_style` keep their own accents; every other cell inherits the row
+/// and `tag_style` keeps its own accent; every other cell inherits the row
 /// tint. The `Row` stays fully populated at every width: `cols` alone decides which cells
 /// are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
@@ -1589,26 +1573,8 @@ fn tag_style(color: bool, hue: Color) -> Style {
     }
 }
 
-/// The style for the `fails` cell. A clean service (`fail_count == 0`) stays **quiet**: a
-/// DIM baseline, no hue. A service with failures (`fail_count > 0`) reads as **broken**: a
-/// BOLD baseline, plus `Color::Red` layered additively **only when `color`**. Under
-/// `NO_COLOR` the hue is dropped, leaving the bold/dim baseline so the cell stays legible
-/// (exactly as `tag_style`/`badge_style` degrade). All `Color` decisions live here, never
-/// on the neutral `Row`. **Pure** — unit-tested without a terminal.
-fn fails_style(fail_count: u64, color: bool) -> Style {
-    if fail_count == 0 {
-        return Style::default().add_modifier(Modifier::DIM);
-    }
-    let base = Style::default().add_modifier(Modifier::BOLD);
-    if color {
-        base.fg(Color::Red)
-    } else {
-        base
-    }
-}
-
-/// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`]
-/// and [`fails_style`]. The bold/dim **baseline** carries the signal with color off — a
+/// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`].
+/// The bold/dim **baseline** carries the signal with color off — a
 /// failure (`✗`) or a recovered marker (`↻`) **bolds**, every quieter status **dims** — so
 /// the `NO_COLOR` render still reads. When `color`, the hue layers on additively: `Ok`
 /// green, `Failed`/`Killed` red, recovered yellow, and `Skipped`/`Running`/`Unknown` a
@@ -3089,9 +3055,10 @@ mod tests {
     }
 
     #[test]
-    fn a_group_row_paints_summed_errors_red() {
-        // The group header's Errors cell shows the member-summed failure count, red when
-        // > 0 — the same per-cell `fails_style` a service row takes.
+    fn a_group_row_shows_its_most_recent_member_activity() {
+        // ADR-0030: the group header's Activity cell is the **most-recent** member's
+        // last-output age, not a sum — observed through the real render. Member `b` emitted
+        // more recently (a larger anchor ⇒ a smaller age), so the header reads its age token.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3104,32 +3071,33 @@ mod tests {
         for c in &mut m.cards {
             c.group = "web.conf".to_string();
         }
-        // Failures sum to 7 with zero fires, so `7` is the only such digit on the group row
-        // (member count is 2, runs 0, elapsed blank — no colliding `7`).
-        m.cards[0].fail = 3;
-        m.cards[1].fail = 4;
+        // Forward-only anchors off `m.started`, rendered 90s later: `a` last emitted 90s ago
+        // (⇒ "1m"), `b` 30s ago (⇒ "30s", the newer). The group rolls up to `b`'s "30s".
+        m.cards[0].last_activity_at = Some(m.started); // 90s old at render
+        m.cards[1].last_activity_at = Some(m.started + Duration::from_secs(60)); // 30s old (newer)
         let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, true);
+        let now = m.started + Duration::from_secs(90);
+        let terminal = render_list_buf_at(&m, now, w, h, false);
         let buf = terminal.backend().buffer();
         let gy = (0..h)
             .find(|&y| row_text(buf, y, w).contains("web.conf"))
             .expect("the group header row renders");
-        let ex = (0..w)
-            .find(|&x| glyph(buf, x, gy) == "7")
-            .expect("the summed errors digit renders on the group row");
-        assert_eq!(
-            cell_fg(buf, ex, gy),
-            Some(Color::Red),
-            "the summed errors cell is red: {:?}",
-            row_text(buf, gy, w),
+        let row = row_text(buf, gy, w);
+        assert!(
+            row.contains("30s"),
+            "the group Activity is the most-recent member's age (30s), not the older 1m: {row:?}",
+        );
+        assert!(
+            !row.contains("1m"),
+            "the older member's age does not win the rollup: {row:?}",
         );
     }
 
     #[test]
-    fn a_narrow_terminal_drops_the_group_counts_without_misaligning() {
-        // At 80 cols `visible_columns` drops Runs/Errors, so a group's summed counts
-        // vanish WITH those columns (a decision, not an oversight); at 120 they render. The
-        // group row still aligns — icon/name/connectors intact, no panic.
+    fn a_group_activity_survives_a_narrow_terminal() {
+        // ADR-0030: the narrow shed is retired — Activity is the live signal, not a
+        // droppable accumulator — so a group's Activity cell renders at 80 cols and 120 alike,
+        // the group row staying aligned (icon/name/connectors intact, no panic).
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3145,23 +3113,14 @@ mod tests {
             // `Badge::Starting` → the large executing 🔷).
             c.badge = crate::model::Badge::Idle;
         }
-        m.cards[0].fires = 100;
-        m.cards[1].fires = 57; // sum 157 — the unique count needle
-                               // Groups default to collapsed (ADR-0066); expand so a member connector renders.
+        // A member last emitted 90s ago ⇒ the group Activity reads "1m" — the unique needle.
+        m.cards[0].last_activity_at = Some(m.started);
+        // Groups default to collapsed (ADR-0066); expand so a member connector renders.
         m.select_initial(); // row 0 — the web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let h = 12u16;
+        let now = m.started + Duration::from_secs(90);
 
-        let wide = render_list_buf(&m, 120, h, false);
-        let wide_buf = whole_buf(wide.backend().buffer(), 120, h);
-        for label in ["Runs", "Errors"] {
-            assert!(
-                wide_buf.contains(label),
-                "the {label} header shows at 120: {wide_buf:?}",
-            );
-        }
-        // Search the group row, not the whole buffer: the header status line carries the
-        // version (`afkd 0.1.157`), which can alias a bare count needle like `157`.
         let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
             let buf = t.backend().buffer();
             (0..h)
@@ -3169,38 +3128,33 @@ mod tests {
                 .map(|y| row_text(buf, y, w))
                 .expect("the group header row renders")
         };
-        assert!(
-            group_row(&wide, 120).contains("157"),
-            "the summed runs count shows at 120: {:?}",
-            group_row(&wide, 120),
-        );
 
-        let narrow = render_list_buf(&m, 80, h, false);
-        let narrow_buf = whole_buf(narrow.backend().buffer(), 80, h);
-        for label in ["Runs", "Errors"] {
+        for w in [80u16, 120u16] {
+            let t = render_list_buf_at(&m, now, w, h, false);
+            let whole = whole_buf(t.backend().buffer(), w, h);
             assert!(
-                !narrow_buf.contains(label),
-                "the {label} header is dropped at 80: {narrow_buf:?}",
+                whole.contains("Activity"),
+                "the Activity header shows at {w}: {whole:?}",
+            );
+            assert!(
+                group_row(&t, w).contains("1m"),
+                "the group Activity age shows at {w}: {:?}",
+                group_row(&t, w),
+            );
+            // The group row still aligns: icon, name, and a member connector all render.
+            assert!(
+                whole.contains("📜"),
+                "the group icon renders at {w}: {whole:?}"
+            );
+            assert!(
+                whole.contains("web.conf"),
+                "the group name renders at {w}: {whole:?}"
+            );
+            assert!(
+                whole.contains("├─ 🔹") || whole.contains("└─ 🔹"),
+                "a member connector renders at {w}: {whole:?}",
             );
         }
-        assert!(
-            !group_row(&narrow, 80).contains("157"),
-            "the summed count vanishes with its column at 80: {:?}",
-            group_row(&narrow, 80),
-        );
-        // The group row still aligns: the icon, name, and a member connector all render.
-        assert!(
-            narrow_buf.contains("📜"),
-            "the group icon still renders at 80: {narrow_buf:?}",
-        );
-        assert!(
-            narrow_buf.contains("web.conf"),
-            "the group name still renders at 80: {narrow_buf:?}",
-        );
-        assert!(
-            narrow_buf.contains("├─ 🔹") || narrow_buf.contains("└─ 🔹"),
-            "a member connector still renders at 80: {narrow_buf:?}",
-        );
     }
 
     #[test]
@@ -3418,91 +3372,28 @@ mod tests {
     }
 
     #[test]
-    fn fails_style_is_neutral_for_zero_and_red_for_failures() {
-        // Zero failures: a quiet DIM cell with no hue, in both modes.
-        for color in [false, true] {
-            let zero = fails_style(0, color);
+    fn activity_cell_fits_its_column() {
+        use crate::layout::format_next;
+        use unicode_width::UnicodeWidthStr;
+
+        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every age the
+        // `Activity` column can render — the shared single-unit `format_next` token — must fit
+        // ACTIVITY_COL_WIDTH, or a long-idle age silently clips (ADR-0030). Cover every unit
+        // boundary plus a long-interval upper bound.
+        let bounds = [0u64, 59, 60, 59 * 60, 3600, 23 * 3600, 86_400, 365 * 86_400];
+        for secs in bounds {
+            let bare = format_next(Duration::from_secs(secs));
             assert!(
-                zero.add_modifier.contains(Modifier::DIM),
-                "a clean service stays dim"
-            );
-            assert_eq!(zero.fg, None, "no hue when there are no failures");
-        }
-        // Failures under color: red accent, bold baseline retained.
-        let on = fails_style(3, true);
-        assert_eq!(on.fg, Some(Color::Red));
-        assert!(
-            on.add_modifier.contains(Modifier::BOLD),
-            "a failing cell bolds under color"
-        );
-        // Failures under NO_COLOR: hue dropped, bold baseline kept so it stays legible.
-        let off = fails_style(3, false);
-        assert_eq!(off.fg, None, "no hue without color");
-        assert!(
-            off.add_modifier.contains(Modifier::BOLD),
-            "bold baseline retained under NO_COLOR"
-        );
-    }
-
-    #[test]
-    fn fails_cell_fits_its_column() {
-        use crate::event::ServiceEvent;
-        use crate::layout::list_view;
-        use crate::model::{CardModel, DashboardModel};
-
-        // A fixed-`Length` `Table` cell is truncated without an ellipsis, so the layout's
-        // widest Fails cell — now the bare failure count — must fit FAILS_COL_WIDTH or the
-        // count is silently clipped on screen. Drive the model to a multi-digit fail count;
-        // a diagnostic also fires to prove it never re-introduces a suffix.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let t = m.started;
-        for _ in 0..99 {
-            m.apply(
-                ServiceEvent::FireStarted {
-                    service: "svc".into(),
-                },
-                t,
-            );
-            m.apply(
-                ServiceEvent::FireFailed {
-                    service: "svc".into(),
-                    reason: "boom".into(),
-                    elapsed: Duration::ZERO,
-                },
-                t,
-            );
-            m.apply(
-                ServiceEvent::Errored {
-                    service: "svc".into(),
-                    reason: "afkd: board unreachable".into(),
-                },
-                t,
+                UnicodeWidthStr::width(bare.as_str()) as u16 <= ACTIVITY_COL_WIDTH,
+                "the bare Activity cell {bare:?} must fit ACTIVITY_COL_WIDTH ({ACTIVITY_COL_WIDTH})",
             );
         }
-        let v = list_view(&m, t);
-        // The bare seed has no group, so `svc` is a top-level row; find it and read the count.
-        let row = v
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Service { .. }))
-            .unwrap();
-        let fails = &row.fails;
-        assert_eq!(fails, "99", "the bare failure count, no `· err` suffix");
+        // The `Activity` header must itself fit the column (it is the binding width — 8 cols),
+        // or the title clips instead of the values.
         assert!(
-            fails.chars().count() as u16 <= FAILS_COL_WIDTH,
-            "the Fails cell {fails:?} ({} cols) must fit FAILS_COL_WIDTH ({FAILS_COL_WIDTH}) \
-             or ratatui clips the count",
-            fails.chars().count(),
-        );
-        // The `Errors` header must itself fit the column, or the title clips instead.
-        assert!(
-            Column::Errors.label().chars().count() as u16 <= FAILS_COL_WIDTH,
-            "the {:?} header must fit FAILS_COL_WIDTH ({FAILS_COL_WIDTH})",
-            Column::Errors.label(),
+            Column::Activity.label().chars().count() as u16 <= ACTIVITY_COL_WIDTH,
+            "the {:?} header must fit ACTIVITY_COL_WIDTH ({ACTIVITY_COL_WIDTH})",
+            Column::Activity.label(),
         );
     }
 
@@ -3643,18 +3534,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn wide_terminal_keeps_every_column() {
-        // Above the boundary every column is visible: the full seven-column set (ADR-0070,
-        // Activity gone, `Next` added), with `Service` as the flex sink. The render tests
-        // below pin the edge-to-edge layout in bytes.
-        assert!(
-            visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER),
-            "one cell above the boundary every column is visible"
-        );
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
-    }
-
     fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
         (0..w)
             .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
@@ -3682,42 +3561,29 @@ mod tests {
     }
 
     #[test]
-    fn narrow_terminal_hides_runs_and_errors() {
-        // The off-by-one is the feature, so both sides are pinned. First the pure set, where
-        // the inclusive boundary lives: 86 hides, 87 shows.
-        assert!(
-            visible_columns(NARROW_MAX_WIDTH).eq([
-                Column::Service,
-                Column::State,
-                Column::Trigger,
-                Column::Next,
-                Column::Elapsed,
-            ]),
-            "at the boundary the list is `Service State Trigger Next Elapsed`"
-        );
-        assert!(visible_columns(NARROW_MAX_WIDTH + 1).eq(COLUMN_ORDER));
-        assert_eq!(column_count(NARROW_MAX_WIDTH), 5);
-        assert_eq!(column_count(NARROW_MAX_WIDTH + 1), 7);
+    fn activity_column_shows_at_every_width() {
+        // ADR-0030 retired the narrow shed: `Runs`/`Errors` are gone and their replacement
+        // `Activity` is the live signal, not a droppable accumulator, so the full six-column
+        // set renders at every width — no width-dependent branch left. First the pure set.
+        assert!(visible_columns().eq(COLUMN_ORDER));
+        assert_eq!(column_count(), 6);
 
-        // Then the header the table actually draws. The service is `svc`, so no body text
-        // can spell `Runs` or `Errors` and pass the check by accident.
+        // Then the header the table actually draws, at a narrow (86) and a wide (120) width.
+        // The service is `svc`, so no body text can spell `Runs`/`Errors` and pass by accident.
         let m = one_service_model();
-        let narrow = header_row(&m, NARROW_MAX_WIDTH);
-        for label in ["Service", "State", "Trigger", "Next", "Elapsed"] {
+        for w in [86u16, 120u16] {
+            let header = header_row(&m, w);
+            for label in ["Service", "State", "Trigger", "Activity", "Next", "Elapsed"] {
+                assert!(
+                    header.contains(label),
+                    "{label:?} renders at {w}: {header:?}"
+                );
+            }
+            assert!(!header.contains("Runs"), "Runs is gone at {w}: {header:?}");
             assert!(
-                narrow.contains(label),
-                "{label:?} renders at 86: {narrow:?}"
+                !header.contains("Errors"),
+                "Errors is gone at {w}: {header:?}"
             );
-        }
-        assert!(!narrow.contains("Runs"), "Runs is hidden at 86: {narrow:?}");
-        assert!(
-            !narrow.contains("Errors"),
-            "Errors is hidden at 86: {narrow:?}"
-        );
-
-        let wide = header_row(&m, NARROW_MAX_WIDTH + 1);
-        for label in COLUMN_ORDER.map(Column::label) {
-            assert!(wide.contains(label), "{label:?} renders at 87: {wide:?}");
         }
     }
 
@@ -3726,23 +3592,22 @@ mod tests {
         use crate::model::{CardModel, DashboardModel};
 
         // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column
-        // fails silently. `Service` is the flex sink (ADR-0070): at the boundary, with
-        // `Runs`/`Errors` hidden, it absorbs the leftover, so a long name and every visible
-        // header must render in full.
+        // fails silently. `Service` is the flex sink (ADR-0070): it absorbs the leftover on a
+        // narrow (86-col) terminal, so a long name and every (now full-set) header render in
+        // full — the flex sink covers the squeeze that the retired narrow shed used to.
         const LONG: &str = "a_very_long_service_name";
+        const NARROW: u16 = 86;
         let m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![CardModel::seed(LONG, "manual", false)],
         );
 
-        let terminal = render_list_buf(&m, NARROW_MAX_WIDTH, 24, false);
+        let terminal = render_list_buf(&m, NARROW, 24, false);
         let buf = terminal.backend().buffer();
-        let whole: String = (0..24)
-            .map(|y| row_text(buf, y, NARROW_MAX_WIDTH))
-            .collect();
+        let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
         assert!(whole.contains(LONG), "the full service name is not clipped");
-        for label in visible_columns(NARROW_MAX_WIDTH).map(Column::label) {
+        for label in visible_columns().map(Column::label) {
             assert!(whole.contains(label), "the {label:?} header is not clipped");
         }
     }
@@ -3809,20 +3674,20 @@ mod tests {
         use crate::model::UiIntent;
         use ratatui::backend::TestBackend;
 
-        // The list-side hiding must not leak into the detail page — that non-lossiness is
-        // what licenses dropping the two columns. `info_view` takes no width at all, so one
-        // narrow render is proof for every terminal width.
+        // `Runs`/`Failures` leave the list (replaced by `Activity`, ADR-0030) but remain
+        // first-class on the info view — that non-lossiness is what licenses the swap. The
+        // detail page is unaffected by the list's column change. `info_view` takes no width at
+        // all, so one narrow (86-col) render is proof for every terminal width.
+        const NARROW: u16 = 86;
         let mut m = one_service_model();
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started).expect("the info view is open");
-        let mut terminal = Terminal::new(TestBackend::new(NARROW_MAX_WIDTH, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(NARROW, 24)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let whole: String = (0..24)
-            .map(|y| row_text(buf, y, NARROW_MAX_WIDTH))
-            .collect();
+        let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
         assert!(whole.contains("Runs"), "Runs stays on the info view at 86");
         assert!(
             whole.contains("Failures"),
@@ -3876,7 +3741,7 @@ mod tests {
             let mut state = TableState::default();
             let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             terminal
-                .draw(|frame| render_list(frame, &view, 100, &mut state, RunState::Running, color))
+                .draw(|frame| render_list(frame, &view, &mut state, RunState::Running, color))
                 .unwrap();
             terminal
         };
@@ -4136,7 +4001,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, w, state, RunState::Running, color))
+            .draw(|frame| render_list(frame, &view, state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -5258,7 +5123,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, w, &mut state, RunState::Running, color))
+            .draw(|frame| render_list(frame, &view, &mut state, RunState::Running, color))
             .unwrap();
         terminal
     }
@@ -6005,7 +5870,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {
-                render_list(frame, &view, w, &mut state, RunState::Running, false);
+                render_list(frame, &view, &mut state, RunState::Running, false);
                 render_overlays(frame, &m, false);
             })
             .unwrap();
