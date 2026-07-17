@@ -401,18 +401,17 @@ fn bare_run_bootstraps_home_then_supervises() {
     // `run_headless` join→map→mark_exited wiring stamped a graceful, non-zero exit.
     let status = std::fs::read_to_string(home.path().join(".afkd").join("status.json"))
         .expect("the status snapshot survives the drain");
-    assert!(
-        status.contains(r#""exit_reason":"graceful""#),
+    // Parse the pretty-printed file structurally rather than scraping compact
+    // substrings — a real end-to-end consumer reading the on-disk snapshot, and
+    // formatting-proof (the file is now `to_string_pretty`).
+    let v: serde_json::Value = serde_json::from_str(&status)
+        .unwrap_or_else(|e| panic!("the pretty status.json parses ({e}); status=\n{status}"));
+    assert_eq!(
+        v["exit_reason"], "graceful",
         "the drained daemon stamps a graceful exit reason; status=\n{status}"
     );
-    let exited_ms = status
-        .split(r#""exited_ms":"#)
-        .nth(1)
-        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-        .and_then(|digits| digits.parse::<u64>().ok())
-        .filter(|&ms| ms > 0);
     assert!(
-        exited_ms.is_some(),
+        v["exited_ms"].as_u64().is_some_and(|ms| ms > 0),
         "the drained daemon stamps a non-zero exit instant; status=\n{status}"
     );
 }

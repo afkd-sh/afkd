@@ -157,7 +157,7 @@ impl StatusModel {
                 })
             })
             .collect();
-        serde_json::json!({
+        let value = serde_json::json!({
             "pid": self.pid,
             "config_path": self.config_path,
             "started_ms": self.started_ms,
@@ -165,8 +165,14 @@ impl StatusModel {
             "exited_ms": self.exited_ms,
             "exit_reason": self.exit_reason,
             "services": services,
-        })
-        .to_string()
+        });
+        // Pretty-print: these are operator-`cat`ed diagnostic files. Fall back to
+        // compact on the can't-happen serialize error rather than panic — `flush`
+        // is best-effort. Trailing newline is the "text file ends in \n" nicety;
+        // readers use `from_str`, which ignores it.
+        let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+        s.push('\n');
+        s
     }
 }
 
@@ -506,6 +512,13 @@ mod tests {
         handle.agent_finished("s", Some(3), Some(1000), Some(1.25));
 
         let json = std::fs::read_to_string(&path).expect("status written");
+        // Pretty form: ends in a newline, and keys are 2-space indented. The nested
+        // `last_fire` object below exercises indent depth >1.
+        assert!(json.ends_with('\n'), "status.json ends with a newline");
+        assert!(
+            json.contains("\n  \""),
+            "status.json is pretty (2-space-indented keys); json=\n{json}"
+        );
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         let svc = &v["services"][0];
         assert_eq!(svc["name"], "s");

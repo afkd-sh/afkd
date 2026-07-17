@@ -135,7 +135,13 @@ fn serialize(map: &BTreeMap<String, BTreeSet<String>>) -> String {
             (owner.clone(), serde_json::Value::from(arr))
         })
         .collect();
-    serde_json::Value::Object(obj).to_string()
+    // Pretty-print: an operator `cat`s claims.json to see who holds what. Fall
+    // back to compact on the can't-happen serialize error (flush is best-effort),
+    // and end with a newline; `parse` reads via `from_str`, which ignores it.
+    let value = serde_json::Value::Object(obj);
+    let mut s = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+    s.push('\n');
+    s
 }
 
 /// Parse a journal map from JSON (`None` on any structural fault, treated as empty).
@@ -194,5 +200,32 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let journal = FileClaimJournal::load(dir.path().join("nope.json"));
         assert!(journal.in_flight("svc").is_empty());
+    }
+
+    #[test]
+    fn serialize_is_pretty_and_round_trips() {
+        // A realistic journal: >1 owner, an owner holding >1 key, and the `#`/`/`
+        // chars the journal really stores inside key strings.
+        let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        map.insert(
+            "svc".to_string(),
+            ["acme/r#1".to_string(), "acme/r#2".to_string()]
+                .into_iter()
+                .collect(),
+        );
+        map.insert(
+            "other".to_string(),
+            ["widgets#7".to_string()].into_iter().collect(),
+        );
+
+        let s = serialize(&map);
+        assert!(s.ends_with('\n'), "claims.json ends with a newline");
+        assert!(
+            s.contains("\n  \""),
+            "claims.json is pretty (2-space-indented keys); s=\n{s}"
+        );
+        // Structural round-trip: pretty output parses back to the same map (not a
+        // pinned string), and the `#`/`/` chars survive verbatim.
+        assert_eq!(parse(&s).expect("pretty claims parses"), map);
     }
 }

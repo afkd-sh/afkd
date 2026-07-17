@@ -567,6 +567,82 @@ mod tests {
     }
 
     #[test]
+    fn trace_jsonl_stays_one_compact_record_per_line() {
+        // Boundary guard: `*.jsonl` is one compact JSON object per line — the
+        // newline-delimited contract every line reader (afkd trace / backfill)
+        // depends on. A "helpful" prettifier would collapse the line count and put
+        // newlines *inside* a record; this pins against that. Adversarial input:
+        // labels/details carrying embedded newlines and unicode, which a compact
+        // serializer escapes in-string but a pretty one would splay across lines.
+        use afkd_engine::log::JsonlTraceSink;
+        use afkd_engine::trace::TraceSink;
+
+        let at = StampTime {
+            year: 2026,
+            month: 7,
+            day: 14,
+            hour: 9,
+            minute: 30,
+            second: 15,
+            millis: 250,
+        };
+        let opened = |id: u64, parent: Option<u64>, label: &str, detail: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: detail.into(),
+            },
+            at,
+        };
+        let closed = |id: u64| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: Some(OutSize::Lines(0)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let sink = JsonlTraceSink::new();
+        let target = path.clone();
+        sink.install(Box::new(move || {
+            std::fs::File::create(&target)
+                .ok()
+                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+        }));
+        let events = [
+            opened(1, None, "wf", "a détail\nspanning\nlines"),
+            opened(2, Some(1), "echo\nmulti", "café ☕"),
+            closed(2),
+            closed(1),
+        ];
+        let n = events.len();
+        for ev in events {
+            sink.emit(ev);
+        }
+        sink.clear();
+
+        let body = std::fs::read_to_string(&path).expect("the real writer's jsonl reads back");
+        // One physical line per record — embedded newlines stayed escaped inside
+        // their string values, not splayed across the file.
+        assert_eq!(
+            body.trim_end().lines().count(),
+            n,
+            "one compact record per line; body=\n{body}"
+        );
+        for line in body.trim_end().lines() {
+            let v: serde_json::Value =
+                serde_json::from_str(line).expect("each jsonl line parses independently");
+            assert!(v.is_object(), "each jsonl record is a JSON object: {line}");
+        }
+    }
+
+    #[test]
     fn resolve_target_reads_a_file_directly_and_a_dir_via_its_trace_jsonl() {
         // Branches i/ii of decision 2: an existing file resolves to itself; an existing dir
         // resolves to `<dir>/trace.jsonl`. Neither consults the home anchor.
