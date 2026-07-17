@@ -743,6 +743,11 @@ pub struct GroupRollup {
     /// **longest-running** member — the `for …` half of the group `Liveness` cell answers "how long
     /// has this group been stuck". `None` when no member is in flight.
     pub oldest_in_flight_since: Option<Instant>,
+    /// Whether **any** member has an executing command/tool leaf open right now (the OR of
+    /// members' [`TraceTree::has_open_leaf`](crate::tracetree::TraceTree::has_open_leaf)) —
+    /// freezes the rollup's silent-age facet, exactly as a service row freezes its own, so a
+    /// group with a silently-busy member doesn't climb a spurious age.
+    pub any_leaf_open: bool,
 }
 
 /// The **pure** filter state, the single source of truth for filtering (ADR-0025).
@@ -1877,8 +1882,10 @@ impl DashboardModel {
         let mut any_crashed = false;
         let mut latest_activity: Option<Instant> = None;
         let mut oldest_in_flight_since: Option<Instant> = None;
+        let mut any_leaf_open = false;
         for card in &members {
             any_crashed |= card.badge == Badge::Crashed;
+            any_leaf_open |= card.trace.has_open_leaf();
             if let Some(at) = card.last_activity_at {
                 latest_activity = Some(match latest_activity {
                     Some(cur) => cur.max(at),
@@ -1896,6 +1903,7 @@ impl DashboardModel {
             any_crashed,
             latest_activity,
             oldest_in_flight_since,
+            any_leaf_open,
         }
     }
 

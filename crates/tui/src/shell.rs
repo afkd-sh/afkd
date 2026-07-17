@@ -3315,14 +3315,19 @@ mod tests {
         for &e in &bounds {
             for &a in &bounds {
                 // Busy composite: both facets at their widest simultaneously.
-                let busy = liveness_cell(Some(now), Some(now), now + Duration::from_secs(e.max(a)));
+                let busy = liveness_cell(
+                    Some(now),
+                    Some(now),
+                    false,
+                    now + Duration::from_secs(e.max(a)),
+                );
                 assert!(
                     UnicodeWidthStr::width(busy.as_str()) as u16 <= LIVENESS_COL_WIDTH,
                     "the busy Liveness cell {busy:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
                 );
             }
             // Idle age-only: `{age} ago` at every band.
-            let idle = liveness_cell(None, Some(now), now + Duration::from_secs(e));
+            let idle = liveness_cell(None, Some(now), false, now + Duration::from_secs(e));
             assert!(
                 UnicodeWidthStr::width(idle.as_str()) as u16 <= LIVENESS_COL_WIDTH,
                 "the idle Liveness cell {idle:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",

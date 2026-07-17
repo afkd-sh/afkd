@@ -534,15 +534,19 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 
     // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
     // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). Its
-    // merged `Liveness` cell shows the running-half `busy …` elapsed live over the wire — the
-    // busy composite this change introduces (`{age} ago, busy {elapsed}`), on the same row.
+    // merged `Liveness` cell shows the running-half `busy …` elapsed live over the wire. The
+    // `sleep 1` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the anchor once,
+    // then emits nothing — so the freeze holds: the cell reads just `busy …`, NOT a climbing
+    // `… ago, busy …`, because an executing command is not dead air.
     tui.send(b"j");
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("🔷") && l.contains("busy "))),
-        "the svc row never grew to 🔷 with a live `busy …` Liveness while its fire executed; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("svc")
+            && l.contains("🔷")
+            && l.contains("busy ")
+            && !l.contains(" ago"))),
+        "the svc row never grew to 🔷 with a *frozen* `busy …` Liveness (no climbing `… ago`) \
+         while its silent command executed; last screen:\n{}",
         tui.screen()
     );
 

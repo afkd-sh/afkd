@@ -177,6 +177,19 @@ impl TraceTree {
         self.nodes.is_empty()
     }
 
+    /// Whether an executing command/tool **leaf** is open right now — the `Liveness` cell
+    /// freezes its silent-age facet while this holds (a running command is not dead air).
+    /// A leaf is a still-[`Running`](NodeStatus::Running) node whose kind is the executing
+    /// step ([`Cmd`](NodeKind::Cmd)/[`Tool`](NodeKind::Tool), the same pair treeview treats
+    /// as a leaf). Container kinds — an [`Agent`](NodeKind::Agent) open between tool calls,
+    /// a [`Workflow`](NodeKind::Workflow) — deliberately don't count: a quiet agent with no
+    /// open leaf still climbs, preserving the genuine gone-silent signal.
+    pub fn has_open_leaf(&self) -> bool {
+        self.nodes.values().any(|n| {
+            n.status == NodeStatus::Running && matches!(n.kind, NodeKind::Cmd | NodeKind::Tool)
+        })
+    }
+
     /// Fold an `Opened`: a new fire's root (rule 4) first abandons every node still open
     /// from a prior fire; then the node is inserted, linked to its parent (or re-parented
     /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
@@ -347,6 +360,20 @@ mod tests {
         }
     }
 
+    /// An `Opened` for node `id` under `parent`, of an explicit `kind`.
+    fn opened_kind(id: u64, parent: Option<u64>, kind: NodeKind) -> TraceEvent {
+        TraceEvent::Opened {
+            node: EngineTraceNode {
+                id,
+                parent,
+                kind,
+                label: "n".into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        }
+    }
+
     /// A `Closed` for node `id`, status `Ok`, no usage.
     fn closed(id: u64) -> TraceEvent {
         TraceEvent::Closed {
@@ -447,6 +474,41 @@ mod tests {
             tree.get(3).expect("root two").status,
             NodeStatus::Running,
             "the fresh fire's root stays Running"
+        );
+    }
+
+    #[test]
+    fn has_open_leaf_tracks_executing_command_leaves() {
+        // The `Liveness` freeze query: true iff a still-Running Cmd/Tool leaf is open. A
+        // container (Agent/Workflow) never counts, so the genuine silent-agent signal — a
+        // `run_agent` gone quiet between tool calls — still climbs.
+        let mut tree = TraceTree::default();
+        assert!(!tree.has_open_leaf(), "an empty tree has no open leaf");
+
+        // An executing command leaf → frozen.
+        tree.apply(opened_kind(1, None, NodeKind::Cmd));
+        assert!(tree.has_open_leaf(), "an open Cmd leaf is executing");
+        tree.apply(closed(1));
+        assert!(
+            !tree.has_open_leaf(),
+            "a closed Cmd leaf no longer executes"
+        );
+
+        // An agent container open with no leaf under it → NOT frozen (the quiet-agent signal).
+        tree.apply(opened_kind(2, None, NodeKind::Agent));
+        assert!(
+            !tree.has_open_leaf(),
+            "an open Agent between tool calls is not a leaf — its age still climbs"
+        );
+
+        // A tool call opens under the agent → frozen while it runs.
+        tree.apply(opened_kind(3, Some(2), NodeKind::Tool));
+        assert!(tree.has_open_leaf(), "an open Tool leaf is executing");
+        // Close the tool; the agent stays open but silent → climbs again.
+        tree.apply(closed(3));
+        assert!(
+            !tree.has_open_leaf(),
+            "the agent is quiet again once its tool leaf closes"
         );
     }
 

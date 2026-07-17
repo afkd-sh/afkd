@@ -479,6 +479,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     liveness: liveness_cell(
                         rollup.oldest_in_flight_since,
                         rollup.latest_activity,
+                        rollup.any_leaf_open,
                         now,
                     ),
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
@@ -525,7 +526,12 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     service: format!("{connector}{} {}", card_icon(card), card.name),
                     name: card.name.clone(),
                     trigger: card.trigger_label.clone(),
-                    liveness: liveness_cell(card.in_flight_since, card.last_activity_at, now),
+                    liveness: liveness_cell(
+                        card.in_flight_since,
+                        card.last_activity_at,
+                        card.trace.has_open_leaf(),
+                        now,
+                    ),
                     next,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
@@ -623,6 +629,12 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
 /// - **In-flight** (`in_flight_since == Some`) with a last-output anchor → both facets,
 ///   `{age} ago, busy {elapsed}`. The gap between the two *is* the signal — `8m ago, busy
 ///   43m` says "running 43m, silent 8m → go look".
+/// - **In-flight with an open command leaf** (`leaf_open`) → just the elapsed, `busy
+///   {elapsed}`: the silent-age is suppressed because an executing command is not dead air. A
+///   long buffered `run_cmd` (`… | tail`) opens its `Cmd` node, stamps the anchor once, then
+///   emits nothing for minutes — without this the age would climb while the command actively
+///   runs. The age reappears (reading `0s ago`, since the close re-stamps the anchor) and
+///   grows only through the genuine inter-command gap.
 /// - **In-flight** with no anchor yet (defensive; prod stamps `last_activity_at` at arm) →
 ///   just the elapsed, `busy {elapsed}`.
 /// - **Idle/parked** (`in_flight_since == None`) with an anchor → just the last-output age,
@@ -640,13 +652,21 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
 pub(crate) fn liveness_cell(
     in_flight_since: Option<Instant>,
     last_activity_at: Option<Instant>,
+    leaf_open: bool,
     now: Instant,
 ) -> String {
     let age = last_activity_at.map(|a| format_elapsed(now.saturating_duration_since(a)));
     match (in_flight_since, age) {
         (Some(since), Some(age)) => {
             let elapsed = format_elapsed(now.saturating_duration_since(since));
-            format!("{age} ago, busy {elapsed}")
+            // An executing command leaf is not dead air — drop the climbing age, byte-for-byte
+            // the no-anchor `busy {elapsed}` shape, until the leaf closes and the gap age
+            // reappears. Only consulted when in-flight; a non-in-flight card holds no open leaf.
+            if leaf_open {
+                format!("busy {elapsed}")
+            } else {
+                format!("{age} ago, busy {elapsed}")
+            }
         }
         (Some(since), None) => {
             format!(
@@ -1201,6 +1221,53 @@ mod tests {
         for card in &mut m.cards {
             card.badge = Badge::Idle;
         }
+    }
+
+    /// Fold an `Opened{Cmd}` for node `id` onto `service`'s run tree — a `run_cmd` leaf that
+    /// starts executing (the `… | tail` buffered-command case the freeze guards). Directly
+    /// applies rather than routing a whole daemon frame; the fold is what `has_open_leaf` reads.
+    fn open_cmd(m: &mut DashboardModel, service: &str, id: u64) {
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        m.apply_trace(
+            service,
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "tools/bcx 2>&1 | tail -40".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+    }
+
+    /// Fold a `Closed{Ok}` for node `id` onto `service`'s run tree — the leaf finishes, so
+    /// `has_open_leaf` goes false and the silent-age facet reappears.
+    fn close_cmd(m: &mut DashboardModel, service: &str, id: u64) {
+        use afkd_engine::trace::{NodeStatus, TraceEvent};
+        m.apply_trace(
+            service,
+            TraceEvent::Closed {
+                id,
+                status: NodeStatus::Ok,
+                elapsed_ms: 1,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
     }
 
     /// The badge of a service row (panics on a group header — a test that reads a badge is
@@ -1816,8 +1883,9 @@ mod tests {
             let firing = card.in_flight_since.is_some();
             // The `busy …` elapsed prefix appears iff a fire is in flight — the running half of
             // the merged cell (an idle age reads `"… ago"`, never leading with `busy `).
-            let elapsed_shown = liveness_cell(card.in_flight_since, card.last_activity_at, now)
-                .starts_with("busy ");
+            let elapsed_shown =
+                liveness_cell(card.in_flight_since, card.last_activity_at, false, now)
+                    .starts_with("busy ");
             let icon_large = is_large(card_icon(&card));
             assert_eq!(
                 firing, elapsed_shown,
@@ -1834,7 +1902,8 @@ mod tests {
             "Starting ⇒ large icon (init executes)"
         );
         assert!(
-            !liveness_cell(card.in_flight_since, card.last_activity_at, now).starts_with("busy "),
+            !liveness_cell(card.in_flight_since, card.last_activity_at, false, now)
+                .starts_with("busy "),
             "Starting has no fire clock yet",
         );
     }
@@ -2310,6 +2379,128 @@ mod tests {
         assert_eq!(
             liveness_of(&m, t0 + Duration::from_secs(2 * 3600 + 8)),
             "8s ago, busy 2h 0m"
+        );
+    }
+
+    #[test]
+    fn liveness_cell_freezes_age_under_an_open_leaf() {
+        // The seam branch: an in-flight cell with an open command leaf drops the climbing age
+        // (a running command is not dead air) and reads just `busy {elapsed}`; without the leaf
+        // it keeps the composite. The `leaf_open` flag is consulted *only* when in-flight — an
+        // idle age-only cell ignores it.
+        let t0 = Instant::now();
+        let anchor = t0; // last output a long time before `now`
+        let since = t0; // fire started at `t0`
+        let now = t0 + Duration::from_secs(884); // 14m 44s — the live `… | tail` case
+        assert_eq!(
+            liveness_cell(Some(since), Some(anchor), false, now),
+            "14m 44s ago, busy 14m 44s",
+            "no open leaf ⇒ the silent age climbs (the dead-air signal)"
+        );
+        let frozen = liveness_cell(Some(since), Some(anchor), true, now);
+        assert_eq!(
+            frozen, "busy 14m 44s",
+            "an open leaf freezes the age to just the elapsed"
+        );
+        assert!(
+            !frozen.contains(" ago"),
+            "the frozen cell drops the age entirely: {frozen:?}"
+        );
+        // Not in-flight: `leaf_open` is inert — the idle age-only cell is unaffected.
+        assert_eq!(
+            liveness_cell(None, Some(anchor), true, now),
+            "14m 44s ago",
+            "leaf_open is ignored when nothing is in flight"
+        );
+    }
+
+    #[test]
+    fn busy_service_liveness_hides_climbing_age_while_cmd_runs() {
+        // End-to-end through the service-row render: a busy card runs a long silent `run_cmd`
+        // (the leaf opens once, stamps the anchor, then emits nothing). The row's Liveness must
+        // read just `busy …` — no climbing `… ago` — the whole point of the card. When the leaf
+        // closes, the genuine inter-command gap age reappears and grows.
+        let mut m = next_model(Badge::Busy);
+        let t0 = Instant::now();
+        m.cards[0].in_flight_since = Some(t0);
+        open_cmd(&mut m, "svc", 1);
+        // A stale anchor: without the freeze this would read `… ago, busy 14m 44s`.
+        m.cards[0].last_activity_at = Some(t0);
+        let now = t0 + Duration::from_secs(884); // 14m 44s into the buffered command
+        let live = liveness_of(&m, now);
+        assert_eq!(
+            live, "busy 14m 44s",
+            "a silently-executing command is not dead air"
+        );
+        assert!(
+            !live.contains(" ago"),
+            "no climbing age while the leaf runs: {live:?}"
+        );
+
+        // The command finishes — the gap age reappears (re-anchored at the close) and climbs.
+        close_cmd(&mut m, "svc", 1);
+        m.cards[0].last_activity_at = Some(now); // the close re-stamped the anchor
+        let later = now + Duration::from_secs(30); // 30s into the gap before the next command
+        let gap = liveness_of(&m, later);
+        assert_eq!(
+            gap, "30s ago, busy 15m 14s",
+            "with no open leaf the inter-command gap is real dead air and climbs"
+        );
+    }
+
+    #[test]
+    fn group_and_service_liveness_freeze_together_under_an_open_leaf() {
+        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): a group whose
+        // sole in-flight member runs an open `Cmd` freezes BOTH the group-header row's Liveness
+        // and the member row's, off the one `liveness_cell` seam (the header via
+        // `GroupRollup.any_leaf_open`, the member via `card.trace.has_open_leaf`). Neither may
+        // drift: both drop the age while the leaf runs, both regain it once it closes.
+        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+        let t0 = m.started;
+        let s1 = m.cards[0].name.clone();
+        // Only s1 is in flight, running a silent command; s2 stays idle.
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].in_flight_since = Some(t0);
+        open_cmd(&mut m, &s1, 1);
+        m.cards[0].last_activity_at = Some(t0);
+        let now = t0 + Duration::from_secs(884);
+
+        let member_liveness = |v: &ListView| {
+            service_rows(v)
+                .into_iter()
+                .find(|r| r.name == s1)
+                .expect("s1 row")
+                .liveness
+                .clone()
+        };
+        let v = view(&m, now);
+        // Row 0 is the web.conf header; the member row is s1 among the service rows.
+        let header = v.rows[0].liveness.clone();
+        let member = member_liveness(&v);
+        assert_eq!(
+            header, "busy 14m 44s",
+            "the group header freezes with its busy member"
+        );
+        assert_eq!(member, "busy 14m 44s", "the member row freezes too");
+        assert!(
+            !header.contains(" ago") && !member.contains(" ago"),
+            "both drop the age"
+        );
+
+        // Close the leaf — the age reappears on both surfaces (re-anchored at the close).
+        close_cmd(&mut m, &s1, 1);
+        m.cards[0].last_activity_at = Some(now);
+        let later = now + Duration::from_secs(30);
+        let v = view(&m, later);
+        let header = v.rows[0].liveness.clone();
+        let member = member_liveness(&v);
+        assert!(
+            header.contains(" ago"),
+            "group age reappears in the gap: {header:?}"
+        );
+        assert!(
+            member.contains(" ago"),
+            "member age reappears in the gap: {member:?}"
         );
     }
 
