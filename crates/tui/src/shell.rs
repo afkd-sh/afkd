@@ -4158,6 +4158,88 @@ mod tests {
     }
 
     #[test]
+    fn a_peeked_grouped_members_content_aligns_under_its_name() {
+        // A whole-buffer column scan proves the alignment the gutter math promises, end to end
+        // (model → row → gutter → paint).
+        use crate::model::{Badge, CardModel, DashboardModel};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle; // hold the small 🔹 diamond (2-cell default icon)
+        }
+        // Give the last member (`nightly`, drawn with the `└─` connector) an activity node.
+        m.apply_trace(
+            "nightly",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "tools/bcx".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        // Row 0 is the `web.conf` header; expand it, then peek the last member (select its row
+        // and toggle).
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        while m.selected_card().map(|c| c.name.as_str()) != Some("nightly") {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        // The member's name (`nightly`) starts at some column; the peek's content begins right
+        // after the body bar (`▏ `), which is where its node glyph paints. The two must land on
+        // the same column.
+        let name_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly"))
+            .expect("the member row renders");
+        let peek_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
+            .expect("the peek row renders");
+        let name_x = text_col(buf, name_y, w, "nightly").expect("the member name renders");
+        // The body bar sits under the icon's second cell (`name_x − 2`), and its trailing space
+        // then lands the peek content on the name column (`bar + 2`).
+        let bar_x = first_glyph_col(buf, peek_y, w, "▏").expect("the body bar renders");
+        assert_eq!(
+            bar_x,
+            name_x - 2,
+            "the body bar sits under the icon's second cell (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
+            row_text(buf, name_y, w),
+            row_text(buf, peek_y, w)
+        );
+        assert_eq!(
+            bar_x + 2,
+            name_x,
+            "the peek content (after the `▏ ` bar) aligns under the member name (name col {name_x}): {:?} / {:?}",
+            row_text(buf, name_y, w),
+            row_text(buf, peek_y, w)
+        );
+    }
+
+    #[test]
     fn a_peeked_service_renders_the_metadata_rail_end_to_end() {
         // The metadata rail (ADR-0068/ADR-0070), observed through the real list render: a
         // peeked **closed** Cmd's activity line carries its OUT (`14 ln`), TOOK (`1.2s`), and

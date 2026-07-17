@@ -714,6 +714,11 @@ pub enum VisibleRow<'a> {
         /// renderer drops the group's `│` continuation guide (blank) to the left of the peek's
         /// body bar. Moot when [`top_level`](Self::Peek::top_level).
         last: bool,
+        /// The measured display width of the parent service's rendered icon
+        /// ([`card_icon`](crate::layout::card_icon)) — carried so the layout can reserve it in
+        /// the peek gutter without re-deriving the card, aligning the peek content under the
+        /// service **name** (a 2-cell diamond reserves one extra cell, a 1-cell custom icon none).
+        icon_width: usize,
     },
 }
 
@@ -1833,11 +1838,16 @@ impl DashboardModel {
         if !self.ui.is_peeked(&card.name) {
             return;
         }
+        // Measure the parent's rendered icon once so every peek line reserves the same width in
+        // its gutter (the peek content then aligns under the service name — a 2-cell diamond
+        // reserves one extra cell past the connector, a 1-cell custom icon none).
+        let icon_width = unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card));
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
                 line: None,
                 top_level,
                 last,
+                icon_width,
             });
         } else {
             for line in &card.peek {
@@ -1845,6 +1855,7 @@ impl DashboardModel {
                     line: Some(line),
                     top_level,
                     last,
+                    icon_width,
                 });
             }
         }

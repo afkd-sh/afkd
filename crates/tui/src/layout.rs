@@ -544,6 +544,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 line,
                 top_level,
                 last,
+                icon_width,
             } => {
                 // The peek line sits one indent level under its service. A **real** node spans
                 // the full list content width like the run tree: the gutter + activity label
@@ -560,7 +561,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // `None` is the empty placeholder; `Some(status)` a real activity line whose
                 // ST glyph the shell hues via the tree's shared `status_cell`.
                 let status = line.map(|pl| pl.status);
-                let gutter = peek_gutter(top_level, last);
+                let gutter = peek_gutter(top_level, last, icon_width);
                 let service = match line {
                     None => {
                         let avail = model
@@ -799,19 +800,23 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
 }
 
 /// The indent gutter prefixing an activity-peek row (the service-tree third expand level),
-/// drawn one level under its parent service so the peek reads as *its* detail. For a
-/// **grouped** member it is the group guide — a `│  ` continuation while a sibling member
-/// follows below (`!last`), else three blanks — then the `▏ ` body bar; for a **top-level**
-/// (`group none`) service, just the body bar (no group column exists to continue). Built from
-/// the same tree glyph consts the service connectors use, so a peek indents exactly where a
-/// child row would (the run-tree body-row indent rule, applied one level up in the list).
-fn peek_gutter(top_level: bool, last: bool) -> String {
+/// drawn so the peek content aligns under its parent service's **name**. For a **grouped**
+/// member it leads with the group guide — a `│  ` continuation while a sibling member follows
+/// below (`!last`), else three blanks — while a **top-level** (`group none`) service leads with
+/// nothing (no group column exists to continue). After the guide it reserves the parent's icon
+/// width (`icon_width − 1` spaces, since the `▏ ` body bar already spans two cells) then the
+/// body bar, so the bar sits under the icon's **last** cell and the peek's content column equals
+/// the name column: `connector(3) + icon + space`. Measured, not a blind `+1`, so a 1-cell
+/// custom icon reserves nothing and still aligns; `saturating_sub` guards the (prod-unreachable)
+/// zero-width icon. Built from the same tree glyph consts the service connectors use.
+fn peek_gutter(top_level: bool, last: bool, icon_width: usize) -> String {
+    let reserve = " ".repeat(icon_width.saturating_sub(1));
     if top_level {
-        TREE_BODY_BAR.to_string()
+        format!("{reserve}{TREE_BODY_BAR}")
     } else if last {
-        format!("{TREE_GUIDE_BLANK}{TREE_BODY_BAR}")
+        format!("{TREE_GUIDE_BLANK}{reserve}{TREE_BODY_BAR}")
     } else {
-        format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
+        format!("{TREE_GUIDE_BAR}{reserve}{TREE_BODY_BAR}")
     }
 }
 
@@ -4241,35 +4246,95 @@ mod tests {
 
     #[test]
     fn peek_row_is_indented_one_level_under_its_service() {
-        // The peek's Service cell leads with the body-bar gutter (a top-level service, so no
-        // group guide precedes it), so it reads as detail nested under the service above it.
+        // The peek's Service cell leads with the gutter
+        // that reserves the service's 2-cell icon width, so its content column equals the
+        // service's **name** column above it (a top-level service, so no group guide precedes it).
+        use unicode_width::UnicodeWidthStr;
         let m = peeked_service("bcx");
         let v = list_view(&m, Instant::now());
+        let svc = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Service { .. }))
+            .unwrap();
         let peek = v
             .rows
             .iter()
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .unwrap();
+        // The name column is everything the service prefix reserves before its name — here
+        // `icon(2) + space(1)`, no connector (top-level).
+        let name_col = UnicodeWidthStr::width(svc.service.as_str())
+            - UnicodeWidthStr::width(svc.name.as_str());
+        let gutter = peek_gutter(true, true, 2);
         assert!(
-            peek.service.starts_with(TREE_BODY_BAR),
-            "a top-level service's peek indents by just the body bar: {:?}",
+            peek.service.starts_with(&gutter),
+            "the peek leads with the icon-reserving gutter: {:?}",
+            peek.service
+        );
+        assert_eq!(
+            UnicodeWidthStr::width(gutter.as_str()),
+            name_col,
+            "the peek content column equals the service name column: {:?}",
             peek.service
         );
     }
 
     #[test]
     fn peek_gutter_nests_under_grouped_and_top_level_services() {
-        // A top-level service's peek indents by the body bar alone; a grouped member's peek
-        // leads with the group guide (continuation `│  ` while a sibling follows, else blanks)
-        // then the body bar — one level under where the service's `├─`/`└─` connector sits.
-        assert_eq!(peek_gutter(true, true), TREE_BODY_BAR);
+        // For the default 2-cell diamond the gutter reserves one extra cell past the
+        // guide (so the `▏` bar lands under the icon's second cell): a top-level peek reads
+        // `" ▏ "`, a mid member `"│   ▏ "`, a last member `"    ▏ "`.
+        assert_eq!(peek_gutter(true, true, 2), format!(" {TREE_BODY_BAR}"));
         assert_eq!(
-            peek_gutter(false, false),
+            peek_gutter(false, false, 2),
+            format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}")
+        );
+        assert_eq!(
+            peek_gutter(false, true, 2),
+            format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}")
+        );
+        // A 1-cell custom icon reserves nothing — no over-indent, the bare body bar.
+        assert_eq!(peek_gutter(true, true, 1), TREE_BODY_BAR);
+        assert_eq!(
+            peek_gutter(false, false, 1),
             format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
         );
-        assert_eq!(
-            peek_gutter(false, true),
-            format!("{TREE_GUIDE_BLANK}{TREE_BODY_BAR}")
-        );
+    }
+
+    #[test]
+    fn peek_gutter_content_aligns_under_service_name() {
+        // The peek content column equals the parent service's name column in all three
+        // variants at both icon widths — proven structurally (not hand-typed strings) off the
+        // same width identity the service prefix uses: name column = connector + icon + space.
+        use unicode_width::UnicodeWidthStr;
+        for icon_width in [1, 2] {
+            // Top-level: no connector, so the name sits at `icon_width + 1`.
+            let top = peek_gutter(true, true, icon_width);
+            assert_eq!(
+                UnicodeWidthStr::width(top.as_str()),
+                icon_width + 1,
+                "top-level peek content aligns under the name (icon_width={icon_width})"
+            );
+            // Grouped: a 3-cell connector precedes the icon, so the name sits at `3 + icon + 1`.
+            let connector_w = UnicodeWidthStr::width(TREE_CONNECTOR_MID);
+            assert_eq!(connector_w, UnicodeWidthStr::width(TREE_CONNECTOR_LAST));
+            for last in [false, true] {
+                let g = peek_gutter(false, last, icon_width);
+                assert_eq!(
+                    UnicodeWidthStr::width(g.as_str()),
+                    connector_w + icon_width + 1,
+                    "grouped peek content aligns under the name (last={last}, icon_width={icon_width})"
+                );
+                // The `▏` bar sits under the icon's last cell — its display
+                // column is `connector + (icon_width − 1)`, one short of the name column.
+                let before_bar = g.split(TREE_BODY_BAR.trim_end()).next().unwrap();
+                assert_eq!(
+                    UnicodeWidthStr::width(before_bar),
+                    connector_w + icon_width - 1,
+                    "the body bar lands under the icon's last cell (last={last}, icon_width={icon_width})"
+                );
+            }
+        }
     }
 }
