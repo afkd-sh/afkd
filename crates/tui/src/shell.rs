@@ -279,8 +279,9 @@ const DISCONNECTED_LINE: &str = "Lost connection to the daemon";
 const RECONNECTING_LINE: &str = "Reconnecting…";
 
 /// The fixed render widths of the list's non-flex columns, read **only** through
-/// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` is
-/// the lone flex sink ([`SERVICE_COL_MIN`]), taking whatever the fixed columns leave
+/// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` has no
+/// fixed width: it is content-fit per-frame ([`service_col_width`]) down to its
+/// [`SERVICE_COL_MIN`] floor, so the fixed columns hug the names rather than being shoved right
 /// (ADR-0070 — the old Activity *sparkline* that used to be the sink is gone; unrelated to the
 /// ADR-0030 `Last Activity` last-output-age column, which is a fixed-width cell here).
 ///
@@ -324,8 +325,8 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 /// projections of this one iterator, so they cannot drift apart. Every column shows at every
 /// width now (ADR-0030 retired the narrow shed: the old `Runs`/`Errors` accumulators it
 /// dropped are gone, and their replacement `Liveness` is the live signal — not redundant with
-/// anything, so nothing is "safe to drop"). The `Service` flex sink absorbs the squeeze on a
-/// narrow terminal. **Pure** — unit-tested without a terminal.
+/// anything, so nothing is "safe to drop"). The content-fit `Service` column absorbs the
+/// squeeze on a narrow terminal (down to its floor). **Pure** — unit-tested without a terminal.
 fn visible_columns() -> impl Iterator<Item = Column> {
     COLUMN_ORDER.into_iter()
 }
@@ -337,10 +338,10 @@ fn column_count() -> u16 {
     visible_columns().count() as u16
 }
 
-/// The reserved render width of one column, or `None` for `Service` — the lone flex sink,
-/// which takes whatever the others leave (ADR-0070). The named `*_COL_WIDTH` consts land
-/// here **once**, so [`render_list`]'s `Constraint`s (via [`column_constraint`]) read one
-/// source. **Pure**.
+/// The reserved render width of one column, or `None` for `Service` — the content-fit column,
+/// whose width is computed per-frame by [`service_col_width`] (ADR-0070). The named
+/// `*_COL_WIDTH` consts land here **once**, so [`render_list`]'s `Constraint`s (via
+/// [`column_constraint`]) read one source. **Pure**.
 fn column_width(col: Column) -> Option<u16> {
     match col {
         Column::State => Some(STATE_COL_WIDTH),
@@ -351,13 +352,16 @@ fn column_width(col: Column) -> Option<u16> {
     }
 }
 
-/// The `ratatui` `Constraint` for one column: a fixed `Length` for every reserved column,
-/// `Min(SERVICE_COL_MIN)` for the `Service` flex sink. The lone `ratatui`-typed member of
-/// the column family, hence shell-side (ADR-0024).
-fn column_constraint(col: Column) -> Constraint {
+/// The `ratatui` `Constraint` for one column: a fixed `Length` for every reserved column, and
+/// a content-fit `Length(service_w)` for `Service` (its width computed per-frame by
+/// [`service_col_width`], clamped to its [`SERVICE_COL_MIN`] floor). `Service` is no longer a
+/// flex sink: under the table's `Flex::Start` the un-consumed remainder parks on the right edge
+/// instead of bloating the name column, so the fixed columns hug the names. The lone
+/// `ratatui`-typed member of the column family, hence shell-side (ADR-0024).
+fn column_constraint(col: Column, service_w: u16) -> Constraint {
     match column_width(col) {
         Some(w) => Constraint::Length(w),
-        None => Constraint::Min(SERVICE_COL_MIN),
+        None => Constraint::Length(service_w),
     }
 }
 
@@ -381,12 +385,53 @@ fn list_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(SELECTION_MARKER_WIDTH as usize)
 }
 
-/// The floor for the `Service` flex column (`Constraint::Min`). It must hold the
-/// `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
+/// The content floor for the `Service` column ([`service_col_width`]'s clamp). It must hold
+/// the `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
 /// does **not** auto-fit headers, so a narrower column clips the header even with no rows.
-/// A terminal wide enough grows `Service` past this to fill the leftover width (so a long
-/// name no longer truncates); a narrow one squeezes it toward this floor.
+/// `Service` sizes to its widest visible name above this floor (up to the available width, so
+/// a long name still truncates only when the terminal genuinely can't hold it); a narrow one
+/// squeezes it toward this floor.
 const SERVICE_COL_MIN: u16 = 8;
+
+/// The content width of one row's `Service` cell — the cells [`row_cell`] draws in the
+/// `Service` column, so [`service_col_width`] sizes the column to exactly what renders.
+/// **Mirrors `row_cell`'s `Service` arm** (the one drift surface): a `Service` row is its
+/// tree-connector-prefixed name plus one trailing reconcile sigil (`!`/`*`) when set; a
+/// `Group` header and an **empty** `Peek` carry `row.service` raw; a **real** `Peek` empties
+/// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
+/// trace text must **not** inflate the column — it counts as zero. **Pure**.
+fn service_cell_content_width(row: &Row) -> u16 {
+    let width = |s: &str| s.width() as u16;
+    match row.kind {
+        RowKind::Service { orphan, stale, .. } => width(&row.service) + u16::from(orphan || stale),
+        RowKind::Group { .. } | RowKind::Peek { status: None } => width(&row.service),
+        RowKind::Peek { status: Some(_) } => 0,
+    }
+}
+
+/// The `Service` column's content-fit width for one frame's `rows` at terminal width `term_w`:
+/// the widest visible name (indent + sigil included, via [`service_cell_content_width`]),
+/// clamped to `[SERVICE_COL_MIN, avail]` where `avail` is the width left for `Service` once the
+/// fixed columns and their inter-column gaps are subtracted from the table's content region.
+/// The arithmetic reproduces ratatui's own column layout exactly — `list_content_width` is the
+/// post-gutter region, `fixed + spacing` is what the other columns and gaps consume — so a
+/// content-fit `Length` never clips a fixed column: when the content fits, the remainder parks
+/// on the right under `Flex::Start`; when it doesn't, it floors at `avail` and fills the row.
+/// The floor wins on a sub-64-col terminal (`avail < MIN`), the same crush the old `Min(8)`
+/// sink imposed. **Pure** — unit-tested without a terminal.
+fn service_col_width(rows: &[Row], term_w: u16) -> u16 {
+    let content = rows
+        .iter()
+        .map(service_cell_content_width)
+        .max()
+        .unwrap_or(0);
+    // Derived from the visible set so it can't drift from the actual columns: the fixed
+    // columns' reserved widths + one gap between each adjacent pair (n − 1 gaps).
+    let fixed: u16 = visible_columns().filter_map(column_width).sum();
+    let gaps = COLUMN_SPACING * (visible_columns().count() as u16 - 1);
+    let avail = (list_content_width(term_w) as u16).saturating_sub(fixed + gaps);
+    content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN))
+}
 
 impl Shell {
     /// Enter raw mode and the alternate screen, restoring on drop. `clock` is the civil
@@ -801,9 +846,15 @@ fn render_list(
     let cols: Vec<Column> = visible_columns().collect();
 
     // Column widths: every fixed cell is a `Length` ([the named `*_COL_WIDTH` consts]) and
-    // `Service` is the lone flex sink — leftover terminal width lands there (ADR-0070), so a
-    // long name grows on a wide terminal instead of truncating.
-    let widths: Vec<Constraint> = cols.iter().map(|c| column_constraint(*c)).collect();
+    // `Service` is content-fit — sized to the widest visible name (floored at
+    // `SERVICE_COL_MIN`, capped at what the fixed columns leave) so the fixed columns hug the
+    // names instead of being shoved to the right edge. The freed width parks as dead space on
+    // the right under the table's `Flex::Start` (see the `.flex` below).
+    let service_w = service_col_width(&view.rows, area.width);
+    let widths: Vec<Constraint> = cols
+        .iter()
+        .map(|c| column_constraint(*c, service_w))
+        .collect();
 
     let header = TableRow::new(cols.iter().map(|c| Cell::from(c.label())))
         .style(Style::default().add_modifier(Modifier::BOLD));
@@ -830,6 +881,9 @@ fn render_list(
     let table = Table::new(body, widths)
         .header(header)
         .column_spacing(COLUMN_SPACING)
+        // `Service` is content-fit, not a sink; `Flex::Start` (the default, pinned here as a
+        // now load-bearing dependency) parks the freed width on the right edge.
+        .flex(Flex::Start)
         .highlight_symbol(SELECTION_MARKER)
         .highlight_spacing(HighlightSpacing::Always);
 
@@ -3678,14 +3732,14 @@ mod tests {
     }
 
     #[test]
-    fn service_flexes_edge_to_edge_at_every_width() {
-        // `Service` is the lone flex sink (ADR-0070), so ratatui lays the fixed columns
-        // out and gives `Service` the leftover — the table draws edge-to-edge with no gap on
-        // the right. Proven by the position of the first *fixed* column (`State`, which
-        // follows `Service`): as the terminal widens, `Service` absorbs the extra cells, so
-        // `State`'s x-column moves right in lockstep. The `Service` header itself stays
-        // pinned at the left gutter at every width.
-        let m = one_service_model();
+    fn fixed_columns_hug_names_and_park_slack_on_the_right() {
+        // `Service` is content-fit, not a sink (ADR-0070). The fixed columns hug the
+        // names, so the first fixed column (`State`, which follows `Service`) sits at a
+        // width-independent x once `Service` has floored to its short-name width — it no
+        // longer chases the right edge as the old `Min` sink did. The freed width parks as
+        // dead space on the right, so the rightmost non-blank header cell is nowhere near the
+        // terminal's right edge on a wide render.
+        let m = one_service_model(); // name `svc`, so `Service` floors at `SERVICE_COL_MIN`.
         let (h, narrow, default, wide) = (24u16, 90u16, 120u16, 180u16);
 
         let service_x = |w: u16| {
@@ -3697,16 +3751,24 @@ mod tests {
             header_x(terminal.backend().buffer(), w, h, "State").expect("State header")
         };
 
-        // `Service` sits at the same left gutter regardless of width.
+        // `Service` sits at the same left gutter regardless of width, and now so does `State`:
+        // the fixed columns hug the (floored) name column instead of being shoved right.
         assert_eq!(service_x(narrow), service_x(default));
         assert_eq!(service_x(default), service_x(wide));
-        // The next fixed column shifts right as `Service` flexes wider.
-        assert!(
-            state_x(narrow) < state_x(default) && state_x(default) < state_x(wide),
-            "State moves right as Service absorbs the slack: {} {} {}",
+        assert_eq!(
             state_x(narrow),
             state_x(default),
-            state_x(wide),
+            "State no longer chases the right edge as the terminal widens",
+        );
+        assert_eq!(state_x(default), state_x(wide));
+
+        // On the widest render the header row's last non-blank cell is far left of the right
+        // edge — the freed width parks as dead space on the right, not inside the row.
+        let header = header_row(&m, wide);
+        let last_nonblank = header.trim_end().chars().count();
+        assert!(
+            last_nonblank + 40 < wide as usize,
+            "wide render parks slack on the right: last non-blank col {last_nonblank} of {wide}",
         );
     }
 
@@ -3714,9 +3776,10 @@ mod tests {
     fn a_long_service_name_is_not_truncated_on_a_wide_terminal() {
         use crate::model::{CardModel, DashboardModel};
 
-        // With `Service` the flex sink, a name well past the old 24-cell clamp renders
+        // With `Service` content-fit, a name well past the old 24-cell clamp renders
         // in full on a wide terminal — the truncation the fixed-width `Service` column used
-        // to impose is gone (ADR-0070).
+        // to impose is gone (ADR-0070). The content-fit `Length` grows the column to hold the
+        // whole name because a 200-col terminal leaves ample `avail`.
         const LONG: &str = "a_service_name_far_longer_than_twenty_four_cells";
         assert!(LONG.chars().count() > 24);
         let m = DashboardModel::seed(
@@ -3731,6 +3794,158 @@ mod tests {
             whole.contains(LONG),
             "the >24-char name renders in full on a wide terminal"
         );
+    }
+
+    /// The rightmost non-blank column of row `y` scanning `[0, limit)` — a name ends where the
+    /// blanks before the next (fixed) column begin, so this pins where the Service content stops.
+    fn last_nonblank_before(buf: &ratatui::buffer::Buffer, y: u16, limit: usize) -> usize {
+        (0..limit)
+            .rev()
+            .find(|&x| buf.cell((x as u16, y)).map(|c| c.symbol()) != Some(" "))
+            .expect("a non-blank cell before the limit")
+    }
+
+    #[test]
+    fn service_width_hugs_the_widest_name() {
+        // A mixed model with one
+        // long realistic name, rendered wide. The `State` column begins exactly `COLUMN_SPACING`
+        // cells past the widest rendered name — no dead gap between the names and the fixed
+        // columns — proving the computed column width equals the rendered content width (no over-
+        // or under-shoot), and the long name renders in full.
+        use crate::model::{CardModel, DashboardModel};
+        const LONG: &str = "lunchbox_nightly_report";
+        let (w, h) = (160u16, 24u16);
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("db", "manual", false),
+                CardModel::seed(LONG, "interval·1h", false),
+                CardModel::seed("web", "daily·09:00", false),
+            ],
+        );
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+
+        let state_x = header_x(buf, w, h, "State").expect("State header");
+        let long_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains(LONG))
+            .expect("the long-name body row renders");
+        let name_end = last_nonblank_before(buf, long_y, state_x);
+
+        // The long name renders in full (no clip) and its last cell is exactly one gap before
+        // where `State` begins — so the computed column width equals the rendered content width
+        // (the icon-prefixed name), with no dead gap between the names and the fixed columns.
+        assert!(
+            row_text(buf, long_y, w).contains(LONG),
+            "the widest name renders in full with no clip",
+        );
+        assert_eq!(
+            state_x,
+            name_end + 1 + COLUMN_SPACING as usize,
+            "State begins exactly one gap past the widest name — no dead gap",
+        );
+    }
+
+    #[test]
+    fn grouped_member_indent_sets_the_service_width() {
+        // The column width counts the deepest visible *indented* row, not the
+        // bare leaf label. A group member sits behind a `├─ 🔹 ` connector+icon prefix, so its
+        // rendered Service content is wider than its name alone. Assert the member name renders
+        // in full (it would clip if the column were sized to the leaf label) and `State` hugs the
+        // widest indented row.
+        use crate::model::{CardModel, DashboardModel};
+        const MEMBER: &str = "lunchbox_report_generator";
+        let (w, h) = (120u16, 16u16);
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed(MEMBER, "manual", false),
+                CardModel::seed("sib", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "lunchbox.conf".to_string();
+            c.badge = crate::model::Badge::Idle;
+        }
+        // Groups default to collapsed (ADR-0066); expand so the indented members render.
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+
+        let member_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains(MEMBER))
+            .expect("the indented member row renders in full");
+        let state_x = header_x(buf, w, h, "State").expect("State header");
+        let member_end = last_nonblank_before(buf, member_y, state_x);
+        // `State` begins one gap past the widest *indented* row — the connector/icon prefix is
+        // counted, so the fixed columns hug the indented member, not the shorter group header.
+        assert_eq!(
+            state_x,
+            member_end + 1 + COLUMN_SPACING as usize,
+            "State hugs the widest indented member row",
+        );
+    }
+
+    #[test]
+    fn service_col_width_clamps_content_between_floor_and_avail() {
+        // `service_col_width` sizes to the widest visible *Service-cell* content,
+        // clamped to `[SERVICE_COL_MIN, avail]`. Realistic/adversarial rows: an orphan-sigil
+        // service (wide icon prefix + `!`), a group header, an empty peek, and a **real** peek
+        // carrying a long trace string that must NOT inflate the column (its cell is emptied and
+        // overpainted).
+        use crate::tracetree::NodeStatus;
+        let row = |service: &str, name: &str, kind: RowKind| Row {
+            service: service.to_string(),
+            name: name.to_string(),
+            trigger: String::new(),
+            liveness: String::new(),
+            next: String::new(),
+            kind,
+        };
+        let orphan = row(
+            "🔹 lunchbox_report",
+            "lunchbox_report",
+            RowKind::Service {
+                badge: crate::model::Badge::Idle,
+                orphan: true,
+                stale: false,
+                elapsed: None,
+            },
+        );
+        let group = row(
+            "📜 lunchbox.conf",
+            "",
+            RowKind::Group {
+                collapsed: false,
+                crashed: false,
+            },
+        );
+        let empty_peek = row("     empty", "", RowKind::Peek { status: None });
+        let real_peek = row(
+            "     a very long captured trace line that would blow the column wide open",
+            "",
+            RowKind::Peek {
+                status: Some(NodeStatus::Ok),
+            },
+        );
+        let rows = vec![orphan.clone(), group.clone(), empty_peek, real_peek.clone()];
+
+        // The real peek's long trace is excluded (its Service cell is emptied): the widest
+        // counted content is the orphan row — `🔹 lunchbox_report` (width 18) + the `!` sigil.
+        let widest = orphan.service.width() as u16 + 1;
+        assert_eq!(service_cell_content_width(&real_peek), 0);
+        assert_eq!(service_cell_content_width(&orphan), widest);
+        assert!(widest > group.service.width() as u16);
+
+        // Wide terminal: returns the widest non-peek content, unclamped.
+        assert_eq!(service_col_width(&rows, 200), widest);
+        // Sub-64-col terminal: `avail < SERVICE_COL_MIN`, so it floors.
+        assert_eq!(service_col_width(&rows, 40), SERVICE_COL_MIN);
+        // Empty frame: no rows ⇒ the floor.
+        assert_eq!(service_col_width(&[], 200), SERVICE_COL_MIN);
     }
 
     #[test]
