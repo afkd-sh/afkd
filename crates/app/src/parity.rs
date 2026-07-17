@@ -389,6 +389,7 @@ fn service_state(service: &str) -> ServiceState {
         turns: 0,
         poisoned: false,
         next_ms: None,
+        last_activity_ms: None,
     }
 }
 

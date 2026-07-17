@@ -520,6 +520,21 @@ pub struct ServiceState {
     /// (no field) still decodes; additive, so no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
+    /// The **idle-since milliseconds** — how long ago this service last emitted a log line
+    /// or trace event (the daemon's own last-output stamp), recomputed fresh at snapshot
+    /// time so a late attach reads the true age, not a boot-time freeze. Lets
+    /// `seed_from_snapshot` anchor the card's last-activity for **every** service — busy
+    /// ones included, which the local file-mtime backfill skips — so a group with a busy
+    /// member reads the correct rollup age immediately on attach rather than jumping once
+    /// the first live frame lands. `None` — omitted from the wire — for a service that has
+    /// never emitted (or an older daemon with no field), leaving the card's activity blank.
+    /// Carried as a remaining-style duration, not an absolute instant (the `next_ms`
+    /// posture), so `afkd top <ip:port>` never imports the daemon's clock skew — the client
+    /// re-anchors it on its own monotonic clock. `#[serde(default, skip_serializing_if)]` so
+    /// it is absent when `None` and an older daemon's snapshot still decodes; additive, so
+    /// no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_ms: Option<u64>,
     /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
     /// a cadence — trello/gitea/gitlab/github) rather than a **scheduler** that fires at a
     /// promised time (interval/daily/…). **Render-unused** by the tui: the `~` sigil it once
@@ -1130,6 +1145,7 @@ mod tests {
                     orphan: false,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1148,6 +1164,7 @@ mod tests {
                     orphan: true,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1191,6 +1208,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1209,6 +1227,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1269,6 +1288,7 @@ mod tests {
                 orphan: true,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 20_078,
                 cost: 0.05,
@@ -1299,6 +1319,13 @@ mod tests {
             !line.contains("next_ms"),
             "an absent next-fire adds no key; got {line}"
         );
+        // A `None` idle-since is likewise omitted (`skip_serializing_if`), so a never-active
+        // service adds no key — the pinned shape above is unchanged (its `last_activity_ms` is
+        // `None`).
+        assert!(
+            !line.contains("last_activity_ms"),
+            "an absent idle-since adds no key; got {line}"
+        );
     }
 
     #[test]
@@ -1319,6 +1346,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: Some(3_600_000),
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1334,6 +1362,50 @@ mod tests {
             "a present next-fire crosses as milliseconds; got {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn a_present_last_activity_ms_serializes_and_round_trips() {
+        // A service that has emitted crosses its idle-since as `"last_activity_ms":<n>`
+        // (remaining-style milliseconds, the `next_ms` posture) and decodes back to the same
+        // `Some`. The `None` case (omitted key) is pinned by `snapshot_wire_shape_is_pinned`.
+        let snapshot = Frame::Meta(Meta::Snapshot {
+            services: vec![ServiceState {
+                name: "web".into(),
+                state: "armed".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                confined: false,
+                busy_ms: 0,
+                group: "web.conf".into(),
+                icon: String::new(),
+                orphan: false,
+                stale: false,
+                next_ms: None,
+                last_activity_ms: Some(300_000),
+                is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
+                poisoned: false,
+            }],
+            quitting: false,
+            uptime_ms: 0,
+        });
+        let line = to_line(&snapshot);
+        assert!(
+            line.contains(r#""last_activity_ms":300000"#),
+            "a present idle-since crosses as milliseconds; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
+        // The older-daemon decode direction: a snapshot line with no `last_activity_ms` key
+        // decodes to `None`, so the client falls back to the local mtime backfill.
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"quitting":false,"uptime_ms":0}"#;
+        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
+        else {
+            panic!("expected a snapshot frame");
+        };
+        assert_eq!(services[0].last_activity_ms, None);
     }
 
     #[test]
@@ -1363,6 +1435,7 @@ mod tests {
                     orphan: false,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,

@@ -96,16 +96,24 @@ pub(crate) fn backfill_latest_runs(
                 node: None,
             });
         }
-        // Seed the list `Liveness` last-output anchor to the run's **recorded** last-output time, overriding
-        // the `now` stamp the replayed folds above left behind (ADR-0030) — else a just-attached
-        // client's backfilled services all read `0s`. The last write on disk is the latest of the
-        // run's `run.log`/`trace.jsonl` mtimes; age it against `now` on this one local machine
-        // (the whole backfill is local-disk-only, so a `now − mtime` subtraction is legitimate, not
-        // the ADR-0060 §3 cross-machine hazard). `Instant::now() − age` re-anchors on the client's
-        // own monotonic clock; `checked_sub` saturates a would-be-negative anchor (an mtime that
-        // predates this process's boot on `CLOCK_MONOTONIC`) back toward now. A file that cannot be
-        // stat'd degrades to skipping the seed, leaving the fold's `now` stamp.
-        if let Some(age) = recorded_activity_age(&run_dir) {
+        // Seed the list `Liveness` last-output anchor, overriding the `now` stamp the replayed
+        // folds above left behind (ADR-0030) — else a just-attached client's backfilled services
+        // all read `0s`. The daemon's wire `last_activity_ms` (its own last-emit stamp) wins when
+        // present, so an idle service seeds from the authoritative source; the run's **recorded**
+        // last-output mtime is the fallback only when the wire omits it (an older daemon). The last
+        // write on disk is the latest of the run's `run.log`/`trace.jsonl` mtimes; age it against
+        // `now` on this one local machine (the whole backfill is local-disk-only, so a `now − mtime`
+        // subtraction is legitimate, not the ADR-0060 §3 cross-machine hazard). `Instant::now() −
+        // age` re-anchors on the client's own monotonic clock; `checked_sub` saturates a
+        // would-be-negative anchor (an age that predates this process's boot on `CLOCK_MONOTONIC`)
+        // back toward now. Neither source available degrades to skipping the seed, leaving the
+        // fold's `now` stamp. As the last writer for a local idle service, this keeps the daemon
+        // authoritative over the file-mtime proxy the two matched in practice.
+        let age = svc
+            .last_activity_ms
+            .map(Duration::from_millis)
+            .or_else(|| recorded_activity_age(&run_dir));
+        if let Some(age) = age {
             let anchor = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
             model.seed_activity(&svc.name, anchor);
         }
@@ -243,6 +251,7 @@ mod tests {
             turns: 0,
             poisoned: false,
             next_ms: None,
+            last_activity_ms: None,
         }
     }
 
@@ -408,6 +417,50 @@ mod tests {
         assert!(
             cell.starts_with("1m") && cell.ends_with("ago"),
             "the backfilled Liveness renders the recorded ~90s age, not 0s: {cell:?}",
+        );
+    }
+
+    #[test]
+    fn the_wire_idle_since_wins_over_the_file_mtime_and_falls_back_to_it() {
+        // The daemon's own `last_activity_ms` is authoritative for an idle local
+        // service. When the wire carries it, the seed reads it over the run's file mtime; when
+        // the wire omits it (`None`, an older daemon) the seed degrades to the mtime proxy — no
+        // regression. The mtime is set to ~90s but the wire says ~10s, so the two are
+        // distinguishable *and* the wire value is comfortably under any runner's host uptime (no
+        // monotonic underflow, unlike a large idle-since near boot).
+        use afkd_tui::list_view;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = write_run(home.path(), "web", "260714-093015");
+        let now_epoch = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs();
+        set_mtime(&run_dir.join(RUN_LOG_FILE), now_epoch - 90);
+        set_mtime(&run_dir.join(TRACE_FILE), now_epoch - 90);
+
+        // Wire present: the ~10s wire value wins over the ~90s mtime — the rendered `Liveness`
+        // reads the seconds band, not the minute band the mtime would have produced.
+        let mut model = model_with_card("web");
+        let svc = ServiceState {
+            last_activity_ms: Some(10_000),
+            ..service_state("web", 0)
+        };
+        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
+        let cell = &list_view(&model, Instant::now()).rows[0].liveness;
+        assert!(
+            cell.ends_with("ago") && !cell.starts_with("1m"),
+            "the wire's ~10s idle-since wins over the mtime's ~90s minute band: {cell:?}",
+        );
+
+        // Wire absent (older daemon): the seed degrades to the ~90s mtime — today's behaviour,
+        // the older-daemon fallback.
+        let mut older = model_with_card("web");
+        backfill_latest_runs(&mut older, &[service_state("web", 0)], Some(home.path()));
+        let cell = &list_view(&older, Instant::now()).rows[0].liveness;
+        assert!(
+            cell.starts_with("1m") && cell.ends_with("ago"),
+            "with no wire value, the mtime fallback (~90s) still seeds: {cell:?}",
         );
     }
 

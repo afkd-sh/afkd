@@ -326,6 +326,16 @@ struct Inner {
     /// rather than a boot-time value. Storing the absolute `Instant` (not the remaining)
     /// is what keeps the stamped countdown current between reports.
     next_fire_at: HashMap<String, Instant>,
+    /// When each service last emitted a log line or trace event, keyed by name — the
+    /// daemon-side twin of the client's `apply_log`/`apply_trace` activity stamp, set at the
+    /// broadcasting log/trace sinks' fan-out seams. The snapshot reads it to cross each
+    /// service's `last_activity_ms` (idle-since) so a late attach seeds the card's
+    /// last-activity from the daemon's own truth — busy services included, which the local
+    /// file-mtime backfill skips. Stamped on every fanned line/event regardless of attached
+    /// clients, so a fire that finished before any client attached still leaves its last-emit
+    /// time. An entry for a reload-removed service is harmless residue (the snapshot only
+    /// reads entries for services still in `services`).
+    last_activity_at: HashMap<String, Instant>,
     /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
     /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
     /// **duration** (`uptime_ms`) so the client can anchor the header `up` to the daemon's
@@ -407,6 +417,7 @@ impl SocketHost {
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
+            last_activity_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 0,
             quitting: false,
@@ -745,6 +756,7 @@ impl BroadcastReporter {
                     orphan: false,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1078,7 +1090,13 @@ impl BroadcastLogSink {
             }))
         )
         .into();
-        let inner = lock(&self.shared);
+        let mut inner = lock(&self.shared);
+        // Stamp the daemon's last-emit time for this service (the twin of the client's
+        // `apply_log` activity stamp), so the attach snapshot's `last_activity_ms` reflects
+        // this line even when no client is attached to receive the frame.
+        inner
+            .last_activity_at
+            .insert(self.service.clone(), Instant::now());
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
             let _ = client.tx.try_send(line.clone());
@@ -1180,7 +1198,13 @@ impl TraceSink for BroadcastTraceSink {
             }))
         )
         .into();
-        let inner = lock(&self.shared);
+        let mut inner = lock(&self.shared);
+        // Stamp the daemon's last-emit time for this service (the twin of the client's
+        // `apply_trace` activity stamp), so the attach snapshot's `last_activity_ms` reflects
+        // this event even when no client is attached to receive the frame.
+        inner
+            .last_activity_at
+            .insert(self.service.clone(), Instant::now());
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
             let _ = client.tx.try_send(line.clone());
@@ -1453,9 +1477,18 @@ fn handle_connection(
                     .next_fire_at
                     .get(&s.name)
                     .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
+                // Cross each service's idle-since fresh from the daemon's last-emit stamp
+                // (same `now`, one clock — no cross-machine subtraction), so a late attach
+                // seeds the card's last-activity for busy and idle services alike. A service
+                // that has never emitted has no entry → `None` → stays blank.
+                let last_activity_ms = inner
+                    .last_activity_at
+                    .get(&s.name)
+                    .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
                 ServiceState {
                     busy_ms,
                     next_ms,
+                    last_activity_ms,
                     ..s.clone()
                 }
             })
@@ -1674,6 +1707,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1716,6 +1750,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1943,6 +1978,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -1981,6 +2017,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2148,6 +2185,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2214,6 +2252,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2233,6 +2272,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2296,6 +2336,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2365,6 +2406,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2621,6 +2663,81 @@ mod tests {
         }
     }
 
+    /// Connect a fresh client, read its attach snapshot, and return the named service's
+    /// `last_activity_ms` — the idle-since sibling of [`snapshot_next_ms`].
+    fn snapshot_last_activity_ms(path: &Path, service: &str) -> Option<u64> {
+        let mut client = TestClient::connect(path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                services
+                    .iter()
+                    .find(|s| s.name == service)
+                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
+                    .last_activity_ms
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_snapshot_crosses_each_services_last_activity_idle_since() {
+        // The daemon's activity map crosses onto the wire as each service's idle-since: a
+        // service stamped ~3s ago reads `last_activity_ms ≈ 3000` (recomputed fresh at attach,
+        // like `busy_ms`/`next_ms`), while a never-stamped service omits the field (`None`) so
+        // its card stays blank. This is the wire half of the busy-member-missing-from-the-rollup
+        // fix — the client's `seed_from_snapshot` anchors `last_activity_at` from this value.
+        let (host, path, _rx, _dir) = started(&["web", "quiet"]);
+        {
+            let mut inner = lock(&host.shared);
+            inner.last_activity_at.insert(
+                "web".into(),
+                Instant::now()
+                    .checked_sub(Duration::from_secs(3))
+                    .expect("a monotonic clock at least 3s past boot"),
+            );
+        }
+        let ms = snapshot_last_activity_ms(&path, "web").expect("web was stamped");
+        assert!(
+            (3_000..=5_000).contains(&ms),
+            "web's idle-since crosses as ~3s; got {ms}"
+        );
+        assert_eq!(
+            snapshot_last_activity_ms(&path, "quiet"),
+            None,
+            "a never-stamped service omits the field, leaving its card blank"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn the_broadcast_sinks_stamp_the_last_activity_map() {
+        // The daemon-side activity stamp (the twin of the client's `apply_log`/`apply_trace`):
+        // both fan-out seams — the broadcasting log sink and trace sink — record the service's
+        // last-emit time into `last_activity_at`, and do so with **no client attached** — so a
+        // fire that finished before any client connected still crosses a real idle-since at the
+        // next attach, not a blank.
+        let (host, _path, _rx, _dir) = started(&["web", "worker"]);
+        // No client is connected; the sinks still stamp the map under their fan-out lock.
+        let log = log_sink("web", &host);
+        log.write_line(EngineLogStream::Stdout, b"[web] building\n");
+        let trace = trace_sink("worker", &host);
+        trace.emit(trace_opened(1, "wf"));
+
+        let inner = lock(&host.shared);
+        assert!(
+            inner.last_activity_at.contains_key("web"),
+            "the log sink stamped web's last-activity even with no client attached"
+        );
+        assert!(
+            inner.last_activity_at.contains_key("worker"),
+            "the trace sink stamped worker's last-activity even with no client attached"
+        );
+        drop(inner);
+        drop(host);
+    }
+
     #[test]
     fn service_next_fire_broadcasts_a_live_frame_every_beat() {
         // The between-snapshots re-anchor. A poller re-reports a
@@ -2867,6 +2984,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -3361,6 +3479,7 @@ mod tests {
             services: Vec::new(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
+            last_activity_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,
@@ -3410,6 +3529,7 @@ mod tests {
             services: Vec::new(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
+            last_activity_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,
@@ -3538,6 +3658,7 @@ mod tests {
             services: Vec::new(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
+            last_activity_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,

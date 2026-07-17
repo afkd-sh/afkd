@@ -1281,6 +1281,17 @@ fn seed_from_snapshot(
             } else if matches!(card.badge, Badge::Busy) {
                 card.in_flight_since = Some(now);
             }
+            // Anchor last-activity on the client's own monotonic clock from the wire's
+            // idle-since (`now − last_activity_ms`), for **every** service — busy included,
+            // which the local file-mtime backfill skips, so a group with a busy member reads
+            // the correct rollup age immediately on attach rather than jumping once the first
+            // live frame lands. It is also the only seed a TCP attach runs (no backfill), so a
+            // remote `top` seeds all services. `checked_sub` saturates a would-be-negative
+            // anchor near process boot; `None` on the wire (never emitted / older daemon)
+            // leaves it blank, degrading to the local backfill's mtime proxy.
+            card.last_activity_at = svc
+                .last_activity_ms
+                .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
             card
         })
         .collect();
@@ -1816,6 +1827,7 @@ mod tests {
                     orphan: false,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1834,6 +1846,7 @@ mod tests {
                     orphan: false,
                     stale: false,
                     next_ms: None,
+                    last_activity_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -2208,6 +2221,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2242,6 +2256,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2260,6 +2275,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2325,6 +2341,68 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_snapshot_seeds_last_activity_so_the_busy_member_isnt_missing_from_the_rollup() {
+        // The wire's idle-since re-anchors `last_activity_at` for EVERY service —
+        // busy and idle alike — so a group with a busy member reads the correct rollup age
+        // immediately on attach (no `21m → 3s` jump once the first live frame lands), and a
+        // TCP attach (no local backfill) seeds all services rather than none. The two members
+        // share a group; the busy one (which the local mtime backfill skips) is the freshest.
+        let services = vec![
+            ServiceState {
+                name: "builder".into(),
+                state: "busy".into(),
+                group: "afkd.conf".into(),
+                busy_ms: 3_000,
+                last_activity_ms: Some(3_000),
+                ..uptime_seed_service()
+            },
+            ServiceState {
+                name: "watcher".into(),
+                state: "armed".into(),
+                group: "afkd.conf".into(),
+                busy_ms: 0,
+                last_activity_ms: Some(120_000),
+                ..uptime_seed_service()
+            },
+        ];
+        let before = Instant::now();
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let after = Instant::now();
+
+        let builder = &model.cards[0];
+        let watcher = &model.cards[1];
+        // Both members carry a seeded last-activity (today the busy one is `None` and blank).
+        let builder_at = builder
+            .last_activity_at
+            .expect("the busy member is seeded from the wire, not left None");
+        let watcher_at = watcher
+            .last_activity_at
+            .expect("the idle member is seeded from the wire");
+        // The busy member re-anchors to ~now−3s on the client's own monotonic clock.
+        let floor = before
+            .checked_sub(Duration::from_millis(3_000))
+            .expect("a monotonic clock at least 3s past boot");
+        assert!(
+            builder_at >= floor && builder_at <= after,
+            "the busy member anchors ~3s ago, skew-free on the client clock"
+        );
+        // The idle member is far staler, so the busy one is the freshest of the group.
+        assert!(
+            builder_at > watcher_at,
+            "the busy member (~3s) is fresher than the idle member (~2m)"
+        );
+        // The group rollup now reads the busy (freshest) member's time — the busy member is
+        // no longer excluded, so there is no under-report to jump away from. Before the fix
+        // its `None` dropped it from the fold, leaving the stale ~21m idle member.
+        let rollup = model.group_rollup("afkd.conf");
+        assert_eq!(
+            rollup.latest_activity,
+            Some(builder_at),
+            "the rollup reads the busy member's fresh time, not the stale idle one"
+        );
+    }
+
+    #[test]
     fn seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket() {
         // The endpoint labels the header only when it is worth naming: a `Tcp` attach carries
         // the `ip:port` onto `model.target` (so the header names which daemon it watches),
@@ -2363,6 +2441,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: Some(40_000),
+                last_activity_ms: None,
                 is_poller: true,
                 tokens: 0,
                 cost: 0.0,
@@ -2381,6 +2460,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2446,6 +2526,7 @@ mod tests {
                 orphan: true,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2464,6 +2545,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2507,6 +2589,7 @@ mod tests {
                 orphan: false,
                 stale: true,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2525,6 +2608,7 @@ mod tests {
                 orphan: false,
                 stale: false,
                 next_ms: None,
+                last_activity_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2560,6 +2644,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2593,6 +2678,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2709,6 +2795,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens,
             cost,
@@ -3558,6 +3645,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -3713,6 +3801,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,

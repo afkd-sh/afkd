@@ -678,6 +678,9 @@ fn service_state(
         // The next-fire countdown is live state, not a config seed: the drive loop reports
         // it once armed and the snapshot stamps it fresh (ADR-0070). The seed carries `None`.
         next_ms: None,
+        // Idle-since is live state, not a config seed: the daemon stamps it fresh from its
+        // last-emit activity map and the snapshot crosses it. The seed carries `None`.
+        last_activity_ms: None,
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
         is_poller: is_poller(&svc.trigger.kind),
@@ -1277,6 +1280,7 @@ mod tests {
             orphan: false,
             stale: false,
             next_ms: None,
+            last_activity_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -1298,6 +1302,7 @@ mod tests {
             state: "busy".into(),
             busy_ms: 4200,
             next_ms: Some(1_800_000),
+            last_activity_ms: None,
             ..base.clone()
         };
         assert_eq!(
