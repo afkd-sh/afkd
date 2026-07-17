@@ -31,30 +31,31 @@ pub enum Column {
     State,
     /// The trigger·cadence label.
     Trigger,
-    /// The coarse **age since the service last emitted observable output** — a child/log line
-    /// or a trace event (ADR-0030): the minute-to-minute liveness signal that replaced the
-    /// `Runs`/`Errors` accumulators (which live on in the info view). Blank for a never-active
-    /// service; a group header rolls up to its most-recent member. Rendered by
-    /// [`activity_cell`] via the shared single-unit [`format_next`] formatter.
-    Activity,
+    /// The row's **liveness**: the current fire's elapsed time *and* the age since the service
+    /// last emitted observable output — a child/log line or a trace event (ADR-0030) — folded
+    /// into one cell. A **busy** row shows both (`for 2m 14s · 1m 30s ago`): the gap is the
+    /// whole signal — a `for 43m · 8m ago` says "running 43m, silent 8m → look at it". An
+    /// **idle/parked** row shows just the last-output age (`1m 30s ago`); a **never-active**
+    /// row is blank. A group header rolls up to its longest-running + most-recent members.
+    /// Rendered by [`liveness_cell`], both facets via the shared two-unit [`format_elapsed`]
+    /// (secs below the hour, dropped above it).
+    Liveness,
     /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
     /// coarse duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
     /// every other case (running, stopped, crashed, no-schedule idle, group header): the
-    /// complement of [`Elapsed`](Column::Elapsed), so exactly one timing cell is live per row.
+    /// complement of the running half of [`Liveness`](Column::Liveness), so a row shows a
+    /// countdown xor a `for …` elapsed.
     Next,
-    /// The elapsed time of the in-flight fire.
-    Elapsed,
 }
 
 /// The list columns in render order — the one source the header, the widths, the row
 /// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
-pub(crate) const COLUMN_ORDER: [Column; 6] = [
+pub(crate) const COLUMN_ORDER: [Column; 5] = [
     Column::Service,
     Column::State,
     Column::Trigger,
-    Column::Activity,
+    Column::Liveness,
     Column::Next,
-    Column::Elapsed,
 ];
 
 /// The tree connector prefixing a **non-last** visible group member's name (`├─ `,
@@ -107,9 +108,8 @@ impl Column {
             Column::State => "State",
             Column::Service => "Service",
             Column::Trigger => "Trigger",
-            Column::Activity => "Activity",
+            Column::Liveness => "Liveness",
             Column::Next => "Next",
-            Column::Elapsed => "Elapsed",
         }
     }
 }
@@ -130,22 +130,21 @@ pub struct Row {
     pub name: String,
     /// The trigger·cadence label.
     pub trigger: String,
-    /// The `activity` cell: the coarse age since the service last emitted observable output
-    /// (ADR-0030), a bare single-unit duration (`5s`/`12m`/`2h`), empty when the service has
-    /// never been active. Pre-rendered from the card's `last_activity_at` anchor against the
-    /// front-end clock (the shared [`format_next`] shape), ticking for free off the heartbeat.
-    /// A group header carries its most-recent member's age; a peek sub-row is blank.
-    pub activity: String,
+    /// The `liveness` cell (ADR-0030): the current fire's elapsed time folded with the age
+    /// since the service last emitted observable output. Busy → both (`for 2m 14s · 1m 30s
+    /// ago`); idle/parked → just the last-output age (`1m 30s ago`); never-active → empty. A
+    /// group header carries its longest-running + most-recent members. Pre-rendered from the
+    /// card's `in_flight_since` + `last_activity_at` anchors against the front-end clock (the
+    /// shared [`format_elapsed`] shape), ticking for free off the heartbeat; a peek sub-row is
+    /// blank.
+    pub liveness: String,
     /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
     /// next check (ADR-0070), a bare coarse duration, empty in every other case. The
-    /// complement of [`elapsed`](Self::elapsed) — a row is either running (Elapsed, no Next)
-    /// or parked (Next, no Elapsed) — so exactly one timing cell is live. Pre-rendered from
-    /// the card's local `next_fire_at` deadline against the front-end clock.
+    /// complement of the running half of [`liveness`](Self::liveness) — a row is either
+    /// running (a `for …` elapsed, no Next) or parked (Next, no elapsed) — so a countdown and
+    /// a `for …` never both show. Pre-rendered from the card's local `next_fire_at` deadline
+    /// against the front-end clock.
     pub next: String,
-    /// The `elapsed` cell: the time elapsed in the current in-flight fire for a busy
-    /// service, empty when not busy. It is honestly *elapsed*, not next-fire timing — the
-    /// seam is clock-free (the front-end owns the clock).
-    pub elapsed: String,
     /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
     /// flag for the shell's styling; a group header carries only its collapse state. A
     /// group row leaves every string cell above empty except [`service`](Self::service)
@@ -292,8 +291,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 collapsed,
             } => {
                 // A group header shows chevron + icon + name + member count, plus the
-                // aggregate cells folded from its visible members (ADR-0066/ADR-0064): the
-                // most-recent member's Activity and the longest-running member's Elapsed. The
+                // aggregate Liveness cell folded from its visible members (ADR-0066/ADR-0064):
+                // the longest-running member's elapsed with the most-recent member's age. The
                 // rollup is re-derived from the model by name (VisibleRow::Group carries only
                 // the member count), matching `visible_rows`'s recompute posture.
                 let rollup = model.group_rollup(name);
@@ -319,22 +318,22 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     // A group header's footer reads the whole `service` cell, not this.
                     name: String::new(),
                     trigger: format!("{members} {svc_word}"),
-                    // The group `Activity` cell is the **most-recent** member's last-output age
-                    // (ADR-0030) — "this group was last alive X ago" — unlike the old summed
-                    // Runs/Errors. Blank when no member has ever been active. Survives a narrow
-                    // terminal like every column now (the narrow shed is gone: Activity is the
-                    // live signal, not a redundant accumulator).
-                    activity: rollup.latest_activity.map_or(String::new(), |a| {
-                        format_next(now.saturating_duration_since(a))
-                    }),
+                    // The group `Liveness` cell folds the same two rollup instants a service
+                    // row folds its own anchors (ADR-0030): the longest-running member's
+                    // elapsed with the most-recent member's last-output age — "this group has a
+                    // member running X, last alive Y ago" — unlike the old summed Runs/Errors.
+                    // Blank when no member is in flight and none has ever been active. Survives
+                    // a narrow terminal like every column now (the narrow shed is gone).
+                    liveness: liveness_cell(
+                        rollup.oldest_in_flight_since,
+                        rollup.latest_activity,
+                        now,
+                    ),
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
                     // countdown is a number that belongs to no member (the `1b1ac8d`
                     // aggregate lesson) — the earliest-firing member is a future change, not a
                     // freebie here.
                     next: String::new(),
-                    elapsed: rollup.oldest_in_flight_since.map_or(String::new(), |s| {
-                        format_elapsed(now.saturating_duration_since(s))
-                    }),
                     kind: RowKind::Group {
                         collapsed,
                         crashed: rollup.any_crashed,
@@ -352,11 +351,10 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
                 // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
                 // remap — the model already carries the truthful drain state.
-                // `elapsed_cell` keys off `in_flight_since`, so a
-                // still-draining busy card keeps its elapsed time and a settled card shows an
-                // empty elapsed cell.
+                // `liveness_cell` keys the `for …` half off `in_flight_since`, so a
+                // still-draining busy card keeps its elapsed time and a settled card drops it
+                // back to a bare last-output age.
                 let badge = card.badge;
-                let elapsed = elapsed_cell(card, now);
                 let next = next_cell(card, now);
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the flex Service
@@ -375,9 +373,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     service: format!("{connector}{} {}", card_icon(card), card.name),
                     name: card.name.clone(),
                     trigger: card.trigger_label.clone(),
-                    activity: activity_cell(card, now),
+                    liveness: liveness_cell(card.in_flight_since, card.last_activity_at, now),
                     next,
-                    elapsed,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
                     // per-card `stopping`/`stopped` drain progress then — a transient drain
@@ -437,11 +434,10 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     name: String::new(),
                     trigger: String::new(),
                     // A peek line is a sub-row of a service, not a service with its own
-                    // last-output age — its per-node liveness lives on the tree's TOOK/ST rail
-                    // (out of scope here), so its `Activity` cell is blank.
-                    activity: String::new(),
+                    // liveness — its per-node timing lives on the tree's TOOK/ST rail (out of
+                    // scope here), so its `Liveness` cell is blank.
+                    liveness: String::new(),
                     next: String::new(),
-                    elapsed: String::new(),
                     kind: RowKind::Peek { status },
                 }
             }
@@ -474,28 +470,46 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
     }
 }
 
-/// The `elapsed` cell: for a **busy** service, the time elapsed in the current fire
-/// (front-end clock minus the in-flight start). Otherwise empty — next-fire timing
-/// is a config/scheduler concern not yet surfaced through the seam (ADR-0025 leaves
-/// next-fire for when the scheduler exposes it), so an idle service shows a blank cell.
-fn elapsed_cell(card: &crate::model::CardModel, now: Instant) -> String {
-    match card.in_flight_since {
-        Some(since) => format_elapsed(now.saturating_duration_since(since)),
-        None => String::new(),
+/// The `Liveness` cell (ADR-0030): the current fire's elapsed time folded with the age since
+/// the service last emitted observable output, both against the front-end clock.
+///
+/// - **In-flight** (`in_flight_since == Some`) with a last-output anchor → both facets,
+///   `for {elapsed} · {age} ago`. The gap between the two *is* the signal — `for 43m · 8m
+///   ago` says "running 43m, silent 8m → go look".
+/// - **In-flight** with no anchor yet (defensive; prod stamps `last_activity_at` at arm) →
+///   just the elapsed, `for {elapsed}`.
+/// - **Idle/parked** (`in_flight_since == None`) with an anchor → just the last-output age,
+///   `{age} ago` (nothing is running, so no "for").
+/// - **Never active** (both `None`) → blank, the "never-active → blank" rule.
+///
+/// Both durations render via the shared two-unit [`format_elapsed`] (seconds below the hour,
+/// dropped above it: `45s`/`1m 2s`/`1h 2m`) — no fourth divergent formatter. A service active
+/// *right now* reads `0s ago` (an anchor at `now`), never blank. Ticks for free off the
+/// shell's 1 Hz heartbeat: the same `now` grows both facets between emissions.
+///
+/// The one seam both a service row (the card's `in_flight_since` / `last_activity_at`) and a
+/// group header (the rollup's `oldest_in_flight_since` / `latest_activity`) call, so the two
+/// surfaces cannot drift. `pub(crate)` so the shell's width-pin test builds the real cell.
+pub(crate) fn liveness_cell(
+    in_flight_since: Option<Instant>,
+    last_activity_at: Option<Instant>,
+    now: Instant,
+) -> String {
+    let age = last_activity_at.map(|a| format_elapsed(now.saturating_duration_since(a)));
+    match (in_flight_since, age) {
+        (Some(since), Some(age)) => {
+            let elapsed = format_elapsed(now.saturating_duration_since(since));
+            format!("for {elapsed} · {age} ago")
+        }
+        (Some(since), None) => {
+            format!(
+                "for {}",
+                format_elapsed(now.saturating_duration_since(since))
+            )
+        }
+        (None, Some(age)) => format!("{age} ago"),
+        (None, None) => String::new(),
     }
-}
-
-/// The `Activity` cell: the coarse age since the service last emitted observable output
-/// (ADR-0030), measured from the card's [`last_activity_at`](crate::model::CardModel::last_activity_at)
-/// anchor against the front-end clock. Blank when the service has **never** been active
-/// (`None`) — the "never-active → blank" rule the column turns on; a service active *right
-/// now* reads `0s` (an anchor at `now`), never blank. Ticks for free off the shell's 1 Hz
-/// heartbeat: the same `now` grows the age between emissions (`5s → 6s → 1m`), a quiet
-/// long-running fire's "go look" signal. Reuses [`format_next`]'s single-unit coarse shape.
-fn activity_cell(card: &crate::model::CardModel, now: Instant) -> String {
-    card.last_activity_at.map_or(String::new(), |a| {
-        format_next(now.saturating_duration_since(a))
-    })
 }
 
 /// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
@@ -507,7 +521,7 @@ fn activity_cell(card: &crate::model::CardModel, now: Instant) -> String {
 /// field is retained on the card but render-unused). Every other case — running,
 /// stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`, which never report a
 /// next fire) — renders blank, never a `—`. The countdown ticks for free off the shell's
-/// 1 Hz heartbeat repaint (the same `now` that ticks [`elapsed_cell`]).
+/// 1 Hz heartbeat repaint (the same `now` that ticks [`liveness_cell`]).
 fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
     match card.next_fire_at {
         Some(deadline) if card.badge == Badge::Idle => {
@@ -518,13 +532,13 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
 }
 
 /// Format a duration as **single-unit coarse** text: the one largest whole unit, seconds
-/// only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. The shared shape for a
-/// next-fire **countdown** ([`next_cell`]) *and* a last-output **age** ([`activity_cell`]) —
-/// one formatter, no fourth divergent variant. Deliberately distinct from [`format_elapsed`]
-/// (which shows two units, e.g. `"12m 0s"`): a value that shows a seconds field jitters every
-/// tick (`9m 0s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter
-/// (ADR-0070 §3) and, being content-narrow, keeps the column from reflowing as it descends
-/// `10m → 9m → 59s`. A long-interval next-fire (or a long-idle age) reads `365d`.
+/// only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. The shape for a next-fire
+/// **countdown** ([`next_cell`]) — one formatter, no fourth divergent variant. Deliberately
+/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 0s"`, and formats the
+/// `Liveness` cell's elapsed + age): a value that shows a seconds field jitters every tick
+/// (`9m 0s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter (ADR-0070
+/// §3) and, being content-narrow, keeps the `Next` column from reflowing as it descends `10m →
+/// 9m → 59s`. A long-interval next-fire reads `365d`.
 ///
 /// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test so the
 /// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
@@ -1456,12 +1470,12 @@ mod tests {
     }
 
     #[test]
-    fn executing_icon_agrees_with_the_elapsed_cell() {
+    fn executing_icon_agrees_with_the_liveness_cell() {
         // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
-        // icon's size and the Elapsed column read the one `in_flight_since` truth, not a third
-        // notion of busyness. Over one card walked across a live-fire Busy, a live-fire drain, a
-        // settling drain, and parked, assert `in_flight_since.is_some()` ⟺ (`elapsed_cell`
-        // non-empty AND `card_icon` is a large diamond).
+        // icon's size and the `Liveness` cell's `for …` half read the one `in_flight_since`
+        // truth, not a third notion of busyness. Over one card walked across a live-fire Busy, a
+        // live-fire drain, a settling drain, and parked, assert `in_flight_since.is_some()` ⟺
+        // (`liveness_cell` starts with `"for "` AND `card_icon` is a large diamond).
         let now = Instant::now();
         let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
         let mut card = CardModel::seed("svc", "manual", false); // default (empty) icon
@@ -1474,13 +1488,19 @@ mod tests {
             card.badge = badge;
             card.in_flight_since = in_flight;
             let firing = card.in_flight_since.is_some();
-            let elapsed_nonempty = !elapsed_cell(&card, now).is_empty();
+            // The `for …` elapsed prefix appears iff a fire is in flight — the running half of
+            // the merged cell (an idle age reads `"… ago"`, never leading with `for `).
+            let elapsed_shown =
+                liveness_cell(card.in_flight_since, card.last_activity_at, now).starts_with("for ");
             let icon_large = is_large(card_icon(&card));
-            assert_eq!(firing, elapsed_nonempty, "{badge:?}: in-flight ⟺ Elapsed");
+            assert_eq!(
+                firing, elapsed_shown,
+                "{badge:?}: in-flight ⟺ `for …` elapsed"
+            );
             assert_eq!(firing, icon_large, "{badge:?}: in-flight ⟺ large icon");
         }
         // `Starting` is the one intentional gap (called out in `is_executing`): its init/arming
-        // executes — large icon — but there is no fire clock yet, so Elapsed is blank.
+        // executes — large icon — but there is no fire clock yet, so no `for …` elapsed shows.
         card.badge = Badge::Starting;
         card.in_flight_since = None;
         assert!(
@@ -1488,7 +1508,7 @@ mod tests {
             "Starting ⇒ large icon (init executes)"
         );
         assert!(
-            elapsed_cell(&card, now).is_empty(),
+            !liveness_cell(card.in_flight_since, card.last_activity_at, now).starts_with("for "),
             "Starting has no fire clock yet",
         );
     }
@@ -1597,50 +1617,50 @@ mod tests {
     }
 
     #[test]
-    fn group_row_activity_is_the_most_recent_member() {
-        // The group header's Activity cell is the **most-recent** member's last-output
-        // age (max instant / min age), unlike the old summed Runs/Errors. Two members emitted
-        // at different times; the header reads the *newer* one's age. A member never active is
-        // ignored (contributes no instant).
+    fn group_row_liveness_is_the_most_recent_member_when_idle() {
+        // With no member in flight, the group's `Liveness` cell folds to the
+        // **most-recent** member's last-output age (max instant / min age), unlike the old
+        // summed Runs/Errors. Two members emitted at different times; the header reads the
+        // *newer* one's age. A member never active is ignored (contributes no instant).
         let t0 = Instant::now();
         let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
         m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(300)); // 5m before `now`
         m.cards[2].last_activity_at = Some(t0 + Duration::from_secs(540)); // 1m before `now` (newer)
         let now = t0 + Duration::from_secs(600);
         let v = view(&m, now);
-        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m"`).
-        assert_eq!(v.rows[0].activity, "1m");
+        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m 0s"`),
+        // idle so no `for …` elapsed.
+        assert_eq!(v.rows[0].liveness, "1m 0s ago");
     }
 
     #[test]
-    fn group_row_activity_is_blank_with_no_active_member() {
-        // The blank boundary: a group whose members have never emitted output carries no
-        // group Activity — the never-active → blank rule folded over a group.
+    fn group_row_liveness_is_blank_with_no_active_member() {
+        // The blank boundary: a group whose members have never emitted output and have nothing
+        // in flight carries no `Liveness` — the never-active → blank rule folded over a group.
         let m = grouped();
         let v = view(&m, m.started);
         assert_eq!(
-            v.rows[0].activity, "",
-            "no member ever active ⇒ blank group Activity"
+            v.rows[0].liveness, "",
+            "no member active or in flight ⇒ blank group Liveness"
         );
     }
 
     #[test]
-    fn group_row_elapsed_is_the_longest_running_member() {
-        // The group Elapsed cell reads the earliest member start (the longest-running),
-        // formatted like a service's; blank with nothing in flight.
+    fn group_row_liveness_folds_the_longest_running_and_most_recent_members() {
+        // With a member in flight, the group `Liveness` shows the earliest member start
+        // (the longest-running) as its `for …` elapsed, folded with the most-recent member's
+        // last-output age — the same compose a service row uses, over the two rollup instants.
         let mut m = grouped();
         let t0 = m.started;
         m.cards[0].in_flight_since = Some(t0 + Duration::from_secs(10)); // s1 started later
         m.cards[2].in_flight_since = Some(t0); // s2 earliest ⇒ longest-running
+        m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(74)); // last alive 60s ago
         let now = t0 + Duration::from_secs(134);
         let v = view(&m, now);
-        assert_eq!(
-            v.rows[0].elapsed,
-            format_elapsed(now.saturating_duration_since(t0)),
-        );
-        assert_eq!(v.rows[0].elapsed, "2m 14s");
-        // workers.conf (row 3) has nothing in flight ⇒ a blank cell.
-        assert_eq!(v.rows[3].elapsed, "");
+        // `for {134s} · {60s} ago` — the earliest start (t0) elapsed, the newest anchor's age.
+        assert_eq!(v.rows[0].liveness, "for 2m 14s · 1m 0s ago");
+        // workers.conf (row 3) has nothing in flight and no active member ⇒ a blank cell.
+        assert_eq!(v.rows[3].liveness, "");
     }
 
     #[test]
@@ -1778,12 +1798,12 @@ mod tests {
 
     #[test]
     fn columns_are_the_adr_target_order() {
-        // Labels are Title Case; Service is the flex sink. The `Runs`/`Errors` accumulator pair
-        // is replaced by a single `Activity` (last-output age) column (ADR-0030), so the order
-        // is Service·State·Trigger·Activity·Next·Elapsed.
+        // Labels are Title Case; Service is the flex sink. The old separate `Activity` +
+        // `Elapsed` columns are merged into a single `Liveness` cell (ADR-0030), so the order
+        // is Service·State·Trigger·Liveness·Next.
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Activity", "Next", "Elapsed"]
+            ["Service", "State", "Trigger", "Liveness", "Next"]
         );
     }
 
@@ -1842,7 +1862,11 @@ mod tests {
         let v = view(&m, now + Duration::from_secs(5));
         let row = service_rows(&v)[0];
         assert_eq!(row.next, "", "a running row's Next is blank");
-        assert_ne!(row.elapsed, "", "a running row's Elapsed ticks");
+        assert!(
+            row.liveness.starts_with("for "),
+            "a running row's Liveness shows a ticking `for …` elapsed: {:?}",
+            row.liveness,
+        );
     }
 
     #[test]
@@ -1894,66 +1918,79 @@ mod tests {
         assert_eq!(s(365 * 86_400), "365d");
     }
 
-    /// The `activity` cell of the lone service row at `now`.
-    fn activity_of(m: &DashboardModel, now: Instant) -> String {
+    /// The `liveness` cell of the lone service row at `now`.
+    fn liveness_of(m: &DashboardModel, now: Instant) -> String {
         let v = view(m, now);
-        service_rows(&v)[0].activity.clone()
+        service_rows(&v)[0].liveness.clone()
     }
 
     #[test]
-    fn activity_is_blank_until_the_service_is_active_then_zero_at_now() {
-        // AC "never-active → blank": the whole column turns on this boundary. A never-active
-        // card (`last_activity_at == None`) renders `""`; a card active *right now* (an anchor
-        // at `now`) renders `"0s"`, NOT blank — active-just-now is distinct from never-active.
+    fn liveness_is_blank_until_the_service_is_active_then_zero_at_now() {
+        // The whole cell turns on this boundary. A never-active,
+        // parked card (both anchors `None`) renders `""`; a parked card active *right now* (an
+        // anchor at `now`) renders `"0s ago"`, NOT blank — active-just-now is distinct from
+        // never-active.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
-        assert_eq!(activity_of(&m, now), "", "never active ⇒ blank");
+        assert_eq!(liveness_of(&m, now), "", "never active, parked ⇒ blank");
         m.cards[0].last_activity_at = Some(now);
         assert_eq!(
-            activity_of(&m, now),
-            "0s",
-            "active just now ⇒ 0s, not blank"
+            liveness_of(&m, now),
+            "0s ago",
+            "active just now, parked ⇒ 0s ago, not blank"
         );
     }
 
     #[test]
-    fn activity_ticks_on_the_heartbeat_between_emissions() {
-        // AC "refreshes on emission, ticks between": with no new stamp, advancing the shared
-        // `now` grows the cell off the 1 Hz heartbeat — a quiet long-running fire's age climbs
-        // `5s → 1m → 2h` (the coarse single-unit shape), the "go look" signal. A fresh stamp
-        // resets it back toward `0s`. (Forward-only `Instant` arithmetic: the anchor is `t0`
-        // and every read is `t0 + Δ`, so a freshly-booted `CLOCK_MONOTONIC` never underflows.)
+    fn liveness_age_ticks_on_the_heartbeat_between_emissions() {
+        // AC "refreshes on emission, ticks between": for a busy service, advancing the shared
+        // `now` grows both facets off the 1 Hz heartbeat — the age climbs `5s → 1m 0s → 2h 0m`
+        // (the two-unit `format_elapsed` shape, secs below the hour, dropped above it), the
+        // "running but quiet, go look" signal. A fresh stamp resets the age back toward `0s`.
+        // (Forward-only `Instant` arithmetic: the anchor is `t0` and every read is `t0 + Δ`, so
+        // a freshly-booted `CLOCK_MONOTONIC` never underflows.)
         let mut m = next_model(Badge::Busy);
         let t0 = Instant::now();
+        m.cards[0].in_flight_since = Some(t0);
         m.cards[0].last_activity_at = Some(t0);
         assert_eq!(
-            activity_of(&m, t0 + Duration::from_secs(5)),
-            "5s",
-            "5s since last output"
+            liveness_of(&m, t0 + Duration::from_secs(5)),
+            "for 5s · 5s ago",
+            "both facets read 5s"
         );
-        // 60s after the stamp, no new emission → the heartbeat ticks the age into the minute band.
+        // 60s in, no new emission → the heartbeat ticks the age into the minute band (secs shown).
         assert_eq!(
-            activity_of(&m, t0 + Duration::from_secs(60)),
-            "1m",
-            "the age grows off the shared `now` with no new stamp"
+            liveness_of(&m, t0 + Duration::from_secs(60)),
+            "for 1m 0s · 1m 0s ago",
+            "both facets grow off the shared `now` with no new stamp"
         );
-        // A quiet-for-hours fire reads coarse hours — the wedged-vs-thinking cue.
-        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
-        // A fresh emission re-anchors the age near zero.
+        // A quiet-for-hours fire reads coarse hours — secs dropped above the hour.
+        assert_eq!(
+            liveness_of(&m, t0 + Duration::from_secs(2 * 3600)),
+            "for 2h 0m · 2h 0m ago"
+        );
+        // A fresh emission re-anchors the age near zero while the elapsed keeps climbing — the
+        // gap that flags a long silent run.
         m.cards[0].last_activity_at = Some(t0 + Duration::from_secs(2 * 3600));
-        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "0s");
+        assert_eq!(
+            liveness_of(&m, t0 + Duration::from_secs(2 * 3600 + 8)),
+            "for 2h 0m · 8s ago"
+        );
     }
 
     #[test]
     fn an_idle_service_shows_its_last_run_final_output_age() {
-        // AC "idle → last run's final-output age": an Idle service that last emitted output
-        // (its last run's closing output, seeded live or by backfill) still reads that age —
-        // the anchor is not cleared when the fire completes, so a parked service answers "how
-        // long since anything happened here". Anchor at `t0`, read 2h forward (forward-only).
+        // An Idle service that last emitted output
+        // (its last run's closing output, seeded live or by backfill) reads just that age, no
+        // `for …` — the anchor is not cleared when the fire completes, so a parked service
+        // answers "how long since anything happened here". Anchor at `t0`, read 2h forward.
         let mut m = next_model(Badge::Idle);
         let t0 = Instant::now();
         m.cards[0].last_activity_at = Some(t0);
-        assert_eq!(activity_of(&m, t0 + Duration::from_secs(2 * 3600)), "2h");
+        assert_eq!(
+            liveness_of(&m, t0 + Duration::from_secs(2 * 3600)),
+            "2h 0m ago"
+        );
     }
 
     #[test]
@@ -2139,7 +2176,7 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_shows_time_for_a_busy_service_and_is_blank_otherwise() {
+    fn liveness_shows_the_for_elapsed_for_a_busy_service_and_is_blank_otherwise() {
         let mut m = model();
         let t = m.started;
         m.apply(
@@ -2148,14 +2185,16 @@ mod tests {
             },
             t,
         );
-        // 134s into the current fire → "2m 14s" elapsed (word-form, two largest units).
+        // 134s into the current fire → "for 2m 14s" (word-form, two largest units). `FireStarted`
+        // stamps neither `last_activity_at` nor an output, so this busy row has no age anchor yet
+        // — the defensive `for {elapsed}`-only branch of the merged cell.
         let v = view(&m, t + Duration::from_secs(134));
         let sr = service_rows(&v);
         assert_eq!(badge_of(sr[0]), Badge::Busy);
         assert_eq!(badge_of(sr[0]).label(), "Busy");
-        assert_eq!(sr[0].elapsed, "2m 14s");
-        // The idle service shows an empty elapsed cell (no in-flight clock).
-        assert_eq!(sr[1].elapsed, "");
+        assert_eq!(sr[0].liveness, "for 2m 14s");
+        // The idle, never-active service shows an empty Liveness cell (no fire, no output).
+        assert_eq!(sr[1].liveness, "");
     }
 
     #[test]
@@ -3149,9 +3188,10 @@ mod tests {
             Badge::Stopping,
             "a still-draining card is stopping"
         );
-        assert_eq!(
-            busy.elapsed, "2m 14s",
-            "a draining busy card keeps its elapsed"
+        assert!(
+            busy.liveness.starts_with("for 2m 14s"),
+            "a draining busy card keeps its `for …` elapsed: {:?}",
+            busy.liveness,
         );
         // The header `up` count reads the REAL badge (remap removed): a genuinely-
         // `Stopping` card is still alive, so it counts toward `up`.
@@ -3170,7 +3210,11 @@ mod tests {
             Badge::Stopped,
             "a settled card is stopped"
         );
-        assert_eq!(settled.elapsed, "", "a settled card shows no elapsed");
+        assert!(
+            !settled.liveness.starts_with("for "),
+            "a settled card shows no `for …` elapsed: {:?}",
+            settled.liveness,
+        );
 
         // The header still announces quitting + the one in-flight service. The run-state
         // word is capitalized (ADR-0032); the `draining 1 in-flight` connector clause is
@@ -3802,12 +3846,9 @@ mod tests {
             "the line right-flushes to fill the full stamped budget: {:?}",
             peek.service
         );
-        // A peek carries no state/trigger/activity/timing.
+        // A peek carries no state/trigger/liveness/next.
         assert!(
-            peek.trigger.is_empty()
-                && peek.activity.is_empty()
-                && peek.next.is_empty()
-                && peek.elapsed.is_empty(),
+            peek.trigger.is_empty() && peek.liveness.is_empty() && peek.next.is_empty(),
             "a peek row carries only its Service cell"
         );
     }

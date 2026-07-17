@@ -364,8 +364,8 @@ pub struct CardModel {
     /// poison survives a disconnect (blocking #2). A plain init-fault `Crashed` leaves it
     /// `false` and stays re-armable.
     pub poisoned: bool,
-    /// The heartbeat-ticked anchor for the list `Activity` cell (ADR-0030): when this
-    /// service last emitted **observable output** — a child/log line (`Frame::Log`) or a
+    /// The heartbeat-ticked last-output anchor for the list `Liveness` cell (ADR-0030): when
+    /// this service last emitted **observable output** — a child/log line (`Frame::Log`) or a
     /// trace event (`Frame::Trace`), the liveness signal an operator watches to tell a
     /// still-chugging fire from a wedged one. Stamped `Some(Instant::now())` on every
     /// [`apply_log`](DashboardModel::apply_log)/[`apply_trace`](DashboardModel::apply_trace)
@@ -444,7 +444,7 @@ impl CardModel {
             // snapshot re-seed (`top.rs`) set it when a service is force-abandoned.
             poisoned: false,
             // Never active until the first `apply_log`/`apply_trace` fold (live) or a
-            // backfill `seed_activity` — a bare seed renders a blank `Activity` cell.
+            // backfill `seed_activity` — a bare seed renders a blank `Liveness` cell.
             last_activity_at: None,
         }
     }
@@ -469,10 +469,10 @@ impl CardModel {
     ///
     /// The predicate is `Badge::Starting` (its `init` is arming) **or**
     /// `in_flight_since.is_some()` (a fire is live). The second clause is byte-identical to
-    /// [`elapsed_cell`](crate::layout::elapsed_cell)'s notion of "a fire is running" — it is
-    /// set with `Badge::Busy` at `FireStarted` and cleared by `complete_fire` on
-    /// `FireOk`/`FireFailed` — so the icon size and the `Elapsed` column read one truth, not
-    /// a third notion of busyness:
+    /// [`liveness_cell`](crate::layout::liveness_cell)'s notion of "a fire is running" (its
+    /// `for …` half) — it is set with `Badge::Busy` at `FireStarted` and cleared by
+    /// `complete_fire` on `FireOk`/`FireFailed` — so the icon size and the `Liveness` column's
+    /// elapsed read one truth, not a third notion of busyness:
     ///
     /// - `Busy` → true: `FireStarted` sets `in_flight_since = Some` alongside the badge (the
     ///   sole `Busy` writer), so the fire clause always covers it (locked by a unit test).
@@ -483,8 +483,8 @@ impl CardModel {
     ///   `Starting`.
     ///
     /// `Starting` only *extends* the fire notion to the init/arming phase, which has no fire
-    /// clock yet — a `Starting` card's `Elapsed` cell is legitimately blank while its icon is
-    /// large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`), it
+    /// clock yet — a `Starting` card's `Liveness` cell shows no `for …` elapsed while its icon
+    /// is large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`), it
     /// cannot oscillate between workflow steps: large from fire-start through fire-settle,
     /// once each.
     pub(crate) fn is_executing(&self) -> bool {
@@ -718,9 +718,9 @@ pub enum VisibleRow<'a> {
 }
 
 /// A folded rollup of a group's **visible** members (ADR-0066/ADR-0064), the source of a
-/// group header row's aggregate cells. **Pure** and **clock-free**: it returns the oldest
-/// member `in_flight_since` as an `Instant`, never an elapsed duration, so the layout owns
-/// the clock (the ADR-0025 boundary) exactly as the per-service `elapsed_cell` does.
+/// group header row's aggregate `Liveness` cell. **Pure** and **clock-free**: it returns the
+/// oldest member `in_flight_since` as an `Instant`, never an elapsed duration, so the layout
+/// owns the clock (the ADR-0025 boundary) exactly as the per-service `liveness_cell` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupRollup {
     /// Whether any member is [`Crashed`](Badge::Crashed) — the **only** state a group
@@ -729,14 +729,14 @@ pub struct GroupRollup {
     /// the one thing that must survive a collapse.
     pub any_crashed: bool,
     /// The **most recent** member [`last_activity_at`](CardModel::last_activity_at) — the
-    /// group `Activity` cell answers "this group was last alive X ago". The *max* instant
-    /// over members (the newest last-output time), the mirror of
+    /// last-output-age half of the group `Liveness` cell answers "this group was last alive X
+    /// ago". The *max* instant over members (the newest last-output time), the mirror of
     /// [`oldest_in_flight_since`](Self::oldest_in_flight_since)'s *min*; `None` when no member
     /// has ever been active. Clock-free — the layout ages it against `now`.
     pub latest_activity: Option<Instant>,
     /// The **earliest** member [`in_flight_since`](CardModel::in_flight_since), i.e. the
-    /// **longest-running** member — the group `Elapsed` cell answers "how long has this
-    /// group been stuck". `None` when no member is in flight.
+    /// **longest-running** member — the `for …` half of the group `Liveness` cell answers "how long
+    /// has this group been stuck". `None` when no member is in flight.
     pub oldest_in_flight_since: Option<Instant>,
 }
 
@@ -1857,7 +1857,7 @@ impl DashboardModel {
     /// by name rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
     /// only the member count), matching `visible_rows`'s recompute-per-call posture — N is
     /// small. See [`GroupRollup`] for the aggregation rules (notably the
-    /// earliest-in-flight `Elapsed`).
+    /// earliest-in-flight `for …` elapsed of the `Liveness` cell).
     pub fn group_rollup(&self, name: &str) -> GroupRollup {
         let members: Vec<&CardModel> = self
             .visible_cards()
@@ -2969,8 +2969,8 @@ impl DashboardModel {
         // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
         if let Some(card) = self.card_mut(&line.service) {
             card.log.push(incoming);
-            // A log line is observable output — stamp the list `Activity` anchor to now (the
-            // live liveness mechanism, ADR-0030). The backfill's replayed folds also land here
+            // A log line is observable output — stamp the list `Liveness` last-output anchor to
+            // now (the live mechanism, ADR-0030). The backfill's replayed folds also land here
             // stamping `now`, then `seed_activity` overrides them with the recorded time.
             card.last_activity_at = Some(Instant::now());
         }
@@ -2989,13 +2989,13 @@ impl DashboardModel {
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
             // A trace event (node open/close) is observable output — stamp the list
-            // `Activity` anchor to now, exactly as [`apply_log`](Self::apply_log) does; the
+            // `Liveness` last-output anchor to now, exactly as [`apply_log`](Self::apply_log) does; the
             // backfill's replayed folds are later overridden by `seed_activity`.
             card.last_activity_at = Some(Instant::now());
         }
     }
 
-    /// Seed a service's list `Activity` anchor to a **recorded** time (ADR-0030), the
+    /// Seed a service's list `Liveness` last-output anchor to a **recorded** time (ADR-0030), the
     /// on-attach backfill's override of the `now` stamp its replayed
     /// [`apply_log`](Self::apply_log)/[`apply_trace`](Self::apply_trace) folds left behind.
     /// Called once per backfilled service **after** its folds, so the last write wins and the
@@ -7172,7 +7172,7 @@ mod tests {
         }
 
         // A live fire executes: `in_flight_since.is_some()` carries it (byte-identical to
-        // `elapsed_cell`'s in-flight notion).
+        // `liveness_cell`'s `for …` in-flight notion).
         c.badge = Badge::Busy;
         c.in_flight_since = Some(Instant::now());
         assert!(c.is_executing(), "Busy + live fire ⇒ large");

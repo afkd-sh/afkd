@@ -184,9 +184,10 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // A 5 s interval fires `true` instantly, so it re-arms every ~5 s (two full cycles inside
     // the budget). The label reads `interval 5s`; the countdown tokens {4s,3s,2s,1s} never
-    // collide with the label's `5s`. (The `Activity` cell cycles a low age off each fire's trace
-    // and co-exists on the row, but never invalidates the re-arm detection — the countdown
-    // genuinely re-arms daemon-side, and every band it passes through is on screen regardless.)
+    // collide with the label's `5s`. (The merged `Liveness` cell also cycles a low age off each
+    // fire's trace and co-exists on the row, and its `Ns ago` age band overlaps the countdown's
+    // seconds — so the scrape below isolates the **Next** cell, the rightmost column: an Idle
+    // row's line *ends with* the bare countdown token, while the age cell ends `… ago`.)
     let dir = dir_with_config(
         r#"
         service svc {
@@ -204,8 +205,13 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
 
     let tui = attach_and_expand(dir.path());
     // Whether the svc row (Idle) currently shows the given bare sub-5 s countdown token in its
-    // `Next` cell (no poller `~` — this is a scheduler).
-    let shows = |s: &str, tok: &str| s.contains("svc") && s.contains("Idle") && s.contains(tok);
+    // `Next` cell (no poller `~` — this is a scheduler). `Next` is the **rightmost** column, so
+    // the Idle row's line ends with the bare token; matching `ends_with` (not a screen-wide
+    // `contains`) isolates it from the `Liveness` age cell, which ends `… ago` in the same band.
+    let shows = |s: &str, tok: &str| {
+        s.lines()
+            .any(|l| l.contains("svc") && l.contains("Idle") && l.trim_end().ends_with(tok))
+    };
 
     // Armed: the snapshot-seeded countdown renders as a bare token (no poller `~`).
     assert!(
@@ -429,14 +435,16 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 
     // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
-    // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet).
+    // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). Its
+    // merged `Liveness` cell shows the running-half `for …` elapsed live over the wire — the
+    // busy composite this change introduces (`for {elapsed} · {age} ago`), on the same row.
     tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
-            .any(|l| l.contains("svc") && l.contains("🔷"))),
-        "the svc row never grew to the large 🔷 while its fire executed; last screen:\n{}",
+            .any(|l| l.contains("svc") && l.contains("🔷") && l.contains("for "))),
+        "the svc row never grew to 🔷 with a live `for …` Liveness while its fire executed; last screen:\n{}",
         tui.screen()
     );
 
@@ -480,16 +488,17 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
-/// The list `Activity` column end-to-end (ADR-0030): the coarse age since a service
-/// last emitted observable output, live over the wire, both **ticking** between emissions and
-/// **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its `Next` cell is
-/// blank and — while `Idle` — its `Elapsed` is blank too, leaving `Activity` the *only* duration
-/// token on the row) has a `run` that **echoes output**. The service's arming already counts as
-/// observable output (a persisted trace node the on-attach backfill seeds), so its `Activity`
-/// starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s → 1s → 2s …`).
-/// A force-fire (`t`) then echoes a fresh line, so the client folds `apply_log`/`apply_trace` and
-/// re-stamps `last_activity_at` — the age **drops back to `0s`**. Observing the climb *then* the
-/// reset proves the age is a live signal folded at the real wire chokepoint, not a frozen value.
+/// The list `Liveness` column's last-output age end-to-end (ADR-0030): the age since a
+/// service last emitted observable output, live over the wire, both **ticking** between emissions
+/// and **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its `Next` cell
+/// is blank and — while `Idle` — no `for …` elapsed shows either, leaving the bare `Ns ago` age the
+/// *only* duration token on the row) has a `run` that **echoes output**. The service's arming
+/// already counts as observable output (a persisted trace node the on-attach backfill seeds), so
+/// its age starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s ago →
+/// 1s ago → 2s ago …`). A force-fire (`t`) then echoes a fresh line, so the client folds
+/// `apply_log`/`apply_trace` and re-stamps `last_activity_at` — the age **drops back to `0s`**.
+/// Observing the climb *then* the reset proves the age is a live signal folded at the real wire
+/// chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     let dir = dir_with_config(
@@ -508,21 +517,21 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // The Activity header renders, and the never-fired `none` svc settles `Idle`.
+    // The Liveness header renders, and the never-fired `none` svc settles `Idle`.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Activity")
+        tui.wait_until(BUDGET, |s| s.contains("Liveness")
             && s.lines().any(|l| l.contains("svc") && l.contains("Idle"))),
-        "the svc row never settled Idle under an Activity column; last screen:\n{}",
+        "the svc row never settled Idle under a Liveness column; last screen:\n{}",
         tui.screen()
     );
-    // The Activity age ticks up off the heartbeat while the svc sits quiet — a `none` service
+    // The Liveness age ticks up off the heartbeat while the svc sits quiet — a `none` service
     // never self-fires, so it climbs monotonically from its arm-time stamp. Catch it at `3s`,
     // a clear non-zero band that only the tick can produce.
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("svc") && l.contains("Idle") && l.contains("3s"))),
-        "the svc row's Activity never ticked up to a live non-zero age; last screen:\n{}",
+        "the svc row's Liveness age never ticked up to a live non-zero age; last screen:\n{}",
         tui.screen()
     );
 
@@ -535,7 +544,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         tui.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("svc") && l.contains("0s"))),
-        "the svc row's Activity never refreshed back to 0s after the fire's output; last \
+        "the svc row's Liveness age never refreshed back to 0s after the fire's output; last \
          screen:\n{}",
         tui.screen()
     );
@@ -2494,9 +2503,9 @@ fn top_force_stops_a_wedged_stopping_service() {
     );
 }
 
-/// The `Activity` column survives a narrow terminal over the wire (ADR-0030 retired the narrow
+/// The `Liveness` column survives a narrow terminal over the wire (ADR-0030 retired the narrow
 /// shed): layout is a pure client-side render of the pinned PTY width, so it ports directly. One
-/// daemon, two **sequential** attaches — at 86 cols the six-column set (with `Activity`, never the
+/// daemon, two **sequential** attaches — at 86 cols the five-column set (with `Liveness`, never the
 /// removed `Runs`/`Errors`) renders and the flexing `Service` column absorbs the squeeze; the
 /// client detaches; a re-attach at 87 cols shows the same set (also exercising the re-attach path).
 /// The old off-by-one narrow boundary is gone — every column shows at every width.
@@ -2517,10 +2526,10 @@ fn top_activity_column_survives_narrow() {
         "the daemon never bound its control socket"
     );
 
-    // The header row is fully painted once `Elapsed` lands; `Activity` is the new signal column.
-    let painted = |s: &str| s.contains("Service") && s.contains("Elapsed") && s.contains("svc");
+    // The header row is fully painted once `Liveness` lands; it is the merged signal column.
+    let painted = |s: &str| s.contains("Service") && s.contains("Liveness") && s.contains("svc");
 
-    // At 86 and 87 cols alike: the full set renders — `Activity`/`Trigger` present, the removed
+    // At 86 and 87 cols alike: the full set renders — `Liveness`/`Trigger` present, the removed
     // `Runs`/`Errors` absent. Groups default collapsed (ADR-0066), so expand the leading header
     // (`l`) to reveal the svc row.
     for cols in [86u16, 87u16] {
@@ -2532,8 +2541,8 @@ fn top_activity_column_survives_narrow() {
         );
         tui.send(b"l");
         assert!(
-            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Activity")),
-            "the list never painted with Activity at {cols} cols; last screen:\n{}",
+            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Liveness")),
+            "the list never painted with Liveness at {cols} cols; last screen:\n{}",
             tui.screen()
         );
         let screen = tui.screen();

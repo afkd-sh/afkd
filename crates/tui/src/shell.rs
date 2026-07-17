@@ -282,28 +282,27 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` is
 /// the lone flex sink ([`SERVICE_COL_MIN`]), taking whatever the fixed columns leave
 /// (ADR-0070 — the old Activity *sparkline* that used to be the sink is gone; unrelated to the
-/// ADR-0030 `Activity` last-output-age column, which is a fixed-width cell here).
+/// ADR-0030 `Liveness` elapsed+last-output-age column, which is a fixed-width cell here).
 ///
 /// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
 const STATE_COL_WIDTH: u16 = 11;
 /// The `Trigger` column width.
 const TRIGGER_COL_WIDTH: u16 = 16;
-/// The `Activity` column width (ADR-0030): the coarse last-output age. A **format-derived**,
-/// stable reserve — it holds the `"Activity"` header (8; ratatui does not auto-fit headers)
-/// and the widest bare single-unit value ([`format_next`]: `59s`/`59m`/`23h`/`365d`, ≤ 4), so
-/// `8` is header-bound. A `Constraint::Length` cell truncates without an ellipsis, so
-/// [`activity_cell_fits_its_column`] pins this against drift.
-const ACTIVITY_COL_WIDTH: u16 = 8;
+/// The `Liveness` column width (ADR-0030): the folded elapsed + last-output age. A
+/// **format-derived**, stable reserve holding the widest worded busy composite at the same
+/// 3-digit-day ceiling the two retired `Activity`/`Elapsed` columns honored — `for 365d 23h ·
+/// 365d 23h ago` = `for `(4) + `365d 23h`(8) + ` · `(3) + `365d 23h`(8) + ` ago`(4) = 27 (the
+/// `·` is width 1) — which also holds the `"Liveness"` header (8). A `Constraint::Length` cell
+/// truncates without an ellipsis, so [`liveness_cell_fits_its_column`] pins this against drift;
+/// a >3-digit-day fire clips like every `Length` cell (unchanged precedent).
+const LIVENESS_COL_WIDTH: u16 = 27;
 /// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
 /// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
 /// (4 — ratatui does not auto-fit headers) and the widest bare single-unit value
 /// (`59s`/`59m`/`23h`/`365d`, ≤ 4) — poller and scheduler render the identical bare token.
-/// Content-wise 4 would fit; `6` is kept to hold the `Runs`/`Elapsed` slack and glance room,
-/// not for any sigil budget. A `Constraint::Length` cell truncates without an
-/// ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
+/// Content-wise 4 would fit; `6` is kept for glance room. A `Constraint::Length` cell
+/// truncates without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
 const NEXT_COL_WIDTH: u16 = 6;
-/// The `Elapsed` column width (`"elapsed"` is 7 chars, fits).
-const ELAPSED_COL_WIDTH: u16 = 8;
 
 /// The cell spacing between adjacent table columns ([`render_list`]'s
 /// `Table::column_spacing`).
@@ -319,7 +318,7 @@ const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 /// column set: the header row, the `widths` array, and the body cells ([`row_cell`]) are all
 /// projections of this one iterator, so they cannot drift apart. Every column shows at every
 /// width now (ADR-0030 retired the narrow shed: the old `Runs`/`Errors` accumulators it
-/// dropped are gone, and their replacement `Activity` is the live signal — not redundant with
+/// dropped are gone, and their replacement `Liveness` is the live signal — not redundant with
 /// anything, so nothing is "safe to drop"). The `Service` flex sink absorbs the squeeze on a
 /// narrow terminal. **Pure** — unit-tested without a terminal.
 fn visible_columns() -> impl Iterator<Item = Column> {
@@ -342,9 +341,8 @@ fn column_width(col: Column) -> Option<u16> {
         Column::State => Some(STATE_COL_WIDTH),
         Column::Service => None,
         Column::Trigger => Some(TRIGGER_COL_WIDTH),
-        Column::Activity => Some(ACTIVITY_COL_WIDTH),
+        Column::Liveness => Some(LIVENESS_COL_WIDTH),
         Column::Next => Some(NEXT_COL_WIDTH),
-        Column::Elapsed => Some(ELAPSED_COL_WIDTH),
     }
 }
 
@@ -1482,12 +1480,11 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
-        // The `Activity` cell is neutral: the age reads plain, no per-cell tint or sigil
-        // (ADR-0030 Decision 3 — no alarm-red). The at-a-glance "a fire failed" cue the old
-        // red count carried now rides the 🔸 icon flip + `✕` crash badge, not this column.
-        Column::Activity => Cell::from(row.activity.as_str()),
+        // The `Liveness` cell is neutral: the elapsed + age read plain, no per-cell tint or
+        // sigil (ADR-0030 Decision 3 — no alarm-red). The at-a-glance "a fire failed" cue the
+        // old red count carried now rides the 🔸 icon flip + `✕` crash badge, not this column.
+        Column::Liveness => Cell::from(row.liveness.as_str()),
         Column::Next => Cell::from(row.next.as_str()),
-        Column::Elapsed => Cell::from(row.elapsed.as_str()),
     }
 }
 
@@ -3057,9 +3054,10 @@ mod tests {
 
     #[test]
     fn a_group_row_shows_its_most_recent_member_activity() {
-        // ADR-0030: the group header's Activity cell is the **most-recent** member's
-        // last-output age, not a sum — observed through the real render. Member `b` emitted
-        // more recently (a larger anchor ⇒ a smaller age), so the header reads its age token.
+        // ADR-0030: with no member in flight, the group header's `Liveness` cell rolls up
+        // the **most-recent** member's last-output age, not a sum — observed through the real
+        // render. Member `b` emitted more recently (a larger anchor ⇒ a smaller age), so the
+        // header reads its age token.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3096,8 +3094,8 @@ mod tests {
 
     #[test]
     fn a_group_activity_survives_a_narrow_terminal() {
-        // ADR-0030: the narrow shed is retired — Activity is the live signal, not a
-        // droppable accumulator — so a group's Activity cell renders at 80 cols and 120 alike,
+        // ADR-0030: the narrow shed is retired — Liveness is the live signal, not a
+        // droppable accumulator — so a group's Liveness cell renders at 80 cols and 120 alike,
         // the group row staying aligned (icon/name/connectors intact, no panic).
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
@@ -3114,7 +3112,7 @@ mod tests {
             // `Badge::Starting` → the large executing 🔷).
             c.badge = crate::model::Badge::Idle;
         }
-        // A member last emitted 90s ago ⇒ the group Activity reads "1m" — the unique needle.
+        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 0s ago" — the "1m" needle.
         m.cards[0].last_activity_at = Some(m.started);
         // Groups default to collapsed (ADR-0066); expand so a member connector renders.
         m.select_initial(); // row 0 — the web.conf header
@@ -3134,12 +3132,12 @@ mod tests {
             let t = render_list_buf_at(&m, now, w, h, false);
             let whole = whole_buf(t.backend().buffer(), w, h);
             assert!(
-                whole.contains("Activity"),
-                "the Activity header shows at {w}: {whole:?}",
+                whole.contains("Liveness"),
+                "the Liveness header shows at {w}: {whole:?}",
             );
             assert!(
                 group_row(&t, w).contains("1m"),
-                "the group Activity age shows at {w}: {:?}",
+                "the group Liveness age shows at {w}: {:?}",
                 group_row(&t, w),
             );
             // The group row still aligns: icon, name, and a member connector all render.
@@ -3373,28 +3371,49 @@ mod tests {
     }
 
     #[test]
-    fn activity_cell_fits_its_column() {
-        use crate::layout::format_next;
+    fn liveness_cell_fits_its_column() {
+        use crate::layout::liveness_cell;
         use unicode_width::UnicodeWidthStr;
 
-        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every age the
-        // `Activity` column can render — the shared single-unit `format_next` token — must fit
-        // ACTIVITY_COL_WIDTH, or a long-idle age silently clips (ADR-0030). Cover every unit
-        // boundary plus a long-interval upper bound.
-        let bounds = [0u64, 59, 60, 59 * 60, 3600, 23 * 3600, 86_400, 365 * 86_400];
-        for secs in bounds {
-            let bare = format_next(Duration::from_secs(secs));
+        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
+        // `Liveness` column can render — the worded busy composite (`for {elapsed} · {age}
+        // ago`) and the bare idle age (`{age} ago`) — must fit LIVENESS_COL_WIDTH, or a
+        // long-running/long-idle row silently clips (ADR-0030). The width is format-**derived**
+        // (the 3-digit-day ceiling), so drive `liveness_cell` at every unit band up to that
+        // ceiling and pin the real worst case, not a hand-typed string.
+        let now = Instant::now();
+        // Each unit boundary plus the 3-digit-day upper bound the width reserves for.
+        let bounds = [
+            0u64,
+            59,
+            60,
+            59 * 60,
+            3600,
+            23 * 3600,
+            86_400,
+            365 * 86_400 + 23 * 3600,
+        ];
+        for &e in &bounds {
+            for &a in &bounds {
+                // Busy composite: both facets at their widest simultaneously.
+                let busy = liveness_cell(Some(now), Some(now), now + Duration::from_secs(e.max(a)));
+                assert!(
+                    UnicodeWidthStr::width(busy.as_str()) as u16 <= LIVENESS_COL_WIDTH,
+                    "the busy Liveness cell {busy:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
+                );
+            }
+            // Idle age-only: `{age} ago` at every band.
+            let idle = liveness_cell(None, Some(now), now + Duration::from_secs(e));
             assert!(
-                UnicodeWidthStr::width(bare.as_str()) as u16 <= ACTIVITY_COL_WIDTH,
-                "the bare Activity cell {bare:?} must fit ACTIVITY_COL_WIDTH ({ACTIVITY_COL_WIDTH})",
+                UnicodeWidthStr::width(idle.as_str()) as u16 <= LIVENESS_COL_WIDTH,
+                "the idle Liveness cell {idle:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
             );
         }
-        // The `Activity` header must itself fit the column (it is the binding width — 8 cols),
-        // or the title clips instead of the values.
+        // The `Liveness` header must itself fit the column, or the title clips instead of values.
         assert!(
-            Column::Activity.label().chars().count() as u16 <= ACTIVITY_COL_WIDTH,
-            "the {:?} header must fit ACTIVITY_COL_WIDTH ({ACTIVITY_COL_WIDTH})",
-            Column::Activity.label(),
+            Column::Liveness.label().chars().count() as u16 <= LIVENESS_COL_WIDTH,
+            "the {:?} header must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
+            Column::Liveness.label(),
         );
     }
 
@@ -3562,19 +3581,19 @@ mod tests {
     }
 
     #[test]
-    fn activity_column_shows_at_every_width() {
-        // ADR-0030 retired the narrow shed: `Runs`/`Errors` are gone and their replacement
-        // `Activity` is the live signal, not a droppable accumulator, so the full six-column
-        // set renders at every width — no width-dependent branch left. First the pure set.
+    fn liveness_column_shows_at_every_width() {
+        // ADR-0030 retired the narrow shed: `Runs`/`Errors` are gone and the merged `Liveness`
+        // is the live signal, not a droppable accumulator, so the full five-column set renders
+        // at every width — no width-dependent branch left. First the pure set.
         assert!(visible_columns().eq(COLUMN_ORDER));
-        assert_eq!(column_count(), 6);
+        assert_eq!(column_count(), 5);
 
         // Then the header the table actually draws, at a narrow (86) and a wide (120) width.
         // The service is `svc`, so no body text can spell `Runs`/`Errors` and pass by accident.
         let m = one_service_model();
         for w in [86u16, 120u16] {
             let header = header_row(&m, w);
-            for label in ["Service", "State", "Trigger", "Activity", "Next", "Elapsed"] {
+            for label in ["Service", "State", "Trigger", "Liveness", "Next"] {
                 assert!(
                     header.contains(label),
                     "{label:?} renders at {w}: {header:?}"
@@ -3584,6 +3603,15 @@ mod tests {
             assert!(
                 !header.contains("Errors"),
                 "Errors is gone at {w}: {header:?}"
+            );
+            // The two merged columns' old headers are gone — one Liveness now.
+            assert!(
+                !header.contains("Activity"),
+                "the separate Activity header is gone at {w}: {header:?}"
+            );
+            assert!(
+                !header.contains("Elapsed"),
+                "the separate Elapsed header is gone at {w}: {header:?}"
             );
         }
     }
@@ -5987,14 +6015,14 @@ mod tests {
     #[test]
     fn pinned_clock_freezes_elapsed_cell() {
         // AC "stop the motion" (timer half): the board is frozen by pinning the render
-        // clock, so a redraw at the same instant is byte-identical (the `now`-fed elapsed
+        // clock, so a redraw at the same instant is byte-identical (the `now`-fed liveness
         // cell holds), while a redraw at a later instant advances it. Scoped to what a
-        // `list_view` render can prove: the only `now`-dependent cell is `elapsed_cell`, so
+        // `list_view` render can prove: the `now`-dependent cell is `liveness_cell`, so
         // this proves the timer freeze — the driver feeds one `frozen` instant to every draw.
         use crate::event::ServiceEvent;
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        // A busy (in-flight) card gives `elapsed_cell` a non-empty value to freeze.
+        // A busy (in-flight) card gives `liveness_cell` a non-empty `for …` value to freeze.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "svc".into(),
@@ -6019,9 +6047,15 @@ mod tests {
             frozen, moved,
             "a draw at a later instant advances the elapsed cell (proving the freeze bites)"
         );
-        // The delta is the elapsed cell: `3s` at `t`, `8s` at `later`.
-        assert!(frozen.contains("3s"), "elapsed reads 3s at t: {frozen:?}");
-        assert!(moved.contains("8s"), "elapsed reads 8s at later: {moved:?}");
+        // The delta is the liveness cell: `for 3s` at `t`, `for 8s` at `later`.
+        assert!(
+            frozen.contains("3s"),
+            "liveness reads for 3s at t: {frozen:?}"
+        );
+        assert!(
+            moved.contains("8s"),
+            "liveness reads for 8s at later: {moved:?}"
+        );
     }
 
     #[test]

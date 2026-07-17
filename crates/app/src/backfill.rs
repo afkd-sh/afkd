@@ -96,7 +96,7 @@ pub(crate) fn backfill_latest_runs(
                 node: None,
             });
         }
-        // Seed the list `Activity` anchor to the run's **recorded** last-output time, overriding
+        // Seed the list `Liveness` last-output anchor to the run's **recorded** last-output time, overriding
         // the `now` stamp the replayed folds above left behind (ADR-0030) — else a just-attached
         // client's backfilled services all read `0s`. The last write on disk is the latest of the
         // run's `run.log`/`trace.jsonl` mtimes; age it against `now` on this one local machine
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn backfilled_activity_is_recorded_time_not_zero() {
-        // ADR-0030: after a client restart, a backfilled service's `Activity` reads an
+        // ADR-0030: after a client restart, a backfilled service's `Liveness` reads an
         // honest recorded-time age — the run's last-output (file mtime) age — not `0s`. Two
         // guards, per the CLOCK_MONOTONIC hazard: (b) assert directly on the computed `age`
         // Duration (independent of the monotonic clock's boot slack), and (a) assert the
@@ -399,22 +399,23 @@ mod tests {
             "the backfill seeded the activity anchor"
         );
 
-        // Guard (a): the rendered `Activity` cell reads the minute band ("1m"), not "0s" —
-        // observed through the real list render. A one-card top-level model puts the service
-        // at row 0.
+        // Guard (a): the rendered `Liveness` cell reads the minute band ("1m …", idle so the
+        // bare `… ago` age), not "0s" — observed through the real list render. The two-unit
+        // `format_elapsed` shows a seconds field (`1m 30s ago`), so match the band + suffix, not
+        // an exact string. A one-card top-level model puts the service at row 0.
         let v = list_view(&model, Instant::now());
-        assert_eq!(
-            v.rows[0].activity, "1m",
-            "the backfilled Activity renders the recorded ~90s age, not 0s: {:?}",
-            v.rows[0].activity,
+        let cell = &v.rows[0].liveness;
+        assert!(
+            cell.starts_with("1m") && cell.ends_with("ago"),
+            "the backfilled Liveness renders the recorded ~90s age, not 0s: {cell:?}",
         );
     }
 
     #[test]
     fn a_never_run_service_leaves_activity_blank() {
         // A never-active service (no run dir on disk) is never seeded, so its anchor stays
-        // `None` → the layout renders a blank `Activity` cell. Likewise a busy service, which
-        // the backfill skips entirely (its live stream owns the current run).
+        // `None` → the layout renders a blank `Liveness` cell (idle + no fire). Likewise a busy
+        // service, which the backfill skips entirely (its live stream owns the current run).
         use afkd_tui::list_view;
 
         let home = tempfile::tempdir().expect("tempdir");
@@ -427,7 +428,7 @@ mod tests {
         );
         let v = list_view(&model, Instant::now());
         assert_eq!(
-            v.rows[0].activity, "",
+            v.rows[0].liveness, "",
             "a never-active service renders blank"
         );
 
