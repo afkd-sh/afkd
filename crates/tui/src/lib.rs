@@ -35,6 +35,7 @@ pub mod logsink;
 pub mod logview;
 pub mod model;
 pub mod ring;
+pub mod scrollbar;
 pub mod shell;
 pub mod tracetree;
 pub mod treeview;

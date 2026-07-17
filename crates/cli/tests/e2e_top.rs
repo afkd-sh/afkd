@@ -325,6 +325,91 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
     );
 }
 
+/// The run-tree **scrollbar**: a run tree taller than the pane shows the
+/// `░`/`█` gutter in its last column — the same 1-column scrollbar the log view carries
+/// (ADR-0027), driven by the *shared* `scrollbar` thumb helper. A short PTY (14 rows → a
+/// handful of body rows) plus a run of a dozen-plus `run_cmd` steps — one with a long label
+/// that must truncate — overflows the pane, so the proportional thumb renders over the
+/// wire. Drives the real attach → fire → tree render path, not a canned fixture.
+#[test]
+fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
+    // A long first command so its node label overflows the pane and must budget-truncate
+    // against the reduced (gutter-reserved) width — the adversarial input for the rail.
+    let mut run = String::from("            run_cmd \"echo ");
+    run.push_str(&"long".repeat(30));
+    run.push_str("\"\n");
+    // Then a dozen more short leaves so the flattened tree is far taller than the body.
+    for i in 0..14 {
+        run.push_str(&format!("            run_cmd \"echo step{i:02}\"\n"));
+    }
+    let config = format!(
+        r#"
+        service svc {{
+          trigger interval {{ every 300ms }}
+          run {{
+{run}          }}
+        }}
+        "#,
+    );
+
+    let dir = dir_with_config(&config);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // A short PTY (14 rows) so the body cannot hold the ~15 leaves → the tree overflows.
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 100, 14);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains('⊞')),
+        "the collapsed group header never rendered on attach; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    // Step off the group header onto the svc member, then open its run-tree view (`o`).
+    tui.send(b"j");
+    tui.send(b"o");
+    // A fire's trace crosses the wire; the tree, taller than the body, paints the `░`/`█`
+    // scrollbar gutter (the thumb `█` is always present when a scrollbar shows).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains('█')),
+        "the overflowing run tree never painted a scrollbar thumb; last screen:\n{}",
+        tui.screen()
+    );
+    // The gutter sits in the last column (col 99 on a 100-wide PTY), exactly like the log
+    // view's — proving the split reserved the rightmost column for the bar.
+    let track = tui.glyph_columns('░');
+    let thumb = tui.glyph_columns('█');
+    assert!(
+        track.contains(&99) || thumb.contains(&99),
+        "the scrollbar gutter must sit in the last column; track={track:?} thumb={thumb:?}; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The default-icon failed-fire cue end-to-end: a default-icon service whose
 /// fast fire **fails** flips its 🔹 (small blue diamond) to 🔸 (small orange diamond) in the
 /// live list, riding the fail counter's lifetime. `svc` (default icon, no config `icon`) fires

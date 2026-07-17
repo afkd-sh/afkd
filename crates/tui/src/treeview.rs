@@ -36,6 +36,7 @@ use crate::layout::{
 use crate::legend::Hint;
 use crate::logring::LogRing;
 use crate::model::DashboardModel;
+use crate::scrollbar::{scrollbar, Scrollbar};
 use crate::tracetree::{Node, NodeStatus, TraceTree};
 
 /// The rail's fixed cell widths (ADR-0068): the format `{out:>7}  {took:>6}  {st:1}` is
@@ -171,6 +172,11 @@ pub struct TreeView {
     /// The visible rows (the window `[top, top+viewport)` over the interleaved
     /// node-plus-body walk).
     pub rows: Vec<TreeVisibleRow>,
+    /// The scrollbar geometry for the body chunk (ADR-0027), driven by the *same*
+    /// [`scrollbar`] helper the log view uses over the tree's own `total`/`viewport`/`top`.
+    /// `None` when the whole tree fits (no scrollbar drawn). Under follow mode `top` is the
+    /// frontier anchor, so the thumb rides the growing edge.
+    pub scrollbar: Option<Scrollbar>,
     /// The footer of tree-view keybindings.
     pub footer: Vec<Hint>,
 }
@@ -548,9 +554,13 @@ pub fn tree_view(
         }
     }
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
+    // The scrollbar rides the *already-computed* `total`/`viewport`/`top` — no recount, so
+    // the clamp count and the thumb's track are the one number (the single-walk invariant).
+    let scrollbar = scrollbar(total, viewport, top);
     Some(TreeView {
         title,
         rows: visible,
+        scrollbar,
         footer: footer(model.ui.tree_scroll().is_following()),
     })
 }

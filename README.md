@@ -321,9 +321,12 @@ The per-service run-tree view is the **default** run view (`o` to enter from the
 `Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls
 to keep the deepest active node in view. `f` toggles follow, `G` jumps to the frontier
 and follows, any manual move (`j` / `k` / `g` / `Ctrl-U` / `Ctrl-D`) disengages, and a `●` / `○` in the footer
-shows the state — the same discipline as the log view's follow mode. The flat log is a
-**drill-down** from the tree: `o` on a node opens that node's raw output (an empty tree's
-`o` opens the whole-service log), and `o` / `Esc` in the log pops back to the tree.
+shows the state — the same discipline as the log view's follow mode. When the tree is
+taller than the pane a 1-column `░` track / `█` thumb scrollbar rides the right edge —
+proportional to what is on screen, tracking the scroll offset (and the frontier under
+follow), hidden when the whole tree fits — the same gutter the log view carries. The flat
+log is a **drill-down** from the tree: `o` on a node opens that node's raw output (an empty
+tree's `o` opens the whole-service log), and `o` / `Esc` in the log pops back to the tree.
 
 ---
 

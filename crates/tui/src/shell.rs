@@ -537,8 +537,9 @@ impl Shell {
     /// the terminal size, stamps that viewport height onto the model (so the cursor
     /// re-clamp math clamps right), then lays out and renders the neutral [`TreeView`].
     /// Mirrors [`draw_log`](Self::draw_log) — the footer height comes from the same pure
-    /// `footer_rows` the render uses, so the stamped viewport and the drawn body agree —
-    /// but has no scrollbar gutter (the cursor-anchored window keeps navigation usable).
+    /// `footer_rows` the render uses, so the stamped viewport and the drawn body agree, and
+    /// the rail/label budget against [`tree_content_width`] (the terminal width minus the
+    /// 1-col scrollbar gutter [`render_tree`] reserves) so the rail can never overwrite it.
     fn draw_tree(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
         let size = self.terminal.size()?;
         let following = model.ui.tree_scroll().is_following();
@@ -552,7 +553,9 @@ impl Shell {
         let tree_now = self.clock.now_local();
         // If the tree's service vanished (cannot happen with a stable seed) fall back to
         // the list rather than drawing nothing, exactly as `draw_log` does.
-        let Some(view) = treeview::tree_view(model, body_h, tree_now, size.width as usize) else {
+        let Some(view) =
+            treeview::tree_view(model, body_h, tree_now, tree_content_width(size.width))
+        else {
             return self.draw_list(model, now);
         };
         let color = self.color;
@@ -1048,10 +1051,11 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
 /// visible run-tree rows — each a **single** full-width line of `gutter label … OUT TOOK
 /// ST` spans (the OUT/TOOK/ST metadata rail right-flushed after a pad) — and a pinned
 /// footer of tree-view keys. Mirrors [`render_log`]'s pinning discipline (title/footer
-/// `Constraint::Length`, body flexing via `Constraint::Min(0)`). Unlike the old two-column
-/// split, the whole row is one `Paragraph` so the rail can sit flush-right *after* the
-/// budget-truncated label the pure layer produced; per-cell hues (`ST` the only colour)
-/// come from [`status_style`]/[`out_style`]/[`took_style`].
+/// `Constraint::Length`, body flexing via `Constraint::Min(0)`) *and* its content + 1-col
+/// scrollbar gutter split (`░` track / `█` thumb, the shared [`crate::scrollbar`] helper,
+/// hidden when the tree fits). Each row is one full-width `Line` so the rail sits
+/// flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
+/// (`ST` the only colour) come from [`status_style`]/[`out_style`]/[`took_style`].
 fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
@@ -1068,7 +1072,16 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
         chunks[0],
     );
     let body = chunks[1];
-    let pane_w = body.width as usize;
+
+    // Split the body into the row content and a 1-col scrollbar gutter on the right,
+    // exactly as `render_log`. The pure layer budgeted the rail/label against this same
+    // reduced width (`draw_tree` passes `tree_content_width(size.width)`), so `pane_w` here
+    // is `text_area.width` — the rail can never overwrite the gutter and `ST` holds its
+    // column whether or not the thumb shows.
+    let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(body);
+    let text_area = cols[0];
+    let bar_area = cols[1];
+    let pane_w = text_area.width as usize;
 
     let rows: Vec<Line> = view
         .rows
@@ -1078,7 +1091,27 @@ fn render_tree(frame: &mut ratatui::Frame, view: &TreeView, color: bool) {
             TreeVisibleRow::Body(body) => tree_body_line(body, color),
         })
         .collect();
-    frame.render_widget(Paragraph::new(rows), body);
+    frame.render_widget(Paragraph::new(rows), text_area);
+
+    // The scrollbar: `░` track, `█` thumb (ADR-0027), one glyph per body row — the same
+    // shared helper the log view draws, so the two views read one thumb math.
+    if let Some(bar) = view.scrollbar {
+        let bar_rows = bar_area.height as usize;
+        let bar_lines: Vec<Line> = (0..bar_rows)
+            .map(|r| {
+                let glyph = if r >= bar.thumb_start && r < bar.thumb_start + bar.thumb_len {
+                    "█"
+                } else {
+                    "░"
+                };
+                Line::from(glyph)
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(bar_lines).style(Style::default().add_modifier(Modifier::DIM)),
+            bar_area,
+        );
+    }
 
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer
@@ -1557,6 +1590,15 @@ fn log_body_height(term_h: u16, footer_h: u16) -> usize {
 /// one-column scrollbar gutter on the right — no outer frame columns. Saturating, so a
 /// 0-cell terminal floors to 0. **Pure** — unit-tested without a terminal.
 fn log_content_width(term_w: u16) -> usize {
+    (term_w as usize).saturating_sub(1) // scrollbar(1)
+}
+
+/// The width of a run-tree row's **content** ([`render_tree`]): the terminal width minus
+/// the one-column scrollbar gutter on the right — the width the pure layer budgets the
+/// rail/label against, so it can never overwrite the drawn gutter. Saturating, so a
+/// 0-cell terminal floors to 0. Mirrors [`log_content_width`]. **Pure** — unit-tested
+/// without a terminal.
+fn tree_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
@@ -4852,8 +4894,10 @@ mod tests {
         // and jumps to the frontier).
         let mut m = m.clone();
         m.set_tree_viewport(h as usize);
-        let view =
-            treeview::tree_view(&m, h as usize, tree_stamp(), w as usize).expect("a tree view");
+        // Reserve the 1-col scrollbar gutter exactly as `draw_tree`, so the pure layer
+        // budgets the rail/label against the same reduced width the render draws into.
+        let view = treeview::tree_view(&m, h as usize, tree_stamp(), tree_content_width(w))
+            .expect("a tree view");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_tree(frame, &view, color))
@@ -4890,7 +4934,9 @@ mod tests {
         let d1 = glyph_col(buf, 3, w, ok).expect("a status glyph on the depth-1 row");
         let d5 = glyph_col(buf, 7, w, ok).expect("a status glyph on the depth-5 row");
         assert_eq!(d1, d5, "ST lands on the same column at depth 1 and depth 5");
-        assert_eq!(d1, w - 1, "the rail is right-flushed to the pane edge");
+        // The rail right-flushes to the last **content** column — one in from `w - 1`, the
+        // reserved 1-col scrollbar gutter.
+        assert_eq!(d1, w - 2, "the rail is right-flushed to the content edge");
     }
 
     #[test]
@@ -4916,8 +4962,8 @@ mod tests {
             .map(|y| glyph_col(buf, y, w, ok).expect("a status glyph on each kind's row"))
             .collect();
         assert!(
-            cols.iter().all(|&c| c == w - 1),
-            "ST is right-flushed on every kind's row: {cols:?}"
+            cols.iter().all(|&c| c == w - 2),
+            "ST is right-flushed on every kind's row (content edge, gutter reserved): {cols:?}"
         );
     }
 
@@ -4949,9 +4995,124 @@ mod tests {
         assert!(row.contains("47.2s"), "the TOOK cell survives: {row:?}");
         assert_eq!(
             glyph_col(buf, 7, w, status_glyph(NodeStatus::Ok, false)),
-            Some(w - 1),
-            "the ST glyph is right-flushed, unmoved by the long label"
+            Some(w - 2),
+            "the ST glyph is right-flushed to the content edge, unmoved by the long label"
         );
+    }
+
+    /// A run-tree fixture of `n` sibling `Cmd` leaves under one `Workflow` root — a tall,
+    /// flat tree of `n + 1` node rows (no body rows: every node closes `Ok`, so nothing
+    /// auto-expands). The scroll-geometry fixture for the tree scrollbar tests.
+    fn tall_tree_model(n: u64) -> DashboardModel {
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let mut nodes: Vec<(afkd_engine::trace::NodeKind, u64, Option<u64>, String)> =
+            vec![(Workflow, 1, None, "root".to_string())];
+        for id in 2..=n + 1 {
+            nodes.push((Cmd, id, Some(1), format!("leaf-{id}")));
+        }
+        let refs: Vec<_> = nodes
+            .iter()
+            .map(|(k, i, p, l)| (*k, *i, *p, l.as_str()))
+            .collect();
+        tree_model(&refs)
+    }
+
+    #[test]
+    fn a_tree_taller_than_the_pane_shows_a_proportional_thumb() {
+        // 40 sibling leaves + root = 41 node rows in a 20-row viewport → the scrollbar
+        // shows a proportional thumb (mirrors logview's `scrolling_up…shows_a_scrollbar`,
+        // via the same shared `scrollbar` helper).
+        let mut m = tall_tree_model(40);
+        m.set_tree_viewport(20);
+        let v = treeview::tree_view(&m, 20, tree_stamp(), 80).expect("a tree view");
+        let bar = v
+            .scrollbar
+            .expect("a scrollbar shows when the tree overflows the pane");
+        assert_eq!(bar.track_len, 20);
+        assert!(bar.thumb_len >= 1 && bar.thumb_len < bar.track_len);
+    }
+
+    #[test]
+    fn a_tree_that_fits_shows_no_thumb() {
+        // 41 node rows in a 60-row viewport → everything fits → no scrollbar (mirrors
+        // logview's `everything_fitting_draws_no_scrollbar`).
+        let mut m = tall_tree_model(40);
+        m.set_tree_viewport(60);
+        let v = treeview::tree_view(&m, 60, tree_stamp(), 80).expect("a tree view");
+        assert!(v.scrollbar.is_none());
+    }
+
+    #[test]
+    fn the_thumb_pins_to_the_bottom_under_follow() {
+        // Mirrors logview's `scrollbar_thumb_is_proportional_and_pins_at_the_bottom`.
+        let mut m = tall_tree_model(40);
+        assert!(
+            m.ui.tree_scroll().is_following(),
+            "a freshly opened tree follows the frontier"
+        );
+        m.set_tree_viewport(20);
+        let v = treeview::tree_view(&m, 20, tree_stamp(), 80).expect("a tree view");
+        let bar = v.scrollbar.expect("the tall tree overflows the pane");
+        assert_eq!(
+            bar.thumb_start + bar.thumb_len,
+            bar.track_len,
+            "the thumb pins to the bottom under follow"
+        );
+    }
+
+    #[test]
+    fn the_gutter_reserves_a_column_and_leaves_st_fixed() {
+        // A mixed-depth chain (down to depth 4) with a 200-char label
+        // plus depth-1 siblings — 15 node rows, truncation exercised. Rendered where it
+        // overflows the pane (h=10) it paints the `░`/`█` gutter in the last column;
+        // rendered where it fits (h=24) it does not — yet the `✓` ST glyph lands on the
+        // *same* content column (`w-2`) in both, proving the always-reserved gutter keeps
+        // ST fixed whether or not the thumb shows and the label budgets against the reduced
+        // width.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        let long = "x".repeat(200);
+        let mut nodes: Vec<(afkd_engine::trace::NodeKind, u64, Option<u64>, String)> = vec![
+            (Workflow, 1, None, "root".to_string()),
+            (Cmd, 2, Some(1), long),
+            (Cmd, 3, Some(2), "d2".to_string()),
+            (Cmd, 4, Some(3), "d3".to_string()),
+            (Cmd, 5, Some(4), "d4".to_string()),
+        ];
+        for id in 6..=15u64 {
+            nodes.push((Cmd, id, Some(1), format!("sib-{id}")));
+        }
+        let refs: Vec<_> = nodes
+            .iter()
+            .map(|(k, i, p, l)| (*k, *i, *p, l.as_str()))
+            .collect();
+        let m = tree_model(&refs); // 15 nodes → 15 rows
+        let w = 80u16;
+        let ok = status_glyph(NodeStatus::Ok, false);
+
+        // Overflow: 15 rows in a 10-row frame → the gutter shows in the last column.
+        let over = render_tree_buf(&m, w, 10, true);
+        let ob = over.backend().buffer();
+        assert!(
+            (2..10).any(|y| matches!(glyph(ob, w - 1, y).as_str(), "█" | "░")),
+            "the overflow render paints the scrollbar gutter in the last column"
+        );
+
+        // Fits: 15 rows in a 24-row frame → no gutter glyph anywhere in the last column.
+        let fit = render_tree_buf(&m, w, 24, true);
+        let fb = fit.backend().buffer();
+        assert!(
+            (2..24).all(|y| !matches!(glyph(fb, w - 1, y).as_str(), "█" | "░")),
+            "the fitting render paints no gutter"
+        );
+
+        // ST holds the same content column (`w-2`, one in from the reserved gutter) in both.
+        let over_st = glyph_col(ob, 3, w, ok).expect("a status glyph on an overflow body row");
+        let fit_st = glyph_col(fb, 3, w, ok).expect("a status glyph on a fitting body row");
+        assert_eq!(
+            over_st, fit_st,
+            "ST holds its column with the gutter present or not"
+        );
+        assert_eq!(fit_st, w - 2, "ST right-flushes to the content edge");
     }
 
     #[test]
