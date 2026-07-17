@@ -3669,6 +3669,71 @@ mod tests {
     }
 
     #[test]
+    fn a_poisoned_crash_paints_its_recovery_in_the_footer_and_info_view() {
+        // Drive a real force-abandon poison through the actual paint (not just the pure
+        // layout): a poisoned `Crashed` service must paint the recovery sentence on both the
+        // list footer (an inert `✕` note where `[s]` would be) and the info-view `Recovery`
+        // row — so the operator learns why `[s]` is gone and that a daemon restart recovers
+        // it. Exercises the ratatui wrap/style path the layout unit test skips.
+        use crate::event::ServiceEvent;
+        use crate::infoview::info_view;
+        use crate::model::{CardModel, DashboardModel, UiIntent, POISON_RECOVERY};
+        use ratatui::backend::TestBackend;
+
+        // A monthly scheduler with a long realistic name (the operator's `lunchbox_report`
+        // class) force-abandoned into the poisoned terminal.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(
+                "lunchbox_report",
+                "monthly · 1st · 09:00",
+                false,
+            )],
+        );
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "lunchbox_report".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+            m.started,
+        );
+        m.select_initial(); // land the selection on the sole service row
+
+        // The list footer paints the `✕` recovery note and no `[s] start` (it is gated off).
+        let (w, h) = (120u16, 24u16);
+        let list = render_list_buf(&m, w, h, false);
+        let whole = whole_buf(list.backend().buffer(), w, h);
+        assert!(
+            whole.contains(POISON_RECOVERY),
+            "the poisoned footer paints the recovery note: {whole:?}"
+        );
+        assert!(
+            !whole.contains("s start"),
+            "the poisoned footer still gates `[s]` off: {whole:?}"
+        );
+
+        // The info view paints the `Recovery` row with the same wording.
+        let mut mi = m.clone();
+        mi.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&mi, mi.started).expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let info_whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            info_whole.contains("Recovery"),
+            "the info view paints a Recovery row: {info_whole:?}"
+        );
+        assert!(
+            info_whole.contains(POISON_RECOVERY),
+            "the Recovery row carries the recovery wording: {info_whole:?}"
+        );
+    }
+
+    #[test]
     fn info_view_keeps_runs_and_failures_when_narrow() {
         use crate::infoview::info_view;
         use crate::model::UiIntent;

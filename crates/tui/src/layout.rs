@@ -809,6 +809,14 @@ fn footer(
             };
             let mut hints = vec![Hint::bare(format!("▸ {} · {} · ", name, badge.label()))];
             hints.extend(control_hints(badge, poisoned));
+            // A poisoned `Crashed` card has no `[s]` (control_hints suppressed it); rather
+            // than leave the operator guessing at the empty slot, an inert note states why it
+            // can't be started and that a daemon restart recovers it — the ✕ Crashed glyph in
+            // the key column (like the orphan `!` sigil), same wording as the info-view
+            // `Recovery` row and the force-abandon modal so the surfaces agree.
+            if poisoned {
+                hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
+            }
             // A service wedged in `Stopping` advertises the force-stop gesture (the second
             // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
             // `x` there opens the confirm modal rather than sending another `Stop`.
@@ -2454,6 +2462,70 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
+        // The empty operator slot is explained by an inert `✕` note, not left blank: it
+        // states why `[s]` is gone and the daemon-restart recovery (the shared
+        // `POISON_RECOVERY` wording, aligned with the info-view row and the modal).
+        assert!(
+            v.footer_text()
+                .contains(&format!("✕ {}", crate::model::POISON_RECOVERY)),
+            "got {:?}",
+            v.footer_text()
+        );
+
+        // A plain (non-poisoned) crash keeps `[s]` and shows no recovery note.
+        let mut plain = model();
+        plain.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "init faulted".into(),
+                poisoned: false,
+            },
+            plain.started,
+        );
+        let v = view(&plain, plain.started);
+        assert!(
+            v.footer_text().contains("s start") && !v.footer_text().contains("force-abandoned"),
+            "got {:?}",
+            v.footer_text()
+        );
+    }
+
+    #[test]
+    fn poisoned_recovery_wording_is_shared_across_footer_and_info_view() {
+        // Parity: the footer note and the info-view `Recovery` row explain the same poisoned
+        // dead-end, so they must render byte-identical text — not two hand-copied literals
+        // that can drift. Fold one poisoned `Crashed` fixture, pull the value each surface
+        // emits, and assert they match (and match the shared source of truth). `crate::parity`
+        // proves the same for the trace surfaces.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+            m.started,
+        );
+        // The footer note's label (the `✕`-glyph `Hint::Note` the selected-service branch adds).
+        let footer = view(&m, m.started).footer;
+        let footer_note = footer
+            .iter()
+            .find_map(|h| match h {
+                Hint::Note { glyph, label } if glyph == "✕" => Some(label.clone()),
+                _ => None,
+            })
+            .expect("poisoned footer carries a ✕ recovery note");
+        // The info view's `Recovery` row value for the same card.
+        m.apply_intent(crate::model::UiIntent::InfoToggle);
+        let info = crate::infoview::info_view(&m, m.started).unwrap();
+        let info_row = info
+            .rows
+            .iter()
+            .find(|(l, _)| l == "Recovery")
+            .map(|(_, v)| v.clone())
+            .expect("poisoned info view carries a Recovery row");
+        assert_eq!(footer_note, info_row, "the two surfaces must not drift");
+        assert_eq!(footer_note, crate::model::POISON_RECOVERY);
     }
 
     #[test]

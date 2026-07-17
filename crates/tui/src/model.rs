@@ -222,6 +222,13 @@ pub(crate) const PEEK_LINES: usize = 5;
 /// show", not "a status word".
 pub(crate) const PEEK_EMPTY: &str = "empty";
 
+/// The lone recovery sentence for a **poisoned** (force-abandoned) `Crashed` service: why
+/// `[s]` is gated off and the one cure (a daemon restart). A single source of truth for the
+/// two surfaces that surface it — the info view's `Recovery` row (`infoview.rs`) and the
+/// selected-service footer note (`layout.rs`) — so the wording can't drift between them (and
+/// they stay aligned with the force-abandon confirm modal in `shell.rs`).
+pub(crate) const POISON_RECOVERY: &str = "force-abandoned; restart the daemon to reclaim it";
+
 /// One service's card in the dashboard.
 #[derive(Debug, Clone)]
 pub struct CardModel {

@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::layout::{format_elapsed, format_tokens};
 use crate::legend::Hint;
-use crate::model::{Badge, CardModel, DashboardModel};
+use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
 const SECS_PER_DAY: u32 = 86_400;
@@ -90,6 +90,16 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
             "Config".to_string(),
             "orphan - removed from config; restart to stop, or re-add it".to_string(),
         ));
+    }
+
+    // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: its
+    // leaked thread can't be reclaimed, so `[s]` is gated off (Decision 2). This row states
+    // why the missing key is correct and that a daemon restart is the recovery — the same
+    // wording as the force-abandon modal (`shell.rs`) so the surfaces agree. Independent of
+    // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
+    // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
+    if card.poisoned {
+        rows.push(("Recovery".to_string(), POISON_RECOVERY.to_string()));
     }
 
     Some(InfoView {
@@ -630,6 +640,44 @@ mod tests {
         assert!(
             v.rows.iter().all(|(l, _)| l != "Config"),
             "a healthy service has no Config row: {:?}",
+            v.rows
+        );
+    }
+
+    #[test]
+    fn info_view_states_poisoned_recovery() {
+        // A force-abandoned (poisoned) `Crashed` service surfaces an actionable Recovery
+        // row stating why `[s]` is gone and that a daemon restart reclaims it; a plain
+        // (non-poisoned) crash — re-armable via `[s]` — has no Recovery row (distinguish the
+        // two per "Watch out"). Both render `✕ Crashed`, so the row is the only tell.
+        let mut poisoned = five();
+        poisoned.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+            poisoned.started,
+        );
+        open_info(&mut poisoned);
+        let v = info_view(&poisoned, poisoned.started).unwrap();
+        assert_eq!(row_value(&v, "Recovery"), POISON_RECOVERY);
+
+        // A plain init-fault crash stays re-armable → no Recovery row.
+        let mut plain = five();
+        plain.apply(
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "init failed".into(),
+                poisoned: false,
+            },
+            plain.started,
+        );
+        open_info(&mut plain);
+        let v = info_view(&plain, plain.started).unwrap();
+        assert!(
+            v.rows.iter().all(|(l, _)| l != "Recovery"),
+            "a plain crash has no Recovery row: {:?}",
             v.rows
         );
     }
