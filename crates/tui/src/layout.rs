@@ -2118,6 +2118,15 @@ mod tests {
     }
 
     #[test]
+    fn column_labels_are_title_case() {
+        // Column headers are Title-case *labels* (ADR-0032), guarded by the one shared casing
+        // source `assert_title_case_labels` that also guards `Badge::label` and the info-view
+        // field labels — one source, three label sets (see `docs/tui-style.md`).
+        let labels = COLUMN_ORDER.map(Column::label);
+        crate::legend::assert_title_case_labels(&labels);
+    }
+
+    #[test]
     fn columns_are_the_adr_target_order() {
         // Labels are Title Case; Service is the flex sink. The old separate `Activity` +
         // `Elapsed` columns are merged into a single `Liveness` cell (ADR-0030), so the order

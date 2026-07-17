@@ -20,6 +20,13 @@
 //! and defines no parallel one: the attached observer ([`ChannelReporter`])
 //! transcribes each engine call to a [`ServiceEvent`] on an `mpsc` channel the
 //! shell drains on the main thread.
+//!
+//! **Presentation style.** Every render surface here (list/log/tree/info/footer/help)
+//! obeys one style contract — casing, key-hint rendering, terminology, duration/number
+//! formatting, glyph/color vocabulary, layout separators, footer/legend parity. The
+//! single "one thing to read" is [`docs/tui-style.md`](../../../docs/tui-style.md); its
+//! rules are enforced by the colocated drift guards (`legend::assert_canonical_key_glyphs`,
+//! `legend::assert_title_case_labels`), so drift fails a unit test, not review.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]

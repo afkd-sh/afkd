@@ -5264,6 +5264,26 @@ mod tests {
     }
 
     #[test]
+    fn badge_labels_are_title_case() {
+        // A status *state word* is a named status value (ADR-0032), so every `Badge::label`
+        // leads with a capital — guarded by the one shared casing source `assert_title_case_labels`
+        // that also guards `Column::label` and the info-view field labels, so a new label set has
+        // an obvious guard to copy (see `docs/tui-style.md`).
+        let labels: Vec<&str> = [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ]
+        .into_iter()
+        .map(Badge::label)
+        .collect();
+        crate::legend::assert_title_case_labels(&labels);
+    }
+
+    #[test]
     fn badge_can_fire_only_when_idle() {
         // The shared predicate the `[t] trigger` footer hint and `fire_selected` both
         // read: a fire is live only on an armed, waiting (`Idle`) manual service. Every

@@ -1,0 +1,111 @@
+# TUI style contract
+
+The single "one thing to read" before you touch an `afkd top` render surface
+(list / log / run-tree / info / footer / help / modal / flash). It states the
+rule per style dimension and points at *where it is enforced* — a colocated
+`#[cfg(test)]` drift guard, not review discipline. Add a surface, copy the
+nearest guard.
+
+This is a **contract**, not a tutorial: each dimension is one rule plus its
+enforcement pointer. Casing has its own ADR ([ADR-0032](adr/0032-tui-status-text-casing.md));
+this note cites it rather than restating it.
+
+## 1. Casing
+
+Status *values* (Badge state words, column/field labels) are **Title Case**;
+help-overlay *descriptions* are **Sentence case**; connector prose, key hints,
+the brand `afkd`, and inline config-state *tags* (`orphan`/`stale`) are
+**lowercase**. A config-state word is capitalized as a help-overlay *description*
+but lowercase as an inline *tag* — casing follows the **role**, not the word.
+The authority is [ADR-0032](adr/0032-tui-status-text-casing.md) (incl. its
+overlay-dialog key-hint amendment).
+
+*Enforced by* `legend::assert_title_case_labels` — the one source guarding all
+three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
+(`layout.rs`), and the info-view field labels (`infoview.rs`). It rejects an
+all-lowercase label; it is applied only to label sets that are Title-case by
+contract, never to the deliberately-lowercase key hints or config-state tags.
+
+## 2. Key-hint rendering
+
+Keys whiten **structurally** via the `Hint` enum (`legend.rs`) — the key *is*
+the `keys` field, styled by the shell — with **no brackets** anywhere (the `[y]`
+modal holdout is retired). One canonical named/modifier-key vocabulary:
+`Ctrl+X` (letter uppercased), `Enter` / `Space` / `Esc` / `PgUp` / `PgDn`;
+literal single letters stay lowercase (case is semantic), with `g/G` and `H/L`
+the deliberate semantic-capital exceptions. Define the glyphs once; reference
+them from every surface.
+
+*Enforced by* `legend::assert_canonical_key_glyphs` — forbids the lowercase
+forms (`ctrl-`/`enter`/`esc`/`pgup`/`pgdn`) and any `[`/`]` bracket in a
+`Hint::Key` cell. Scoped to the `keys` field, so the deliberately-lowercase
+`(esc)` filter affordance (a `Hint::Bare`) is untouched. Called from every
+footer surface (`layout.rs` / `treeview.rs` / `logview.rs` / `infoview.rs`) and
+the help overlay (`help.rs`), so coverage is total.
+
+## 3. Terminology — one word per concept
+
+verb **fire** (a trigger fires) vs. noun **run** (the execution it starts);
+**Fails** / **Failures** (fire failures) vs. **errors** (swallowed
+diagnostics); **orphan** vs. **stale** (the two reconcile sigils, `!`/`*`);
+**Activity** / **Last Activity** (the merged liveness signal). One concept is
+never spelled two ways across surfaces.
+
+*Enforced by* the info-view `!header.contains("Errors")` guard (`shell.rs`) plus
+the shared render fixtures; the info view says `Failures` (`infoview.rs`) and
+`Last run` consistently.
+
+## 4. Duration / number formatting
+
+Pick the right formatter for the surface — **do not reinvent** one. They diverge
+**on purpose**:
+
+- `layout::format_elapsed` — two-unit word form, secs dropped above the hour
+  (`1m 30s`, `43m`); the list `Liveness` cell.
+- `layout::format_next` — single-unit coarse countdown (`in 5m`); the `Next` cell.
+- `logview::format_elapsed` — clock `MM:SS`; the log follow tail. (Same name as
+  `layout::format_elapsed`, **different shape** — the name clash is documented on
+  the layout fn, not a bug; do **not** "unify" them.)
+- `treeview::format_took` — the run-tree node's `took` duration.
+- `infoview::format_hms` — a wall-clock time-of-day stamp.
+
+Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
+
+*Enforced by* the per-formatter unit tests colocated with each fn; the
+"duration formatters diverge" note on `layout::format_elapsed` records the split.
+
+## 5. Glyph / icon / color vocabulary
+
+Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
+kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds, and the `!`/`*`
+sigils. Color means **one** thing (the badge-palette philosophy: restrained,
+earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
+ways. Every coherence claim must hold under `NO_COLOR` too (bold / dim / glyph
+carry it).
+
+The glyph *maps* are single functions, so a surface reads the vocabulary rather
+than hand-spelling it.
+
+## 6. Layout / separators
+
+The ` · ` connector, the tree gutters/guides, and right-flushed rails are used
+consistently — not a 3-space gap here and a ` · ` there. The list columns are
+one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, and cells.
+
+## 7. Cross-view footer / legend parity
+
+Every footer (list / log / run-tree / info) and the help overlay share one wrap
+source (`legend::wrap_hints` / the shell's `hint_line`) and the same key
+spellings, lowercase hint labels, and structural whitening — no per-surface
+re-implementation.
+
+*Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
+and the `assert_canonical_key_glyphs` call on every footer + the help legend
+(dimension 2).
+
+---
+
+**Enforcement is grep-shaped, not a framework:** cheap `#[cfg(test)]` guards that
+ride the existing suite, so drift fails `cargo test` (and CI), not the operator's
+eye. When a vocabulary is shared, assert **one source** feeds every surface
+rather than hand-writing the expected strings twice.

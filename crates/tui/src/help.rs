@@ -386,6 +386,28 @@ mod tests {
     }
 
     #[test]
+    fn every_help_legend_uses_only_canonical_key_glyphs() {
+        // The help overlay is a key-hint surface like the footers, so it obeys the same
+        // canonical key-glyph contract: no `ctrl-`/`enter`/`esc`/`pgup`/`pgdn` lowercase form
+        // and no `[…]` bracket in a `Hint::Key` cell.
+        for view in [
+            ViewMode::List,
+            ViewMode::Log {
+                service: "svc".into(),
+            },
+            ViewMode::Info {
+                service: "svc".into(),
+            },
+            ViewMode::Tree {
+                service: "svc".into(),
+            },
+        ] {
+            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false));
+        }
+        crate::legend::assert_canonical_key_glyphs(&help_lines(&ViewMode::List, true));
+    }
+
+    #[test]
     fn help_lines_while_quitting_drop_the_gated_control_keys() {
         // While the daemon is draining, the legend must not promise keys the drain has
         // taken away: none of the list control/nav rows survive — only detach (`q`) and

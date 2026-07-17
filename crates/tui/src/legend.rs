@@ -69,9 +69,13 @@ impl Hint {
 
 /// Test-only drift guard: assert every `Hint::Key` glyph in a footer uses the help
 /// overlay's canonical Title-case spelling for named/modifier keys — the lowercase forms
-/// (`ctrl-`, `enter`, `esc`, `pgup`, `pgdn`) must never reappear in a key cell. Scoped to
-/// the `keys` field so the deliberately-lowercase `(esc)` filter affordance (a `Bare`) is
-/// untouched. Each surface's footer test calls this so a re-drift fails a unit test.
+/// (`ctrl-`, `enter`, `esc`, `pgup`, `pgdn`) must never reappear in a key cell, and no key
+/// cell wears a `[…]` bracket (keys whiten **structurally** via the `Hint` enum, never with
+/// a delimiter — the retired `[y]` modal holdout must not creep back). Scoped to the `keys`
+/// field so the deliberately-lowercase `(esc)` filter affordance (a `Bare`) is untouched.
+/// Each surface's footer test calls this so a re-drift fails a unit test. The single
+/// key-glyph contract feeding `layout.rs` / `help.rs` / `treeview.rs` / `logview.rs` /
+/// `infoview.rs` — see `docs/tui-style.md`.
 #[cfg(test)]
 pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
     for hint in footer {
@@ -83,7 +87,33 @@ pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
                      Title-case form (Ctrl+R / Enter / Esc / PgUp / PgDn)"
                 );
             }
+            for bracket in ['[', ']'] {
+                assert!(
+                    !keys.contains(bracket),
+                    "footer key glyph {keys:?} contains a {bracket:?} bracket; keys whiten \
+                     structurally (the `Hint` enum), never with a `[…]` delimiter"
+                );
+            }
         }
+    }
+}
+
+/// Test-only casing guard: assert no label in `labels` is all-lowercase — the Title-case
+/// contract (ADR-0032) that status *values* and column/field *labels* obey. The **one**
+/// source for the three Title-case label sets (`Badge::label`, `Column::label`, the
+/// info-view field labels), so a new Title-case label set has an obvious guard to copy.
+/// Scoped to label sets that are Title-case *by contract* — never applied to the
+/// deliberately-lowercase key hints or the `orphan`/`stale` config-state tags (role, not
+/// word) — see `docs/tui-style.md`.
+#[cfg(test)]
+pub(crate) fn assert_title_case_labels(labels: &[&str]) {
+    for &label in labels {
+        assert_ne!(
+            label,
+            label.to_lowercase(),
+            "label {label:?} is all-lowercase; status values and column/field labels are \
+             Title-case (ADR-0032)"
+        );
     }
 }
 
@@ -239,6 +269,22 @@ mod tests {
     #[should_panic(expected = "lowercase")]
     fn canonical_glyph_guard_fires_on_a_lowercase_key() {
         assert_canonical_key_glyphs(&[Hint::key("ctrl-r", "reload")]);
+    }
+
+    #[test]
+    #[should_panic(expected = "bracket")]
+    fn canonical_glyph_guard_fires_on_a_bracketed_key() {
+        // The retired `[y]` modal holdout: a bracketed key cell must trip the guard, so a
+        // re-bracketing (keys whiten structurally, not with `[…]`) fails a unit test.
+        assert_canonical_key_glyphs(&[Hint::key("[y]", "yes")]);
+    }
+
+    #[test]
+    fn title_case_guard_passes_status_labels_and_fires_on_lowercase() {
+        // The Title-case label sets (`Badge::label`, `Column::label`, info fields) pass; a
+        // slipped all-lowercase label trips the guard.
+        assert_title_case_labels(&["State", "Service", "Last Activity", "Total run time"]);
+        assert!(std::panic::catch_unwind(|| assert_title_case_labels(&["errors"])).is_err());
     }
 
     #[test]

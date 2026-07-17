@@ -326,14 +326,11 @@ mod tests {
                 "Sandbox",
             ],
         );
-        // No label slipped back to its old all-lowercase form.
-        for (label, _) in &v.rows {
-            assert_ne!(
-                label.as_str(),
-                label.to_lowercase(),
-                "label {label:?} should not be all-lowercase",
-            );
-        }
+        // No label slipped back to its old all-lowercase form — checked through the one shared
+        // casing source that also guards `Badge::label` and `Column::label`, so the three
+        // Title-case label sets can never drift apart (see `docs/tui-style.md`).
+        let names: Vec<&str> = v.rows.iter().map(|(l, _)| l.as_str()).collect();
+        crate::legend::assert_title_case_labels(&names);
     }
 
     #[test]
