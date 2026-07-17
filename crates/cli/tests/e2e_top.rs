@@ -2554,7 +2554,7 @@ fn top_force_stops_a_wedged_stopping_service() {
     // wedged thread is abandoned and only a daemon restart reclaims it.
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Force-stop 1 stuck service(s)?")
+        tui.wait_until(BUDGET, |s| s.contains("Force-stop 1 stuck service?")
             && s.contains("kills the running work")
             && s.contains("abandons")
             && s.contains("reclaim")),

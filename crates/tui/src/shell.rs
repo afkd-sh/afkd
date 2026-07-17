@@ -35,7 +35,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
-use crate::layout::{list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER};
+use crate::layout::{
+    card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
+};
 use crate::legend::{self, Hint};
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, RunState, UiIntent};
@@ -1228,6 +1230,18 @@ fn status_cell(status: NodeStatus, recovered: bool, selected: bool, color: bool)
     )
 }
 
+/// A confirm-modal target line: the service name prefixed with its status diamond, looked up
+/// by name in `model.cards` via [`card_icon`] — the same resolver the tree/list service cell
+/// uses, so the modal reads identically to the tree (🔷 for a running clean service, 🔸 for a
+/// troubled one). Defensive: a target absent from `model.cards` (never expected in prod) falls
+/// back to the bare name rather than panicking. Plain style — a name never dresses as a key.
+fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
+    match model.cards.iter().find(|c| c.name == name) {
+        Some(card) => Line::from(format!("  {} {name}", card_icon(card))),
+        None => Line::from(format!("  {name}")),
+    }
+}
+
 /// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
 /// overlay). Called **last** inside each of the three draw closures (list/log/info) — and
 /// both list-fallback frames — so the overlay layers over the base render in *every* mode
@@ -1262,12 +1276,13 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 // daemon must be restarted to reclaim that thread. Both halves are present so a
                 // future edit that drops either honesty half fails the render test.
                 let count = pending.targets.len();
+                let noun = if count == 1 { "service" } else { "services" };
                 let mut lines: Vec<Line> = vec![
-                    Line::from(format!("Force-stop {count} stuck service(s)?")),
+                    Line::from(format!("Force-stop {count} stuck {noun}?")),
                     Line::from(""),
                 ];
                 for name in &pending.targets {
-                    lines.push(Line::from(format!("  {name}")));
+                    lines.push(confirm_target_line(model, name));
                 }
                 lines.push(Line::from(""));
                 lines.push(Line::from(
@@ -1290,9 +1305,10 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 // bug.
                 const NAME_CAP: usize = 10;
                 let count = pending.targets.len();
+                let noun = if count == 1 { "service" } else { "services" };
                 let mut lines: Vec<Line> = vec![Line::from("")];
                 for name in pending.targets.iter().take(NAME_CAP) {
-                    lines.push(Line::from(format!("  {name}")));
+                    lines.push(confirm_target_line(model, name));
                 }
                 if count > NAME_CAP {
                     lines.push(Line::from(format!("  … and {} more", count - NAME_CAP)));
@@ -1307,7 +1323,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                     Style::default(),
                     color,
                 ));
-                (format!("Fire {count} services").into(), lines)
+                (format!("Fire {count} {noun}").into(), lines)
             }
         };
         render_popup(frame, &title, lines, color);
@@ -4199,15 +4215,32 @@ mod tests {
         terminal
             .draw(|frame| render_overlays(frame, &m, false))
             .unwrap();
-        let screen = whole_buf(terminal.backend().buffer(), w, h);
-        // (1) the blast-radius count and the named target.
+        let buf = terminal.backend().buffer();
+        let screen = whole_buf(buf, w, h);
+        // (1) the blast-radius count and the named target. A single target reads singular.
         assert!(
-            screen.contains("Force-stop 1 stuck service(s)?"),
-            "the modal names the blast radius: {screen}"
+            screen.contains("Force-stop 1 stuck service?"),
+            "the modal names the blast radius, singular for one: {screen}"
+        );
+        assert!(
+            !screen.contains("service(s)"),
+            "the count noun agrees with the number, no literal `(s)`: {screen}"
         );
         assert!(
             screen.contains("noodles_dev"),
             "the modal names the stuck service: {screen}"
+        );
+        // (2) the target line carries its status diamond, from the same `card_icon` resolver
+        // the tree/list use — so the modal reads identically to the tree (🔷 for a running
+        // clean service). Asserted same-row (the 2-cell emoji leaves a continuation cell).
+        let icon = card_icon(&m.cards[0]);
+        let target_row = (0..h)
+            .map(|y| row_text(buf, y, w))
+            .find(|line| line.contains("noodles_dev"))
+            .expect("the target name renders on some row");
+        assert!(
+            target_row.contains(icon),
+            "the target line carries its status diamond {icon}: {target_row:?}"
         );
         // (2a) the work-killed half — force SIGKILLs the running child, no orphaned agent.
         // Anchored on the capital lead so a lowercase regression fails the render test.
@@ -4317,10 +4350,11 @@ mod tests {
         terminal
             .draw(|frame| render_overlays(frame, &m, false))
             .unwrap();
-        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        let buf = terminal.backend().buffer();
+        let screen = whole_buf(buf, w, h);
         assert!(
             screen.contains("Fire 2 services"),
-            "the title states the authoritative count: {screen}"
+            "the title states the authoritative count, plural for two: {screen}"
         );
         assert!(
             screen.contains("groom_backlog") && screen.contains("reindex"),
@@ -4329,6 +4363,29 @@ mod tests {
         assert!(
             screen.contains("2 skipped"),
             "the modal shows the bare skipped line: {screen}"
+        );
+        // A target present in `model.cards` carries its diamond (same `card_icon` resolver as
+        // the tree); a target absent from `model.cards` (`reindex`) falls back to the bare
+        // name with no glyph — the defensive no-prefix path from the card's Note.
+        let icon = card_icon(&m.cards[0]);
+        let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        let groom_row = rows
+            .iter()
+            .find(|line| line.contains("groom_backlog"))
+            .expect("the seeded target renders on some row");
+        assert!(
+            groom_row.contains(icon),
+            "the seeded target carries its status diamond {icon}: {groom_row:?}"
+        );
+        let reindex_row = rows
+            .iter()
+            .find(|line| line.contains("reindex"))
+            .expect("the unseeded target renders on some row");
+        assert!(
+            !["🔹", "🔸", "🔷", "🔶"]
+                .iter()
+                .any(|d| reindex_row.contains(d)),
+            "a target absent from model.cards renders bare, no diamond: {reindex_row:?}"
         );
         assert!(
             screen.contains("y fire all") && screen.contains("n cancel"),
@@ -4377,6 +4434,54 @@ mod tests {
         assert!(
             !screen.contains("skipped"),
             "no skipped line when nothing was skipped: {screen}"
+        );
+    }
+
+    #[test]
+    fn confirm_modal_pluralizes_the_service_noun_by_count() {
+        // Both confirm arms agree the count noun with the number: `service` for one,
+        // `services` for many, and never the literal `(s)` template leak. Proves all four
+        // branches (singular/plural × force/fire) on the real render.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let render = |verb: ConfirmVerb, targets: Vec<String>| {
+            let mut m = DashboardModel::seed(
+                "afkd.conf",
+                Instant::now(),
+                vec![CardModel::seed("alpha", "trello", false)],
+            );
+            m.request_confirm(verb, targets);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, false))
+                .unwrap();
+            whole_buf(terminal.backend().buffer(), w, h)
+        };
+
+        let one = render(ConfirmVerb::Force, vec!["alpha".into()]);
+        assert!(
+            one.contains("Force-stop 1 stuck service?") && !one.contains("service(s)"),
+            "force singular: {one}"
+        );
+        let two = render(ConfirmVerb::Force, vec!["alpha".into(), "beta".into()]);
+        assert!(
+            two.contains("Force-stop 2 stuck services?"),
+            "force plural: {two}"
+        );
+
+        let fire_one = render(ConfirmVerb::Fire { skipped: 0 }, vec!["alpha".into()]);
+        assert!(
+            fire_one.contains("Fire 1 service") && !fire_one.contains("Fire 1 services"),
+            "fire singular: {fire_one}"
+        );
+        let fire_two = render(
+            ConfirmVerb::Fire { skipped: 0 },
+            vec!["alpha".into(), "beta".into()],
+        );
+        assert!(
+            fire_two.contains("Fire 2 services"),
+            "fire plural: {fire_two}"
         );
     }
 
