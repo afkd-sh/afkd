@@ -732,21 +732,31 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
+/// **Every** validation warning as a plain per-line `{w}` string — the all-warnings
+/// sibling of [`worker_warning_lines`], and `doctor`'s single warning emit. `doctor`
+/// is the one surface that presents config-layer warnings itself (the app's `doctor()`
+/// stays silent), so it prints the whole union — config-layer *and* worker warnings —
+/// as one block ahead of the host section, in the config core's own [`Display`] wording
+/// (no glyph, no aligned card), matching the run path's plain-`eprintln!` idiom.
+pub(crate) fn warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings.iter().map(|w| w.to_string()).collect()
+}
+
 /// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
 /// not-ready verdicts. The caller derives the exit code from the report's own
 /// `is_ready()` (0 / 3) and hands the same report here; this renderer derives every
-/// row's glyph/columns and the two summary lines from the findings, so there is
+/// row's glyph/columns and the readiness line from the findings, so there is
 /// **one** presentation path rather than two near-identical entry points.
 ///
 /// The shape mirrors the sibling `validate` reformat (`55055ad`, "option D"): a
 /// fixed-position glyph column (`✓`/`✗`), a per-check label (and, for a sandbox
 /// check, its policy name in its own aligned column), an aligned detail strip, and
-/// a two-line trailing summary — the config-verdict line `✓ <path>: valid` (a
-/// not-ready verdict means the *host* is the problem, not the config) followed by
-/// the readiness line. An empty probe set (no construct declared a host need) drops
-/// straight to those two summary lines with a `✓ ready — 0 of 0 checks passed`
-/// readiness line — truthful about the *empty* set rather than claiming checks
-/// passed.
+/// a trailing readiness line. `doctor` is a *host-readiness* check, so it renders
+/// **no** config verdict / checked-file listing — that block belongs to `validate`;
+/// any validation warning the CLI has is printed as its own block ahead of this
+/// section. An empty probe set (no construct declared a host need) drops straight to
+/// a `✓ ready — 0 of 0 checks passed` readiness line — truthful about the *empty* set
+/// rather than claiming checks passed.
 ///
 /// Slice C distinction (ADR-0014 §12) is preserved in the readiness line rather
 /// than a per-row marker: both failing outcomes flip the row glyph to `✗` and gate
@@ -754,40 +764,27 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
 /// run) still adds a "could not be determined" caveat to the summary — so the
 /// operator knows part of the gap is "investigate the probe", not "provision a
 /// tool".
-/// `files` is the config closure the up-front `validate_report` gate read (see
-/// [`checked_files_lines`]); it is listed under the config verdict it belongs to.
-pub(crate) fn report(path: &str, report: &ReadinessReport, files: &[PathBuf]) {
-    let _ = write_report(&mut stdout_stream(), path, report, files);
+pub(crate) fn report(report: &ReadinessReport) {
+    let _ = write_report(&mut stdout_stream(), report);
 }
 
 /// Render a readiness report to any color-aware sink (ADR-0014 §8) — the implementation
 /// behind [`report`], split out so the prose and glyphs are testable against an
 /// in-memory buffer. Composes the aligned check rows ([`readiness_rows`]), a blank
-/// separator when any row was written, then the two summary lines: `✓ <path>: valid` and
-/// the readiness line ([`readiness_line`]). Each row and summary line routes through
-/// [`write_severity_line`], so a passing `✓` is green and a failing `✗` red on a TTY and
-/// plain when piped. The empty-probe-set case writes no rows and no separator, dropping
-/// straight to the two summary lines.
+/// separator when any row was written, then the readiness line ([`readiness_line`]).
+/// Each row and the summary line routes through [`write_severity_line`], so a passing
+/// `✓` is green and a failing `✗` red on a TTY and plain when piped. The empty-probe-set
+/// case writes no rows and no separator, dropping straight to the readiness line.
 ///
-/// The checked-file listing, when there is one, sits between the config verdict and the
-/// readiness line — it qualifies the verdict above it, not the host probes. `doctor`
-/// only reaches here past its clean-report gate, hence the `stopped_early: false`.
-fn write_report(
-    out: &mut dyn WriteColor,
-    path: &str,
-    report: &ReadinessReport,
-    files: &[PathBuf],
-) -> io::Result<()> {
+/// No config verdict or checked-file listing is written here — `doctor` reports host
+/// readiness only; the `✓ valid` block is `validate`'s (see [`validate_report`]).
+fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Result<()> {
     let rows = readiness_rows(&report.findings);
     for row in &rows {
         write_severity_line(out, row)?;
     }
     if !rows.is_empty() {
         writeln!(out)?;
-    }
-    write_severity_line(out, &valid_verdict(path))?;
-    for line in checked_files_lines(files, false) {
-        writeln!(out, "{line}")?;
     }
     write_severity_line(out, &readiness_line(&report.findings))
 }
@@ -1102,9 +1099,9 @@ mod tests {
     /// Render a readiness report to a plain (color-stripped) in-memory buffer. The
     /// `NoColor` sink stands in for a non-TTY / `NO_COLOR` target, so every exact-byte
     /// doctor assertion also proves colour auto-strips to the identical plain bytes.
-    fn report_to_string(path: &str, report: &ReadinessReport, files: &[PathBuf]) -> String {
+    fn report_to_string(report: &ReadinessReport) -> String {
         let mut buf = NoColor::new(Vec::new());
-        write_report(&mut buf, path, report, files).expect("write to in-memory buffer");
+        write_report(&mut buf, report).expect("write to in-memory buffer");
         String::from_utf8(buf.into_inner()).expect("utf-8")
     }
 
@@ -1136,13 +1133,14 @@ mod tests {
     }
 
     #[test]
-    fn ready_report_with_no_probes_shows_the_two_line_zero_check_summary() {
+    fn ready_report_with_no_probes_shows_only_the_zero_check_readiness_line() {
         // An interval-only config declares no host need. The report
-        // drops straight to the two summary lines — no rows, no leading blank — with
-        // a zero-count readiness line (vacuously ready, exit 0).
+        // drops straight to the sole summary line — no rows, no leading blank, and no
+        // `✓ valid`/checked-files block (`doctor` reports host readiness only) — with a
+        // zero-count readiness line (vacuously ready, exit 0).
         let report = ReadinessReport { findings: vec![] };
-        let text = report_to_string("afkd.conf", &report, &[]);
-        assert_eq!(text, "✓ afkd.conf: valid\n✓ ready — 0 of 0 checks passed\n");
+        let text = report_to_string(&report);
+        assert_eq!(text, "✓ ready — 0 of 0 checks passed\n");
     }
 
     /// The checked-file listing over `paths`, spelled as the renderer receives them.
@@ -1180,20 +1178,6 @@ mod tests {
         // closure. Presenting that partial list as coverage is the very false confidence
         // the listing exists to remove — suppress it, however many files are in hand.
         assert!(checked_lines(&["main.conf", "a.conf"], true).is_empty());
-    }
-
-    #[test]
-    fn a_ready_report_lists_the_closure_between_the_verdict_and_the_readiness_line() {
-        // `doctor` shares the config verdict line, so it shares the listing: it sits
-        // under the verdict it qualifies, above the (unrelated) host readiness line.
-        let report = ReadinessReport { findings: vec![] };
-        let files = [PathBuf::from("afkd.conf"), PathBuf::from("extra.conf")];
-        let text = report_to_string("afkd.conf", &report, &files);
-        assert_eq!(
-            text,
-            "✓ afkd.conf: valid\n  checked 2 files:\n    afkd.conf\n    extra.conf\n\
-             ✓ ready — 0 of 0 checks passed\n"
-        );
     }
 
     #[test]
@@ -1322,21 +1306,23 @@ mod tests {
     }
 
     #[test]
-    fn a_full_ready_report_ends_with_exactly_two_summary_lines() {
-        // A passing report ends with the config-verdict line then the ready
-        // readiness line, and only those two summary lines (the `✓`/`✗` glyph appears
-        // once per check row plus once per summary line — never a stray third).
+    fn a_full_ready_report_ends_with_only_the_readiness_line() {
+        // A passing report ends with the ready readiness line as its sole
+        // summary — no `✓ valid` config verdict trails the host rows (that block is
+        // `validate`'s). The `: valid` substring is absent entirely.
         let report = ReadinessReport {
             findings: vec![
                 finding("claude", ProbeOutcome::Ready, "claude 2.1.4"),
                 sandbox("selfdev", ProbeOutcome::Ready, "confinable on this host"),
             ],
         };
-        let text = report_to_string("~/.afkd/afkd.conf", &report, &[]);
+        let text = report_to_string(&report);
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-        let last_two = &lines[lines.len() - 2..];
-        assert_eq!(last_two[0], "✓ ~/.afkd/afkd.conf: valid");
-        assert_eq!(last_two[1], "✓ ready — 2 of 2 checks passed");
+        assert_eq!(*lines.last().unwrap(), "✓ ready — 2 of 2 checks passed");
+        assert!(
+            !text.contains(": valid"),
+            "no config verdict in doctor: {text}"
+        );
     }
 
     #[test]
@@ -1369,7 +1355,12 @@ mod tests {
                 ),
             ],
         };
-        let text = report_to_string("afkd.conf", &report, &[]);
+        let text = report_to_string(&report);
+        // The not-ready render also loses the `✓ valid`/checked-files block.
+        assert!(
+            !text.contains(": valid"),
+            "no config verdict in doctor: {text}"
+        );
         // The failing sandbox row shows `✗` and states its cause.
         assert!(text.contains("✗ sandbox"), "{text}");
         assert!(
@@ -1412,7 +1403,7 @@ mod tests {
             findings: vec![finding("claude", ProbeOutcome::Indeterminate, "timed out")],
         };
         assert!(!rep.is_ready());
-        report("afkd.conf", &rep, &[]);
+        report(&rep);
     }
 
     #[test]
@@ -1465,6 +1456,35 @@ mod tests {
                     .to_string(),
             ]
         );
+    }
+
+    /// An `UnknownModel` worker warning fixture (the sole worker-build warning kind).
+    fn unknown_model(agent: &str, model: &str) -> ConfigWarning {
+        ConfigWarning::UnknownModel {
+            agent: agent.to_string(),
+            model: model.to_string(),
+            line: 3,
+            suggestion: None,
+            file: std::path::PathBuf::from("afkd.conf"),
+        }
+    }
+
+    #[test]
+    fn warning_lines_emits_every_warning_kind_as_a_plain_line() {
+        // `doctor`'s single warning emit prints the WHOLE union — a config-layer
+        // widening warning AND a worker `UnknownModel` — each as a plain `{w}` line in
+        // the config core's own wording (unlike `worker_warning_lines`, which filters to
+        // the worker kind so the two run/reload surfaces don't double-print). Both kinds
+        // survive, in source order, so the block is faithful ahead of the host section.
+        let warnings = vec![widen("afkd.conf", 5), unknown_model("bot", "fable")];
+        let lines = warning_lines(&warnings);
+        assert_eq!(
+            lines,
+            vec![warnings[0].to_string(), warnings[1].to_string()]
+        );
+        // The worker filter would drop the config-layer warning; the union keeps it.
+        assert!(lines[0].contains("sandbox"), "config-layer kept: {lines:?}");
+        assert!(lines[1].contains("fable"), "worker kept: {lines:?}");
     }
 
     #[test]
@@ -1812,9 +1832,9 @@ mod tests {
 
     #[test]
     fn readiness_report_colours_glyphs_by_severity() {
-        // AC (doctor): the shared palette — a passing row and the `✓ … valid` verdict
-        // are green (32), a failing row and the `✗ not ready` line red (31). The plain
-        // locks (via `report_to_string`'s `NoColor` sink) already prove auto-strip.
+        // AC (doctor): the shared palette — a passing `✓ git` row is green (32), the
+        // failing `✗ claude` row and the `✗ not ready` line red (31). The plain locks
+        // (via `report_to_string`'s `NoColor` sink) already prove auto-strip.
         let report = ReadinessReport {
             findings: vec![
                 finding("git", ProbeOutcome::Ready, "git 2.0.0"),
@@ -1822,7 +1842,7 @@ mod tests {
             ],
         };
         let mut ansi = Ansi::new(Vec::new());
-        write_report(&mut ansi, "afkd.conf", &report, &[]).expect("write");
+        write_report(&mut ansi, &report).expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(coloured.contains("\u{1b}[32m"), "green ✓: {coloured:?}");
         assert!(coloured.contains("\u{1b}[31m"), "red ✗: {coloured:?}");

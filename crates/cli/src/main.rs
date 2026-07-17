@@ -215,10 +215,13 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);
     }
-    // A worker warning (an unrecognized `model`) rides the clean report: emit it plainly
-    // to stderr here, before the readiness pass. The config-layer warnings flow through
-    // `doctor()`'s own emit below, so this filtered emit does not double-print.
-    for line in render::worker_warning_lines(&report.warnings) {
+    // Validation section, always FIRST and only when it has content: print ALL validation
+    // warnings (config-layer + worker) as one plain-stderr block before any host output.
+    // `doctor()` no longer emits its own config-layer warnings, so this single source is
+    // the whole union with no double-print — and every validation line precedes every host
+    // row (stderr is unbuffered and written here, strictly before `render::report` issues
+    // any stdout write, so a combined `2>&1` capture sees the warnings above the host rows).
+    for line in render::warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
     // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
@@ -235,7 +238,7 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
     // One renderer for both verdicts (ADR-0014 §12): it derives the ready/not-ready
     // prose and per-row markers from the findings. The CLI still owns the exit-code
     // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
-    render::report(&path.display().to_string(), &readiness, &report.files);
+    render::report(&readiness);
     if readiness.is_ready() {
         Ok(Outcome::Success)
     } else {

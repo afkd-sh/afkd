@@ -731,14 +731,16 @@ fn doctor_on_a_valid_config_succeeds_with_readiness_summary() {
     .arg("doctor")
     .assert()
     .code(0)
-    .stdout(predicate::str::contains("afkd.conf"))
-    .stdout(predicate::str::contains("afkd.conf: valid"))
+    // `doctor` reports host readiness only — no `✓ valid` config verdict (that block
+    // belongs to `validate`); a clean, warning-free run shows just the readiness line.
+    .stdout(predicate::str::contains(": valid").not())
     .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 #[test]
 fn doctor_with_an_explicit_path_diagnoses_that_file() {
-    // `doctor PATH` mirrors `validate PATH`: the confirmation echoes the file.
+    // `doctor PATH` runs that file; unlike `validate` it emits no config verdict — only
+    // the host readiness line (no `✓ valid`, no checked-files listing).
     cmd_in(&dir_with(&[(
         "other.conf",
         r#"service s { trigger interval { } run { run_cmd "true" } }"#,
@@ -747,7 +749,7 @@ fn doctor_with_an_explicit_path_diagnoses_that_file() {
     .arg("other.conf")
     .assert()
     .code(0)
-    .stdout(predicate::str::contains("✓ other.conf: valid"))
+    .stdout(predicate::str::contains(": valid").not())
     .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
@@ -833,11 +835,65 @@ fn doctor_exits_3_when_a_needed_tool_is_absent() {
     .arg("doctor")
     .assert()
     .code(3)
-    .stdout(predicate::str::contains("afkd.conf: valid"))
+    // `doctor` shows no `✓ valid` config verdict — host readiness only.
+    .stdout(predicate::str::contains(": valid").not())
     // The absent `claude` probe fails: its row flips to `✗` and the readiness line
     // says not ready (exit 3), naming the failing check.
     .stdout(predicate::str::contains("✗ claude"))
     .stdout(predicate::str::contains("✗ not ready"));
+}
+
+#[test]
+fn doctor_prints_config_warnings_before_the_host_section() {
+    // A config that is VALID but raises validation warnings prints ALL of them
+    // (here an `UnknownModel` worker warning) as one block BEFORE the host readiness
+    // section — and still no `✓ valid` verdict. The `claude` worker declares a `claude`
+    // executable probe, so running under an empty PATH fails it (exit 3) and the host
+    // section is non-trivial.
+    //
+    // The order claim is about interleaved streams (warnings on stderr, host rows on
+    // stdout), so it must be proven on ONE combined stream. `assert_cmd` splits the two,
+    // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
+    // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
+    let home = home_with_config(
+        r#"
+        agent bot { worker claude { model fable } }
+        service s { trigger interval { } run { run_agent bot { prompt "x" } } }
+        "#,
+    );
+    let empty = TempDir::new().expect("tempdir for an empty PATH");
+    let bin = assert_cmd::cargo::cargo_bin("afkd");
+    let output = StdCommand::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("'{}' doctor 2>&1", bin.display()))
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env_remove("AFKD_HOME")
+        .env("PATH", empty.path())
+        .output()
+        .expect("run doctor under a shell");
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "config valid, host not ready ⇒ exit 3"
+    );
+    let combined = String::from_utf8_lossy(&output.stdout);
+    // The unknown-model warning (naming `fable`) lands ABOVE the first host row (`claude`).
+    let warn_at = combined
+        .find("fable")
+        .unwrap_or_else(|| panic!("the unknown-model warning prints: {combined}"));
+    let host_at = combined
+        .find("claude")
+        .unwrap_or_else(|| panic!("the claude host row prints: {combined}"));
+    assert!(
+        warn_at < host_at,
+        "validation warnings must precede the host section: {combined}"
+    );
+    // Still no config verdict under `doctor` (that block is `validate`'s).
+    assert!(
+        !combined.contains(": valid"),
+        "no config verdict: {combined}"
+    );
 }
 
 #[test]
@@ -866,7 +922,8 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
         .arg("doctor")
         .assert()
         .code(3)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
         // Slice C (ADR-0014 §12): a probe that COULD NOT RUN still fails the gate
         // (its row flips to `✗`), but the readiness line keeps the distinct "could
         // not be determined" caveat — "investigate the probe" vs "provision a tool".
@@ -889,7 +946,8 @@ fn doctor_on_a_ready_host_exits_0() {
     .arg("doctor")
     .assert()
     .code(0)
-    .stdout(predicate::str::contains("afkd.conf: valid"))
+    // `doctor` shows no `✓ valid` config verdict — host readiness only.
+    .stdout(predicate::str::contains(": valid").not())
     .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
@@ -954,7 +1012,8 @@ fn doctor_skill_declared_python3_present_on_path_is_ready() {
         .arg("doctor")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("python3"))
         .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
 }
@@ -972,7 +1031,8 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
         .arg("doctor")
         .assert()
         .code(3)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
         // The absent `python3` probe fails: its row flips to `✗` and the readiness
         // line says not ready (exit 3).
         .stdout(predicate::str::contains("✗ python3"))
@@ -1033,7 +1093,8 @@ fn doctor_resolves_a_bundled_skill_from_the_embed() {
         .arg("doctor")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("python3"))
         .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
 }
@@ -1053,7 +1114,8 @@ fn doctor_override_shadows_the_bundled_skill() {
         .arg("doctor")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("afkd.conf: valid"))
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("git"))
         .stdout(predicate::str::contains("python3").not())
         .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));

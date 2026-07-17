@@ -435,11 +435,11 @@ fn an_unreadable_include_is_never_listed_as_checked() {
 }
 
 #[test]
-fn doctor_names_the_same_closure_under_the_verdict_it_shares() {
-    // `doctor` shares `validate`'s config verdict line, so it shares the listing — and it
-    // is the real binary, not the renderer, that has to hand its own closure over. The
-    // listing sits under the verdict it qualifies and above the (unrelated) host
-    // readiness line. Exit 0: a probe-free config is vacuously ready.
+fn doctor_reports_host_readiness_only_without_the_config_verdict() {
+    // The card's split: `doctor` no longer shares `validate`'s config verdict/closure
+    // listing — that block is `validate`'s alone. Even a multi-file config that
+    // `validate` WOULD list drops straight to the host readiness section under `doctor`:
+    // no `✓ valid`, no `checked N files`. Exit 0: a probe-free config is vacuously ready.
     let dir = dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
     write_sibling(
         dir.path(),
@@ -449,24 +449,17 @@ fn doctor_names_the_same_closure_under_the_verdict_it_shares() {
     let out = run_subcommand(dir.path(), "doctor");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
-    let root = dir.path().join(".afkd/afkd.conf");
-    let extra = dir.path().join(".afkd/extra.conf");
-    assert!(stdout.contains("  checked 2 files:\n"), "{stdout}");
     assert!(
-        stdout.contains(&format!("    {}\n", root.display())),
-        "the root is part of the closure it lists: {stdout}"
+        stdout.contains("ready — 0 of 0 checks passed"),
+        "the host readiness section stands alone: {stdout}"
     );
     assert!(
-        stdout.contains(&format!("    {}\n", extra.display())),
-        "the included fragment is named, so its coverage is visible: {stdout}"
+        !stdout.contains(": valid"),
+        "no config verdict under doctor: {stdout}"
     );
     assert!(
-        at(&stdout, "checked 2 files:") > at(&stdout, ": valid"),
-        "the listing qualifies the verdict above it: {stdout}"
-    );
-    assert!(
-        at(&stdout, "checked 2 files:") < at(&stdout, "ready — "),
-        "…and belongs to the config verdict, not the host probes: {stdout}"
+        !stdout.contains("checked"),
+        "no checked-files listing under doctor: {stdout}"
     );
 }
 

@@ -207,10 +207,11 @@ const NONE_KIND: &str = "none";
 /// non-fatal [`ConfigWarning`] the load raises (currently deprecated `service`-key
 /// spellings) is printed to stderr **here** as a plain per-warning line. The
 /// diagnostics surfaces load through the same body but choose their own presentation:
-/// `validate` **returns** the warnings for the CLI to *card*, and `doctor` emits them
-/// itself — so this `load` stays the emitting path for `run`/reload without
-/// double-printing on `validate`. The warning is non-fatal by construction: it rides
-/// only the `Ok` path, then the `Config` is returned unchanged.
+/// both `validate` and `doctor` **return** their warnings for the CLI to present —
+/// `validate` *cards* them, `doctor` prints them as one block ahead of the host section
+/// — so this `load` stays the emitting path for `run`/reload without double-printing on
+/// either. The warning is non-fatal by construction: it rides only the `Ok` path, then
+/// the `Config` is returned unchanged.
 pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
     let (config, warnings) = load_returning(path)?;
     emit_config_warnings(&warnings);
@@ -222,10 +223,10 @@ pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
 ///
 /// The one load body [`load`] and [`load_and_build`] share. [`load`] pairs it with
 /// [`emit_config_warnings`] (the run/reload chokepoint's stderr behaviour, unchanged);
-/// the `validate` surface returns the warnings so the CLI can *card* them without a
-/// double print, and `doctor` emits them itself. Splitting emission from loading is
-/// what keeps a single load path while letting each surface choose how to surface a
-/// warning.
+/// the diagnostics surfaces (`validate`, `doctor`) instead return their warnings so the
+/// CLI presents them once without a double print — `validate` cards them, `doctor`
+/// prints them ahead of the host section. Splitting emission from loading is what keeps
+/// a single load path while letting each surface choose how to surface a warning.
 fn load_returning(path: impl AsRef<Path>) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
     ConfigLoader::builder()
         .root(path.as_ref().to_path_buf())
@@ -533,13 +534,12 @@ fn collect_thread_refs(
 ///
 /// Factored out so `validate` and `doctor` reuse the ADR-0010 load + construct
 /// path **verbatim** — there is one construction path, not two copies that could
-/// drift, and `doctor` builds the graph exactly **once**. Both surfaces get the
-/// warnings back so each chooses its own presentation (`validate` cards them, `doctor`
-/// emits them); neither double-prints, because this front-half does not emit.
-/// `validate` discards the services; `doctor` walks the returned graph reading each
-/// node's stored
-/// host-readiness requirement data (ADR-0014 §3/§7) before the construction is
-/// dropped.
+/// drift, and `doctor` builds the graph exactly **once**. This front-half does not
+/// emit: `validate` cards the returned warnings, while `doctor` **discards** them here
+/// and prints its warning block from the CLI's own up-front `validate_report` gate
+/// instead (so nothing double-prints). `validate` discards the services; `doctor` walks
+/// the returned graph reading each node's stored host-readiness requirement data
+/// (ADR-0014 §3/§7) before the construction is dropped.
 ///
 /// **Hermetic by contract** (ADR-0010 §Hermeticity): no network, no process
 /// spawn, no credential requirement, no filesystem mutation. It holds because
@@ -603,10 +603,11 @@ pub fn doctor(path: impl AsRef<Path>) -> Result<ReadinessReport, ConfigError> {
     // ConfigError and the host is never probed (ADR-0014 §3). Then walk the built
     // graph, reading each node's stored host-requirement DATA (gathered at build
     // time from the standalone `DeclaresHostNeeds` impls + composed sandbox stacks).
-    let (services, warnings) = load_and_build(path)?;
-    // `load_and_build` no longer emits warnings (so `validate` can card them); `doctor`
-    // keeps today's plain per-warning stderr behaviour by emitting them itself here.
-    emit_config_warnings(&warnings);
+    let (services, _warnings) = load_and_build(path)?;
+    // `doctor` no longer emits warnings here: the CLI prints ALL validation warnings
+    // (config-layer + worker) as one block ahead of the host section, sourced from the
+    // up-front `validate_report` gate it already ran. Emitting here would interleave a
+    // config-layer warning mid-probe and double-print it, so this stays silent.
     let requirements = gather_host_requirements(&services);
     // Readiness pass: select the platform backend the sandbox probe dry-runs
     // against, then drive the system-side executor over every declaration. A fresh
