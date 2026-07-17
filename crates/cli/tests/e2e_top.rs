@@ -138,6 +138,19 @@ fn top_attaches_seeds_and_round_trips_a_control() {
         tui.screen()
     );
 
+    // The split title bar, end-to-end: the header names the run state + up-down health left
+    // (`Running … · 1 up`) and hides the default local socket (it is definitionally known, so
+    // it never appears). Scrape the title row (row 0) so a stray `.afkd/sock` anywhere on the
+    // header fails the assertion.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let title = s.lines().next().unwrap_or("");
+            title.contains("Running") && title.contains("1 up") && !title.contains(".afkd/sock")
+        }),
+        "the title never rendered the split header (Running + `1 up`, no socket); last screen:\n{}",
+        tui.screen()
+    );
+
     // `x` sends a wire `Stop`; the daemon stops the service and the resulting events fold
     // back over the wire — the row settles `Stopped`.
     tui.send(b"x");

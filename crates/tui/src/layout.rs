@@ -197,23 +197,170 @@ pub enum RowKind {
     },
 }
 
+/// The typed data behind the `afkd top` title bar (ADR-0025 header), split into two
+/// clusters the shell right-flushes: **identity/health** on the left
+/// (`afkd <version> · [top <client> · ]<dot> <state> <uptime> · <N up> [· <M down>]`) and
+/// **telemetry** on the right (`<tok> tok · $<cost> [· <target>]`). Held as data — not a
+/// preformatted string — so [`plan_header`] can measure the drawn spans, shed whole segments
+/// on a narrow pane, and land the right cluster on the pane edge exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaderView {
+    /// The daemon's version (`afkd <version> · `), from the wire under `afkd top`, the local
+    /// build otherwise.
+    pub version: String,
+    /// The rendering client's own version, present **only on skew** (`Some(client)` when it
+    /// differs from [`version`](Self::version)); the shell paints it as a dim `top <ver> · `
+    /// segment right after the version.
+    pub top_version: Option<String>,
+    /// The state dot glyph (`●` for Running/Stopped, `◓` for Quitting), measured with the
+    /// same `UnicodeWidthStr` the shell draws so the pad math sees the real width. The shell
+    /// tints it via `header_accent_style`.
+    pub dot: &'static str,
+    /// The capitalized run-state word (`Running`/`Stopped`/`Quitting`, ADR-0032), glued to
+    /// the uptime so `● Running 9h 7m` reads "running for 9h 7m".
+    pub uptime: String,
+    /// The run-state word (see [`dot`](Self::dot)).
+    pub state_word: &'static str,
+    /// The alive/total health, or the drain count while quitting.
+    pub status: HeaderStatus,
+    /// Session tokens, already magnitude-formatted (`format_tokens` → `"15.8M"`).
+    pub tokens: String,
+    /// Session cost in dollars; [`plan_header`] formats it `"${:.2}"`.
+    pub cost: f64,
+    /// The endpoint to name (`Some(ip:port)`), or `None` for the hidden default socket.
+    pub target: Option<String>,
+}
+
+/// The left cluster's health slot: an alive/total tally while running/stopped, or the
+/// in-flight drain count while quitting. `M down` (`total − alive`) renders only when nonzero,
+/// so a healthy run reads a calm `13 up`; a narrow pane can collapse the tally back to
+/// `alive/total up` (the last telemetry shed step).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderStatus {
+    /// Running/Stopped: `<alive> up [· <M down>]`, collapsing to `<alive>/<total> up`.
+    Counts {
+        /// Live services (the `Badge::is_alive` tally) — the `<N> up` count.
+        alive: usize,
+        /// All configured services — the `/total` denominator (and `total − alive` = `down`).
+        total: usize,
+    },
+    /// Quitting: `draining <n> in-flight`, in the same left-cluster slot (never collapses).
+    Draining(usize),
+}
+
+/// The resolved title-bar layout the shell paints span-for-span: an identity prefix (plain),
+/// an optional skew segment (dim), the accent-tinted state dot, the plain left rest, a
+/// measured pad, and the plain right telemetry cluster. Every field is a drawn string, so the
+/// widths [`plan_header`] measured equal the widths the shell draws (the `tree_row_line`
+/// discipline — measure the very spans you draw).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderPlan {
+    /// `afkd <version> · ` — the always-present identity prefix (plain).
+    pub prefix: String,
+    /// `top <client> · ` on skew, else `None` (dim `skew_style`).
+    pub skew: Option<String>,
+    /// The state dot glyph (accent-tinted).
+    pub dot: &'static str,
+    /// ` <state> <uptime> · <N up> [· <M down>]` — leading space, plain.
+    pub left_rest: String,
+    /// The spaces between the two clusters (≥ [`HEADER_MIN_GAP`] when both fit; the clusters
+    /// collide — triggering a shed — when the pad would drop below it).
+    pub pad: usize,
+    /// `<tok> tok · $<cost> [· <target>]` — the right cluster after shedding (plain).
+    pub right: String,
+}
+
+/// The minimum gap between the two header clusters: they "collide" (triggering the next shed
+/// step) when the pad would drop below one space.
+pub const HEADER_MIN_GAP: usize = 1;
+
+/// Plan the split title bar at `width`: assemble both clusters, then shed whole telemetry
+/// segments — in order **tok → non-default target → cost → collapse `· M down`** — until the
+/// left cluster, a [`HEADER_MIN_GAP`], and the right cluster fit, or the ladder is exhausted
+/// (the irreducible identity + state + `N up` core, left to clip at the edge — "identity
+/// last"). The pad is `width − left − right`, so the shell's right cluster lands on the pane
+/// edge exactly and cannot overwrite the left.
+pub fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
+    use unicode_width::UnicodeWidthStr;
+
+    let prefix = format!("afkd {} · ", h.version);
+    let skew = h.top_version.as_ref().map(|c| format!("top {c} · "));
+    // Fixed left width (prefix + skew + dot): only the status tail collapses (shed step 4),
+    // so re-measure the left inside the loop where the tail can change.
+    let fixed_left = UnicodeWidthStr::width(prefix.as_str())
+        + skew.as_deref().map_or(0, UnicodeWidthStr::width)
+        + UnicodeWidthStr::width(h.dot);
+
+    // Walk the shed ladder. Each level drops one more segment; level 4 additionally collapses
+    // the `up`/`down` tally. We stop at the first level that fits (or the last, then clip).
+    for level in 0..=4 {
+        let left_rest = header_left_rest(h, level >= 4);
+        let right = header_right(h, level);
+        let left_w = fixed_left + UnicodeWidthStr::width(left_rest.as_str());
+        let right_w = UnicodeWidthStr::width(right.as_str());
+        if level == 4 || left_w + HEADER_MIN_GAP + right_w <= width {
+            let pad = width.saturating_sub(left_w + right_w);
+            return HeaderPlan {
+                prefix,
+                skew,
+                dot: h.dot,
+                left_rest,
+                pad,
+                right,
+            };
+        }
+    }
+    unreachable!("the shed loop returns at level 4")
+}
+
+/// The left cluster's rest (after the accent dot): ` <state> <uptime> · <health>`, a leading
+/// space so the dot span reads `<dot> <state>`. `collapsed` folds a `Counts` tally into
+/// `<alive>/<total> up` (the last shed step); a `Draining` status ignores it.
+fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
+    let health = match h.status {
+        HeaderStatus::Counts { alive, total } if collapsed => format!("{alive}/{total} up"),
+        HeaderStatus::Counts { alive, total } => {
+            let down = total - alive;
+            if down > 0 {
+                format!("{alive} up · {down} down")
+            } else {
+                format!("{alive} up")
+            }
+        }
+        HeaderStatus::Draining(n) => format!("draining {n} in-flight"),
+    };
+    format!(" {} {} · {health}", h.state_word, h.uptime)
+}
+
+/// The right telemetry cluster at a shed `level` (`0` = all present): the segments
+/// `<tok> tok`, `$<cost>`, and the `<target>` (only when named), joined by ` · `. The ladder
+/// drops `tok` at 1, the target at 2, `cost` at 3 (an empty cluster), then level 4 leaves the
+/// right unchanged and collapses the left instead.
+fn header_right(h: &HeaderView, level: usize) -> String {
+    let mut segs: Vec<String> = Vec::new();
+    if level < 1 {
+        segs.push(format!("{} tok", h.tokens));
+    }
+    if level < 3 {
+        segs.push(format!("${:.2}", h.cost));
+    }
+    if level < 2 {
+        if let Some(addr) = &h.target {
+            segs.push(addr.clone());
+        }
+    }
+    segs.join(" · ")
+}
+
 /// The whole neutral list view: a pinned header line, the column header labels, the
 /// service [`Row`]s, and a footer hint. The shell pins the header/footer and flexes
 /// the body to fill the terminal height (ADR-0025).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ListView {
-    /// The header prefix version (`afkd <version> · `), sourced from the daemon under
-    /// `afkd top` and from the local build otherwise. The shell renders it ahead of the
-    /// header line.
-    pub version: String,
-    /// The client version, present **only on skew** — `Some(client)` when the rendering
-    /// binary's own version differs from [`version`](Self::version) (a mismatched `afkd
-    /// top` client), else `None`. The shell renders it as a dim `top <version> · ` segment
-    /// right after `afkd <version> · `, so a skewed client is visible without dressing up
-    /// the normal patch-apart steady state as an error.
-    pub top_version: Option<String>,
-    /// The global header line (running state · service count · uptime · config path).
-    pub header: String,
+    /// The typed global header (identity/state/uptime/up-down + telemetry). The shell turns
+    /// it into the pinned title row via [`plan_header`], which sheds whole telemetry segments
+    /// and right-flushes the pane. Version + skew live inside it (they are header-only).
+    pub header: HeaderView,
     /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
     pub rows: Vec<Row>,
     /// The selected row index over `rows` (the visible set), clamped. The shell syncs
@@ -228,53 +375,58 @@ pub struct ListView {
     pub footer: Vec<Hint>,
 }
 
-/// Lay the dashboard out into a neutral [`ListView`]: a header (running state,
-/// service count, uptime, config path), one [`Row`] per service, then the footer
-/// hint. The shell renders this as a full-height `ratatui` `Table`.
+/// Lay the dashboard out into a neutral [`ListView`]: a typed header (identity/state/uptime
+/// and up-down health left, tok·cost·target telemetry right — see [`HeaderView`]), one
+/// [`Row`] per service, then the footer hint. The shell renders this as a full-height
+/// `ratatui` `Table`, planning the split title bar via [`plan_header`].
 ///
 /// `now` is the instant to measure uptime/elapsed against (the shell's tick clock);
 /// the model itself holds no clock. The shell owns the flex/pin and scrolling.
 pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
     let uptime = now.saturating_duration_since(model.up_since);
-    // The header is a TOTAL match over the run state (slice 5): quitting announces the
-    // drain + its in-flight count (ADR-0026 frame); running/stopped lead with the dot +
-    // service count. `●` is the same width-1 idle glyph the rows show; the quit dot is
-    // `◓`. The run-state word is a named status *value*, so it is **capitalized**
-    // (`Running`/`Stopped`/`Quitting`) — ADR-0032, the same rule as [`Badge::label`]. The
-    // descriptive clause around it stays lowercase prose (`draining N in-flight`, `up`,
-    // `up/total service(s)`).
-    let up = format_uptime(uptime);
+    // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
+    // its in-flight count (ADR-0026 frame); running/stopped lead with the dot + up/down health.
+    // `●` is the same width-1 idle glyph the rows show; the quit dot is `◓`. The run-state word
+    // is a named status *value*, so it is **capitalized** (`Running`/`Stopped`/`Quitting`) —
+    // ADR-0032, the same rule as [`Badge::label`]. Uptime glues to the state word (`Running 9h
+    // 7m`) and reuses the shared two-unit [`format_elapsed`] — no per-second jitter at the
+    // hour+ scale the header is about, and no fourth divergent duration formatter.
+    let uptime_text = format_elapsed(uptime);
     let total = model.cards.len();
     // "up" count: services in a live state (not `Stopped`/`Crashed`), reusing the single
     // alive/terminal split in [`Badge::is_alive`]. Counted over ALL cards (not the `/`
     // filter's `visible_cards`), matching the `total` denominator; a folded state count,
     // so it does not flicker per tick.
     let alive = model.cards.iter().filter(|c| c.badge.is_alive()).count();
-    let svc_word = if total == 1 { "service" } else { "services" };
-    // The session usage counter (ADR usage feature): total tokens + cost across all
-    // services, folded from each `AgentFinished`. A descriptive clause (lowercase
-    // prose, like `up`/`up/total service(s)`), placed before the config path so the run-state
-    // line reads left-to-right as identity → usage → where. Always shown — a session
-    // with no agent runs reads a calm `0 tok · $0.00`.
-    let usage = format!(
-        "{} tok · ${:.2}",
-        format_tokens(model.total_tokens()),
-        model.total_cost(),
-    );
-    let header = match model.run_state {
-        RunState::Quitting => format!(
-            "◓ Quitting · draining {} in-flight · up {up} · {usage} · {}",
-            model.in_flight_count(),
-            model.config_path,
+    // The run state drives the dot glyph + word (data) and the health slot: running/stopped
+    // carry the alive/total tally (the shell renders `N up · M down`, `M` only when nonzero);
+    // quitting carries the in-flight drain count in the same slot. The accent *style* stays a
+    // shell concern (its own `run_state` param), keeping data and style separate.
+    let (dot, state_word, status) = match model.run_state {
+        RunState::Quitting => (
+            "◓",
+            "Quitting",
+            HeaderStatus::Draining(model.in_flight_count()),
         ),
-        RunState::Running => format!(
-            "● Running · {alive}/{total} {svc_word} · up {up} · {usage} · {}",
-            model.config_path,
-        ),
-        RunState::Stopped => format!(
-            "● Stopped · {alive}/{total} {svc_word} · up {up} · {usage} · {}",
-            model.config_path,
-        ),
+        RunState::Running => ("●", "Running", HeaderStatus::Counts { alive, total }),
+        RunState::Stopped => ("●", "Stopped", HeaderStatus::Counts { alive, total }),
+    };
+    let header = HeaderView {
+        version: model.version.clone(),
+        // The skew segment: the rendering client's own build, present only when it differs
+        // from the daemon's version (a mismatched `afkd top` client). Equal versions ⇒ `None`.
+        top_version: (model.version != model.client_version).then(|| model.client_version.clone()),
+        dot,
+        state_word,
+        uptime: uptime_text,
+        status,
+        // The session usage counter: total tokens + cost across all services, folded from each
+        // `AgentFinished`. The right telemetry cluster — always present, so a session with no
+        // agent runs reads a calm `0 tok · $0.00`. The target labels a remote endpoint only
+        // (the default socket is hidden: `model.target` is `None`).
+        tokens: format_tokens(model.total_tokens()),
+        cost: model.total_cost(),
+        target: model.target.clone(),
     };
 
     // Rows reflect the VISIBLE (filtered) tree (ADR-0066): one header per group, then its
@@ -456,13 +608,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
 
     let footer = footer(model, &rows, selected, now);
 
-    // Surface the client version only on skew: an `afkd top` client whose own build
-    // differs from the daemon it watches. Equal versions leave the header unchanged.
-    let top_version = (model.version != model.client_version).then(|| model.client_version.clone());
-
     ListView {
-        version: model.version.clone(),
-        top_version,
         header,
         rows,
         selected,
@@ -671,13 +817,14 @@ fn peek_gutter(top_level: bool, last: bool) -> String {
 
 /// Format an elapsed duration as human text, the **two largest** units: `"45s"` under
 /// a minute, `"1m 2s"` under an hour, `"4h 3m"` under a day, else `"3d 4h"`. A coarse
-/// per-fire elapsed reads better as words than as a clock; this is deliberately
-/// distinct from [`format_uptime`], which stays a running-clock `MM:SS` (a continuously
-/// ticking uptime reads naturally as a stopwatch).
+/// elapsed reads better as words than as a clock.
 ///
-/// Shared (`pub(crate)`) with the info view's `total run time` row (ADR-0030) so the two
-/// word-form duration surfaces never drift. (The log view's own `format_elapsed` is a
-/// *different*, clock-form formatter and stays separate.)
+/// Shared (`pub(crate)`) with the info view's `total run time` row (ADR-0030) and the header
+/// uptime (`● Running 9h 7m`) so the word-form duration surfaces never drift. (The log view's
+/// own `format_elapsed` is a *different*, clock-form formatter and stays separate.) Note the
+/// seconds band (`< 60s`) and minutes band (`60s–3600s`) still show seconds, so header uptime
+/// is jitter-free only at the hour+ scale — accepted (no worse than the retired `up 9:07:13`
+/// clock, strictly better where the header lives).
 pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
@@ -950,23 +1097,6 @@ fn group_control_hints(members: &[&CardModel]) -> Vec<Hint> {
     hints
 }
 
-/// Format an uptime as `Dd HH:MM:SS` over a day, `H:MM:SS` over an hour, else
-/// `MM:SS`. Kept as a **running-clock** format (deliberately *not* the word-form of
-/// [`format_elapsed`]): a continuously ticking uptime reads naturally as a stopwatch,
-/// whereas a coarse per-fire elapsed reads better as human words.
-fn format_uptime(d: std::time::Duration) -> String {
-    let secs = d.as_secs();
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    if days > 0 {
-        format!("{days}d {h:02}:{m:02}:{s:02}")
-    } else if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m:02}:{s:02}")
-    }
-}
-
 /// Format a token count by magnitude, so the usage counter reads compactly at any
 /// scale: `<1000` verbatim (`"0"`, `"942"`), `<1_000_000` as thousands to one decimal
 /// (`"1.2k"`, `"12.3k"`), else millions to one decimal (`"2.3M"`). The chosen unit is
@@ -1028,6 +1158,22 @@ mod tests {
         list_view(m, now)
     }
 
+    /// The whole title bar rendered to plain text at a **wide** width (no shed), for
+    /// `contains`/`starts_with` assertions over the joined header: prefix · skew · dot ·
+    /// left-rest · pad · right — the same spans the shell paints.
+    fn header_text(v: &ListView) -> String {
+        let p = plan_header(&v.header, 200);
+        format!(
+            "{}{}{}{}{}{}",
+            p.prefix,
+            p.skew.unwrap_or_default(),
+            p.dot,
+            p.left_rest,
+            " ".repeat(p.pad),
+            p.right,
+        )
+    }
+
     /// The **service** rows of a view, in order — skipping the group header(s) the tree
     /// always leads with (ADR-0066). The stamped `model()`/`grouped()` seeds render one
     /// leading group header, so content assertions read `service_rows(&v)[i]` rather than
@@ -1081,18 +1227,24 @@ mod tests {
     }
 
     #[test]
-    fn header_names_running_state_service_count_uptime_and_config_path() {
+    fn header_carries_identity_state_uptime_and_health() {
+        // The left cluster is identity/state/uptime/health as typed data: dot + capitalized
+        // state word, uptime glued to the state, and the up-down tally. All-alive ⇒ a calm
+        // `2 up` with no `down`. Uptime is the shared two-unit `format_elapsed` (75s → `1m
+        // 15s`), so the header carries no separate `up …` clock word.
         let m = model();
         let now = m.started + Duration::from_secs(75);
         let v = view(&m, now);
-        assert!(v.header.contains("Running"));
-        assert!(v.header.contains("2/2 services"));
-        assert!(
-            v.header.contains("01:15"),
-            "uptime mm:ss, got {:?}",
-            v.header
+        let h = &v.header;
+        assert_eq!(h.dot, "●");
+        assert_eq!(h.state_word, "Running");
+        assert_eq!(h.uptime, "1m 15s");
+        assert_eq!(h.status, HeaderStatus::Counts { alive: 2, total: 2 });
+        assert_eq!(
+            plan_header(h, 200).left_rest,
+            " Running 1m 15s · 2 up",
+            "state·uptime·health, no `down` when all alive",
         );
-        assert!(v.header.contains("afkd.conf"));
     }
 
     #[test]
@@ -1102,7 +1254,7 @@ mod tests {
         let mut m = model();
         m.set_version("9.9.9");
         let v = view(&m, m.started);
-        assert_eq!(v.version, "9.9.9");
+        assert_eq!(v.header.version, "9.9.9");
     }
 
     #[test]
@@ -1115,7 +1267,7 @@ mod tests {
             m.version, m.client_version,
             "the default seed is not skewed"
         );
-        assert_eq!(v.top_version, None);
+        assert_eq!(v.header.top_version, None);
     }
 
     #[test]
@@ -1128,9 +1280,12 @@ mod tests {
             let mut m = model();
             m.set_version(daemon);
             let v = view(&m, m.started);
-            assert_eq!(v.version, daemon, "the daemon token is the wire version");
             assert_eq!(
-                v.top_version.as_deref(),
+                v.header.version, daemon,
+                "the daemon token is the wire version"
+            );
+            assert_eq!(
+                v.header.top_version.as_deref(),
                 Some(env!("CARGO_PKG_VERSION")),
                 "the skew segment is the client's own compile-time version"
             );
@@ -1138,10 +1293,11 @@ mod tests {
     }
 
     #[test]
-    fn header_service_count_shows_alive_over_total_and_pluralizes() {
-        // up < total: crash one of the two `Starting` cards to a terminal `Crashed`
-        // state, so `alive` drops to 1 while `total` stays 2. Proves the `is_alive`
-        // count excludes terminal badges.
+    fn header_health_shows_down_only_when_nonzero() {
+        // up < total: crash one of the two `Starting` cards to a terminal `Crashed` state, so
+        // `alive` drops to 1 while `total` stays 2 — the health slot reads `1 up · 1 down`
+        // (the `is_alive` count excludes terminal badges, and `M down` renders since it is
+        // nonzero).
         let mut m = model();
         m.apply(
             ServiceEvent::Crashed {
@@ -1152,17 +1308,27 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(v.header.contains("1/2 services"), "got {:?}", v.header);
+        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 1, total: 2 });
+        assert!(
+            plan_header(&v.header, 200)
+                .left_rest
+                .ends_with("· 1 up · 1 down"),
+            "one down ⇒ `1 up · 1 down`, got {:?}",
+            plan_header(&v.header, 200).left_rest,
+        );
 
-        // Singular boundary: a one-card model has `total == 1`, so the count reads
-        // `1/1 service` (singular).
+        // All alive: a one-card model with its lone service still live reads a calm `1 up`
+        // with no `down` at all — the healthy case never shows a zero.
         let solo = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![CardModel::seed("solo", "manual", false)],
         );
         let v = view(&solo, solo.started);
-        assert!(v.header.contains("1/1 service"), "got {:?}", v.header);
+        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 1, total: 1 });
+        let left = plan_header(&v.header, 200).left_rest;
+        assert!(left.ends_with("· 1 up"), "one up ⇒ `1 up`, got {left:?}");
+        assert!(!left.contains("down"), "no `down` when all alive: {left:?}");
     }
 
     #[test]
@@ -1180,9 +1346,9 @@ mod tests {
         // magnitude) and cost across services.
         let mut m = model();
         assert!(
-            view(&m, m.started).header.contains("0 tok · $0.00"),
+            header_text(&view(&m, m.started)).contains("0 tok · $0.00"),
             "got {:?}",
-            view(&m, m.started).header
+            header_text(&view(&m, m.started)),
         );
         m.apply(
             ServiceEvent::AgentFinished {
@@ -1203,18 +1369,173 @@ mod tests {
             m.started,
         );
         assert!(
-            view(&m, m.started).header.contains("1.5k tok · $0.34"),
+            header_text(&view(&m, m.started)).contains("1.5k tok · $0.34"),
             "got {:?}",
-            view(&m, m.started).header
+            header_text(&view(&m, m.started)),
         );
     }
 
     #[test]
-    fn uptime_renders_days_over_a_day() {
+    fn uptime_renders_two_units_and_does_not_jitter_at_the_hour_scale() {
+        // Uptime reuses the shared two-unit `format_elapsed` (no fourth formatter). At the
+        // days scale it reads `3d 4h`; at the hour+ scale it drops seconds, so a 1s tick
+        // leaves the rendered uptime **unchanged** — the motivating jitter is gone where the
+        // header lives. (The honest sub-hour scope is pinned separately below.)
         let m = model();
-        let now = m.started + Duration::from_secs(3 * 86_400 + 4 * 3600 + 12 * 60);
-        let v = view(&m, now);
-        assert!(v.header.contains("up 3d 04:12"), "got {:?}", v.header);
+        let days = m.started + Duration::from_secs(3 * 86_400 + 4 * 3600 + 12 * 60);
+        assert_eq!(view(&m, days).header.uptime, "3d 4h");
+
+        // Hours band boundary: seconds are dropped at ≥ 1h, so `9h 7m 30s` and one second
+        // later both render `9h 7m` — the no-per-second-jitter guarantee.
+        let hrs = m.started + Duration::from_secs(9 * 3600 + 7 * 60 + 30);
+        assert_eq!(view(&m, hrs).header.uptime, "9h 7m");
+        assert_eq!(
+            view(&m, hrs + Duration::from_secs(1)).header.uptime,
+            "9h 7m",
+            "no per-second jitter at the hour+ scale",
+        );
+    }
+
+    #[test]
+    fn uptime_still_shows_seconds_below_an_hour() {
+        // Honest scope: `format_elapsed` keeps seconds below 1h (the seconds/minutes bands),
+        // so a `5m 30s` uptime renders exactly that — two-unit coarse, seconds still present.
+        // This is asserted as **expected**, not as jitter-free: it is no worse than the
+        // retired `up 5:30` clock, and the redesign's jitter fix is scoped to hours+.
+        let m = model();
+        let sub_hour = m.started + Duration::from_secs(5 * 60 + 30);
+        assert_eq!(view(&m, sub_hour).header.uptime, "5m 30s");
+    }
+
+    /// A realistic/adversarial header fixture for the [`plan_header`] tests: M-scale tokens, a
+    /// nonzero cost, an 11/13 tally (so `2 down` shows), and a remote endpoint.
+    fn header_fixture() -> HeaderView {
+        HeaderView {
+            version: "0.1.238".into(),
+            top_version: None,
+            dot: "●",
+            state_word: "Running",
+            uptime: "9h 7m".into(),
+            status: HeaderStatus::Counts {
+                alive: 11,
+                total: 13,
+            },
+            tokens: "15.8M".into(),
+            cost: 25.33,
+            target: Some("198.51.100.4:7777".into()),
+        }
+    }
+
+    #[test]
+    fn plan_header_splits_clusters_and_measures_the_pad() {
+        use unicode_width::UnicodeWidthStr;
+        let h = header_fixture();
+        let width = 100;
+        let p = plan_header(&h, width);
+        assert_eq!(p.prefix, "afkd 0.1.238 · ");
+        assert_eq!(p.skew, None);
+        assert_eq!(p.dot, "●");
+        assert_eq!(p.left_rest, " Running 9h 7m · 11 up · 2 down");
+        assert_eq!(p.right, "15.8M tok · $25.33 · 198.51.100.4:7777");
+        // The pad is measured so the drawn line fills the pane exactly: prefix + dot +
+        // left-rest + pad + right == width, and the clusters never abut (pad ≥ the min gap).
+        let left_w = UnicodeWidthStr::width(p.prefix.as_str())
+            + UnicodeWidthStr::width(p.dot)
+            + UnicodeWidthStr::width(p.left_rest.as_str());
+        let right_w = UnicodeWidthStr::width(p.right.as_str());
+        assert_eq!(
+            left_w + p.pad + right_w,
+            width,
+            "the pad fills the pane exactly"
+        );
+        assert!(
+            p.pad >= HEADER_MIN_GAP,
+            "the clusters keep a ≥1 gap: {}",
+            p.pad
+        );
+    }
+
+    #[test]
+    fn plan_header_shows_the_target_only_when_named() {
+        // A named remote endpoint is the trailing right segment; the hidden default socket
+        // (`target: None`) leaves the right cluster at just `tok · cost`.
+        let named = plan_header(&header_fixture(), 100);
+        assert!(named.right.ends_with("· 198.51.100.4:7777"));
+        let hidden = plan_header(
+            &HeaderView {
+                target: None,
+                ..header_fixture()
+            },
+            100,
+        );
+        assert_eq!(hidden.right, "15.8M tok · $25.33");
+        assert!(
+            !hidden.right.contains("192.168"),
+            "no endpoint in the right cluster: {:?}",
+            hidden.right,
+        );
+    }
+
+    #[test]
+    fn plan_header_sheds_whole_segments_in_order_as_the_pane_narrows() {
+        // As the pane narrows the right cluster sheds whole segments — tok → target → cost —
+        // then the left tally collapses to `alive/total up`. Every survivor is a whole segment
+        // (no `…`, no partial token). Widths chosen just under each ladder step's fit point.
+        let h = header_fixture();
+
+        // Wide: everything present.
+        assert_eq!(
+            plan_header(&h, 100).right,
+            "15.8M tok · $25.33 · 198.51.100.4:7777",
+        );
+        // Step 1 — `tok` shed first.
+        assert_eq!(plan_header(&h, 80).right, "$25.33 · 198.51.100.4:7777");
+        // Step 2 — the non-default target shed next.
+        assert_eq!(plan_header(&h, 60).right, "$25.33");
+        // Step 3 — `cost` shed; the right cluster is now empty.
+        let step3 = plan_header(&h, 50);
+        assert_eq!(step3.right, "");
+        assert_eq!(step3.left_rest, " Running 9h 7m · 11 up · 2 down");
+        // Step 4 — the `· M down` collapses back into `alive/total up` (identity last).
+        let step4 = plan_header(&h, 45);
+        assert_eq!(step4.right, "");
+        assert_eq!(step4.left_rest, " Running 9h 7m · 11/13 up");
+
+        // No survivor is ever truncated mid-word at any of these widths.
+        for w in [100, 80, 60, 50, 45] {
+            let p = plan_header(&h, w);
+            assert!(
+                !p.right.contains('…'),
+                "no ellipsis in the right cluster at {w}"
+            );
+            assert!(
+                !p.left_rest.contains('…'),
+                "no ellipsis in the left cluster at {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_header_below_the_floor_does_not_panic() {
+        // Below the shed floor (identity + state + `N up` still overflow) the line is left to
+        // clip at the pane edge rather than shedding further — it must still resolve (pad 0).
+        let p = plan_header(&header_fixture(), 5);
+        assert_eq!(p.pad, 0, "an over-narrow pane clips rather than padding");
+    }
+
+    #[test]
+    fn plan_header_keeps_the_skew_segment() {
+        // A skewed `afkd top` client keeps its dim `top <client> · ` segment right after the
+        // version prefix — the redesign does not drop it.
+        let p = plan_header(
+            &HeaderView {
+                top_version: Some("0.1.239".into()),
+                ..header_fixture()
+            },
+            120,
+        );
+        assert_eq!(p.prefix, "afkd 0.1.238 · ");
+        assert_eq!(p.skew.as_deref(), Some("top 0.1.239 · "));
     }
 
     #[test]
@@ -1998,7 +2319,13 @@ mod tests {
         let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let v = view(&m, m.started);
         assert!(v.rows.is_empty());
-        assert!(v.header.contains("0/0 services"));
+        assert_eq!(v.header.status, HeaderStatus::Counts { alive: 0, total: 0 });
+        // No services ⇒ a calm `0 up` (alive == total, so no `down`).
+        assert!(
+            plan_header(&v.header, 200).left_rest.ends_with("· 0 up"),
+            "got {:?}",
+            plan_header(&v.header, 200).left_rest,
+        );
     }
 
     #[test]
@@ -3004,8 +3331,7 @@ mod tests {
         assert_eq!(v.footer_text(), "refused: bad sandbox");
         // A transient flash does NOT flip the header to stopped — the run-state is
         // explicit (`Running`), not inferred from a flash.
-        assert!(v.header.contains("Running"));
-        assert!(!v.header.contains("Stopped"));
+        assert_eq!(v.header.state_word, "Running");
     }
 
     #[test]
@@ -3115,7 +3441,8 @@ mod tests {
         let mut m = model();
         m.run_state = RunState::Stopped;
         let v = view(&m, m.started);
-        assert!(v.header.contains("Stopped"), "got {:?}", v.header);
+        assert_eq!(v.header.state_word, "Stopped");
+        assert_eq!(v.header.dot, "●");
     }
 
     // ---- ADR-0026 slice 5: quitting-mode render + footer precedence -----------
@@ -3219,11 +3546,18 @@ mod tests {
         // The header still announces quitting + the one in-flight service. The run-state
         // word is capitalized (ADR-0032); the `draining 1 in-flight` connector clause is
         // deliberately still lowercase (a pin that the recase did not bleed into prose).
-        assert!(v.header.contains("◓ Quitting"), "got {:?}", v.header);
+        assert_eq!(v.header.dot, "◓");
+        assert_eq!(v.header.state_word, "Quitting");
+        assert_eq!(v.header.status, HeaderStatus::Draining(1));
         assert!(
-            v.header.contains("draining 1 in-flight"),
+            header_text(&v).contains("◓ Quitting"),
             "got {:?}",
-            v.header
+            header_text(&v),
+        );
+        assert!(
+            header_text(&v).contains("draining 1 in-flight"),
+            "got {:?}",
+            header_text(&v),
         );
     }
 
@@ -3247,7 +3581,13 @@ mod tests {
         );
         m.begin_quitting();
         let v = view(&m, m.started);
-        assert!(v.header.starts_with("◓ Quitting"), "got {:?}", v.header);
+        assert_eq!(v.header.dot, "◓");
+        assert_eq!(v.header.state_word, "Quitting");
+        assert!(
+            header_text(&v).contains("◓ Quitting"),
+            "got {:?}",
+            header_text(&v),
+        );
         assert_eq!(
             v.footer_text(),
             "Quitting…  draining 1 service",
@@ -3493,10 +3833,11 @@ mod tests {
         // interrupt, so the header counts it — `draining 1 in-flight`, not `0`.
         let m = quitting_with_a_stopping_in_flight_service();
         let v = view(&m, m.started);
+        assert_eq!(v.header.status, HeaderStatus::Draining(1));
         assert!(
-            v.header.contains("draining 1 in-flight"),
+            header_text(&v).contains("draining 1 in-flight"),
             "got {:?}",
-            v.header
+            header_text(&v),
         );
     }
 

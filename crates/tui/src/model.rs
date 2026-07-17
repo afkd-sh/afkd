@@ -1439,8 +1439,10 @@ pub struct DashboardModel {
     /// dim `top <version>` segment only when it differs from `version` (i.e. a skewed
     /// `afkd top` client), so the operator sees which build is rendering.
     pub client_version: String,
-    /// The config path the run loaded (shown in the header).
-    pub config_path: String,
+    /// The endpoint the dashboard is watching, shown right-flushed in the header — but only
+    /// when it is worth naming. `None` is the default local socket (definitionally known, so
+    /// hidden); `Some(addr)` is a remote `afkd top` target (`ip:port`) that labels the header.
+    pub target: Option<String>,
     /// When the dashboard attached (for the header uptime; the layout subtracts it
     /// from a `now` passed in as data, so the model holds no clock).
     pub started: Instant,
@@ -1493,13 +1495,11 @@ pub struct DashboardModel {
 }
 
 impl DashboardModel {
-    /// Seed the model from config: the config path, the attach instant, and a card
-    /// per service.
-    pub fn seed(
-        config_path: impl Into<String>,
-        started: Instant,
-        mut cards: Vec<CardModel>,
-    ) -> Self {
+    /// Seed the model from config: the watched endpoint, the attach instant, and a card
+    /// per service. The endpoint is stored as `Some(_)`; the app hides the default local
+    /// socket by resetting [`target`](Self::target) to `None` after seeding (see
+    /// `top::seed_from_snapshot`).
+    pub fn seed(target: impl Into<String>, started: Instant, mut cards: Vec<CardModel>) -> Self {
         // Stamp every card's timing anchors to the launch instant so a card living in a
         // model always has them (ADR-0034) — the info view never has to special-case a
         // missing anchor for a seeded card.
@@ -1510,7 +1510,7 @@ impl DashboardModel {
         let mut model = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             client_version: env!("CARGO_PKG_VERSION").to_string(),
-            config_path: config_path.into(),
+            target: Some(target.into()),
             started,
             up_since: started,
             started_tod: 0,

@@ -136,6 +136,18 @@ impl Target {
         }
     }
 
+    /// The endpoint to *show* in the header, or `None` to hide it. A `Uds` is always the
+    /// default local socket (the only UDS `resolve_target` yields), which carries no
+    /// information — you already know it — so it is hidden; a `Tcp` target is a remote
+    /// `ip:port` worth naming, so it renders. Distinct from [`label`](Self::label), which
+    /// still spells out either endpoint for the unreachable-message path.
+    fn display(&self) -> Option<String> {
+        match self {
+            Target::Uds(_) => None,
+            Target::Tcp { addr, .. } => Some(addr.clone()),
+        }
+    }
+
     /// Whether this endpoint shares the daemon's filesystem — the local UDS. Only a local
     /// client can read the daemon's persisted `~/.afkd/runs` to seed each service's run tree,
     /// activity peek, and log view on attach (ADR-0068/ADR-0063); a TCP client has no
@@ -1276,6 +1288,11 @@ fn seed_from_snapshot(
     // and the per-card fallback measure from. Only the header `up` back-dates (below), so
     // the tod projection and busy-fire back-dating above keep reading the attach instant.
     let mut model = DashboardModel::seed(target.label(), now, cards);
+    // Hide the default local socket, name a remote endpoint: `seed` stores the label
+    // unconditionally (keeping its `Into<String>` arg), so the app resets the header target
+    // to what should actually show — `None` for the default UDS, `Some(ip:port)` for a TCP
+    // attach that labels which daemon the header watches.
+    model.target = target.display();
     // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
     let civil = SystemWallClock::new().civil_now("");
     let started_tod =
@@ -2261,8 +2278,8 @@ mod tests {
         // A non-draining daemon seeds `Running`, not `Quitting`.
         assert!(!model.is_quitting());
         assert_eq!(
-            model.config_path, "/tmp/sock",
-            "header labelled with the endpoint"
+            model.target, None,
+            "the default local socket is hidden from the header"
         );
         // The daemon's wire version lands on the model (distinct from the client build), so
         // the header names the daemon — including the re-attach path, which calls this fn.
@@ -2305,6 +2322,24 @@ mod tests {
             !model.is_disconnected(),
             "a reseeded model is born connected, clearing the disconnected overlay"
         );
+    }
+
+    #[test]
+    fn seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket() {
+        // The endpoint labels the header only when it is worth naming: a `Tcp` attach carries
+        // the `ip:port` onto `model.target` (so the header names which daemon it watches),
+        // while the default local `Uds` resets to `None` (definitionally known → hidden).
+        let services: Vec<ServiceState> = vec![];
+        let tcp = Target::Tcp {
+            addr: "198.51.100.4:7777".into(),
+            password: "pw".into(),
+        };
+        let model = seed_from_snapshot(&services, "9.9.9", &tcp, false, 0);
+        assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
+
+        let uds = Target::Uds("/tmp/sock".into());
+        let model = seed_from_snapshot(&services, "9.9.9", &uds, false, 0);
+        assert_eq!(model.target, None);
     }
 
     #[test]

@@ -35,7 +35,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView};
-use crate::layout::{list_view, Column, ListView, Row, RowKind, COLUMN_ORDER};
+use crate::layout::{list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER};
 use crate::legend::{self, Hint};
 use crate::logview::{self, log_view, LogView};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, RunState, UiIntent};
@@ -783,39 +783,31 @@ fn render_list(
     run_state: RunState,
     color: bool,
 ) {
-    // The global header line, pinned as the top row (no outer box). The leading status
-    // dot is split off its first space and tinted by run state (color path only); the rest
-    // renders plain. `split_once` falls back to the whole header if there is no space, so no
-    // `unwrap` is introduced — and with color off the dot span is plain, leaving the title
-    // byte-for-byte today's.
-    let mut prefix = vec![Span::raw(format!("afkd {} · ", view.version))];
-    // On version skew the client build follows the daemon token as a dim `top <ver> · `
-    // segment (the daemon stays the unlabeled leading token). Absent otherwise, so an
-    // equal-version header is byte-for-byte unchanged.
-    if let Some(client) = &view.top_version {
-        prefix.push(Span::styled(format!("top {client} · "), skew_style(color)));
+    // The split title bar, pinned as the top row (no outer box): identity/health left,
+    // telemetry right-flushed. `plan_header` (pure) sheds whole telemetry segments and
+    // measures the pad against this pane width — the very spans we draw here — so the right
+    // cluster lands on the pane edge exactly and can't overwrite the left (the `tree_row_line`
+    // discipline). The shell only maps three style kinds onto the resolved strings: the skew
+    // segment is dim (`skew_style`), the state dot carries the run-state accent
+    // (`header_accent_style`, colour path only), everything else renders plain.
+    let area = frame.area();
+    let plan = plan_header(&view.header, area.width as usize);
+    let mut spans = vec![Span::raw(plan.prefix)];
+    if let Some(skew) = plan.skew {
+        spans.push(Span::styled(skew, skew_style(color)));
     }
-    let title = match view.header.split_once(' ') {
-        Some((dot, rest)) => {
-            let mut spans = prefix;
-            spans.push(Span::styled(
-                dot.to_string(),
-                header_accent_style(run_state, color),
-            ));
-            spans.push(Span::raw(format!(" {rest} ")));
-            Line::from(spans)
-        }
-        None => {
-            let mut spans = prefix;
-            spans.push(Span::raw(format!("{} ", view.header)));
-            Line::from(spans)
-        }
-    };
+    spans.push(Span::styled(
+        plan.dot.to_string(),
+        header_accent_style(run_state, color),
+    ));
+    spans.push(Span::raw(plan.left_rest));
+    spans.push(Span::raw(" ".repeat(plan.pad)));
+    spans.push(Span::raw(plan.right));
+    let title = Line::from(spans);
 
     // The footer wraps to as many lines as its legend needs at this width (ADR-0036:
     // geometry resolved shell-side), capped so the table keeps its body floor; the table
     // flexes against whatever height that takes.
-    let area = frame.area();
     let footer_rows = footer_rows(&view.footer, area.width, area.height);
 
     // title band(pinned, TITLE_ROWS: title + spacer) · table(flex) · footer(pinned, 1..N rows)
@@ -5688,6 +5680,93 @@ mod tests {
             cell.fg,
             Color::Reset,
             "the skew segment carries no status fg"
+        );
+    }
+
+    /// A realistic run for the split-header render tests: three services with one crashed
+    /// (`2 up · 1 down`), M-scale tokens and a nonzero cost, and a caller-chosen `target`
+    /// (`None` = the hidden default socket, `Some(addr)` = a named remote endpoint).
+    fn split_header_model(target: Option<String>) -> crate::model::DashboardModel {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "sock",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("nightly_docs", "interval·1h", false),
+                CardModel::seed("watcher", "manual", false),
+            ],
+        );
+        m.target = target;
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "watcher".into(),
+                reason: "init faulted".into(),
+                poisoned: false,
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::AgentFinished {
+                service: "deploy_stage".into(),
+                turns: Some(3),
+                tokens: Some(15_800_000),
+                cost: Some(25.33),
+            },
+            m.started,
+        );
+        m
+    }
+
+    #[test]
+    fn split_header_hides_the_default_socket_and_right_flushes_telemetry() {
+        // The default local socket carries no information, so it never appears; the health
+        // tally (`2 up · 1 down`) sits in the left cluster at col 0, and the telemetry cluster
+        // (`tok`/`cost`) right-flushes so its last glyph lands on the pane's trailing column.
+        let (w, h) = (100u16, 24u16);
+        let terminal = render_list_buf(&split_header_model(None), w, h, false);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+
+        assert!(
+            !row0.contains(".afkd") && !row0.contains("sock"),
+            "the default socket never appears: {row0:?}",
+        );
+        assert!(
+            row0.contains("2 up · 1 down"),
+            "the up-down health is in the left cluster: {row0:?}",
+        );
+        // Right-flushed: `15.8M tok · $25.33` is the trailing run, and a pad of spaces sits
+        // between it and the left cluster (the two clusters never abut on a wide pane).
+        let trimmed = row0.trim_end();
+        assert!(
+            trimmed.ends_with("15.8M tok · $25.33"),
+            "telemetry right-flushes to the pane edge: {row0:?}",
+        );
+        assert!(
+            row0.contains("up   ") || row0.contains("down   "),
+            "a measured pad separates the clusters: {row0:?}",
+        );
+    }
+
+    #[test]
+    fn split_header_names_a_remote_endpoint_at_the_right_edge() {
+        // A remote `afkd top` target is worth naming — it labels which daemon the header
+        // watches — so it renders as the last telemetry segment, landing on the pane edge.
+        let (w, h) = (100u16, 24u16);
+        let endpoint = "198.51.100.4:7777";
+        let terminal =
+            render_list_buf(&split_header_model(Some(endpoint.to_string())), w, h, false);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        assert!(
+            row0.trim_end().ends_with(endpoint),
+            "the endpoint is the trailing right-cluster segment: {row0:?}",
+        );
+        assert!(
+            row0.contains("$25.33 · 198.51.100.4:7777"),
+            "the endpoint follows the cost: {row0:?}",
         );
     }
 
