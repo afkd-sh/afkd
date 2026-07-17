@@ -314,6 +314,9 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a fire lands).
     let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
+    // The first has fully bootstrapped under its own lock, creating `~/.afkd/skills`.
+    let skills = home.path().join(".afkd").join("skills");
+    let _ = std::fs::remove_dir_all(&skills);
     // The second must refuse immediately rather than start a rival supervisor.
     let second = spawn_bare(&home, &[]);
     let second_out = reap(second, Duration::from_secs(10));
@@ -340,6 +343,13 @@ fn a_second_headless_run_in_the_same_home_refuses() {
         second_out.stdout.is_empty(),
         "a refused start prints no service plan; stdout=\n{}",
         String::from_utf8_lossy(&second_out.stdout)
+    );
+    // The lock is now taken BEFORE `bootstrap_home`, so a refused second `afkd` mutates
+    // NOTHING under `~/.afkd/`: it never recreated the `skills/` tier removed above. With
+    // the bug present (bootstrap-then-lock) the second's bootstrap would recreate it.
+    assert!(
+        !skills.exists(),
+        "a refused start does not bootstrap `~/.afkd/skills`; it was removed and stays absent"
     );
     assert_eq!(
         first_out.status.code(),

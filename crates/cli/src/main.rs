@@ -253,14 +253,36 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
 /// (ADR-0018). The path only changes *which* file is loaded; everything
 /// downstream — planning and supervising — is otherwise identical.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
+    // Take the single-instance lock FIRST, before any filesystem mutation of the home:
+    // a start refused because another afkd already runs in this home must be a no-op on
+    // `~/.afkd/` (it must not seed the config template or the skills tier the running
+    // daemon owns — ADR-0062). `acquire_instance_lock` creates only the bare `~/.afkd`
+    // dir to place the `lock` file, then flocks it; the held lock is threaded into
+    // `run_headless` and kept for the whole run. A would-be second instance never
+    // validates, loads, or bootstraps — the running daemon owns this home.
+    let lock = match afkd_app::acquire_instance_lock() {
+        Ok(lock) => lock,
+        Err(afkd_app::InstanceLockError::HomeUnset) => {
+            // No home anchor to place the lock == no home to seed. Raise the identical
+            // pre-config setup fault `bootstrap_home` would, so `main`'s config banner
+            // renders unchanged; `afkd_home_dir()` errored before touching disk, so
+            // nothing was written.
+            return Err(afkd_app::BootstrapError::HomeUnset.into());
+        }
+        Err(err) => {
+            // Another afkd holds the home (or an I/O fault): print the one-line reason
+            // and exit 1. The refusal now precedes bootstrap, so `~/.afkd` is untouched.
+            eprintln!("afkd: {err}");
+            return Ok(Outcome::Failure);
+        }
+    };
     // ADR-0020 §3 / ADR-0062 §3: seed `~/.afkd/` (config template + reconcile the
-    // afkd-owned system-skills tier) BEFORE
-    // resolving/loading — the run only (validate/doctor are read-only diagnostics and
-    // do NOT bootstrap). It runs unconditionally, even when an explicit `[PATH]` is
-    // given: the bootstrap fills the home regardless of which file the run then loads.
-    // A bootstrap I/O failure or unset `$HOME` is a structured `BootstrapError`
-    // rendered by `main` through the config banner (exit 1); the CLI keeps zero
-    // `$HOME`/asset knowledge (ADR-0020 §7).
+    // afkd-owned system-skills tier) under the lock, BEFORE resolving/loading — the run
+    // only (validate/doctor are read-only diagnostics and do NOT bootstrap). It runs
+    // unconditionally, even when an explicit `[PATH]` is given: the bootstrap fills the
+    // home regardless of which file the run then loads. A bootstrap I/O failure is a
+    // structured `BootstrapError` rendered by `main` through the config banner (exit 1);
+    // the CLI keeps zero `$HOME`/asset knowledge (ADR-0020 §7).
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
     // Validate + construct the whole config UP FRONT, before the supervisor starts, and
@@ -301,19 +323,10 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
         RunPlan::Describe(services) => {
             // A bad vendor setting has already faulted through the aligned findings
             // card above (the up-front `validate_report` gate) before the supervisor
-            // starts.
+            // starts. The single-instance `lock` was taken at the very top of `run_mode`
+            // (before bootstrap) and is handed to `run_headless`, which keeps it for the
+            // whole run.
             //
-            // Take the single-instance lock BEFORE printing anything: a start refused
-            // because another afkd already runs in this home prints only its one-line
-            // reason (no plan, no service list). The held lock is handed to
-            // `run_headless`, which keeps it for the whole run.
-            let lock = match afkd_app::acquire_instance_lock() {
-                Ok(lock) => lock,
-                Err(err) => {
-                    eprintln!("afkd: {err}");
-                    return Ok(Outcome::Failure);
-                }
-            };
             // The headless (console or JSON) supervisor — the server/daemon path. The
             // plain-console form prints the `[name]`-prefixed service plan first; JSON
             // suppresses it (the stream must be pure JSON). Then hand off: a first
