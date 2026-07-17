@@ -173,7 +173,7 @@ pub enum RunState {
 }
 
 /// The outcome of a **completed** fire (ADR-0034): the compact word the info view's
-/// `Last fire` row shows inside its parenthetical (`(ok, 4s)` / `(failed, …)`). A
+/// `Last run` row shows inside its parenthetical (`(ok, 4s)` / `(failed, …)`). A
 /// terse value, not a status state word — the casing system (ADR-0032) reserves the
 /// capital lead for status *states*, so this stays lowercase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +185,7 @@ pub enum FireOutcome {
 }
 
 impl FireOutcome {
-    /// The lowercase outcome word for the info view's `Last fire` parenthetical
+    /// The lowercase outcome word for the info view's `Last run` parenthetical
     /// (`ok`/`failed`).
     pub fn word(self) -> &'static str {
         match self {
@@ -195,7 +195,7 @@ impl FireOutcome {
     }
 }
 
-/// A **completed** fire's record (ADR-0034), the source of the info view's `Last fire`
+/// A **completed** fire's record (ADR-0034), the source of the info view's `Last run`
 /// row: when it finished, whether it succeeded, and how long it ran. Recorded by
 /// [`complete_fire`](DashboardModel::complete_fire) on each `FireOk`/`FireFailed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +327,7 @@ pub struct CardModel {
     /// [`enter`](CardModel::enter), which stamps it only on a real badge change (a no-op
     /// transition does not reset the duration). `None` only on a never-seeded card.
     pub state_entered_at: Option<Instant>,
-    /// The last **completed** fire (ADR-0034) for the info view's `Last fire` row, or
+    /// The last **completed** fire (ADR-0034) for the info view's `Last run` row, or
     /// `None` before the first fire.
     pub last_fire: Option<LastFire>,
     /// Cumulative tokens consumed by this service's agent runs this session — summed
@@ -3290,7 +3290,7 @@ impl DashboardModel {
     /// Mark the in-flight fire as finished: fold the **engine-measured** `duration`
     /// carried on the completion event into `busy_total` (the cumulative completed-fire
     /// runtime the info view reports, ADR-0030), record it as the `last_fire` (its
-    /// instant, `outcome`, and duration — the info view's `Last fire` row, ADR-0034), and
+    /// instant, `outcome`, and duration — the info view's `Last run` row, ADR-0034), and
     /// clear the in-flight marker. `at` is the completion instant (already carried by the
     /// `FireOk`/`FireFailed` arms) and stays the `last_fire.at`; `duration` is the
     /// authoritative fire span the engine timed, folded instead of `at - in_flight_since`

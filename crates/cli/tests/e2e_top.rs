@@ -3217,6 +3217,82 @@ fn top_info_view_opens_and_renders_the_service_detail() {
     detach_and_drain(tui, daemon);
 }
 
+/// The info view's execution rows over the wire: a service running its **first**
+/// fire has no completed run yet, so the `Last run` row must show the **current** run
+/// (`HH:MM:SS (running, <elapsed>)`) — never the bare `none` it read before — under a `State`
+/// row that ends `(running)` (not the old `(fire in flight)`). A `none`-trigger `svc` with a
+/// slow `run` (`sleep 2`) holds a catchable in-flight window: force-fired with `t`, the info
+/// view shows both rows "running"; once the run finishes cleanly the same `Last run` row
+/// settles to its completed form `(ok, …)`. Observing the running→completed transition over the
+/// real wire proves the fold, not just the pure layout.
+#[test]
+fn top_info_view_shows_the_in_flight_run_not_none() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          run { run_cmd "sleep 2" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Step onto the svc member, force-fire it (the slow `run` holds it `Busy`), then open the
+    // info view: `Last run` shows the in-flight run `(running, …)` — never `none` — and `State`
+    // ends `(running)`. The old `Last fire` / `(fire in flight)` wording is gone.
+    tui.send(b"j");
+    tui.send(b"t");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+            && s.contains("Last run")
+            && s.contains("(running,")
+            && s.contains("(running)")
+            && !s.contains("Last fire")
+            && !s.contains("fire in flight")),
+        "the info view never showed the in-flight run on its `Last run`/`State` rows; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    // The run finishes cleanly: the same `Last run` row settles to its completed form `(ok, …)`
+    // — the completed run now wins over any in-flight one.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Last run") && s.contains("(ok,")),
+        "the `Last run` row never settled to its completed `(ok, …)` form; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// **Observed end-to-end** (AC#8, ADR-0068): the whole trace chain — engine emit → the
 /// `lib.rs` mount → `BroadcastTraceSink` → the wire → the client fold — proven over a real
 /// spawned daemon and the real control socket. A service fires a two-step workflow on an

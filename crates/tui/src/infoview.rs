@@ -52,7 +52,7 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     // The list row shows only the bare `failures` count (ADR-0030 §B); this detail page is
     // the lone place afkd's swallowed-trigger `diagnostics` count is surfaced, on its own
     // explicitly-labelled row, so the two signals stay distinct without making a healthy
-    // service read as broken in the list. The timing rows (`State`/`Started`/`Last fire`,
+    // service read as broken in the list. The timing rows (`State`/`Started`/`Last run`,
     // ADR-0034) project from the wall-clock anchor.
     let mut rows = vec![
         ("Trigger".to_string(), card.trigger_detail.clone()),
@@ -69,7 +69,7 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         // `AgentFinished`. A never-fired (or non-agent) service reads a calm `0` / `$0.00`.
         ("Tokens".to_string(), format_tokens(card.tokens_total)),
         ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-        ("Last fire".to_string(), last_fire_phrase(card, model)),
+        ("Last run".to_string(), last_fire_phrase(card, model, now)),
         (
             "Last error".to_string(),
             card.last_error
@@ -124,7 +124,7 @@ fn sandbox_label(confined: bool) -> &'static str {
 /// families keyed off the badge:
 /// - **active/transitional** (`Starting`/`Idle`/`Stopping`) →
 ///   `<Word> for <elapsed>`;
-/// - **in flight** (`Busy`) → `Busy <elapsed> (fire in flight)`;
+/// - **in flight** (`Busy`) → `Busy <elapsed> (running)`;
 /// - **terminal** (`Stopped`/`Crashed`) → `<Word> since <HH:MM> (<elapsed> ago)`, the
 ///   wall-clock moment the service settled, at minute precision.
 ///
@@ -135,7 +135,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
     let elapsed = format_elapsed(now.saturating_duration_since(entered));
     let word = card.badge.label();
     match card.badge {
-        Badge::Busy => format!("{word} {elapsed} (fire in flight)"),
+        Badge::Busy => format!("{word} {elapsed} (running)"),
         Badge::Stopped | Badge::Crashed => {
             let at = format_hm(time_of_day_secs(model, entered));
             format!("{word} since {at} ({elapsed} ago)")
@@ -156,12 +156,15 @@ fn started_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Str
     format!("{tod} ({ago} ago)")
 }
 
-/// The `Last fire` row value (ADR-0034): the last completed fire as
-/// `HH:MM:SS (<outcome>, <duration>)`, or `none` before the first fire. The outcome is
-/// the lowercase `ok`/`failed` word (a compact value, not a status state).
-fn last_fire_phrase(card: &CardModel, model: &DashboardModel) -> String {
+/// The `Last run` row value (ADR-0034): the last **completed** run as
+/// `HH:MM:SS (<outcome>, <duration>)` — the lowercase `ok`/`failed` word (a compact
+/// value, not a status state). A completed run always wins; when there is none but a run
+/// is in flight, show the current run as `HH:MM:SS (running, <elapsed>)` — its start time
+/// plus the live tail `Total run time` folds from the same `in_flight_since` seam — so a
+/// service running its first fire never reads `none`. Only a never-run idle service reads
+/// `none`.
+fn last_fire_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     match card.last_fire {
-        None => "none".to_string(),
         Some(fire) => {
             let at = format_hms(time_of_day_secs(model, fire.at));
             format!(
@@ -170,6 +173,14 @@ fn last_fire_phrase(card: &CardModel, model: &DashboardModel) -> String {
                 format_elapsed(fire.duration)
             )
         }
+        None => match card.in_flight_since {
+            Some(since) => {
+                let at = format_hms(time_of_day_secs(model, since));
+                let elapsed = format_elapsed(now.saturating_duration_since(since));
+                format!("{at} (running, {elapsed})")
+            }
+            None => "none".to_string(),
+        },
     }
 }
 
@@ -183,7 +194,7 @@ fn time_of_day_secs(model: &DashboardModel, t: Instant) -> u32 {
 }
 
 /// Format a time of day (seconds since midnight) as `HH:MM:SS` (ADR-0034) — the second
-/// precision the `Started` / `Last fire` rows show.
+/// precision the `Started` / `Last run` rows show.
 fn format_hms(tod: u32) -> String {
     let tod = tod % SECS_PER_DAY;
     format!("{:02}:{:02}:{:02}", tod / 3600, (tod % 3600) / 60, tod % 60)
@@ -310,7 +321,7 @@ mod tests {
                 "Total run time",
                 "Tokens",
                 "Cost",
-                "Last fire",
+                "Last run",
                 "Last error",
                 "Sandbox",
             ],
@@ -442,7 +453,7 @@ mod tests {
         crate::legend::assert_canonical_key_glyphs(&footer());
     }
 
-    // ---- ADR-0034 timing rows: State / Started / Last fire --------------------
+    // ---- ADR-0034 timing rows: State / Started / Last run ---------------------
 
     /// The value of `v`'s row labelled `label`, or empty if absent.
     fn row_value(v: &InfoView, label: &str) -> String {
@@ -472,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn state_row_busy_reads_fire_in_flight() {
+    fn state_row_busy_reads_running() {
         let mut m = five();
         let t = m.started;
         m.apply(
@@ -483,7 +494,7 @@ mod tests {
         );
         open_info(&mut m);
         let v = info_view(&m, t + Duration::from_secs(8)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Busy 8s (fire in flight)");
+        assert_eq!(row_value(&v, "State"), "Busy 8s (running)");
         assert!(!row_value(&v, "State").contains('·'));
     }
 
@@ -560,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn last_fire_row_reads_wallclock_outcome_and_duration() {
+    fn last_run_row_reads_wallclock_outcome_and_duration() {
         let mut m = five();
         let t = m.started;
         // Anchor so the completion (+4 s) reads 14:37:48.
@@ -580,17 +591,17 @@ mod tests {
         );
         open_info(&mut m);
         let v = info_view(&m, t + Duration::from_secs(10)).unwrap();
-        assert_eq!(row_value(&v, "Last fire"), "14:37:48 (ok, 4s)");
+        assert_eq!(row_value(&v, "Last run"), "14:37:48 (ok, 4s)");
     }
 
     #[test]
-    fn last_fire_row_reads_failed_and_none() {
-        // A never-fired service reads `none`.
+    fn last_run_row_reads_failed_and_none() {
+        // A never-run idle service reads `none`.
         let mut none = five();
         open_info(&mut none);
         let v = info_view(&none, none.started).unwrap();
-        assert_eq!(row_value(&v, "Last fire"), "none");
-        // A failed fire reads `(failed, …)`.
+        assert_eq!(row_value(&v, "Last run"), "none");
+        // A failed run reads `(failed, …)`.
         let mut m = five();
         let t = m.started;
         m.apply(
@@ -610,9 +621,69 @@ mod tests {
         open_info(&mut m);
         let v = info_view(&m, t + Duration::from_secs(10)).unwrap();
         assert!(
-            row_value(&v, "Last fire").ends_with("(failed, 3s)"),
+            row_value(&v, "Last run").ends_with("(failed, 3s)"),
             "got {:?}",
-            row_value(&v, "Last fire")
+            row_value(&v, "Last run")
+        );
+    }
+
+    #[test]
+    fn last_run_shows_in_flight_run_when_no_completed_fire() {
+        // A service running its **first** fire has no completed run yet, but must not read
+        // `none` under a busy State row — it shows the current run's start time + live
+        // elapsed, the same `in_flight_since` tail `Total run time` folds from.
+        let mut m = five();
+        let t = m.started;
+        // Anchor so the run's start reads 09:15:03; render a multi-unit elapsed later so
+        // `format_elapsed` is exercised (not a single trivial second).
+        m.set_started_tod(9 * 3600 + 15 * 60 + 3);
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        open_info(&mut m);
+        let v = info_view(&m, t + Duration::from_secs(6 * 60 + 14)).unwrap();
+        assert_eq!(row_value(&v, "Last run"), "09:15:03 (running, 6m 14s)");
+        // The start wall-clock is fixed; only the live elapsed advances with `now`.
+        let later = info_view(&m, t + Duration::from_secs(6 * 60 + 44)).unwrap();
+        assert_eq!(row_value(&later, "Last run"), "09:15:03 (running, 6m 44s)");
+    }
+
+    #[test]
+    fn last_run_prefers_completed_over_in_flight() {
+        // A completed run always wins (ADR-0034 — `Last run` is the last *completed* run):
+        // a second fire in flight at render does not shadow the finished one.
+        let mut m = five();
+        let t = m.started;
+        m.set_started_tod(14 * 3600 + 37 * 60 + 44);
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "deploy_stage".into(),
+                elapsed: Duration::from_secs(4),
+            },
+            t + Duration::from_secs(4),
+        );
+        // A second fire is now in flight and still running at render time.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            t + Duration::from_secs(20),
+        );
+        open_info(&mut m);
+        let v = info_view(&m, t + Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            row_value(&v, "Last run"),
+            "14:37:48 (ok, 4s)",
+            "the completed run wins over the in-flight one"
         );
     }
 
