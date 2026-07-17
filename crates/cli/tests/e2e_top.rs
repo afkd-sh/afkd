@@ -534,15 +534,15 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 
     // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
     // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). Its
-    // merged `Liveness` cell shows the running-half `for …` elapsed live over the wire — the
-    // busy composite this change introduces (`for {elapsed} · {age} ago`), on the same row.
+    // merged `Liveness` cell shows the running-half `busy …` elapsed live over the wire — the
+    // busy composite this change introduces (`{age} ago, busy {elapsed}`), on the same row.
     tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
-            .any(|l| l.contains("svc") && l.contains("🔷") && l.contains("for "))),
-        "the svc row never grew to 🔷 with a live `for …` Liveness while its fire executed; last screen:\n{}",
+            .any(|l| l.contains("svc") && l.contains("🔷") && l.contains("busy "))),
+        "the svc row never grew to 🔷 with a live `busy …` Liveness while its fire executed; last screen:\n{}",
         tui.screen()
     );
 
@@ -589,7 +589,7 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 /// The list `Liveness` column's last-output age end-to-end (ADR-0030): the age since a
 /// service last emitted observable output, live over the wire, both **ticking** between emissions
 /// and **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its `Next` cell
-/// is blank and — while `Idle` — no `for …` elapsed shows either, leaving the bare `Ns ago` age the
+/// is blank and — while `Idle` — no `busy …` elapsed shows either, leaving the bare `Ns ago` age the
 /// *only* duration token on the row) has a `run` that **echoes output**. The service's arming
 /// already counts as observable output (a persisted trace node the on-attach backfill seeds), so
 /// its age starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s ago →
@@ -615,11 +615,11 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // The Liveness header renders, and the never-fired `none` svc settles `Idle`.
+    // The Last Activity header renders, and the never-fired `none` svc settles `Idle`.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Liveness")
+        tui.wait_until(BUDGET, |s| s.contains("Last Activity")
             && s.lines().any(|l| l.contains("svc") && l.contains("Idle"))),
-        "the svc row never settled Idle under a Liveness column; last screen:\n{}",
+        "the svc row never settled Idle under a Last Activity column; last screen:\n{}",
         tui.screen()
     );
     // The Liveness age ticks up off the heartbeat while the svc sits quiet — a `none` service
@@ -2624,10 +2624,11 @@ fn top_activity_column_survives_narrow() {
         "the daemon never bound its control socket"
     );
 
-    // The header row is fully painted once `Liveness` lands; it is the merged signal column.
-    let painted = |s: &str| s.contains("Service") && s.contains("Liveness") && s.contains("svc");
+    // The header row is fully painted once `Last Activity` lands; it is the merged signal column.
+    let painted =
+        |s: &str| s.contains("Service") && s.contains("Last Activity") && s.contains("svc");
 
-    // At 86 and 87 cols alike: the full set renders — `Liveness`/`Trigger` present, the removed
+    // At 86 and 87 cols alike: the full set renders — `Last Activity`/`Trigger` present, the removed
     // `Runs`/`Errors` absent. Groups default collapsed (ADR-0066), so expand the leading header
     // (`l`) to reveal the svc row.
     for cols in [86u16, 87u16] {
@@ -2639,8 +2640,8 @@ fn top_activity_column_survives_narrow() {
         );
         tui.send(b"l");
         assert!(
-            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Liveness")),
-            "the list never painted with Liveness at {cols} cols; last screen:\n{}",
+            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Last Activity")),
+            "the list never painted with Last Activity at {cols} cols; last screen:\n{}",
             tui.screen()
         );
         let screen = tui.screen();

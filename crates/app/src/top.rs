@@ -1270,7 +1270,7 @@ fn seed_from_snapshot(
                 .next_ms
                 .and_then(|ms| now.checked_add(Duration::from_millis(ms)));
             // Seed the in-flight marker for a fire already running at attach, back-dated to
-            // its real start (`now − busy_ms`) so the `Liveness` `for …` elapsed counts up from
+            // its real start (`now − busy_ms`) so the `Liveness` `busy …` elapsed counts up from
             // the moment the fire began — not from when `top` connects. An older daemon sends no
             // `busy_ms`; fall back to the attach instant for a busy card so the elapsed still
             // ticks (it just cannot recover the pre-attach span).

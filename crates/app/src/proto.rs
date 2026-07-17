@@ -475,7 +475,7 @@ pub struct ServiceState {
     pub confined: bool,
     /// The in-flight fire's elapsed milliseconds at snapshot time, `0` when the service
     /// is not firing. Lets a late-attaching client seed the fire's *real* start (rather
-    /// than the attach instant), so an already-running fire's `Liveness` `for …` elapsed
+    /// than the attach instant), so an already-running fire's `Liveness` `busy …` elapsed
     /// counts up from the moment the fire began, not the moment `top` connects. `#[serde(default)]`
     /// so an older daemon's snapshot (no field) still decodes to `0` (§3 forward-compat).
     #[serde(default)]

@@ -290,9 +290,9 @@ const STATE_COL_WIDTH: u16 = 11;
 const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Liveness` column width (ADR-0030): the folded elapsed + last-output age. A
 /// **format-derived**, stable reserve holding the widest worded busy composite at the same
-/// 3-digit-day ceiling the two retired `Activity`/`Elapsed` columns honored — `for 365d 23h ·
-/// 365d 23h ago` = `for `(4) + `365d 23h`(8) + ` · `(3) + `365d 23h`(8) + ` ago`(4) = 27 (the
-/// `·` is width 1) — which also holds the `"Liveness"` header (8). A `Constraint::Length` cell
+/// 3-digit-day ceiling the two retired `Activity`/`Elapsed` columns honored — `365d 23h ago,
+/// busy 365d 23h` = `365d 23h`(8) + ` ago, busy `(11) + `365d 23h`(8) = 27 — which also holds
+/// the `"Last Activity"` header (13). A `Constraint::Length` cell
 /// truncates without an ellipsis, so [`liveness_cell_fits_its_column`] pins this against drift;
 /// a >3-digit-day fire clips like every `Length` cell (unchanged precedent).
 const LIVENESS_COL_WIDTH: u16 = 27;
@@ -3176,8 +3176,8 @@ mod tests {
             let t = render_list_buf_at(&m, now, w, h, false);
             let whole = whole_buf(t.backend().buffer(), w, h);
             assert!(
-                whole.contains("Liveness"),
-                "the Liveness header shows at {w}: {whole:?}",
+                whole.contains("Last Activity"),
+                "the Last Activity header shows at {w}: {whole:?}",
             );
             assert!(
                 group_row(&t, w).contains("1m"),
@@ -3429,8 +3429,8 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
 
         // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Liveness` column can render — the worded busy composite (`for {elapsed} · {age}
-        // ago`) and the bare idle age (`{age} ago`) — must fit LIVENESS_COL_WIDTH, or a
+        // `Liveness` column can render — the worded busy composite (`{age} ago, busy
+        // {elapsed}`) and the bare idle age (`{age} ago`) — must fit LIVENESS_COL_WIDTH, or a
         // long-running/long-idle row silently clips (ADR-0030). The width is format-**derived**
         // (the 3-digit-day ceiling), so drive `liveness_cell` at every unit band up to that
         // ceiling and pin the real worst case, not a hand-typed string.
@@ -3646,7 +3646,7 @@ mod tests {
         let m = one_service_model();
         for w in [86u16, 120u16] {
             let header = header_row(&m, w);
-            for label in ["Service", "State", "Trigger", "Liveness", "Next"] {
+            for label in ["Service", "State", "Trigger", "Last Activity", "Next"] {
                 assert!(
                     header.contains(label),
                     "{label:?} renders at {w}: {header:?}"
@@ -3657,11 +3657,9 @@ mod tests {
                 !header.contains("Errors"),
                 "Errors is gone at {w}: {header:?}"
             );
-            // The two merged columns' old headers are gone — one Liveness now.
-            assert!(
-                !header.contains("Activity"),
-                "the separate Activity header is gone at {w}: {header:?}"
-            );
+            // The two merged columns' old headers are gone — one `Last Activity` now. (The
+            // merged header spells `Last Activity`, so the old standalone `Activity` header
+            // survives only as that substring; `Elapsed` is the clean drift witness.)
             assert!(
                 !header.contains("Elapsed"),
                 "the separate Elapsed header is gone at {w}: {header:?}"
@@ -6277,7 +6275,7 @@ mod tests {
         use crate::event::ServiceEvent;
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        // A busy (in-flight) card gives `liveness_cell` a non-empty `for …` value to freeze.
+        // A busy (in-flight) card gives `liveness_cell` a non-empty `busy …` value to freeze.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "svc".into(),
