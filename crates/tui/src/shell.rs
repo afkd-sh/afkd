@@ -1407,18 +1407,19 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 }
 
 /// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
-/// state tint layered on top, so a crashed/stopped service reads across the *entire* line,
-/// not just its `state` cell. Selection stays carried by the modifier (BOLD selected / DIM
-/// unselected) — independent of the fg — so a selected crashed row is BOLD+Red and an
-/// unselected one DIM+Red, still distinct by weight; an idle row is unchanged from today.
+/// state tint layered on top, so a stopped service reads its de-emphasis across the *entire*
+/// line. Selection stays carried by the modifier (BOLD selected / DIM unselected) —
+/// independent of the fg — so weight still distinguishes the row; an idle row is unchanged
+/// from today.
 ///
-/// When `color`, the signal states layer their hue as the row **fg**, overriding the
-/// selection's White so the tint reads on every cell that sets no fg of its own (the
-/// per-cell `badge_style`/`tag_style` still patch their own hue over it):
-///   - `crashed` → [`Color::Red`] (the alarm),
-///   - `stopped` → [`Color::DarkGray`] (drained/quiet),
-///   - `idle`/`starting`/`busy`/`stopping` → **no tint** (idle and the live/transitional
-///     states stay neutral — the table is not painted everywhere).
+/// When `color`, `stopped` layers its hue as the row **fg**, overriding the selection's
+/// White so the tint reads on every cell that sets no fg of its own (the per-cell
+/// `badge_style`/`tag_style` still patch their own hue over it):
+///   - `stopped` → [`Color::DarkGray`] (drained/quiet — a de-emphasis, not an alarm),
+///   - `crashed`/`idle`/`starting`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
+///     so it stays out of the whole-row fg: the red alarm lives in the `state` cell's
+///     `badge_style` (red+bold `✕ Crashed`) alone, not flooded across the line. The live and
+///     transitional states stay neutral too — the table is not painted everywhere.
 ///
 /// When `!color` it is exactly [`row_style`]: the whole-row hue is strictly additive, so
 /// the `NO_COLOR` render is byte-for-byte today's (the state signal still lives in the
@@ -1429,10 +1430,10 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
         return base;
     }
     match badge {
-        Badge::Crashed => base.fg(Color::Red),
         Badge::Stopped => base.fg(Color::DarkGray),
-        // idle and the live/transitional states stay neutral — don't paint everything.
-        Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping => base,
+        // `crashed` keeps its alarm in the badge cell, not the whole row; idle and the
+        // live/transitional states stay neutral — don't paint everything.
+        Badge::Crashed | Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping => base,
     }
 }
 
@@ -1491,12 +1492,13 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
 /// One neutral [`Row`] → a `ratatui` table row over the visible `cols`, styled by whether
 /// it is `selected` (point 1) and tinted by its service state. The line carries
 /// [`row_line_style`]: the selection emphasis plus a color-only whole-row state hue
-/// (crashed red, stopped dark-gray, idle/live neutral), so a signal state reads across the
-/// whole line. The per-cell styles ([`row_cell`]) still **cascade over** it — the badge is
-/// the single source for the `state` cell (its `badge_style` fg patches over the row tint),
-/// and `tag_style` keeps its own accent; every other cell inherits the row
-/// tint. The `Row` stays fully populated at every width: `cols` alone decides which cells
-/// are emitted.
+/// (stopped dark-gray; crashed/idle/live neutral), so the drained state reads across the
+/// whole line. A crash is *not* whole-row-tinted — its red alarm lives in the `state` cell's
+/// `badge_style` (the `✕ Crashed` badge) alone. The per-cell styles ([`row_cell`]) still
+/// **cascade over** the line — the badge is the single source for the `state` cell (its
+/// `badge_style` fg patches over the row tint), and `tag_style` keeps its own accent; every
+/// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
+/// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
@@ -3299,34 +3301,43 @@ mod tests {
     }
 
     #[test]
-    fn row_line_style_tints_signal_states_and_preserves_selection() {
-        // The whole-row tint composes over `row_style`: under color a signal state sets the
-        // row fg (crashed red, stopped dark-gray), while idle and the live/transitional
-        // states stay neutral — the "don't paint everything" assumption.
-        assert_eq!(
-            row_line_style(Badge::Crashed, false, true).fg,
-            Some(Color::Red)
-        );
+    fn row_line_style_tints_stopped_but_leaves_crashed_neutral_and_preserves_selection() {
+        // The whole-row tint composes over `row_style`: under color only `stopped` sets the
+        // row fg (dark-gray de-emphasis). `crashed` is an alarm and stays neutral — its red
+        // lives in the badge cell, not the whole line — as do idle and the live/transitional
+        // states: the "don't paint everything" assumption.
         assert_eq!(
             row_line_style(Badge::Stopped, false, true).fg,
             Some(Color::DarkGray)
         );
-        for neutral in [Badge::Starting, Badge::Busy, Badge::Stopping] {
+        for neutral in [
+            Badge::Crashed,
+            Badge::Starting,
+            Badge::Busy,
+            Badge::Stopping,
+        ] {
             assert_eq!(
                 row_line_style(neutral, false, true).fg,
                 None,
-                "the live/transitional states carry no whole-row tint"
+                "crashed and the live/transitional states carry no whole-row tint"
             );
         }
 
-        // Selection stays distinct under the tint: bold-vs-dim carries it, independent of
-        // the state fg. A selected crashed row is BOLD+Red; an unselected one DIM+Red.
+        // The crash alarm did not vanish — it moved to the `state` badge cell, which stays
+        // red+bold (`badge_style`), so a crashed service still stands out where the eye lands.
+        let crash_badge = badge_style(Badge::Crashed, true);
+        assert_eq!(crash_badge.fg, Some(Color::Red));
+        assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
+
+        // Selection stays distinct on the now-neutral crashed row: bold-vs-dim carries it,
+        // independent of the fg. A selected crashed row is BOLD (and White, from `row_style`'s
+        // selection, no longer masked by a tint); an unselected one is DIM with no fg.
         let sel_crashed = row_line_style(Badge::Crashed, true, true);
         assert!(sel_crashed.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(sel_crashed.fg, Some(Color::Red));
+        assert_eq!(sel_crashed.fg, Some(Color::White));
         let unsel_crashed = row_line_style(Badge::Crashed, false, true);
         assert!(unsel_crashed.add_modifier.contains(Modifier::DIM));
-        assert_eq!(unsel_crashed.fg, Some(Color::Red));
+        assert_eq!(unsel_crashed.fg, None);
 
         // An idle row is unchanged from today: selected keeps White, unselected adds no fg.
         assert_eq!(
@@ -3790,82 +3801,78 @@ mod tests {
     }
 
     #[test]
-    fn whole_row_is_tinted_by_state_not_just_the_state_cell() {
-        use crate::event::ServiceEvent;
-        use crate::layout::list_view;
+    fn crashed_row_is_neutral_while_stopped_still_tints_the_whole_row() {
         use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
 
         // Locate the cell where `service`'s name begins (a NON-state cell — the `state`
-        // badge column sits to its right), so reading its fg proves the row tint reaches
-        // cells beyond `state`. The name is ASCII, so its byte offset equals its column.
+        // badge column sits to its right), so reading its fg proves whether the row tint
+        // reaches cells beyond `state`. The names are ASCII, so byte offset == column.
         fn name_cell(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> (u16, u16) {
             (0..h)
                 .find_map(|y| {
                     let line: String = (0..w)
-                        .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
-                        .collect();
+                        .map(|x| glyph(buf, x, y))
+                        .collect::<Vec<_>>()
+                        .join("");
                     line.find(service).map(|x| (x as u16, y))
                 })
                 .expect("the service name renders somewhere in the table")
         }
 
-        // Two services: `crashy` (seeded first → the selected row 0) driven to `crashed`,
-        // and `calm` left idle. Distinct names so neither collides with the `crashed` label.
+        // Three top-level services, selection on row 0 (`calm`) so the crashed row is
+        // **unselected** — a selected crashed row would take `row_style`'s White fg and mask
+        // the "neutral" assertion. `crashy` is driven crashed, `parked` stopped; badges set
+        // directly, as the group-crash render test does.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("crashy", "manual", false),
                 CardModel::seed("calm", "manual", false),
+                CardModel::seed("crashy", "manual", false),
+                CardModel::seed("parked", "manual", false),
             ],
         );
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "crashy".into(),
-                reason: "init failed: boom".into(),
-                poisoned: false,
-            },
-            m.started,
-        );
-        let now = m.started;
+        m.cards[1].badge = Badge::Crashed;
+        m.cards[2].badge = Badge::Stopped;
 
-        let render_at = |color: bool| {
-            let view = list_view(&m, now);
-            let mut state = TableState::default();
-            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-            terminal
-                .draw(|frame| render_list(frame, &view, &mut state, RunState::Running, color))
-                .unwrap();
-            terminal
-        };
+        let (w, h) = (100u16, 24u16);
 
-        // Under color: the crashed row's NON-state name cell is red — the tint reaches the
-        // whole line, not just the `state` cell — while the idle row stays neutral (the
-        // table is not painted everywhere).
-        let colored = render_at(true);
+        // Under color: the crashed row's NON-state name cell is neutral (Reset) — the red
+        // alarm is confined to the badge cell, not flooded across the line — while the
+        // stopped row's name cell still carries the dark-gray whole-row de-emphasis, proving
+        // the whole-row-tint mechanism is intact (only `crashed` was neutralized).
+        let colored = render_list_buf(&m, w, h, true);
         let buf = colored.backend().buffer();
-        let (cx, cy) = name_cell(buf, 100, 24, "crashy");
+        let (cx, cy) = name_cell(buf, w, h, "crashy");
         assert_eq!(
-            buf.cell((cx, cy)).unwrap().fg,
-            Color::Red,
-            "the crashed row's name cell carries the state tint"
+            cell_fg(buf, cx, cy),
+            Some(Color::Reset),
+            "the crashed row's name cell is neutral — no whole-row red"
         );
-        let (kx, ky) = name_cell(buf, 100, 24, "calm");
+        // The `✕` crash badge glyph still renders red: the alarm moved to the badge cell.
+        let (gx, gy) = (0..h)
+            .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
+            .expect("the crash glyph renders somewhere");
         assert_eq!(
-            buf.cell((kx, ky)).unwrap().fg,
-            Color::Reset,
-            "the idle row's name cell stays neutral"
+            cell_fg(buf, gx, gy),
+            Some(Color::Red),
+            "the crash alarm stays in the red `✕` badge cell",
+        );
+        let (px, py) = name_cell(buf, w, h, "parked");
+        assert_eq!(
+            cell_fg(buf, px, py),
+            Some(Color::DarkGray),
+            "the stopped row's name cell keeps the whole-row dark-gray tint"
         );
 
-        // Under NO_COLOR: the crashed row's name cell carries no row hue (the tint is a
-        // color-only feature; the state signal stays in the badge cell's bold/dim + glyph).
-        let plain = render_at(false);
+        // Under NO_COLOR: the crashed row's name cell carries no row hue (unchanged; the
+        // state signal stays in the badge cell's bold/dim + glyph).
+        let plain = render_list_buf(&m, w, h, false);
         let buf = plain.backend().buffer();
-        let (cx, cy) = name_cell(buf, 100, 24, "crashy");
+        let (cx, cy) = name_cell(buf, w, h, "crashy");
         assert_eq!(
-            buf.cell((cx, cy)).unwrap().fg,
-            Color::Reset,
+            cell_fg(buf, cx, cy),
+            Some(Color::Reset),
             "NO_COLOR carries no whole-row tint"
         );
     }
