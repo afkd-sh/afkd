@@ -591,13 +591,13 @@ pub enum UiIntent {
     /// [`GroupCollapse`](UiIntent::GroupCollapse). On a service row it moves the selection
     /// onto the (already-expanded) parent header rather than acting as a silent no-op.
     GroupExpand,
-    /// Expand **every** group in the list view (`E`, the bulk twin of
+    /// Expand **every** group in the list view (`L`, the shifted twin of
     /// [`GroupExpand`](UiIntent::GroupExpand)): insert every group name into the `expanded`
     /// set, then re-settle the cursor. Acts only on the **group** `expanded` set — never on
     /// per-service run-tree state (a future service-activity peek), so bulk fold and a peek
     /// never fight. A no-op outside the list.
     GroupExpandAll,
-    /// Collapse **every** group in the list view (`C`, the bulk twin of
+    /// Collapse **every** group in the list view (`H`, the shifted twin of
     /// [`GroupCollapse`](UiIntent::GroupCollapse)): clear the `expanded` set (empty ⇒ all
     /// collapsed, the default), then re-settle the cursor onto the nearest visible row (a
     /// hidden member falls back to its group header). Acts only on the **group** `expanded`
@@ -649,10 +649,10 @@ pub enum UiIntent {
     /// Jump the run-tree cursor to the frontier and engage follow (`G`, ADR-0068). A no-op
     /// outside the tree.
     TreeFollowFrontier,
-    /// Expand every run-tree node (`E`, ADR-0068): clear the collapse set. A no-op outside
+    /// Expand every run-tree node (`L`, ADR-0068): clear the collapse set. A no-op outside
     /// the tree.
     TreeExpandAll,
-    /// Collapse every run-tree parent (`C`, ADR-0068): collapse every node with children.
+    /// Collapse every run-tree parent (`H`, ADR-0068): collapse every node with children.
     /// A no-op outside the tree.
     TreeCollapseAll,
 }
@@ -1366,7 +1366,7 @@ impl UiState {
         }
     }
 
-    /// Collapse every group at once (`C`, ADR-0066): clear the `expanded` set so an empty
+    /// Collapse every group at once (`H`, ADR-0066): clear the `expanded` set so an empty
     /// set leaves every group at its collapsed default. The bulk twin of
     /// [`set_collapsed`](Self::set_collapsed) — one code path over the same set, not a
     /// parallel structure.
@@ -2477,7 +2477,7 @@ impl DashboardModel {
         }
     }
 
-    /// Expand **every** group (`E`, ADR-0066): insert each visible group name into the
+    /// Expand **every** group (`L`, ADR-0066): insert each visible group name into the
     /// `expanded` set, then re-settle the cursor. Anchors on the selected row first so the
     /// selection follows its shifted index when groups above open.
     fn expand_all_groups(&mut self) {
@@ -2496,7 +2496,7 @@ impl DashboardModel {
         self.settle_after_group_fold(anchor);
     }
 
-    /// Collapse **every** group (`C`, ADR-0066): clear the `expanded` set (empty ⇒ all
+    /// Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
     /// collapsed), then re-settle the cursor onto the nearest visible row. A member row
     /// hidden by the fold falls back to its group header.
     fn collapse_all_groups(&mut self) {
@@ -2526,8 +2526,8 @@ impl DashboardModel {
 
     /// Re-settle the selection after a bulk group fold: re-find the anchored row in the new
     /// [`visible_rows`](Self::visible_rows). A still-visible service keeps the selection (at
-    /// its shifted index — the `E` case); an anchored service now hidden under a collapsed
-    /// group falls back to its group header (the nearest visible ancestor — the `C` case);
+    /// its shifted index — the `L` case); an anchored service now hidden under a collapsed
+    /// group falls back to its group header (the nearest visible ancestor — the `H` case);
     /// otherwise the clamped `selected` stands. Owns only a `usize` across the borrow.
     fn settle_after_group_fold(&mut self, (group, service): (Option<String>, Option<String>)) {
         let rows = self.visible_rows();
@@ -2750,8 +2750,8 @@ impl DashboardModel {
         self.ui.log_from_tree = true;
     }
 
-    /// Expand every run-tree node (`E`, ADR-0068): record an **expanded** override on every
-    /// parent, then re-settle. `E` must override the per-kind default (a default-collapsed
+    /// Expand every run-tree node (`L`, ADR-0068): record an **expanded** override on every
+    /// parent, then re-settle. `L` must override the per-kind default (a default-collapsed
     /// agent opens too), so it writes explicit `false` overrides rather than clearing the
     /// map — a clear would leave agents at their collapsed default.
     fn tree_expand_all(&mut self) {
@@ -2761,7 +2761,7 @@ impl DashboardModel {
         self.resettle_tree_cursor();
     }
 
-    /// Collapse every run-tree parent (`C`, ADR-0068): record a **collapsed** override on every
+    /// Collapse every run-tree parent (`H`, ADR-0068): record a **collapsed** override on every
     /// node with children, then re-settle the cursor onto the nearest visible row (a deep
     /// cursor is now hidden under a collapsed ancestor).
     fn tree_collapse_all(&mut self) {
@@ -2771,7 +2771,7 @@ impl DashboardModel {
         self.resettle_tree_cursor();
     }
 
-    /// Every run-tree node id with children (walked from the roots) — the parents `E`/`A`
+    /// Every run-tree node id with children (walked from the roots) — the parents `L`/`H`
     /// write an override onto (a leaf has nothing to collapse).
     fn tree_parent_ids(&self) -> Vec<u64> {
         let Some(card) = self.tree_card() else {
@@ -3672,7 +3672,7 @@ mod tests {
         assert_eq!(m.ui.tree_overrides.get(&2), Some(&true));
         assert_eq!(m.tree_rows().len(), 1, "collapse-all shows only the root");
         m.apply_intent(UiIntent::TreeExpandAll);
-        // `E` records explicit expanded overrides (not a clear), so every row is back.
+        // `L` records explicit expanded overrides (not a clear), so every row is back.
         assert_eq!(m.ui.tree_overrides.get(&1), Some(&false));
         assert_eq!(m.tree_rows().len(), 3, "expand-all restores every row");
         // A deep cursor hidden by a collapse-all falls back to the first visible row.
@@ -4570,7 +4570,7 @@ mod tests {
 
     #[test]
     fn expand_all_and_collapse_all_override_the_agent_default() {
-        // `E` reveals a default-collapsed agent's tools (overrides the default), and `A`
+        // `L` reveals a default-collapsed agent's tools (overrides the default), and `H`
         // folds every parent to the root row.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
@@ -5929,7 +5929,7 @@ mod tests {
 
     #[test]
     fn bulk_fold_collapses_and_expands_every_group() {
-        // `C` collapses every group (only headers left), `E` expands every group back.
+        // `H` collapses every group (only headers left), `L` expands every group back.
         let mut m = grouped(); // web.conf {s1,s2} + workers.conf {s3}, both expanded (5 rows)
         m.apply_intent(UiIntent::GroupCollapseAll);
         let rows = m.visible_rows();
@@ -6003,7 +6003,7 @@ mod tests {
 
     #[test]
     fn bulk_fold_touches_only_the_group_set_not_per_service_state() {
-        // `E`/`C` write only the group `expanded` set — never the per-service
+        // `L`/`H` write only the group `expanded` set — never the per-service
         // run-tree overrides a future service-activity peek would use. Guards against a bulk
         // fold fighting the peek.
         let mut m = grouped();

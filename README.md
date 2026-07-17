@@ -280,7 +280,7 @@ prints that transcript to your terminal as before.
 | `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
 | `l` / `→`   | Expand the group                                   |
-| `E` / `C`   | Expand all / collapse all groups                   |
+| `H` / `L`   | Collapse all / expand all groups                   |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
@@ -290,6 +290,9 @@ prints that transcript to your terminal as before.
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |
 | `q`         | Quit (detach; the daemon keeps running)            |
+
+Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
+under the cursor, mirroring how `g` / `G` jump to the first / last service.
 
 A service declared `group none` renders at the top level of the tree, in no bucket;
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still

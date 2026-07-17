@@ -793,7 +793,7 @@ fn footer(
             hints.extend(group_control_hints(&model.selected_targets()));
             hints.push(collapse);
             hints.extend([
-                Hint::key("E/C", "fold all"),
+                Hint::key("H/L", "fold all"),
                 Hint::key("Ctrl+R", "reload"),
                 Hint::key("Ctrl+U/D", "½page"),
                 Hint::key("/", "find"),
@@ -1730,7 +1730,7 @@ mod tests {
         );
         // The bulk-fold hint is advertised on a group row (the fold context lives here).
         assert!(
-            v.footer_text().contains("E/C fold all"),
+            v.footer_text().contains("H/L fold all"),
             "got {:?}",
             v.footer_text()
         );

@@ -43,7 +43,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("Enter/Space", "Toggle group / peek service activity"),
             Hint::key("h/←", "Collapse group"),
             Hint::key("l/→", "Expand group"),
-            Hint::key("E/C", "Expand all / collapse all groups"),
+            Hint::key("H/L", "Expand all / collapse all groups"),
             Hint::key("s", "Start service"),
             Hint::key("x", "Stop service"),
             Hint::key("t", "Trigger an idle service"),
@@ -85,7 +85,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("h/←", "Collapse / to parent"),
             Hint::key("l/→", "Expand / to child"),
             Hint::key("o", "Open output in the log view"),
-            Hint::key("E/C", "Expand all / collapse all"),
+            Hint::key("H/L", "Expand all / collapse all"),
             Hint::key("g/G", "Top / bottom"),
             Hint::key("Esc", "Back to list"),
             Hint::key("q", "Quit"),
@@ -142,7 +142,7 @@ mod tests {
             "peek service",
             "Collapse group",
             "Expand group",
-            // The bulk-fold row (`E`/`C`) the list view now binds.
+            // The bulk-fold row (`H`/`L`) the list view now binds.
             "Expand all / collapse all groups",
             // The default-icon legend: 🔷 grows while service code runs, 🔸 once a fire failed
             // or the service crashed.
@@ -272,7 +272,7 @@ mod tests {
                 );
             }
             // Bare single-key cells stay lowercase (case is semantic there); the semantic
-            // capitals `g/G` and `E/C` are the deliberate exception.
+            // capitals `g/G` and `H/L` are the deliberate exception.
             for h in help_lines(&view, false) {
                 if let Hint::Key { keys, .. } = &h {
                     if keys.chars().count() == 1 {
@@ -284,9 +284,9 @@ mod tests {
                 }
             }
         }
-        // The semantic capitals — `g/G` (first/last) and `E/C` (bulk fold) — stay.
+        // The semantic capitals — `g/G` (first/last) and `H/L` (bulk fold) — stay.
         assert!(list.contains("g/G"), "list legend keeps g/G: {list}");
-        assert!(list.contains("E/C"), "list legend keeps E/C: {list}");
+        assert!(list.contains("H/L"), "list legend keeps H/L: {list}");
     }
 
     #[test]
@@ -310,6 +310,8 @@ mod tests {
             "Expand / to child",
             "Open output in the log view",
             "Expand all / collapse all",
+            // The bulk-fold key advertised as the semantic capital `H/L` (shifted twin of `h`/`l`).
+            "H/L",
             "Top / bottom",
             "Back to list",
             "Quit",
