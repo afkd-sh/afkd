@@ -970,7 +970,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         tui.screen()
     );
     // The reload outcome flashes the verdict summary in the footer (the AC end-to-end over
-    // the real socket): adding one service `b` reads `config reloaded: 1 added`, and
+    // the real socket): adding one service `b` reads `Config reloaded: 1 added`, and
     // `1 added` is in the leading span the vt100 grid keeps when it truncates to width.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("1 added")),
@@ -1703,7 +1703,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 
 /// A daemon runs service `a`; the client attaches; the on-disk config is rewritten to a
 /// garbage tree and `Ctrl-R` is sent. The daemon rejects the build, keeps the last-good
-/// config running, and broadcasts the fault — which lands in the client footer as `reload
+/// config running, and broadcasts the fault — which lands in the client footer as `Reload
 /// failed`. The daemon still drains cleanly (exit 0), proving the last-good config stayed
 /// active through the rejected reload.
 #[test]
@@ -1738,10 +1738,10 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     .expect("rewrite config to a malformed tree");
 
     tui.send(b"\x12");
-    // The rejected reload flashes the fault in the footer (`reload failed` sorts first, so it
+    // The rejected reload flashes the fault in the footer (`Reload failed` sorts first, so it
     // survives width truncation), rather than silently keeping the last-good config.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("reload failed")),
+        tui.wait_until(BUDGET, |s| s.contains("Reload failed")),
         "Ctrl-R never flashed the reload fault in the footer; last screen:\n{}",
         tui.screen()
     );

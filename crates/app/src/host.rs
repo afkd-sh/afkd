@@ -1530,7 +1530,7 @@ fn handle_connection(
                             let refusal: Arc<str> = format!(
                                 "{}\n",
                                 proto::to_line(&Frame::Meta(Meta::Error {
-                                    message: "the daemon is shutting down".to_string(),
+                                    message: "The daemon is shutting down".to_string(),
                                 }))
                             )
                             .into();
@@ -2828,7 +2828,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::Error {
-                message: "the daemon is shutting down".into(),
+                message: "The daemon is shutting down".into(),
             })
         );
         // Nothing reached the control receiver — the command was refused, not forwarded.
@@ -2886,7 +2886,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::Error {
-                message: "the daemon is shutting down".into(),
+                message: "The daemon is shutting down".into(),
             })
         );
         // ...and the reload seam was never fired (no reconcile against a draining supervisor).

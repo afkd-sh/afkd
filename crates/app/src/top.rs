@@ -1756,14 +1756,14 @@ mod tests {
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
         apply_frame(
-            Frame::Meta(Meta::reloaded("config reloaded - no changes".into())),
+            Frame::Meta(Meta::reloaded("Config reloaded - no changes".into())),
             &mut model,
             &sink_for,
             &mut sinks,
         );
         assert_eq!(
             model.flash_message(now),
-            Some("config reloaded - no changes")
+            Some("Config reloaded - no changes")
         );
     }
 
@@ -1786,7 +1786,7 @@ mod tests {
         let now = Instant::now();
         apply_frame(
             Frame::Meta(Meta::Reloaded {
-                message: "config reloaded (2 change(s) applied)".into(),
+                message: "Config reloaded (2 change(s) applied)".into(),
                 added: vec![ServiceState {
                     name: "fresh".into(),
                     state: "starting".into(),
@@ -1834,7 +1834,7 @@ mod tests {
         );
         assert_eq!(
             model.flash_message(now),
-            Some("config reloaded (2 change(s) applied)")
+            Some("Config reloaded (2 change(s) applied)")
         );
         // The added service is a full card, not a blank husk.
         let fresh = model

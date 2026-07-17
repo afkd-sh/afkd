@@ -383,7 +383,7 @@ mod tests {
         log.loaded(&["web", "worker"], &["idle"]);
         log.socket_bound(Path::new("/home/u/.afkd/sock"));
         log.signal("SIGTERM");
-        log.reload("config reloaded - no changes");
+        log.reload("Config reloaded - no changes");
         log.service("web", "crashed", Some("exit 1"));
         log.client(Some(7), "attached", Some("none"));
         log.client(None, "refused", Some("expected a hello handshake"));
@@ -393,7 +393,7 @@ mod tests {
         assert!(body.contains("loaded: armed=web,worker parked=idle"));
         assert!(body.contains("socket bound: path=/home/u/.afkd/sock"));
         assert!(body.contains("signal: SIGTERM"));
-        assert!(body.contains("reload: config reloaded - no changes"));
+        assert!(body.contains("reload: Config reloaded - no changes"));
         assert!(body.contains("service web: crashed (exit 1)"));
         assert!(body.contains("client #7: attached (none)"));
         assert!(body.contains("client: refused (expected a hello handshake)"));

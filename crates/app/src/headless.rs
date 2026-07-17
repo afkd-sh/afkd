@@ -462,7 +462,7 @@ fn headless_reload(
     match build {
         // A malformed reload: keep last-good, surface the structured fault.
         Err(err) => narrate(format!(
-            "reload failed: {err} - previous config still active"
+            "Reload failed: {err} - previous config still active"
         )),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good.
         Ok(ReloadBuild::Refused(why)) => narrate(format!("{why} - previous config still active")),
@@ -520,7 +520,7 @@ fn headless_reload(
                         recipe: Box::new(recipe.clone()),
                     });
                     log_detail(&format!(
-                        "service `{name}` config changed; staged (press r to adopt)"
+                        "Service `{name}` config changed; staged (press r to adopt)"
                     ));
                 }
             }
@@ -603,7 +603,7 @@ fn headless_reload(
 
 /// Render the one-line reload verdict summary that lands in the daemon log and the
 /// `afkd top` footer flash. Names the non-zero verdicts instead of one opaque total, so
-/// a pure metadata edit reads `config reloaded: 1 changed` rather than the old (and, for
+/// a pure metadata edit reads `Config reloaded: 1 changed` rather than the old (and, for
 /// a `changed`-class drift, misleadingly zero) `(N change(s) applied)`.
 ///
 /// The counts fold the reconcile verdicts into operator-legible words: `stale` is the
@@ -611,7 +611,7 @@ fn headless_reload(
 /// `changed` is the full drift set already. `removed` is `dropped` (a removed,
 /// not-running service); `orphaned` (removed but still running) stays its own verdict.
 /// Verdicts are listed in a fixed order and zero ones are dropped; all-zero — a genuine
-/// no-op reload — reads `config reloaded (no changes)`. This is the single owner of that
+/// no-op reload — reads `Config reloaded (no changes)`. This is the single owner of that
 /// no-op text (both the fast path and the applied arm route through here).
 fn reload_summary(
     added: usize,
@@ -632,9 +632,9 @@ fn reload_summary(
     .map(|(n, word)| format!("{n} {word}"))
     .collect();
     if parts.is_empty() {
-        "config reloaded (no changes)".to_string()
+        "Config reloaded (no changes)".to_string()
     } else {
-        format!("config reloaded: {}", parts.join(", "))
+        format!("Config reloaded: {}", parts.join(", "))
     }
 }
 
@@ -1341,7 +1341,7 @@ mod tests {
             result.orphaned.len(),
             result.adopted.len(),
         );
-        assert_eq!(msg, "config reloaded: 1 changed");
+        assert_eq!(msg, "Config reloaded: 1 changed");
     }
 
     #[test]
@@ -1351,7 +1351,7 @@ mod tests {
         // arm both route through `reload_summary`).
         assert_eq!(
             reload_summary(0, 0, 0, 0, 0),
-            "config reloaded (no changes)"
+            "Config reloaded (no changes)"
         );
     }
 
@@ -1361,13 +1361,13 @@ mod tests {
         // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
         assert_eq!(
             reload_summary(1, 2, 1, 0, 0),
-            "config reloaded: 1 added, 2 changed, 1 removed"
+            "Config reloaded: 1 added, 2 changed, 1 removed"
         );
         // The trailing verdicts, with all the leading ones dropped: proves the order holds
         // and zeros are elided regardless of position.
         assert_eq!(
             reload_summary(0, 0, 0, 1, 1),
-            "config reloaded: 1 orphaned, 1 adopted"
+            "Config reloaded: 1 orphaned, 1 adopted"
         );
     }
 
