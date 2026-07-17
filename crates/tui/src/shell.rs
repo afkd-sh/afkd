@@ -1217,9 +1217,9 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 }
                 lines.push(Line::from(""));
                 lines.push(Line::from(
-                    "force kills the running work & abandons the wedged thread",
+                    "Force kills the running work & abandons the wedged thread",
                 ));
-                lines.push(Line::from("restart the daemon to reclaim the thread"));
+                lines.push(Line::from("Restart the daemon to reclaim the thread"));
                 lines.push(Line::from(""));
                 lines.push(hint_line(
                     &[Hint::key("y", "force"), Hint::key("n", "cancel")],
@@ -3995,13 +3995,14 @@ mod tests {
             "the modal names the stuck service: {screen}"
         );
         // (2a) the work-killed half — force SIGKILLs the running child, no orphaned agent.
+        // Anchored on the capital lead so a lowercase regression fails the render test.
         assert!(
-            screen.contains("kills the running work"),
+            screen.contains("Force kills the running work") && screen.contains("abandons"),
             "the modal states the running work is killed: {screen}"
         );
         // (2b) the thread-abandon/reclaim honesty half — the wedged thread is still leaked.
         assert!(
-            screen.contains("abandons") && screen.contains("reclaim the thread"),
+            screen.contains("Restart the daemon to reclaim the thread"),
             "the modal warns the thread is abandoned and names the cure: {screen}"
         );
         // The confirm legend — bracket-free, keys whitened structurally.
