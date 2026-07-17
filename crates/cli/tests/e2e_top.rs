@@ -2445,7 +2445,7 @@ fn top_group_t_confirms_then_fires_every_member() {
         tui.wait_until(BUDGET, |s| s.contains("Fire 2 services")
             && s.contains("svc_one")
             && s.contains("svc_two")
-            && s.contains("[y] fire all")),
+            && s.contains("y fire all")),
         "the fire confirm never named both services; last screen:\n{}",
         tui.screen()
     );
@@ -2549,7 +2549,7 @@ fn top_force_stops_a_wedged_stopping_service() {
     // wedged thread is abandoned and only a daemon restart reclaims it.
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("force-stop 1 stuck service(s)?")
+        tui.wait_until(BUDGET, |s| s.contains("Force-stop 1 stuck service(s)?")
             && s.contains("kills the running work")
             && s.contains("abandons")
             && s.contains("reclaim")),

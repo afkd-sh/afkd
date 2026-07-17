@@ -682,50 +682,6 @@ fn skew_style(color: bool) -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-/// Split a key-legend string into styled spans, whitening each bracketed key while
-/// keeping the brackets and the surrounding prose in `base`. This is the lone seam that
-/// turns the pure builders' `[key] label` strings into the accented legend (the key
-/// glyph pops in `Color::White`, matching [`badge_style`]) without the builders ever
-/// touching a `ratatui` type.
-///
-/// - `!color` → a single `Span::styled(s, base)`, byte-identical to the pre-accent legend
-///   (brackets included) — the graceful NO_COLOR fallback where the `[ ]` still delimit
-///   the key with no white.
-/// - `color` → the text outside `[…]` and the bracket glyphs themselves render `base`; the
-///   run **between** a `[` and its matching `]` renders bright `Color::White` (no DIM, so
-///   the key pops against the dim label), whitened as a whole so a compound token
-///   (`Ctrl+R`, `k/j or ↑↓`) is one accent.
-///
-/// A stray `[` with no closing `]` falls through as `base` prose — no panic, no `unwrap`.
-fn legend_spans(s: &str, base: Style, color: bool) -> Vec<Span<'static>> {
-    if !color {
-        return vec![Span::styled(s.to_string(), base)];
-    }
-    // Bright white, DIM dropped, so the key reads as an accent over the dim label.
-    let key = Style::default().fg(Color::White);
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut rest = s;
-    while let Some(open) = rest.find('[') {
-        // A `[` with no closing `]` is not a key — leave the remainder (including the `[`)
-        // as base prose and stop scanning.
-        let Some(close_rel) = rest[open + 1..].find(']') else {
-            break;
-        };
-        let close = open + 1 + close_rel;
-        // Prose before the key plus the opening bracket, in base.
-        spans.push(Span::styled(rest[..=open].to_string(), base));
-        // The key glyph(s) between the brackets, whitened as one unit.
-        spans.push(Span::styled(rest[open + 1..close].to_string(), key));
-        // The closing bracket, back to base.
-        spans.push(Span::styled(rest[close..=close].to_string(), base));
-        rest = &rest[close + 1..];
-    }
-    if !rest.is_empty() {
-        spans.push(Span::styled(rest.to_string(), base));
-    }
-    spans
-}
-
 /// Render one wrapped footer row of [`Hint`]s into a styled `Line`, joining with the same
 /// [`legend::gap`] rule the wrapper uses (two spaces between `Key`/`Note` neighbours, glued
 /// around a `Bare`), so the rendered row is byte-identical to the old flat string **minus
@@ -1218,13 +1174,14 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
     } else if let Some(pending) = model.pending_confirm() {
         // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
         // serves both the force-stop `x`-twice gate and the group-`t` fire gate. The verb
-        // selects the wording; only the legend line is scanned for `[key]` whitening (a
-        // bracketed service name above never dresses as a key).
+        // selects the wording; the accept/cancel keys whiten structurally via `hint_line` (the
+        // same renderer the footers use), so there is no `[…]` scan and the service-name line
+        // above is plain text by construction — a name can never dress as a key.
         // `title` is a &'static str for force but an owned String for fire; a `Cow` unifies
         // the two arms without a clone on the force path.
         let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
             ConfirmVerb::Force => {
-                // The force-stop modal carries two honesty lines before the legend, because
+                // The force-stop modal carries two honesty lines before the key hints, because
                 // the "do not oversell it" bar requires both the reach and the limitation to
                 // be stated *before* `y`: (1) the blast-radius count — how many stuck services
                 // `y` hits (Decision 5); and (2) what force does and does not do — it SIGKILLs
@@ -1234,7 +1191,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 // future edit that drops either honesty half fails the render test.
                 let count = pending.targets.len();
                 let mut lines: Vec<Line> = vec![
-                    Line::from(format!("force-stop {count} stuck service(s)?")),
+                    Line::from(format!("Force-stop {count} stuck service(s)?")),
                     Line::from(""),
                 ];
                 for name in &pending.targets {
@@ -1246,11 +1203,11 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 ));
                 lines.push(Line::from("restart the daemon to reclaim the thread"));
                 lines.push(Line::from(""));
-                lines.push(Line::from(legend_spans(
-                    "[y] force  [n] cancel",
+                lines.push(hint_line(
+                    &[Hint::key("y", "force"), Hint::key("n", "cancel")],
                     Style::default(),
                     color,
-                )));
+                ));
                 ("Force stop".into(), lines)
             }
             ConfirmVerb::Fire { skipped } => {
@@ -1273,11 +1230,11 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                     lines.push(Line::from(format!("{skipped} skipped")));
                 }
                 lines.push(Line::from(""));
-                lines.push(Line::from(legend_spans(
-                    "[y] fire all  [n] cancel",
+                lines.push(hint_line(
+                    &[Hint::key("y", "fire all"), Hint::key("n", "cancel")],
                     Style::default(),
                     color,
-                )));
+                ));
                 (format!("Fire {count} services").into(), lines)
             }
         };
@@ -2662,97 +2619,6 @@ mod tests {
     }
 
     #[test]
-    fn legend_spans_whiten_the_key_and_keep_prose_base() {
-        // With color on, the glyph(s) between the brackets carry `Color::White`, while
-        // the brackets and the surrounding prose keep the base tone (here DIM) — and
-        // concatenating the span texts reproduces the input exactly.
-        let base = Style::default().add_modifier(Modifier::DIM);
-        let spans = legend_spans("[s] start  [q] quit", base, true);
-        let whitened: Vec<&str> = spans
-            .iter()
-            .filter(|s| s.style.fg == Some(Color::White))
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert_eq!(whitened, vec!["s", "q"], "only the key glyphs whiten");
-        // Every non-white span carries the base tone (DIM) and no fg.
-        for span in spans.iter().filter(|s| s.style.fg != Some(Color::White)) {
-            assert!(
-                span.style.add_modifier.contains(Modifier::DIM),
-                "prose keeps the base DIM tone: {:?}",
-                span.content
-            );
-            assert_eq!(
-                span.style.fg, None,
-                "prose carries no fg: {:?}",
-                span.content
-            );
-        }
-        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, "[s] start  [q] quit", "spans reproduce the input");
-    }
-
-    #[test]
-    fn legend_spans_whiten_a_compound_key_as_one_unit() {
-        // A compound key (internal `/`, `or`, spaces) is whitened as a whole inside its
-        // single pair of brackets — one White span whose content is exactly the key phrase.
-        let base = Style::default().add_modifier(Modifier::DIM);
-        let spans = legend_spans("[k/j or ↑↓] scroll", base, true);
-        let whitened: Vec<&str> = spans
-            .iter()
-            .filter(|s| s.style.fg == Some(Color::White))
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert_eq!(whitened, vec!["k/j or ↑↓"], "the whole key is one accent");
-    }
-
-    #[test]
-    fn legend_spans_keep_a_follow_glyph_out_of_the_key() {
-        // In `[f] follow ●` only `f` is the key (inside the brackets) — the live
-        // `●`/`○` follow glyph stays in the label, base, so it is free to change with state.
-        let base = Style::default().add_modifier(Modifier::DIM);
-        for glyph in ['●', '○'] {
-            let spans = legend_spans(&format!("[f] follow {glyph}"), base, true);
-            let whitened: Vec<&str> = spans
-                .iter()
-                .filter(|s| s.style.fg == Some(Color::White))
-                .map(|s| s.content.as_ref())
-                .collect();
-            assert_eq!(
-                whitened,
-                vec!["f"],
-                "only `f` whitens, not the follow glyph"
-            );
-            let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-            assert_eq!(joined, format!("[f] follow {glyph}"));
-        }
-    }
-
-    #[test]
-    fn legend_spans_are_one_base_span_with_color_off() {
-        // With color off the legend degrades to a single base span, byte-identical to
-        // the input (brackets included), with no white — the readable NO_COLOR fallback.
-        let base = Style::default().add_modifier(Modifier::DIM);
-        let spans = legend_spans("[s] start  [q] quit", base, false);
-        assert_eq!(spans.len(), 1, "one span when color is off");
-        assert_eq!(spans[0].content.as_ref(), "[s] start  [q] quit");
-        assert_eq!(spans[0].style.fg, None, "no white with color off");
-    }
-
-    #[test]
-    fn legend_spans_leave_a_stray_open_bracket_as_prose() {
-        // A `[` with no closing `]` is not a key: the remainder (including the `[`) stays
-        // base prose — no panic, no partial-key accent.
-        let base = Style::default().add_modifier(Modifier::DIM);
-        let spans = legend_spans("draining [1 service", base, true);
-        assert!(
-            spans.iter().all(|s| s.style.fg != Some(Color::White)),
-            "an unclosed bracket introduces no white"
-        );
-        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(joined, "draining [1 service");
-    }
-
-    #[test]
     fn hint_line_never_whitens_prefix_or_affordance() {
         // A contextual legend footer with an active filter carries dynamic text — the
         // `▸ N name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
@@ -3981,7 +3847,7 @@ mod tests {
         // Blocking #1 ("do not oversell it"): the force-stop confirm modal must state BOTH
         // the blast-radius count AND, before `y`, what force does and does not do — it kills
         // the running work (the agent + its children die, so no orphaned side effect) but
-        // abandons the wedged *thread*, which only a daemon restart reclaims. A `[y] force`
+        // abandons the wedged *thread*, which only a daemon restart reclaims. A `y force`
         // key that over- or under-sells either half is exactly the failure this change and the
         // rip-out warn against. Asserted on the real render, so a future edit that drops
         // either honesty half fails.
@@ -4002,7 +3868,7 @@ mod tests {
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         // (1) the blast-radius count and the named target.
         assert!(
-            screen.contains("force-stop 1 stuck service(s)?"),
+            screen.contains("Force-stop 1 stuck service(s)?"),
             "the modal names the blast radius: {screen}"
         );
         assert!(
@@ -4019,10 +3885,78 @@ mod tests {
             screen.contains("abandons") && screen.contains("reclaim the thread"),
             "the modal warns the thread is abandoned and names the cure: {screen}"
         );
-        // The confirm legend.
+        // The confirm legend — bracket-free, keys whitened structurally.
         assert!(
-            screen.contains("[y] force") && screen.contains("[n] cancel"),
+            screen.contains("y force") && screen.contains("n cancel"),
             "the modal carries the y/n legend: {screen}"
+        );
+    }
+
+    #[test]
+    fn confirm_modal_whitens_keys_structurally_without_brackets() {
+        // The last `[y]`-bracket holdout: the confirm modal now renders its accept/cancel
+        // keys the same way the footers do — the `y`/`n` glyph whitens *structurally* (no
+        // `[ ]` around it), and under NO_COLOR it degrades to the footers' BOLD marker so the
+        // key stays legible with colour off. Target `noodles_dev` deliberately carries no `y`,
+        // and neither does any of the force copy, so the sole `y` cell is the accept key.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let seed = || {
+            let mut m = DashboardModel::seed(
+                "afkd.conf",
+                Instant::now(),
+                vec![CardModel::seed("noodles_dev", "trello", false)],
+            );
+            m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
+            m
+        };
+
+        // Colour on: no cell holds a bracket, and the lone `y` key cell is bright white.
+        let m = seed();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut y_cell: Option<(u16, u16)> = None;
+        for y in 0..h {
+            for x in 0..w {
+                let g = glyph(buf, x, y);
+                assert!(
+                    g != "[" && g != "]",
+                    "no bracket renders in the confirm modal at ({x},{y})"
+                );
+                if g == "y" {
+                    assert!(y_cell.is_none(), "the `y` key is the only `y` on screen");
+                    y_cell = Some((x, y));
+                }
+            }
+        }
+        let (yx, yy) = y_cell.expect("the accept key `y` renders");
+        assert_eq!(
+            cell_fg(buf, yx, yy),
+            Some(Color::White),
+            "the accept key whitens structurally under colour"
+        );
+
+        // Colour off: the `y` key stays distinguishable via the footers' BOLD marker.
+        let m = seed();
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let (yx, yy) = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| glyph(buf, x, y) == "y")
+            .expect("the accept key `y` renders with colour off");
+        assert!(
+            buf.cell((yx, yy))
+                .unwrap()
+                .modifier
+                .contains(Modifier::BOLD),
+            "the accept key stays legible via BOLD under NO_COLOR"
         );
     }
 
@@ -4030,7 +3964,7 @@ mod tests {
     fn fire_confirm_modal_states_the_count_lists_names_and_skipped() {
         // The group-`t` fire gate: the count in the title is authoritative, every eligible
         // name is listed, a bare `N skipped` line explains the shorter list, and the legend
-        // reads `[y] fire all  [n] cancel`. Asserted on the real render.
+        // reads `y fire all   n cancel` (bracket-free). Asserted on the real render.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -4062,7 +3996,7 @@ mod tests {
             "the modal shows the bare skipped line: {screen}"
         );
         assert!(
-            screen.contains("[y] fire all") && screen.contains("[n] cancel"),
+            screen.contains("y fire all") && screen.contains("n cancel"),
             "the modal carries the fire y/n legend: {screen}"
         );
     }
