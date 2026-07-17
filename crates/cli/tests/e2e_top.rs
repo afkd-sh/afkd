@@ -533,20 +533,21 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 
     // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
-    // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). Its
-    // merged `Liveness` cell shows the running-half `busy …` elapsed live over the wire. The
-    // `sleep 1` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the anchor once,
-    // then emits nothing — so the freeze holds: the cell reads just `busy …`, NOT a climbing
-    // `… ago, busy …`, because an executing command is not dead air.
+    // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). The
+    // run's elapsed rides the `▶ Busy {elapsed}` badge in the `State` column live over the wire
+    // (ADR-0030). The `sleep 1` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the
+    // anchor once, then emits nothing — so the freeze holds: the `Last Activity` age blanks
+    // (NOT a climbing `… ago`), because an executing command is not dead air, while the badge
+    // keeps ticking `Busy Ns`.
     tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("svc")
             && l.contains("🔷")
-            && l.contains("busy ")
+            && l.contains("Busy ")
             && !l.contains(" ago"))),
-        "the svc row never grew to 🔷 with a *frozen* `busy …` Liveness (no climbing `… ago`) \
-         while its silent command executed; last screen:\n{}",
+        "the svc row never grew to 🔷 with a ticking `Busy …` badge and a *frozen* (blank) \
+         `Last Activity` (no climbing `… ago`) while its silent command executed; last screen:\n{}",
         tui.screen()
     );
 
@@ -590,11 +591,11 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
-/// The list `Liveness` column's last-output age end-to-end (ADR-0030): the age since a
-/// service last emitted observable output, live over the wire, both **ticking** between emissions
-/// and **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its `Next` cell
-/// is blank and — while `Idle` — no `busy …` elapsed shows either, leaving the bare `Ns ago` age the
-/// *only* duration token on the row) has a `run` that **echoes output**. The service's arming
+/// The list `Last Activity` column's last-output age end-to-end (ADR-0030): the age
+/// since a service last emitted observable output, live over the wire, both **ticking** between
+/// emissions and **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its
+/// `Next` cell is blank and — while `Idle` — no `▶ Busy {elapsed}` badge shows either, leaving the
+/// bare `Ns ago` age the *only* duration token on the row) has a `run` that **echoes output**. The service's arming
 /// already counts as observable output (a persisted trace node the on-attach backfill seeds), so
 /// its age starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s ago →
 /// 1s ago → 2s ago …`). A force-fire (`t`) then echoes a fresh line, so the client folds

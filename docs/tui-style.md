@@ -48,7 +48,8 @@ the help overlay (`help.rs`), so coverage is total.
 verb **fire** (a trigger fires) vs. noun **run** (the execution it starts);
 **Fails** / **Failures** (fire failures) vs. **errors** (swallowed
 diagnostics); **orphan** vs. **stale** (the two reconcile sigils, `!`/`*`);
-**Activity** / **Last Activity** (the merged liveness signal). One concept is
+**Activity** / **Last Activity** (the last-output age signal — the run elapsed
+rides the `▶ Busy` badge, not this column, ADR-0030). One concept is
 never spelled two ways across surfaces.
 
 *Enforced by* the info-view `!header.contains("Errors")` guard (`shell.rs`) plus
@@ -61,7 +62,9 @@ Pick the right formatter for the surface — **do not reinvent** one. They diver
 **on purpose**:
 
 - `layout::format_elapsed` — two-unit word form, secs dropped above the hour
-  (`1m 30s`, `43m`); the list `Liveness` cell.
+  (`1m 30s`, `43m`); feeds **both** the list `Last Activity` age (`{age} ago`) and
+  the `▶ Busy {elapsed}` badge in the `State` cell (ADR-0030 — the run elapsed
+  rides the badge, not the age cell). One formatter, no fourth variant.
 - `layout::format_next` — single-unit coarse countdown (`in 5m`); the `Next` cell.
 - `logview::format_elapsed` — clock `MM:SS`; the log follow tail. (Same name as
   `layout::format_elapsed`, **different shape** — the name clash is documented on

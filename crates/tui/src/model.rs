@@ -469,10 +469,10 @@ impl CardModel {
     ///
     /// The predicate is `Badge::Starting` (its `init` is arming) **or**
     /// `in_flight_since.is_some()` (a fire is live). The second clause is byte-identical to
-    /// [`liveness_cell`](crate::layout::liveness_cell)'s notion of "a fire is running" (its
-    /// `for …` half) — it is set with `Badge::Busy` at `FireStarted` and cleared by
-    /// `complete_fire` on `FireOk`/`FireFailed` — so the icon size and the `Liveness` column's
-    /// elapsed read one truth, not a third notion of busyness:
+    /// [`liveness_cell`](crate::layout::liveness_cell)'s notion of "a fire is running" (which
+    /// gates its leaf-freeze) — it is set with `Badge::Busy` at `FireStarted` and cleared by
+    /// `complete_fire` on `FireOk`/`FireFailed` — so the icon size and the `▶ Busy {elapsed}`
+    /// badge read one truth, not a third notion of busyness:
     ///
     /// - `Busy` → true: `FireStarted` sets `in_flight_since = Some` alongside the badge (the
     ///   sole `Busy` writer), so the fire clause always covers it (locked by a unit test).
@@ -483,7 +483,7 @@ impl CardModel {
     ///   `Starting`.
     ///
     /// `Starting` only *extends* the fire notion to the init/arming phase, which has no fire
-    /// clock yet — a `Starting` card's `Liveness` cell shows no `for …` elapsed while its icon
+    /// clock yet — a `Starting` card's badge shows no `{elapsed}` while its icon
     /// is large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`), it
     /// cannot oscillate between workflow steps: large from fire-start through fire-settle,
     /// once each.
@@ -734,14 +734,16 @@ pub struct GroupRollup {
     /// the one thing that must survive a collapse.
     pub any_crashed: bool,
     /// The **most recent** member [`last_activity_at`](CardModel::last_activity_at) — the
-    /// last-output-age half of the group `Liveness` cell answers "this group was last alive X
+    /// group `Last Activity` cell's age answers "this group was last alive X
     /// ago". The *max* instant over members (the newest last-output time), the mirror of
     /// [`oldest_in_flight_since`](Self::oldest_in_flight_since)'s *min*; `None` when no member
     /// has ever been active. Clock-free — the layout ages it against `now`.
     pub latest_activity: Option<Instant>,
     /// The **earliest** member [`in_flight_since`](CardModel::in_flight_since), i.e. the
-    /// **longest-running** member — the `for …` half of the group `Liveness` cell answers "how long
-    /// has this group been stuck". `None` when no member is in flight.
+    /// **longest-running** member. It no longer renders an elapsed (a member's run clock rides
+    /// its own `▶ Busy` badge, and a header carries no badge); it now only tells the group
+    /// `Last Activity` cell that *a* member is in flight, gating the leaf-freeze/blank. `None`
+    /// when no member is in flight.
     pub oldest_in_flight_since: Option<Instant>,
     /// Whether **any** member has an executing command/tool leaf open right now (the OR of
     /// members' [`TraceTree::has_open_leaf`](crate::tracetree::TraceTree::has_open_leaf)) —
@@ -1872,8 +1874,8 @@ impl DashboardModel {
     /// Re-derived from the model
     /// by name rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
     /// only the member count), matching `visible_rows`'s recompute-per-call posture — N is
-    /// small. See [`GroupRollup`] for the aggregation rules (notably the
-    /// earliest-in-flight `for …` elapsed of the `Liveness` cell).
+    /// small. See [`GroupRollup`] for the aggregation rules (notably the earliest-in-flight
+    /// instant that gates the group `Last Activity` cell's leaf-freeze).
     pub fn group_rollup(&self, name: &str) -> GroupRollup {
         let members: Vec<&CardModel> = self
             .visible_cards()
@@ -7211,7 +7213,7 @@ mod tests {
         }
 
         // A live fire executes: `in_flight_since.is_some()` carries it (byte-identical to
-        // `liveness_cell`'s `for …` in-flight notion).
+        // `liveness_cell`'s in-flight notion, which gates its leaf-freeze).
         c.badge = Badge::Busy;
         c.in_flight_since = Some(Instant::now());
         assert!(c.is_executing(), "Busy + live fire ⇒ large");

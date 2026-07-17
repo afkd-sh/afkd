@@ -282,20 +282,25 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` is
 /// the lone flex sink ([`SERVICE_COL_MIN`]), taking whatever the fixed columns leave
 /// (ADR-0070 — the old Activity *sparkline* that used to be the sink is gone; unrelated to the
-/// ADR-0030 `Liveness` elapsed+last-output-age column, which is a fixed-width cell here).
+/// ADR-0030 `Last Activity` last-output-age column, which is a fixed-width cell here).
 ///
-/// The `State` column width: the glyph + space + widest label (`Starting`/`Stopping`).
-const STATE_COL_WIDTH: u16 = 11;
+/// The `State` column width: the glyph + space + widest label — but the widest cell is no
+/// longer a bare label. A live `▶ Busy` fire appends its run elapsed as `Busy {elapsed}`
+/// (ADR-0030), so the reserve holds that composite at the 3-digit-day ceiling —
+/// `▶`(1), ` `(1), `Busy`(4), ` `(1), `365d 23h`(8) = 15 — which also clears the wider bare
+/// labels (`Starting`/`Stopping` → glyph, space, 8 = 10). A `Constraint::Length` cell truncates
+/// without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
+const STATE_COL_WIDTH: u16 = 15;
 /// The `Trigger` column width.
 const TRIGGER_COL_WIDTH: u16 = 16;
-/// The `Liveness` column width (ADR-0030): the folded elapsed + last-output age. A
-/// **format-derived**, stable reserve holding the widest worded busy composite at the same
-/// 3-digit-day ceiling the two retired `Activity`/`Elapsed` columns honored — `365d 23h ago,
-/// busy 365d 23h` = `365d 23h`(8) + ` ago, busy `(11) + `365d 23h`(8) = 27 — which also holds
-/// the `"Last Activity"` header (13). A `Constraint::Length` cell
-/// truncates without an ellipsis, so [`liveness_cell_fits_its_column`] pins this against drift;
-/// a >3-digit-day fire clips like every `Length` cell (unchanged precedent).
-const LIVENESS_COL_WIDTH: u16 = 27;
+/// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
+/// The running fire's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
+/// cell is now a bare `{age} ago`, not the old folded composite. The widest content
+/// (`365d 23h ago` = 12) fits under the `"Last Activity"` header (13), which now sets the floor.
+/// A `Constraint::Length` cell truncates without an ellipsis, so
+/// [`liveness_cell_fits_its_column`] pins this against drift; a >3-digit-day age clips like
+/// every `Length` cell (unchanged precedent).
+const LIVENESS_COL_WIDTH: u16 = 13;
 /// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
 /// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
 /// (4 — ratatui does not auto-fit headers) and the widest bare single-unit value
@@ -647,13 +652,26 @@ fn badge_style(badge: Badge, color: bool) -> Style {
 /// service row and a **crashed** group header (which renders [`Badge::Crashed`]), so the two
 /// state cells can never drift (ADR-0064). Owns its strings (`glyph().to_string()`; `label()`
 /// is `'static`), so the cell borrows nothing from the row.
-fn badge_cell(badge: Badge, color: bool) -> Cell<'static> {
-    let state = Line::from(vec![
-        Span::raw(badge.glyph().to_string()),
-        Span::raw(" "),
-        Span::raw(badge.label()),
-    ]);
-    Cell::from(state).style(badge_style(badge, color))
+///
+/// When `elapsed` is `Some` (a live `▶ Busy` fire, ADR-0030), the run's elapsed appends to the
+/// label as `Busy {elapsed}` — the running signal reads next to its badge instead of at the
+/// far-right `Last Activity` cell. The whole label inherits the badge's own accent
+/// ([`badge_style`], unchanged: `Busy` is cyan+bold), so the elapsed carries the same tint. Only
+/// [`Badge::Busy`] is ever passed a `Some` here (the caller gates it), so no other state grows a
+/// composite label.
+fn badge_cell(badge: Badge, elapsed: Option<&str>, color: bool) -> Cell<'static> {
+    Cell::from(Line::from(badge_state_text(badge, elapsed))).style(badge_style(badge, color))
+}
+
+/// The exact text a `State` cell renders — `"{glyph} {label}"`, with the run elapsed appended
+/// as `{label} {elapsed}` for a live `▶ Busy` fire ([`badge_cell`]). Factored out so the
+/// [`state_cell_fits_its_column`](tests::state_cell_fits_its_column) width-pin measures the same
+/// string the cell paints, not a re-typed copy of the composition.
+fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
+    match elapsed {
+        Some(e) => format!("{} {} {e}", badge.glyph(), badge.label()),
+        None => format!("{} {}", badge.glyph(), badge.label()),
+    }
 }
 
 /// The accent style for the header status dot, by run state (the palette's header
@@ -1430,9 +1448,11 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
         // one state that must survive a collapse — and nothing in the resting/healthy case
         // (no busy/idle/stopped aggregate).
-        Column::State => match row.kind {
-            RowKind::Service { badge, .. } => badge_cell(badge, color),
-            RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, color),
+        Column::State => match &row.kind {
+            RowKind::Service { badge, elapsed, .. } => {
+                badge_cell(*badge, elapsed.as_deref(), color)
+            }
+            RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, None, color),
             // A group with no crash, and every peek row, carry no state badge.
             RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
         },
@@ -3295,11 +3315,12 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
 
         // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Liveness` column can render — the worded busy composite (`{age} ago, busy
-        // {elapsed}`) and the bare idle age (`{age} ago`) — must fit LIVENESS_COL_WIDTH, or a
-        // long-running/long-idle row silently clips (ADR-0030). The width is format-**derived**
-        // (the 3-digit-day ceiling), so drive `liveness_cell` at every unit band up to that
-        // ceiling and pin the real worst case, not a hand-typed string.
+        // `Last Activity` column can render must fit LIVENESS_COL_WIDTH, or a long-idle row
+        // silently clips (ADR-0030). The run elapsed moved onto the `▶ Busy` badge
+        // ([`state_cell_fits_its_column`]), so the widest cell here is now just the bare age
+        // `{age} ago` — but the `"Last Activity"` header is wider still, so it sets the floor.
+        // The width is format-**derived** (the 3-digit-day ceiling), so drive `liveness_cell` at
+        // every unit band and pin the real worst case, not a hand-typed string.
         let now = Instant::now();
         // Each unit boundary plus the 3-digit-day upper bound the width reserves for.
         let bounds = [
@@ -3312,32 +3333,125 @@ mod tests {
             86_400,
             365 * 86_400 + 23 * 3600,
         ];
-        for &e in &bounds {
-            for &a in &bounds {
-                // Busy composite: both facets at their widest simultaneously.
-                let busy = liveness_cell(
-                    Some(now),
-                    Some(now),
-                    false,
-                    now + Duration::from_secs(e.max(a)),
-                );
+        for &a in &bounds {
+            // Age-only, in-flight or idle alike — the cell is `{age} ago` at every band (an
+            // open leaf only ever *blanks* it, which trivially fits).
+            for in_flight in [None, Some(now)] {
+                let cell = liveness_cell(in_flight, Some(now), false, now + Duration::from_secs(a));
                 assert!(
-                    UnicodeWidthStr::width(busy.as_str()) as u16 <= LIVENESS_COL_WIDTH,
-                    "the busy Liveness cell {busy:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
+                    UnicodeWidthStr::width(cell.as_str()) as u16 <= LIVENESS_COL_WIDTH,
+                    "the Last Activity cell {cell:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
                 );
             }
-            // Idle age-only: `{age} ago` at every band.
-            let idle = liveness_cell(None, Some(now), false, now + Duration::from_secs(e));
-            assert!(
-                UnicodeWidthStr::width(idle.as_str()) as u16 <= LIVENESS_COL_WIDTH,
-                "the idle Liveness cell {idle:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
-            );
         }
-        // The `Liveness` header must itself fit the column, or the title clips instead of values.
+        // The `Last Activity` header must itself fit the column (it is the floor now, ≥ any
+        // value), or the title clips instead of the values.
         assert!(
             Column::Liveness.label().chars().count() as u16 <= LIVENESS_COL_WIDTH,
             "the {:?} header must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
             Column::Liveness.label(),
+        );
+    }
+
+    #[test]
+    fn state_cell_fits_its_column() {
+        use crate::layout::format_elapsed;
+        use unicode_width::UnicodeWidthStr;
+
+        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every `State` cell —
+        // the bare badge labels *and* the live `▶ Busy {elapsed}` composite (ADR-0030) — must
+        // fit STATE_COL_WIDTH, or a long-running row's badge silently clips. The width is
+        // format-**derived** (the 3-digit-day elapsed ceiling), so drive `badge_state_text` (the
+        // exact string `badge_cell` paints) with the real formatter at every unit band up to that
+        // ceiling and pin the worst case, not a hand-typed string.
+        let bounds = [
+            0u64,
+            59,
+            60,
+            59 * 60,
+            3600,
+            23 * 3600,
+            86_400,
+            365 * 86_400 + 23 * 3600,
+        ];
+        for &e in &bounds {
+            let elapsed = format_elapsed(Duration::from_secs(e));
+            let text = badge_state_text(Badge::Busy, Some(&elapsed));
+            assert!(
+                UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
+                "the busy State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
+            );
+        }
+        // Every bare badge label (no elapsed) fits too — the widest is `Starting`/`Stopping`.
+        for badge in [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ] {
+            let text = badge_state_text(badge, None);
+            assert!(
+                UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
+                "the bare {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
+            );
+        }
+        // The `State` header must itself fit the column, or the title clips instead of values.
+        assert!(
+            Column::State.label().chars().count() as u16 <= STATE_COL_WIDTH,
+            "the {:?} header must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
+            Column::State.label(),
+        );
+    }
+
+    #[test]
+    fn badge_state_text_appends_elapsed_only_for_busy() {
+        // The `State` cell composition (ADR-0030): a live `▶ Busy` fire renders
+        // `▶ Busy {elapsed}` — glyph, label, then the run elapsed — while every other badge, and
+        // a `Busy` with no elapsed, renders the bare `{glyph} {label}`. The elapsed rides the
+        // badge, so the running clock reads next to the state word, not in the far-right cell.
+        assert_eq!(
+            badge_state_text(Badge::Busy, Some("3m 45s")),
+            "▶ Busy 3m 45s",
+            "a live Busy fire carries its run elapsed on the badge"
+        );
+        assert_eq!(
+            badge_state_text(Badge::Busy, None),
+            "▶ Busy",
+            "a Busy badge with no in-flight elapsed is the bare label"
+        );
+        // Other badges never carry an elapsed (the caller only ever passes `Some` for `Busy`).
+        assert_eq!(badge_state_text(Badge::Stopping, None), "■ Stopping");
+        assert_eq!(badge_state_text(Badge::Idle, None), "● Idle");
+        assert_eq!(badge_state_text(Badge::Crashed, None), "✕ Crashed");
+    }
+
+    #[test]
+    fn a_busy_row_shows_its_run_elapsed_on_the_badge_not_the_age_cell() {
+        // End-to-end through the real list render (ADR-0030): a busy service running 3m 45s,
+        // last silent 2m 5s ago, shows `Busy 3m 45s` in the `State` column and a bare `2m 5s
+        // ago` in `Last Activity` — the run elapsed rides the badge, the age cell carries one
+        // number. The lowercase `busy` composite (`… ago, busy …`) is gone from the row.
+        let (w, h) = (100u16, 24u16);
+        let mut m = one_service_model();
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].in_flight_since = Some(m.started); // fire started at t0
+        m.cards[0].last_activity_at = Some(m.started + Duration::from_secs(100)); // last output 100s in
+        let now = m.started + Duration::from_secs(325); // 5m 25s elapsed, 3m 45s since output
+        let buf = render_list_buf_at(&m, now, w, h, false);
+        let text = whole_buf(buf.backend().buffer(), w, h);
+        assert!(
+            text.contains("Busy 5m 25s"),
+            "the run elapsed rides the ▶ Busy badge in the State column: {text:?}"
+        );
+        assert!(
+            text.contains("3m 45s ago"),
+            "the Last Activity cell shows the bare silence age: {text:?}"
+        );
+        assert!(
+            !text.contains("busy "),
+            "the lowercase `busy …` composite is gone from the age cell: {text:?}"
         );
     }
 
@@ -6289,14 +6403,15 @@ mod tests {
     #[test]
     fn pinned_clock_freezes_elapsed_cell() {
         // AC "stop the motion" (timer half): the board is frozen by pinning the render
-        // clock, so a redraw at the same instant is byte-identical (the `now`-fed liveness
-        // cell holds), while a redraw at a later instant advances it. Scoped to what a
-        // `list_view` render can prove: the `now`-dependent cell is `liveness_cell`, so
-        // this proves the timer freeze — the driver feeds one `frozen` instant to every draw.
+        // clock, so a redraw at the same instant is byte-identical (the `now`-fed timer cells
+        // hold), while a redraw at a later instant advances it. Scoped to what a `list_view`
+        // render can prove: the `now`-dependent cell for a busy row is the `▶ Busy {elapsed}`
+        // badge (ADR-0030 — the run elapsed moved there off the `Last Activity` age), so this
+        // proves the timer freeze — the driver feeds one `frozen` instant to every draw.
         use crate::event::ServiceEvent;
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
-        // A busy (in-flight) card gives `liveness_cell` a non-empty `busy …` value to freeze.
+        // A busy (in-flight) card gives the `▶ Busy` badge a ticking elapsed to freeze.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "svc".into(),
@@ -6321,14 +6436,14 @@ mod tests {
             frozen, moved,
             "a draw at a later instant advances the elapsed cell (proving the freeze bites)"
         );
-        // The delta is the liveness cell: `for 3s` at `t`, `for 8s` at `later`.
+        // The delta is the `▶ Busy` badge elapsed: `Busy 3s` at `t`, `Busy 8s` at `later`.
         assert!(
-            frozen.contains("3s"),
-            "liveness reads for 3s at t: {frozen:?}"
+            frozen.contains("Busy 3s"),
+            "the badge reads Busy 3s at t: {frozen:?}"
         );
         assert!(
-            moved.contains("8s"),
-            "liveness reads for 8s at later: {moved:?}"
+            moved.contains("Busy 8s"),
+            "the badge reads Busy 8s at later: {moved:?}"
         );
     }
 
