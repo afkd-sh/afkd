@@ -60,6 +60,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::bare(""),
             Hint::note("!", "Orphan (removed from config)"),
             Hint::note("*", "Stale (new config; press r to adopt)"),
+            Hint::note("🔷", "Executing now (init/run/cleanup)"),
             Hint::note("🔸", "Had failed fires (clears on restart)"),
         ],
         ViewMode::Log { .. } => vec![
@@ -143,6 +144,9 @@ mod tests {
             "Expand group",
             // The bulk-fold row (`E`/`C`) the list view now binds.
             "Expand all / collapse all groups",
+            // The default-icon legend: 🔷 grows while service code runs, 🔸 once a fire failed.
+            "Executing now (init/run/cleanup)",
+            "Had failed fires (clears on restart)",
         ] {
             assert!(
                 list.contains(needle),
@@ -157,11 +161,11 @@ mod tests {
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {
-                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) plus the 🔸
-                // failed-fires icon note are the glyph rows.
+                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) plus the two icon
+                // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
                 Hint::Note { glyph, .. } => assert!(
-                    glyph == "!" || glyph == "*" || glyph == "🔸",
-                    "a sigil row is the !, * or 🔸 note, got {glyph:?}"
+                    glyph == "!" || glyph == "*" || glyph == "🔷" || glyph == "🔸",
+                    "a sigil row is the !, *, 🔷 or 🔸 note, got {glyph:?}"
                 ),
                 Hint::Key { .. } => {}
                 // The only bare row is the empty separator between the pressable keys and the

@@ -387,6 +387,97 @@ fn top_default_icon_flips_to_warning_on_a_failed_fire() {
     );
 }
 
+/// The default-icon **size** flip end-to-end: a
+/// default-icon service *grows* its diamond to the large 🔷 while it is executing service code,
+/// and shrinks back once parked — so the leftmost icon strip alone shows what is running. A
+/// `none`-trigger `svc` (default icon, never self-fires) has a **slow, failing** `run`
+/// (`sleep 1; false`) so a force-fire holds a catchable in-flight window: force-fired with `t`,
+/// its row grows 🔹 → 🔷 (executing, still clean) while the run sleeps, then settles to 🔸
+/// (parked, failed) once the fire faults and the fail counter ticks. A second force-fire then
+/// shows 🔶 (executing **and** failed) — proving the full 2×2 (size × color) crosses the real
+/// wire at the single `card_icon` chokepoint, not just in a unit view. Complements
+/// `top_default_icon_flips_to_warning_on_a_failed_fire`, which pins the parked color axis with a
+/// fast fire; here the slow fire exposes the activity axis.
+#[test]
+fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger none
+          run { run_cmd "sleep 1; false" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Parked and clean on attach: a `none` service never self-fires, so the default-icon svc row
+    // renders the small 🔹 and settles `Idle`.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔹") && l.contains("Idle"))),
+        "the svc row never rendered its parked 🔹 icon; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
+    // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet).
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔷"))),
+        "the svc row never grew to the large 🔷 while its fire executed; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The fire faults: the row shrinks back to the small diamond, now orange (🔸) — parked, with
+    // a failed fire on the counter.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔸") && l.contains("Idle"))),
+        "the svc row never shrank to the parked 🔸 after its fire faulted; last screen:\n{}",
+        tui.screen()
+    );
+
+    // A second force-fire, now with a failed fire behind it: the row shows the large *orange*
+    // diamond 🔶 — the last 2×2 cell (executing × failed) over the wire.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔶"))),
+        "the svc row never grew to the large orange 🔶 on a re-fire with failed fires; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The on-attach backfill end-to-end (ADR-0068/ADR-0063): a `afkd top` client
 /// seeds each service's run tree and log from its **latest persisted run on disk** when it
 /// attaches — so a run that completed while a client was *not* watching is still shown, and a

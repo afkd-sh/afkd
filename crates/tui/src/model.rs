@@ -439,6 +439,36 @@ impl CardModel {
     fn is_in_flight(&self) -> bool {
         self.in_flight_since.is_some() && matches!(self.badge, Badge::Busy | Badge::Stopping)
     }
+
+    /// Whether the service is **executing service-defined code right now** — its `init`
+    /// (arming), a fire (`run`), or its cleanup — as opposed to merely being alive. The
+    /// render layer grows the default icon to the large diamond ([`card_icon`]) exactly
+    /// while this holds, so the leftmost glyph strip answers "is anything running?" at a
+    /// glance (deliberately redundant with the `▶ Busy` badge).
+    ///
+    /// The predicate is `Badge::Starting` (its `init` is arming) **or**
+    /// `in_flight_since.is_some()` (a fire is live). The second clause is byte-identical to
+    /// [`elapsed_cell`](crate::layout::elapsed_cell)'s notion of "a fire is running" — it is
+    /// set with `Badge::Busy` at `FireStarted` and cleared by `complete_fire` on
+    /// `FireOk`/`FireFailed` — so the icon size and the `Elapsed` column read one truth, not
+    /// a third notion of busyness:
+    ///
+    /// - `Busy` → true: `FireStarted` sets `in_flight_since = Some` alongside the badge (the
+    ///   sole `Busy` writer), so the fire clause always covers it (locked by a unit test).
+    /// - Draining **mid-fire** (`Stopping` + `in_flight_since.is_some()`) → true; a settling
+    ///   `Stopping` whose fire already cleared → false. The fire clause makes exactly this
+    ///   distinction (it mirrors [`is_in_flight`](Self::is_in_flight) sans the badge gate).
+    /// - `Idle` / `Stopped` / `Crashed` → false: none carries `in_flight_since` and none is
+    ///   `Starting`.
+    ///
+    /// `Starting` only *extends* the fire notion to the init/arming phase, which has no fire
+    /// clock yet — a `Starting` card's `Elapsed` cell is legitimately blank while its icon is
+    /// large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`), it
+    /// cannot oscillate between workflow steps: large from fire-start through fire-settle,
+    /// once each.
+    pub(crate) fn is_executing(&self) -> bool {
+        self.badge == Badge::Starting || self.in_flight_since.is_some()
+    }
 }
 
 /// A pure UI intent: a key translated by the shell into a model operation. The
@@ -7033,6 +7063,61 @@ mod tests {
         assert!(card(&m, "svc").in_flight_since.is_none());
         assert_eq!(m.in_flight_count(), 0);
         assert_eq!(m.in_flight_services().count(), 0);
+    }
+
+    #[test]
+    fn is_executing_means_running_service_code_not_merely_alive() {
+        // The icon-size predicate (`card_icon` grows the default diamond while this holds):
+        // large means service code is running now (init/run/cleanup), never just a non-terminal
+        // badge. Walk every state and pin the activity axis the icon draws from.
+
+        // `Starting` — its `init` executes — is large without any fire clock yet.
+        let mut c = CardModel::seed("svc", "manual", false);
+        assert_eq!(c.badge, Badge::Starting);
+        assert!(c.in_flight_since.is_none());
+        assert!(c.is_executing(), "Starting: init executes ⇒ large");
+
+        // The terminal / parked states never execute service code.
+        for badge in [Badge::Idle, Badge::Stopped, Badge::Crashed] {
+            c.badge = badge;
+            c.in_flight_since = None;
+            assert!(!c.is_executing(), "{badge:?} ⇒ small");
+        }
+
+        // A live fire executes: `in_flight_since.is_some()` carries it (byte-identical to
+        // `elapsed_cell`'s in-flight notion).
+        c.badge = Badge::Busy;
+        c.in_flight_since = Some(Instant::now());
+        assert!(c.is_executing(), "Busy + live fire ⇒ large");
+
+        // Drain distinction: Stopping mid-fire (live marker) executes; a settling Stopping does
+        // not — exactly the case the fire clause draws.
+        c.badge = Badge::Stopping;
+        assert!(c.is_executing(), "Stopping + live fire ⇒ large");
+        c.in_flight_since = None;
+        assert!(!c.is_executing(), "settling Stopping (no fire) ⇒ small");
+    }
+
+    #[test]
+    fn busy_always_carries_the_in_flight_marker() {
+        // The chosen predicate would render a hypothetical `Busy`-without-`in_flight_since`
+        // small, but that state is unreachable: `FireStarted` is the sole `Busy` writer and
+        // sets both together. Lock the invariant so a future `Busy` writer can't silently go
+        // small.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Busy);
+        assert!(
+            c.in_flight_since.is_some(),
+            "FireStarted sets in_flight_since with Busy",
+        );
+        assert!(c.is_executing());
     }
 
     #[test]

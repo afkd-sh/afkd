@@ -558,11 +558,36 @@ pub(crate) const DEFAULT_ICON: &str = "🔹";
 /// it — the info view's `Failures` row is the truth for those); only the default flips.
 pub(crate) const WARN_ICON: &str = "🔸";
 
+/// The **executing** twin of [`DEFAULT_ICON`] — 🔷 (U+1F537), the *large* blue diamond — shown
+/// in place of the default while a clean service is executing service code (init/run/cleanup),
+/// per [`is_executing`](crate::model::CardModel::is_executing). The diamond *grows* rather than
+/// changing hue, so the leftmost glyph strip answers "is anything running?" at a glance. This is
+/// deliberately redundant with the `▶ Busy` badge (the icon strip is the glanceable left-edge
+/// summary) — do not "deduplicate" it away. Same 2-cell emoji width class as 🔹 (all four
+/// diamonds are asserted equal-width), so a size swap never reflows the tree.
+pub(crate) const EXEC_ICON: &str = "🔷";
+
+/// The **executing + failed** twin — 🔶 (U+1F536), the *large* orange diamond — shown while a
+/// service with failed fires (`card.fail > 0`) is executing. The large/small axis carries
+/// activity (executing vs. parked) and the blue/orange axis carries health (clean vs.
+/// has-failed-fires), so 🔹🔸🔷🔶 form the full 2×2. Same 2-cell width class and same deliberate
+/// badge redundancy as [`EXEC_ICON`].
+pub(crate) const EXEC_WARN_ICON: &str = "🔶";
+
 /// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
 /// place the default is applied, so the rendered service cell always measures the same
-/// icon text (a stable width via `unicode-width`). A card wearing the **default** icon and
-/// carrying failed fires (`card.fail > 0`) shows [`WARN_ICON`] instead; a custom icon is
-/// returned verbatim (the operator chose it — the info view's `Failures` row is the truth).
+/// icon text (a stable width via `unicode-width`). A card wearing the **default** icon
+/// carries two independent cues, a 2×2 over `(fail > 0, is_executing())`:
+///
+/// | | clean | failed fires (`fail > 0`) |
+/// | --- | --- | --- |
+/// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
+/// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
+///
+/// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing))
+/// and turns *orange* once a fire has failed (clearing when the fail counter resets on restart).
+/// A custom icon is returned verbatim (the operator chose it — the info view's `Failures` row
+/// is the truth, and its icon is never resized).
 ///
 /// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
 /// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-config`'s `validate`),
@@ -570,10 +595,11 @@ pub(crate) const WARN_ICON: &str = "🔸";
 /// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        if card.fail > 0 {
-            WARN_ICON
-        } else {
-            DEFAULT_ICON
+        match (card.fail > 0, card.is_executing()) {
+            (false, false) => DEFAULT_ICON, // 🔹 parked, clean
+            (true, false) => WARN_ICON,     // 🔸 parked, failed
+            (false, true) => EXEC_ICON,     // 🔷 executing, clean
+            (true, true) => EXEC_WARN_ICON, // 🔶 executing, failed
         }
     } else {
         &card.icon
@@ -981,6 +1007,18 @@ mod tests {
             .collect()
     }
 
+    /// Park every card to `Badge::Idle` — a normal armed, waiting service. A bare
+    /// `CardModel::seed` leaves the card `Badge::Starting`, which now renders the *large*
+    /// executing diamond (🔷/🔶) via [`card_icon`]; structural render tests that pin the
+    /// *small* 🔹/🔸 in exact strings park their cards so those glyphs stand. Applied
+    /// per-test rather than in the shared `model()`/`grouped()` helpers, since the
+    /// `Starting`-badge/footer assertions elsewhere depend on the seed default.
+    fn park(m: &mut DashboardModel) {
+        for card in &mut m.cards {
+            card.badge = Badge::Idle;
+        }
+    }
+
     /// The badge of a service row (panics on a group header — a test that reads a badge is
     /// asserting over a service).
     #[track_caller]
@@ -1148,7 +1186,8 @@ mod tests {
 
     #[test]
     fn one_row_per_service_with_each_field() {
-        let m = model();
+        let mut m = model();
+        park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         let v = view(&m, m.started);
         // Two services under one leading `📜 afkd.conf` header, so three rows: the header
         // then the two connector-indented services.
@@ -1191,7 +1230,8 @@ mod tests {
         // Two file-derived groups in first-member order, each leading its Service cell
         // with the chevron in front of the `icon name`, and a pluralized member count in
         // Trigger; the members render `├─`/`└─` connectors.
-        let m = grouped();
+        let mut m = grouped();
+        park(&mut m); // pin the small 🔹 members (seeded cards are `Starting` → large otherwise)
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 5);
 
@@ -1240,16 +1280,17 @@ mod tests {
     }
 
     #[test]
-    fn default_icon_flips_to_warning_on_failed_fires() {
-        // AC: a default-icon service wears 🔹 while clean, 🔸 once it has had a failed fire, and
-        // 🔹 again after the counter resets (restart). A custom icon is left alone. Drive it over
-        // the real grouped tree so the flip rides the actual service cell the list renders.
+    fn default_icon_carries_health_and_activity_as_a_2x2() {
+        // AC: a default-icon service's diamond encodes health × activity as the full 2×2 —
+        // 🔹 parked+clean, 🔸 parked+failed, 🔷 executing+clean, 🔶 executing+failed — and shrinks
+        // back when parked. A draining service with a still-running fire stays large; a settling
+        // drain is small. A custom icon never flips or resizes in any state. Drive it over the
+        // real grouped tree so each glyph rides the actual service cell the list renders.
         let mut m = grouped();
         // Mirror the wire: a current daemon resolves an omitted `icon` to the literal 🔹
-        // (config layer), so s1 (web.conf) arrives carrying `DEFAULT_ICON`, not an empty string —
-        // the flip must still fire. s2 (web.conf) is left blank to also cover the older-daemon
-        // empty-value path. s3 (workers.conf) gets a custom icon to prove the custom arm is
-        // untouched.
+        // (config layer), so s1 (web.conf) arrives carrying `DEFAULT_ICON`, not an empty string.
+        // s2 (web.conf) is left blank to also cover the older-daemon empty-value path. s3
+        // (workers.conf) gets a custom icon to prove the custom arm never flips or resizes.
         m.cards[0].icon = DEFAULT_ICON.to_string();
         m.cards[2].icon = String::new();
         m.cards[1].icon = "🤖".to_string();
@@ -1263,61 +1304,147 @@ mod tests {
                 .service
                 .clone()
         };
+        // The cell carries exactly one diamond, and it is `want` — none of the other three.
+        let assert_only = |v: &ListView, name: &str, want: &str| {
+            let c = cell(v, name);
+            for icon in [DEFAULT_ICON, WARN_ICON, EXEC_ICON, EXEC_WARN_ICON] {
+                let n = c.matches(icon).count();
+                let expect = if icon == want { 1 } else { 0 };
+                assert_eq!(n, expect, "{name}: {icon} count in {c:?}");
+            }
+        };
+        // Set s1's (activity, health): parked = Idle + no in-flight, executing = Busy + in-flight.
+        let park_s1 = |m: &mut DashboardModel, fail: u64| {
+            m.cards[0].badge = Badge::Idle;
+            m.cards[0].in_flight_since = None;
+            m.cards[0].fail = fail;
+        };
+        let run_s1 = |m: &mut DashboardModel, fail: u64| {
+            m.cards[0].badge = Badge::Busy;
+            m.cards[0].in_flight_since = Some(m.started);
+            m.cards[0].fail = fail;
+        };
 
-        // Clean start: every default-icon service shows 🔹, the custom one shows its glyph.
-        let v = view(&m, m.started);
-        assert!(cell(&v, "s1").contains(DEFAULT_ICON), "s1 clean ⇒ 🔹");
-        assert!(!cell(&v, "s1").contains(WARN_ICON), "s1 clean ⇒ no 🔸");
-        assert!(cell(&v, "s3").contains("🤖"), "s3 keeps its custom icon");
+        // The full 2×2 on the default-iconed s1.
+        park_s1(&mut m, 0);
+        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 parked, clean
+        park_s1(&mut m, 2);
+        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed
+        run_s1(&mut m, 0);
+        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // 🔷 executing, clean
+        run_s1(&mut m, 2);
+        assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // 🔶 executing, failed
 
-        // A failed fire on the default-icon s1 flips it to 🔸; the custom-icon s3 (also failed)
-        // keeps its glyph — only the default flips (decision #1).
-        m.cards[0].fail = 2;
-        m.cards[1].fail = 5;
-        let v = view(&m, m.started);
-        assert!(cell(&v, "s1").contains(WARN_ICON), "s1 failed ⇒ 🔸");
-        assert!(!cell(&v, "s1").contains(DEFAULT_ICON), "s1 failed ⇒ no 🔹");
-        assert_eq!(
-            cell(&v, "s1").matches(WARN_ICON).count(),
-            1,
-            "exactly one icon in the cell",
-        );
-        assert!(
-            cell(&v, "s3").contains("🤖") && !cell(&v, "s3").contains(WARN_ICON),
-            "a custom-icon service with failed fires is not repainted",
-        );
-        // The clean default-icon s2 is unaffected by its sibling's failures.
-        assert!(cell(&v, "s2").contains(DEFAULT_ICON), "s2 clean ⇒ still 🔹");
-
-        // The counter resets on restart: the icon returns to 🔹.
+        // Drain distinction: Stopping + a live in-flight marker stays large; a settling Stopping
+        // whose fire already cleared shrinks back to the small parked glyph.
+        m.cards[0].badge = Badge::Stopping;
+        m.cards[0].in_flight_since = Some(m.started);
         m.cards[0].fail = 0;
-        let v = view(&m, m.started);
-        assert!(cell(&v, "s1").contains(DEFAULT_ICON), "s1 reset ⇒ 🔹 again");
-        assert!(!cell(&v, "s1").contains(WARN_ICON), "s1 reset ⇒ no 🔸");
+        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, fire live ⇒ large
+        m.cards[0].in_flight_since = None;
+        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // settling drain ⇒ small
+
+        // The clean default-icon s2 is a parked control — unaffected by s1's churn.
+        m.cards[2].badge = Badge::Idle; // park it (a bare seed is `Starting` → large)
+        assert_only(&view(&m, m.started), "s2", DEFAULT_ICON);
+
+        // The custom-icon s3 keeps 🤖 across every activity × health combination — the operator's
+        // glyph is never repainted (color axis) nor resized (activity axis).
+        for (badge, in_flight, fail) in [
+            (Badge::Idle, None, 0),
+            (Badge::Idle, None, 5),
+            (Badge::Busy, Some(m.started), 0),
+            (Badge::Busy, Some(m.started), 5),
+            (Badge::Stopping, Some(m.started), 0),
+        ] {
+            m.cards[1].badge = badge;
+            m.cards[1].in_flight_since = in_flight;
+            m.cards[1].fail = fail;
+            let c = cell(&view(&m, m.started), "s3");
+            assert!(c.contains("🤖"), "s3 keeps its custom icon, got {c:?}");
+            for icon in [DEFAULT_ICON, WARN_ICON, EXEC_ICON, EXEC_WARN_ICON] {
+                assert!(!c.contains(icon), "s3 never wears a diamond, got {c:?}");
+            }
+        }
     }
 
     #[test]
-    fn warning_icon_measures_two_cells_like_the_default() {
-        // AC: the flip must not shift column-width math — 🔸 (U+1F538) is the same 2-cell emoji
-        // width class as 🔹, so a failed member's name still lands at display column 6 (mirroring
-        // `a_member_name_sits_right_of_its_group_name`, which pins the clean 🔹 case).
+    fn all_four_diamonds_measure_two_cells() {
+        // AC: the size/color flips must not shift column-width math — 🔹🔸🔷🔶 are all the same
+        // 2-cell emoji width class, so a member's name lands at display column 6 whichever the
+        // card wears (mirroring `a_member_name_sits_right_of_its_group_name`, which pins the
+        // clean 🔹 case). A future glyph swap that changed width would silently reflow
+        // `service_col_width` and the whole tree.
         use unicode_width::UnicodeWidthStr;
-        let mut m = grouped();
-        m.cards[0].fail = 1; // s1 renders 🔸 now
-        let v = view(&m, m.started);
-        let s1 = service_rows(&v)
-            .into_iter()
-            .find(|r| r.name == "s1")
-            .expect("s1 rendered");
-        assert!(s1.service.contains(WARN_ICON), "s1 failed ⇒ 🔸");
-        let prefix = s1
-            .service
-            .strip_suffix("s1")
-            .expect("cell ends with the name");
-        assert_eq!(
-            UnicodeWidthStr::width(prefix),
-            6,
-            "a 🔸 member name still lands at col 6 — 🔸 measures 2 cells like 🔹",
+        // (badge, in-flight, fail) → the diamond it renders, one per 2×2 cell.
+        let cases = [
+            (Badge::Idle, false, 0, DEFAULT_ICON),
+            (Badge::Idle, false, 1, WARN_ICON),
+            (Badge::Busy, true, 0, EXEC_ICON),
+            (Badge::Busy, true, 1, EXEC_WARN_ICON),
+        ];
+        for (badge, in_flight, fail, want) in cases {
+            let mut m = grouped();
+            m.cards[0].badge = badge;
+            m.cards[0].in_flight_since = in_flight.then_some(m.started);
+            m.cards[0].fail = fail;
+            let v = view(&m, m.started);
+            let s1 = service_rows(&v)
+                .into_iter()
+                .find(|r| r.name == "s1")
+                .expect("s1 rendered");
+            assert!(
+                s1.service.contains(want),
+                "s1 wears {want}, got {:?}",
+                s1.service
+            );
+            let prefix = s1
+                .service
+                .strip_suffix("s1")
+                .expect("cell ends with the name");
+            assert_eq!(
+                UnicodeWidthStr::width(prefix),
+                6,
+                "a {want} member name still lands at col 6 — all four diamonds measure 2 cells",
+            );
+        }
+    }
+
+    #[test]
+    fn executing_icon_agrees_with_the_elapsed_cell() {
+        // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
+        // icon's size and the Elapsed column read the one `in_flight_since` truth, not a third
+        // notion of busyness. Over one card walked across a live-fire Busy, a live-fire drain, a
+        // settling drain, and parked, assert `in_flight_since.is_some()` ⟺ (`elapsed_cell`
+        // non-empty AND `card_icon` is a large diamond).
+        let now = Instant::now();
+        let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
+        let mut card = CardModel::seed("svc", "manual", false); // default (empty) icon
+        for (badge, in_flight) in [
+            (Badge::Busy, Some(now)),     // live fire
+            (Badge::Stopping, Some(now)), // drain, fire still running
+            (Badge::Stopping, None),      // settling drain, fire cleared
+            (Badge::Idle, None),          // parked
+        ] {
+            card.badge = badge;
+            card.in_flight_since = in_flight;
+            let firing = card.in_flight_since.is_some();
+            let elapsed_nonempty = !elapsed_cell(&card, now).is_empty();
+            let icon_large = is_large(card_icon(&card));
+            assert_eq!(firing, elapsed_nonempty, "{badge:?}: in-flight ⟺ Elapsed");
+            assert_eq!(firing, icon_large, "{badge:?}: in-flight ⟺ large icon");
+        }
+        // `Starting` is the one intentional gap (called out in `is_executing`): its init/arming
+        // executes — large icon — but there is no fire clock yet, so Elapsed is blank.
+        card.badge = Badge::Starting;
+        card.in_flight_since = None;
+        assert!(
+            is_large(card_icon(&card)),
+            "Starting ⇒ large icon (init executes)"
+        );
+        assert!(
+            elapsed_cell(&card, now).is_empty(),
+            "Starting has no fire clock yet",
         );
     }
 
@@ -1353,6 +1480,7 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
         let mut m = grouped();
         m.cards.push(CardModel::seed("loose", "manual", false)); // top level
+        park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         let v = view(&m, m.started);
         let top = v.rows.last().expect("a last row");
         assert_eq!(top.service, "🔹 loose");
@@ -1399,6 +1527,7 @@ mod tests {
         // expanded (chevron `⊟`, member shown) for display only; the other group is gone.
         // Observes the tree the shell actually paints, not just the model.
         let mut m = grouped();
+        park(&mut m); // pin the small 🔹 member (a seeded card is `Starting` → large otherwise)
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // collapse web.conf
         m.apply_intent(crate::model::UiIntent::FilterBegin);
@@ -2080,7 +2209,9 @@ mod tests {
     #[test]
     fn rows_reflect_only_visible_services_under_a_filter() {
         let mut m = model();
-        // Filter to the docs service.
+        // Park the cards (pin the small 🔹; a seeded card is `Starting` → large otherwise), then
+        // filter to the docs service.
+        park(&mut m);
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "doc".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));

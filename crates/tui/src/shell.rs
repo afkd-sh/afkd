@@ -2998,6 +2998,9 @@ mod tests {
         );
         for card in &mut m.cards {
             card.group = "web.conf".to_string();
+            // Park the members: a bare seed is `Badge::Starting`, which now renders the *large*
+            // executing diamond 🔷; this test pins the small 🔹, so hold them armed/idle.
+            card.badge = crate::model::Badge::Idle;
         }
         // Groups default to collapsed (ADR-0066); expand the header so its members render.
         m.select_initial(); // row 0 — the web.conf header
@@ -3138,6 +3141,9 @@ mod tests {
         );
         for c in &mut m.cards {
             c.group = "web.conf".to_string();
+            // Park the members so they render the small 🔹 this test pins (a bare seed is
+            // `Badge::Starting` → the large executing 🔷).
+            c.badge = crate::model::Badge::Idle;
         }
         m.cards[0].fires = 100;
         m.cards[1].fires = 57; // sum 157 — the unique count needle
