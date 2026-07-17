@@ -295,6 +295,10 @@ A service declared `group none` renders at the top level of the tree, in no buck
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
 peeks it, exactly like a grouped service.
 
+A default-icon service turns its 🔹 orange (🔸) while it has had a failed fire since
+it started, clearing when the fail counter resets on restart; a custom `icon` is
+left as chosen.
+
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its
 last few **activity** lines (tool/narration events, not raw stdout) inline beneath it —

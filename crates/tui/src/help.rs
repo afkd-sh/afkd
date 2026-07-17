@@ -60,6 +60,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::bare(""),
             Hint::note("!", "Orphan (removed from config)"),
             Hint::note("*", "Stale (new config; press r to adopt)"),
+            Hint::note("🔸", "Had failed fires (clears on restart)"),
         ],
         ViewMode::Log { .. } => vec![
             Hint::key("k/↑  j/↓", "Scroll line"),
@@ -156,10 +157,11 @@ mod tests {
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {
-                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) are the notes.
+                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) plus the 🔸
+                // failed-fires icon note are the glyph rows.
                 Hint::Note { glyph, .. } => assert!(
-                    glyph == "!" || glyph == "*",
-                    "a sigil row is the ! or * note, got {glyph:?}"
+                    glyph == "!" || glyph == "*" || glyph == "🔸",
+                    "a sigil row is the !, * or 🔸 note, got {glyph:?}"
                 ),
                 Hint::Key { .. } => {}
                 // The only bare row is the empty separator between the pressable keys and the

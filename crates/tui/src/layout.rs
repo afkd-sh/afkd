@@ -549,12 +549,32 @@ pub(crate) fn format_next(d: std::time::Duration) -> String {
 /// seed both still show an icon.
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
+/// The warning twin of [`DEFAULT_ICON`] — 🔸 (U+1F538), the small *orange* diamond — shown in
+/// place of the default whenever a card has had a failed fire since it started (`card.fail > 0`).
+/// Same 2-cell emoji width class as 🔹 (asserted by the column-position tests), so swapping one
+/// for the other leaves `service_col_width` and the tree layout untouched. The cue rides the
+/// existing fail counter's lifetime: it appears on the first failed fire and clears exactly when
+/// the counter resets (service/daemon restart). A custom `icon` is left alone (the operator chose
+/// it — the info view's `Failures` row is the truth for those); only the default flips.
+pub(crate) const WARN_ICON: &str = "🔸";
+
 /// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
 /// place the default is applied, so the rendered service cell always measures the same
-/// icon text (a stable width via `unicode-width`).
+/// icon text (a stable width via `unicode-width`). A card wearing the **default** icon and
+/// carrying failed fires (`card.fail > 0`) shows [`WARN_ICON`] instead; a custom icon is
+/// returned verbatim (the operator chose it — the info view's `Failures` row is the truth).
+///
+/// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
+/// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-config`'s `validate`),
+/// so a current daemon sends 🔹 verbatim on the wire, while an older daemon's blank value
+/// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
-    if card.icon.is_empty() {
-        DEFAULT_ICON
+    if card.icon.is_empty() || card.icon == DEFAULT_ICON {
+        if card.fail > 0 {
+            WARN_ICON
+        } else {
+            DEFAULT_ICON
+        }
     } else {
         &card.icon
     }
@@ -1216,6 +1236,88 @@ mod tests {
         assert!(
             member_name_col > group_name_col,
             "the member name sits right of its group's name (the tree indents)",
+        );
+    }
+
+    #[test]
+    fn default_icon_flips_to_warning_on_failed_fires() {
+        // AC: a default-icon service wears 🔹 while clean, 🔸 once it has had a failed fire, and
+        // 🔹 again after the counter resets (restart). A custom icon is left alone. Drive it over
+        // the real grouped tree so the flip rides the actual service cell the list renders.
+        let mut m = grouped();
+        // Mirror the wire: a current daemon resolves an omitted `icon` to the literal 🔹
+        // (config layer), so s1 (web.conf) arrives carrying `DEFAULT_ICON`, not an empty string —
+        // the flip must still fire. s2 (web.conf) is left blank to also cover the older-daemon
+        // empty-value path. s3 (workers.conf) gets a custom icon to prove the custom arm is
+        // untouched.
+        m.cards[0].icon = DEFAULT_ICON.to_string();
+        m.cards[2].icon = String::new();
+        m.cards[1].icon = "🤖".to_string();
+
+        // Locate cards by name so the assertions don't hinge on tree row order.
+        let cell = |v: &ListView, name: &str| -> String {
+            service_rows(v)
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("service {name} rendered"))
+                .service
+                .clone()
+        };
+
+        // Clean start: every default-icon service shows 🔹, the custom one shows its glyph.
+        let v = view(&m, m.started);
+        assert!(cell(&v, "s1").contains(DEFAULT_ICON), "s1 clean ⇒ 🔹");
+        assert!(!cell(&v, "s1").contains(WARN_ICON), "s1 clean ⇒ no 🔸");
+        assert!(cell(&v, "s3").contains("🤖"), "s3 keeps its custom icon");
+
+        // A failed fire on the default-icon s1 flips it to 🔸; the custom-icon s3 (also failed)
+        // keeps its glyph — only the default flips (decision #1).
+        m.cards[0].fail = 2;
+        m.cards[1].fail = 5;
+        let v = view(&m, m.started);
+        assert!(cell(&v, "s1").contains(WARN_ICON), "s1 failed ⇒ 🔸");
+        assert!(!cell(&v, "s1").contains(DEFAULT_ICON), "s1 failed ⇒ no 🔹");
+        assert_eq!(
+            cell(&v, "s1").matches(WARN_ICON).count(),
+            1,
+            "exactly one icon in the cell",
+        );
+        assert!(
+            cell(&v, "s3").contains("🤖") && !cell(&v, "s3").contains(WARN_ICON),
+            "a custom-icon service with failed fires is not repainted",
+        );
+        // The clean default-icon s2 is unaffected by its sibling's failures.
+        assert!(cell(&v, "s2").contains(DEFAULT_ICON), "s2 clean ⇒ still 🔹");
+
+        // The counter resets on restart: the icon returns to 🔹.
+        m.cards[0].fail = 0;
+        let v = view(&m, m.started);
+        assert!(cell(&v, "s1").contains(DEFAULT_ICON), "s1 reset ⇒ 🔹 again");
+        assert!(!cell(&v, "s1").contains(WARN_ICON), "s1 reset ⇒ no 🔸");
+    }
+
+    #[test]
+    fn warning_icon_measures_two_cells_like_the_default() {
+        // AC: the flip must not shift column-width math — 🔸 (U+1F538) is the same 2-cell emoji
+        // width class as 🔹, so a failed member's name still lands at display column 6 (mirroring
+        // `a_member_name_sits_right_of_its_group_name`, which pins the clean 🔹 case).
+        use unicode_width::UnicodeWidthStr;
+        let mut m = grouped();
+        m.cards[0].fail = 1; // s1 renders 🔸 now
+        let v = view(&m, m.started);
+        let s1 = service_rows(&v)
+            .into_iter()
+            .find(|r| r.name == "s1")
+            .expect("s1 rendered");
+        assert!(s1.service.contains(WARN_ICON), "s1 failed ⇒ 🔸");
+        let prefix = s1
+            .service
+            .strip_suffix("s1")
+            .expect("cell ends with the name");
+        assert_eq!(
+            UnicodeWidthStr::width(prefix),
+            6,
+            "a 🔸 member name still lands at col 6 — 🔸 measures 2 cells like 🔹",
         );
     }
 

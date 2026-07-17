@@ -317,6 +317,76 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
     );
 }
 
+/// The default-icon failed-fire cue end-to-end: a default-icon service whose
+/// fast fire **fails** flips its 🔹 (small blue diamond) to 🔸 (small orange diamond) in the
+/// live list, riding the fail counter's lifetime. `svc` (default icon, no config `icon`) fires
+/// every 200ms and its lone `run_cmd` fails, so the client — parked on the list view — watches
+/// the row that opened 🔹 repaint to 🔸 the moment the first fire faults, alongside a non-zero
+/// fail count. Proves the flip crosses the real wire (`card.fail` stamped daemon-side, folded
+/// client-side) at the single render chokepoint, not just in a unit view.
+#[test]
+fn top_default_icon_flips_to_warning_on_a_failed_fire() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 200ms }
+          run { run_cmd "false" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // On attach — before any fire has faulted — the default-icon svc row wears the clean 🔹.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔹"))),
+        "the svc row never rendered its clean 🔹 icon; last screen:\n{}",
+        tui.screen()
+    );
+    // The first failed fire flips the icon to 🔸 on the *same* row, with a non-zero fail count.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("🔸"))),
+        "the svc row never flipped to 🔸 after a failed fire; last screen:\n{}",
+        tui.screen()
+    );
+    let svc_line = tui
+        .screen()
+        .lines()
+        .find(|l| l.contains("svc"))
+        .expect("a svc row")
+        .to_string();
+    assert!(
+        !svc_line.contains("🔹"),
+        "the failed svc row still carries the clean 🔹; line: {svc_line:?}"
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The on-attach backfill end-to-end (ADR-0068/ADR-0063): a `afkd top` client
 /// seeds each service's run tree and log from its **latest persisted run on disk** when it
 /// attaches — so a run that completed while a client was *not* watching is still shown, and a
