@@ -1588,13 +1588,13 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
         // The `Liveness` cell is neutral in hue: the age reads plain, no per-cell tint or sigil
-        // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **glow** — a `BOLD`
-        // patch over the row line when the age is fresh (ADR-0030) — so a just-active row pops and
-        // a stale one recedes to the base. The per-cell style cascades over the line style like
-        // `badge_style`/`tag_style`, so it brightens this cell alone, over the plain base or the
+        // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
+        // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
+        // just-active one keeps full weight. The per-cell style cascades over the line style like
+        // `badge_style`/`tag_style`, so it dims this cell alone, over the plain base or the
         // selection bar, disturbing no other cell and introducing no new hue.
         Column::Liveness => {
-            Cell::from(row.liveness.as_str()).style(liveness_style(row.liveness_fresh))
+            Cell::from(row.liveness.as_str()).style(liveness_style(row.liveness_stale))
         }
         Column::Next => Cell::from(row.next.as_str()),
     }
@@ -1693,17 +1693,17 @@ fn tag_style(color: bool, hue: Color) -> Style {
     }
 }
 
-/// The per-cell style for the `Last Activity` column (ADR-0030): a `Modifier::BOLD` **glow** when
-/// the age is fresh (within [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)), else
-/// plain — so a just-active row pops above the row base and a stale one recedes to it. Deliberately
-/// **color-independent** (no `color` param): `BOLD` brightens the cell's own fg on any theme and
-/// over the selection bar without a forced `fg(White)` (which vanishes on a light theme and would
+/// The per-cell style for the `Last Activity` column (ADR-0030): a `Modifier::DIM` **recede** when
+/// the age is stale (past [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)), else
+/// plain — so a stale row dims and a just-active one keeps the full-weight row base. Deliberately
+/// **color-independent** (no `color` param): `DIM` fades the cell's own fg on any theme and stays
+/// legible over the selection bar without a forced `fg` (which vanishes on a light theme and would
 /// fight the selected stopped row's `DarkGray` fg), and it introduces **no new hue** — the age
-/// glow rides the grayscale/weight ladder, so the signal survives `NO_COLOR` too (tui-style.md §5).
+/// signal rides the grayscale/weight ladder, so it survives `NO_COLOR` too (tui-style.md §5).
 /// **Pure** — unit-tested without a terminal.
-fn liveness_style(fresh: bool) -> Style {
-    if fresh {
-        Style::default().add_modifier(Modifier::BOLD)
+fn liveness_style(stale: bool) -> Style {
+    if stale {
+        Style::default().add_modifier(Modifier::DIM)
     } else {
         Style::default()
     }
@@ -3410,18 +3410,22 @@ mod tests {
     }
 
     #[test]
-    fn liveness_style_bolds_only_a_fresh_cell() {
-        // The `Last Activity` glow is a `Modifier::BOLD` when fresh and plain
-        // otherwise — the "assert the style differs" leg at the paint boundary. Color-independent,
-        // so no `color` axis (the same BOLD carries the signal under `NO_COLOR`).
-        let fresh = liveness_style(true);
+    fn liveness_style_dims_only_a_stale_cell() {
+        // The `Last Activity` emphasis is a `Modifier::DIM` when stale and
+        // plain otherwise — the "assert the style differs" leg at the paint boundary.
+        // Color-independent, so no `color` axis (the same DIM carries the signal under `NO_COLOR`).
+        let stale = liveness_style(true);
         assert!(
-            fresh.add_modifier.contains(Modifier::BOLD),
-            "a fresh cell glows (BOLD)"
+            stale.add_modifier.contains(Modifier::DIM),
+            "a stale cell recedes (DIM)"
         );
-        let stale = liveness_style(false);
-        assert_eq!(stale, Style::default(), "a stale cell recedes to the base");
-        assert!(fresh != stale, "the two states render differently");
+        let fresh = liveness_style(false);
+        assert_eq!(
+            fresh,
+            Style::default(),
+            "a fresh cell keeps the full-weight base"
+        );
+        assert!(stale != fresh, "the two states render differently");
     }
 
     #[test]
@@ -3700,12 +3704,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_activity_cell_glows_while_a_stale_one_recedes() {
+    fn a_stale_activity_cell_recedes_while_a_fresh_one_keeps_full_weight() {
         // Two services in one frame —
         // `printouts` last active 27s ago (fresh) and `nightly` last active 37m ago (stale). The
-        // fresh row's `Last Activity` cell renders BOLD (the age glow); the stale one renders
-        // plain, in the *same* frame. Color on, so the glow is the one emphasis and introduces no
-        // new hue. A realistic mixed frame (both text bands), not a single placeholder.
+        // stale row's `Last Activity` cell renders DIM (recedes); the fresh one renders plain
+        // (full weight), in the *same* frame. Color on, so the dim is the one emphasis and
+        // introduces no new hue. A realistic mixed frame (both text bands), not a single placeholder.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3734,14 +3738,14 @@ mod tests {
         let fresh_x = text_col(buf, fresh_y, w, "27s").expect("the 27s age on the fresh row");
         let stale_x = text_col(buf, stale_y, w, "37m").expect("the 37m age on the stale row");
         assert!(
-            cell_mod(buf, fresh_x, fresh_y).contains(Modifier::BOLD),
-            "the fresh 27s cell glows (BOLD): {:?}",
-            row_text(buf, fresh_y, w)
+            cell_mod(buf, stale_x, stale_y).contains(Modifier::DIM),
+            "the stale 37m cell recedes (DIM): {:?}",
+            row_text(buf, stale_y, w)
         );
         assert!(
-            !cell_mod(buf, stale_x, stale_y).contains(Modifier::BOLD),
-            "the stale 37m cell recedes to the base (no BOLD): {:?}",
-            row_text(buf, stale_y, w)
+            !cell_mod(buf, fresh_x, fresh_y).contains(Modifier::DIM),
+            "the fresh 27s cell keeps the full-weight base (no DIM): {:?}",
+            row_text(buf, fresh_y, w)
         );
     }
 
@@ -4201,7 +4205,7 @@ mod tests {
             name: name.to_string(),
             trigger: String::new(),
             liveness: String::new(),
-            liveness_fresh: false,
+            liveness_stale: false,
             next: String::new(),
             kind,
         };
