@@ -1587,10 +1587,15 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
-        // The `Liveness` cell is neutral: the elapsed + age read plain, no per-cell tint or
-        // sigil (ADR-0030 Decision 3 — no alarm-red). The at-a-glance "a fire failed" cue the
-        // old red count carried now rides the 🔸 icon flip + `✕` crash badge, not this column.
-        Column::Liveness => Cell::from(row.liveness.as_str()),
+        // The `Liveness` cell is neutral in hue: the age reads plain, no per-cell tint or sigil
+        // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **glow** — a `BOLD`
+        // patch over the row line when the age is fresh (ADR-0030) — so a just-active row pops and
+        // a stale one recedes to the base. The per-cell style cascades over the line style like
+        // `badge_style`/`tag_style`, so it brightens this cell alone, over the plain base or the
+        // selection bar, disturbing no other cell and introducing no new hue.
+        Column::Liveness => {
+            Cell::from(row.liveness.as_str()).style(liveness_style(row.liveness_fresh))
+        }
         Column::Next => Cell::from(row.next.as_str()),
     }
 }
@@ -1685,6 +1690,22 @@ fn tag_style(color: bool, hue: Color) -> Style {
         base.fg(hue)
     } else {
         base
+    }
+}
+
+/// The per-cell style for the `Last Activity` column (ADR-0030): a `Modifier::BOLD` **glow** when
+/// the age is fresh (within [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)), else
+/// plain — so a just-active row pops above the row base and a stale one recedes to it. Deliberately
+/// **color-independent** (no `color` param): `BOLD` brightens the cell's own fg on any theme and
+/// over the selection bar without a forced `fg(White)` (which vanishes on a light theme and would
+/// fight the selected stopped row's `DarkGray` fg), and it introduces **no new hue** — the age
+/// glow rides the grayscale/weight ladder, so the signal survives `NO_COLOR` too (tui-style.md §5).
+/// **Pure** — unit-tested without a terminal.
+fn liveness_style(fresh: bool) -> Style {
+    if fresh {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
     }
 }
 
@@ -3389,6 +3410,21 @@ mod tests {
     }
 
     #[test]
+    fn liveness_style_bolds_only_a_fresh_cell() {
+        // The `Last Activity` glow is a `Modifier::BOLD` when fresh and plain
+        // otherwise — the "assert the style differs" leg at the paint boundary. Color-independent,
+        // so no `color` axis (the same BOLD carries the signal under `NO_COLOR`).
+        let fresh = liveness_style(true);
+        assert!(
+            fresh.add_modifier.contains(Modifier::BOLD),
+            "a fresh cell glows (BOLD)"
+        );
+        let stale = liveness_style(false);
+        assert_eq!(stale, Style::default(), "a stale cell recedes to the base");
+        assert!(fresh != stale, "the two states render differently");
+    }
+
+    #[test]
     fn peek_line_style_italicizes_only_the_empty_placeholder() {
         // A peek row is always DIM (never selected); the `empty` placeholder adds ITALIC so it
         // reads as an absence, a real activity line does not. The distinction is a modifier, so
@@ -3544,7 +3580,8 @@ mod tests {
             // Age-only, in-flight or idle alike — the cell is `{age} ago` at every band (an
             // open leaf only ever *blanks* it, which trivially fits).
             for in_flight in [None, Some(now)] {
-                let cell = liveness_cell(in_flight, Some(now), false, now + Duration::from_secs(a));
+                let cell =
+                    liveness_cell(in_flight, Some(now), false, now + Duration::from_secs(a)).text;
                 assert!(
                     UnicodeWidthStr::width(cell.as_str()) as u16 <= LIVENESS_COL_WIDTH,
                     "the Last Activity cell {cell:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
@@ -3659,6 +3696,52 @@ mod tests {
         assert!(
             !text.contains("busy "),
             "the lowercase `busy …` composite is gone from the age cell: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_fresh_activity_cell_glows_while_a_stale_one_recedes() {
+        // Two services in one frame —
+        // `printouts` last active 27s ago (fresh) and `nightly` last active 37m ago (stale). The
+        // fresh row's `Last Activity` cell renders BOLD (the age glow); the stale one renders
+        // plain, in the *same* frame. Color on, so the glow is the one emphasis and introduces no
+        // new hue. A realistic mixed frame (both text bands), not a single placeholder.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("printouts", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.badge = Badge::Idle;
+        }
+        let (w, h) = (120u16, 12u16);
+        let now = m.started + Duration::from_secs(37 * 60);
+        m.cards[0].last_activity_at = Some(now - Duration::from_secs(27)); // 27s ago — fresh
+        m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale
+        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        let fresh_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("printouts"))
+            .expect("the fresh service row renders");
+        let stale_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly"))
+            .expect("the stale service row renders");
+        let fresh_x = text_col(buf, fresh_y, w, "27s").expect("the 27s age on the fresh row");
+        let stale_x = text_col(buf, stale_y, w, "37m").expect("the 37m age on the stale row");
+        assert!(
+            cell_mod(buf, fresh_x, fresh_y).contains(Modifier::BOLD),
+            "the fresh 27s cell glows (BOLD): {:?}",
+            row_text(buf, fresh_y, w)
+        );
+        assert!(
+            !cell_mod(buf, stale_x, stale_y).contains(Modifier::BOLD),
+            "the stale 37m cell recedes to the base (no BOLD): {:?}",
+            row_text(buf, stale_y, w)
         );
     }
 
@@ -4118,6 +4201,7 @@ mod tests {
             name: name.to_string(),
             trigger: String::new(),
             liveness: String::new(),
+            liveness_fresh: false,
             next: String::new(),
             kind,
         };

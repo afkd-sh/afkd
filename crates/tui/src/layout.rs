@@ -137,6 +137,14 @@ pub struct Row {
     /// the front-end clock (the shared [`format_elapsed`] shape), ticking for free off the
     /// heartbeat; a peek sub-row is blank.
     pub liveness: String,
+    /// Whether this row's [`liveness`](Self::liveness) age is **fresh** — the service (or a
+    /// group's most-recent member) last emitted within [`ACTIVITY_FRESH_WINDOW`] of the render
+    /// `now`, so the shell brightens the cell (a subtle glow) and lets a stale one recede to the
+    /// row base (ADR-0030). Minted together with the age in the one [`liveness_cell`] seam, so it
+    /// cannot drift from the text; always `false` for a blank cell (never-active, in-flight with
+    /// an open leaf, or a peek sub-row — no age ⇒ no emphasis). Rides the heartbeat `now` exactly
+    /// like the age text, so it flips as the clock crosses the window.
+    pub liveness_fresh: bool,
     /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
     /// next check (ADR-0070), a bare coarse duration, empty in every other case. The
     /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field) — a
@@ -476,6 +484,15 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 } else {
                     TREE_CHEVRON_EXPANDED
                 };
+                // The group `Last Activity` cell folds the same rollup instants a service row
+                // folds its own anchors — the shared seam, so the header inherits the identical
+                // freshness threshold with no parallel logic.
+                let liveness = liveness_cell(
+                    rollup.oldest_in_flight_since,
+                    rollup.latest_activity,
+                    rollup.any_leaf_open,
+                    now,
+                );
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
                     // `#` column that used to hold it is gone), and the member count rides the
@@ -496,12 +513,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     // badge, and a header carries no badge). Blank when no member is in flight
                     // and none has ever been active. Survives a narrow terminal like every column
                     // now (the narrow shed is gone).
-                    liveness: liveness_cell(
-                        rollup.oldest_in_flight_since,
-                        rollup.latest_activity,
-                        rollup.any_leaf_open,
-                        now,
-                    ),
+                    liveness: liveness.text,
+                    liveness_fresh: liveness.fresh,
                     // A group header's `Next` is blank (ADR-0070 §4): a min-of-members
                     // countdown is a number that belongs to no member (the `1b1ac8d`
                     // aggregate lesson) — the earliest-firing member is a future change, not a
@@ -549,16 +562,18 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 } else {
                     TREE_CONNECTOR_MID
                 };
+                let liveness = liveness_cell(
+                    card.in_flight_since,
+                    card.last_activity_at,
+                    card.trace.has_open_leaf(),
+                    now,
+                );
                 Row {
                     service: format!("{connector}{} {}", card_icon(card), card.name),
                     name: card.name.clone(),
                     trigger: card.trigger_label.clone(),
-                    liveness: liveness_cell(
-                        card.in_flight_since,
-                        card.last_activity_at,
-                        card.trace.has_open_leaf(),
-                        now,
-                    ),
+                    liveness: liveness.text,
+                    liveness_fresh: liveness.fresh,
                     next,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
@@ -622,8 +637,9 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     trigger: String::new(),
                     // A peek line is a sub-row of a service, not a service with its own
                     // liveness — its per-node timing lives on the tree's TOOK/ST rail (out of
-                    // scope here), so its `Liveness` cell is blank.
+                    // scope here), so its `Liveness` cell is blank and carries no age glow.
                     liveness: String::new(),
+                    liveness_fresh: false,
                     next: String::new(),
                     kind: RowKind::Peek { status },
                 }
@@ -701,9 +717,12 @@ pub(crate) fn liveness_cell(
     last_activity_at: Option<Instant>,
     leaf_open: bool,
     now: Instant,
-) -> String {
-    let age = last_activity_at.map(|a| format_elapsed(now.saturating_duration_since(a)));
-    match (in_flight_since, age) {
+) -> LivenessCell {
+    // The raw silence duration, computed once so the age text and the freshness bit read the
+    // same instant — a cell shows an age *and* is fresh from the one `elapsed`.
+    let elapsed = last_activity_at.map(|a| now.saturating_duration_since(a));
+    let age = elapsed.map(format_elapsed);
+    let text = match (in_flight_since, age) {
         // In-flight with an anchor: show the silence age, unless a command leaf is open — an
         // executing command is not dead air, so blank the climbing age until the leaf closes
         // and the gap age reappears (the badge keeps ticking `Busy {elapsed}` throughout). Only
@@ -714,8 +733,35 @@ pub(crate) fn liveness_cell(
         (Some(_), _) => String::new(),
         (None, Some(age)) => format!("{age} ago"),
         (None, None) => String::new(),
-    }
+    };
+    // Fresh only when the cell actually shows an age (a blanked cell — never-active, or in-flight
+    // under an open leaf — carries no glow) AND that age is within the window. `text.is_empty()`
+    // folds both blank arms above in lockstep with the text, so the emphasis can never outlive the
+    // number it brightens.
+    let fresh = !text.is_empty() && elapsed.is_some_and(|e| e <= ACTIVITY_FRESH_WINDOW);
+    LivenessCell { text, fresh }
 }
+
+/// The `Last Activity` cell minted by [`liveness_cell`]: the pre-rendered age text plus the
+/// [`fresh`](Self::fresh) bit that drives the shell's age-glow. Bundled into one struct so the
+/// two travel together from the single seam and cannot diverge (the parity concern the codebase
+/// guards — a separate `is_fresh()` helper could drift from the text's blank/age rule).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LivenessCell {
+    /// The `{age} ago` text (or empty), byte-identical to what the cell showed before this bit
+    /// existed.
+    pub text: String,
+    /// Whether the age is fresh (see [`Row::liveness_fresh`]).
+    pub fresh: bool,
+}
+
+/// How recent a service's last output must be for its `Last Activity` cell to read as **fresh**
+/// — the shell brightens (a subtle glow) any cell whose age is `<=` this, and lets an older one
+/// recede to the row base (ADR-0030). Measured `last_activity_at`→`now`, so it ticks off the same
+/// 1 Hz heartbeat that ages the text and flips as the clock crosses the window. Starts at 5 min;
+/// tune down toward 2–3 min if too many rows glow. The single tuning knob for the freshness cut.
+pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(5 * 60);
 
 /// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
 /// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
@@ -2195,6 +2241,35 @@ mod tests {
     }
 
     #[test]
+    fn group_row_liveness_fresh_uses_the_same_threshold() {
+        // The rollup header glows off the *same* `ACTIVITY_FRESH_WINDOW` a service row uses —
+        // proven by driving the newest member across the window (offsets derived from the const)
+        // and reading the header's `liveness_fresh`. Fresh when the most-recent member is inside,
+        // stale when it crosses, via the one shared `liveness_cell` seam (no parallel logic).
+        let minute = Duration::from_secs(60);
+        for (age, want_fresh) in [
+            (ACTIVITY_FRESH_WINDOW - minute, true),
+            (ACTIVITY_FRESH_WINDOW + minute, false),
+        ] {
+            let mut m = grouped();
+            let t0 = m.started;
+            // Newest member's anchor at `now − age`; the older member is well past the window.
+            let now = t0 + Duration::from_secs(3600);
+            m.cards[0].last_activity_at = Some(now - age);
+            m.cards[2].last_activity_at = Some(t0); // 1h ago — always stale
+            let v = view(&m, now);
+            assert!(
+                matches!(v.rows[0].kind, RowKind::Group { .. }),
+                "row 0 is the web.conf header"
+            );
+            assert_eq!(
+                v.rows[0].liveness_fresh, want_fresh,
+                "group header freshness at member age {age:?} should be {want_fresh}"
+            );
+        }
+    }
+
+    #[test]
     fn group_row_kind_carries_the_crashed_flag_and_survives_collapse() {
         // A crashed member sets `RowKind::Group { crashed: true }`, an all-healthy group
         // leaves it false, and the flag survives a collapse (the crash must not vanish).
@@ -2522,6 +2597,87 @@ mod tests {
         service_rows(&v)[0].liveness.clone()
     }
 
+    /// The `liveness_fresh` flag of the lone service row at `now`.
+    fn liveness_fresh_of(m: &DashboardModel, now: Instant) -> bool {
+        let v = view(m, now);
+        service_rows(&v)[0].liveness_fresh
+    }
+
+    #[test]
+    fn liveness_cell_fresh_flips_across_the_window() {
+        // The freshness bit turns on the named `ACTIVITY_FRESH_WINDOW` threshold. Age the
+        // cell to just under and just over the window (offsets derived *from* the const, not a
+        // hand-typed 5-min literal), and assert `.fresh` flips while `.text` stays a well-formed
+        // `"{age} ago"` on both sides — the emphasis is a real, single-sourced cut.
+        let t0 = Instant::now();
+        let one = Duration::from_secs(1);
+        let just_under = liveness_cell(None, Some(t0), false, t0 + (ACTIVITY_FRESH_WINDOW - one));
+        let just_over = liveness_cell(None, Some(t0), false, t0 + (ACTIVITY_FRESH_WINDOW + one));
+        assert!(just_under.fresh, "one second inside the window is fresh");
+        assert!(!just_over.fresh, "one second past the window recedes");
+        assert!(
+            just_under.text.ends_with(" ago") && just_over.text.ends_with(" ago"),
+            "both sides still show an age: {just_under:?} / {just_over:?}"
+        );
+        // Right on the boundary is fresh (inclusive `<=`).
+        assert!(
+            liveness_cell(None, Some(t0), false, t0 + ACTIVITY_FRESH_WINDOW).fresh,
+            "the window edge itself is still fresh"
+        );
+    }
+
+    #[test]
+    fn liveness_fresh_in_a_realistic_mixed_frame() {
+        // Two services in one frame — `printouts` last active 27s ago (fresh) and an idle
+        // service last active 37m ago (stale) — read the two bands together. The fresh row glows;
+        // the stale one recedes, in the same render. Realistic (multi-row, both text bands), not
+        // `foo`/`bar`.
+        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+        m.cards[0].name = "printouts".to_string();
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(37 * 60);
+        m.cards[0].last_activity_at = Some(now - Duration::from_secs(27)); // 27s ago — fresh
+        m.cards[2].last_activity_at = Some(t0); // 37m ago — stale
+        let v = view(&m, now);
+        let rows = service_rows(&v);
+        let fresh = rows.iter().find(|r| r.name == "printouts").unwrap();
+        let stale = rows.iter().find(|r| r.name == "s2").unwrap();
+        assert_eq!(fresh.liveness, "27s ago");
+        assert!(fresh.liveness_fresh, "27s ago glows");
+        assert_eq!(stale.liveness, "37m 0s ago");
+        assert!(!stale.liveness_fresh, "37m 0s ago recedes to the base");
+    }
+
+    #[test]
+    fn liveness_fresh_is_time_driven_off_the_heartbeat() {
+        // The glow flips as the clock (the heartbeat `now`) crosses the window — one card
+        // active at `t0`, read at `WINDOW − 60s` (still fresh) then `WINDOW + 60s` (receded), with
+        // no new emission, exactly like the age text ticks between emissions.
+        let mut m = next_model(Badge::Idle);
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        m.cards[0].last_activity_at = Some(t0);
+        assert!(
+            liveness_fresh_of(&m, t0 + (ACTIVITY_FRESH_WINDOW - minute)),
+            "before the window closes, the cell glows"
+        );
+        assert!(
+            !liveness_fresh_of(&m, t0 + (ACTIVITY_FRESH_WINDOW + minute)),
+            "the heartbeat carries `now` past the window ⇒ the glow decays with no new emission"
+        );
+    }
+
+    #[test]
+    fn liveness_fresh_is_false_for_a_blank_never_active_cell() {
+        // The blank boundary carries no emphasis: a never-active parked card (blank cell) is never
+        // fresh — no age ⇒ no glow. (The open-leaf blank is covered by the freeze test.)
+        let m = next_model(Badge::Idle);
+        assert!(
+            !liveness_fresh_of(&m, Instant::now()),
+            "a never-active blank cell carries no age glow"
+        );
+    }
+
     #[test]
     fn liveness_is_blank_until_the_service_is_active_then_zero_at_now() {
         // The whole cell turns on this boundary. A never-active,
@@ -2590,22 +2746,26 @@ mod tests {
         let since = t0; // fire started at `t0`
         let now = t0 + Duration::from_secs(884); // 14m 44s — the live `… | tail` case
         assert_eq!(
-            liveness_cell(Some(since), Some(anchor), false, now),
+            liveness_cell(Some(since), Some(anchor), false, now).text,
             "14m 44s ago",
             "no open leaf ⇒ the silent age climbs (the dead-air signal)"
         );
         let frozen = liveness_cell(Some(since), Some(anchor), true, now);
         assert_eq!(
-            frozen, "",
+            frozen.text, "",
             "an open leaf freezes the age to a blank cell (the badge carries the elapsed)"
         );
         assert!(
-            !frozen.contains(" ago"),
+            !frozen.text.contains(" ago"),
             "the frozen cell drops the age entirely: {frozen:?}"
+        );
+        assert!(
+            !frozen.fresh,
+            "a blanked (open-leaf) cell carries no age glow, even at a young anchor: {frozen:?}"
         );
         // Not in-flight: `leaf_open` is inert — the idle age-only cell is unaffected.
         assert_eq!(
-            liveness_cell(None, Some(anchor), true, now),
+            liveness_cell(None, Some(anchor), true, now).text,
             "14m 44s ago",
             "leaf_open is ignored when nothing is in flight"
         );
