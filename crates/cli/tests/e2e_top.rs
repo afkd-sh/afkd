@@ -738,6 +738,22 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
         "the firing client detaches with exit 0"
     );
 
+    // Bug A repro: plant an **abandoned** newest run dir — a fresh dir with a 0-byte run.log and
+    // NO trace.jsonl, minted (as a rapid/aborted force-fire leaves behind) and stamped the
+    // newest mtime. On unpatched code the log anchored on the newest dir by mtime, so it read
+    // this empty dir → the COLDOUT tail below came up empty. The fix anchors the log on the
+    // newest *trace-bearing* run (the same real-run list the tree folds), which skips this dir.
+    // The daemon is idle (svc is `none`, no client watching), so it writes no further svc run dir
+    // and the plant stays newest. Only plant after the firing client has detached so nothing else
+    // touches the runs dir.
+    let abandoned = runs.join("260718-235959-m");
+    std::fs::create_dir_all(&abandoned).expect("mkdir abandoned run dir");
+    std::fs::write(abandoned.join("run.log"), b"").expect("0-byte run.log, no trace.jsonl");
+    std::fs::File::open(&abandoned)
+        .expect("open abandoned dir")
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+        .expect("stamp the abandoned dir newest");
+
     // A fresh client attaches **cold** — it never saw the fire live. Its run tree seeds from
     // the persisted trace.jsonl: `o` renders the `echo COLD''OUT` leaf.
     let cold = attach_and_expand(dir.path());

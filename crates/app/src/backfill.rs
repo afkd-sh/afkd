@@ -83,34 +83,38 @@ pub(crate) fn backfill_latest_runs(
         // fire (ids 2, 3, …) live in separate run dirs, and chronological folding lets a
         // newer generation's id-1 reopen clear the prior generation via `TraceTree::open`'s
         // reset-on-reopen — no disk-side generation bookkeeping.
-        for run_dir in recent_run_dirs(&service_runs, TREE_BACKFILL_RUNS) {
+        let real_runs = recent_run_dirs(&service_runs, TREE_BACKFILL_RUNS);
+        for run_dir in &real_runs {
             for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
                 model.apply_trace(&svc.name, event);
             }
         }
-        // Latest run — resolved for both the log tail and the activity-seed fallback.
-        let Some(run_dir) = latest_run_dir(&service_runs) else {
-            continue;
-        };
-        // Log → the scrollback ring, reusing the tail reader and the live fold. Latest run
-        // only (the tree's multi-run union is a tree concern; the log stays "what just
-        // happened"), and only for a **not-busy** service: the log ring has no idempotent
-        // key, so backfilling a busy service's in-progress `run.log` then streaming its live
-        // tail would double every seam line. A busy service's log keeps its live-only
-        // forward-fill. The stamp is split off for correct time rendering; the
-        // `[service]`/narration tag stays as the persisted transcript wrote it (re-running it
-        // through the live sink would re-time / re-stamp it).
+        // Log → the scrollback ring, reusing the tail reader and the live fold. The newest
+        // **real** run only — the last of the oldest→newest real-run list the tree just folded,
+        // *not* a separate picker. Deriving the log anchor from the same trace-filtered list the
+        // tree uses is what makes them structurally unable to disagree about which dir is real:
+        // an abandoned trace-less dir (a minted-but-never-written arming/force-fire dir, newest
+        // by mtime) is already excluded, so the log never anchors on an empty dir and renders
+        // nothing while the tree shows the real run (Bug A). Latest run only (the tree's
+        // multi-run union is a tree concern; the log stays "what just happened"), and only for a
+        // **not-busy** service: the log ring has no idempotent key, so backfilling a busy
+        // service's in-progress `run.log` then streaming its live tail would double every seam
+        // line. A busy service's log keeps its live-only forward-fill. The stamp is split off for
+        // correct time rendering; the `[service]`/narration tag stays as the persisted transcript
+        // wrote it (re-running it through the live sink would re-time / re-stamp it).
         if !busy {
-            for (stamp, line) in
-                logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY)
-            {
-                model.apply_log(LogLine {
-                    service: svc.name.clone(),
-                    stream: LogStream::Stdout,
-                    stamp,
-                    line,
-                    node: None,
-                });
+            if let Some(run_dir) = real_runs.last() {
+                for (stamp, line) in
+                    logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY)
+                {
+                    model.apply_log(LogLine {
+                        service: svc.name.clone(),
+                        stream: LogStream::Stdout,
+                        stamp,
+                        line,
+                        node: None,
+                    });
+                }
             }
         }
         // Seed the list `Liveness` last-output anchor, overriding the `now` stamp the replayed
@@ -125,11 +129,18 @@ pub(crate) fn backfill_latest_runs(
         // would-be-negative anchor (an age that predates this process's boot on `CLOCK_MONOTONIC`)
         // back toward now. Neither source available degrades to skipping the seed, leaving the
         // fold's `now` stamp. As the last writer for a local idle service, this keeps the daemon
-        // authoritative over the file-mtime proxy the two matched in practice.
-        let age = svc
-            .last_activity_ms
-            .map(Duration::from_millis)
-            .or_else(|| recorded_activity_age(&run_dir));
+        // authoritative over the file-mtime proxy the two matched in practice. The fallback reads
+        // [`latest_run_dir`] — the newest dir by mtime, un-filtered — *not* the real-run list the
+        // log uses: a just-armed service that has fired nothing has only its abandoned arming dir
+        // on disk, and that dir's mtime is the arm time this seed reports (the daemon stamps its
+        // wire `last_activity_ms` only on a log/trace emit, never on arming). A fired service
+        // seeds from the wire, so this lazy fallback isn't reached — the abandoned dir never
+        // masks a real run there.
+        let age = svc.last_activity_ms.map(Duration::from_millis).or_else(|| {
+            latest_run_dir(&service_runs)
+                .as_deref()
+                .and_then(recorded_activity_age)
+        });
         if let Some(age) = age {
             let anchor = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
             model.seed_activity(&svc.name, anchor);
@@ -157,6 +168,17 @@ fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
     )
 }
 
+/// Whether `path` is a **real** run dir: a directory holding a `trace.jsonl`. An abandoned
+/// force-fire dir (minted, `run.log` only, never a trace) is **not**. [`recent_run_dirs`] filters
+/// on this so a trace-less dir never takes a slot in the tree fold — and, because the log tail
+/// anchors on the newest of *that same* real-run list (see [`backfill_latest_runs`]) rather than a
+/// separate picker, the log can never anchor an empty dir the tree skipped and render nothing
+/// (Bug A). Keyed on `is_file()` presence, not parseability — a truncated/garbage trace still
+/// qualifies (the reader degrades to nothing); only a wholly trace-less dir is filtered.
+fn is_real_run_dir(path: &Path) -> bool {
+    path.is_dir() && path.join(TRACE_FILE).is_file()
+}
+
 /// A service's **recent** run sub-directories under `~/.afkd/runs/<service>/`, ordered
 /// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
 /// (tie-broken by name), *not* the run-name string, for the same reason [`latest_run_dir`]
@@ -173,12 +195,9 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     let mut dirs: Vec<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = Vec::new();
     for entry in read.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_dir() {
-            continue;
-        }
-        // Skip a dir with no readable `trace.jsonl` so an abandoned empty run dir never takes
-        // a slot from a real run.
-        if !entry.path().join(TRACE_FILE).is_file() {
+        // Skip a dir with no readable `trace.jsonl` (and any stray file) so an abandoned empty
+        // run dir never takes a slot from a real run.
+        if !is_real_run_dir(&entry.path()) {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
@@ -192,15 +211,21 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, _, path)| path).collect()
 }
 
-/// The latest run sub-directory under a service's `~/.afkd/runs/<service>/`, or `None` when
-/// the dir is missing / empty / holds no sub-directory. Ordered by the dir's **modification
-/// time** (newest wins), tie-broken by name — *not* by the run-name string, because the run
-/// grammar's optional `-<ms>` conflict segment sits *before* the kind suffix
-/// (`crate::engine::runname`), so within one second a conflict name (`…-128-m`) sorts
-/// *before* the earlier natural name (`…-m`): lexical order is not chronological there. mtime
-/// is: the run that wrote last (its `trace.jsonl`/`run.log`) is the newest, which also skips a
-/// same-second **abandoned** empty run dir (minted but never written) in favour of the real
-/// one. Best-effort: an unreadable dir or entry is skipped, never a fault.
+/// The newest run sub-directory under a service's `~/.afkd/runs/<service>/` **by mtime**, or
+/// `None` when the dir is missing / empty / holds no sub-directory — the **activity-seed**
+/// anchor (the log tail uses the tree's real-run list instead, see [`backfill_latest_runs`]).
+/// Ordered by the dir's modification time (newest wins), tie-broken by name — *not* by the
+/// run-name string, because the run grammar's optional `-<ms>` conflict segment sits *before*
+/// the kind suffix (`crate::engine::runname`), so within one second a conflict name (`…-128-m`)
+/// sorts *before* the earlier natural name (`…-m`): lexical order is not chronological there.
+/// **Deliberately un-filtered** (any dir, not just a real trace-bearing one): a just-armed
+/// service that has fired nothing has only its **abandoned** arming dir on disk (a minted,
+/// `run.log`-only dir, no `trace.jsonl`), and *that dir's mtime is the legitimate arm time* the
+/// activity seed reports — the daemon stamps its live `last_activity_ms` only on a log/trace
+/// emit, never on arming, so this file-mtime proxy is the sole on-disk evidence. A fired
+/// service seeds from the wire instead (this fallback isn't reached), so the abandoned dir here
+/// never masks a real run's log. Best-effort: an unreadable dir or entry is skipped, never a
+/// fault.
 fn latest_run_dir(service_runs: &Path) -> Option<PathBuf> {
     let mut best: Option<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = None;
     for entry in std::fs::read_dir(service_runs).ok()?.flatten() {
@@ -694,9 +719,9 @@ mod tests {
 
     #[test]
     fn a_later_run_is_the_one_backfilled() {
-        // Latest-run-only (the "what just happened" bound): two runs on disk, the newer one
-        // (by mtime) is the one folded in — even a same-second abandoned empty run dir that
-        // sorts *after* it by name never masks the real run.
+        // Latest-run-only (the "what just happened" bound): two real runs on disk, the newer one
+        // (by mtime) is the one the log tail folds in — the log anchors on the newest of the
+        // tree's real-run list, so the newer real run wins.
         let home = tempfile::tempdir().expect("tempdir");
         let older = write_run(home.path(), "web", "260714-090000");
         let newer = home
@@ -705,6 +730,9 @@ mod tests {
             .join("web")
             .join("260714-093015");
         std::fs::create_dir_all(&newer).expect("mkdir");
+        // The newer run is a real run: a `trace.jsonl` beside its log, so `recent_run_dirs` keeps
+        // it (a trace-less newer dir would be filtered and the log would fall back to `older`).
+        std::fs::write(newer.join(TRACE_FILE), b"{}\n").expect("write trace");
         std::fs::write(
             newer.join(RUN_LOG_FILE),
             "260714 09:30:15.250 [web] newest-line\n",
@@ -853,5 +881,211 @@ mod tests {
         let empty = dir.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
         assert!(recent_run_dirs(&empty, TREE_BACKFILL_RUNS).is_empty());
+    }
+
+    /// Plant an **abandoned** force-fire dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
+    /// Returns the dir so the caller can stamp its mtime.
+    fn write_abandoned_dir(home: &Path, service: &str, run: &str) -> PathBuf {
+        let run_dir = home.join(RUNS_SUBDIR).join(service).join(run);
+        std::fs::create_dir_all(&run_dir).expect("mkdir abandoned");
+        std::fs::write(run_dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
+        run_dir
+    }
+
+    #[test]
+    fn an_abandoned_newest_dir_never_masks_the_real_run() {
+        // Bug A: a force-fire leaves an abandoned dir (0-byte `run.log`, no `trace.jsonl`).
+        // When it is the newest by mtime, the log tail must skip it — it anchors on the newest
+        // of the tree's trace-filtered real-run list, not the raw newest dir — so the log reads
+        // the older *real* run's content, not empty. Also the tree seeds the real run.
+        let home = tempfile::tempdir().expect("tempdir");
+        let real = write_run(home.path(), "web", "260718-072617-822"); // trace + hello/bye log
+        let abandoned = write_abandoned_dir(home.path(), "web", "260718-072617"); // newest, empty
+        set_mtime(&real, 1_000);
+        set_mtime(&abandoned, 2_000); // abandoned is the newest by mtime
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec!["[web] hello", "[web] bye"],
+            "the abandoned newest dir was skipped; the real run's log seeded",
+        );
+        assert!(!card.trace.is_empty(), "the real run's tree seeded too");
+    }
+
+    #[test]
+    fn the_log_anchor_and_the_tree_select_the_same_real_dirs() {
+        // Bug A's "can't drift again" contract. The tree folds `recent_run_dirs` (real dirs only)
+        // and the log tail anchors on `.last()` of that *same* list — so they are structurally
+        // unable to disagree about which dir is real. Over one disk mixing real and abandoned
+        // dirs: the predicate classifies each, `recent_run_dirs` excludes the abandoned dir, and
+        // its newest entry (the log anchor) is the newest *real* run — never the abandoned newest.
+        let home = tempfile::tempdir().expect("tempdir");
+        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let real_old = write_run(home.path(), "web", "260718-072331-m");
+        let real_new = write_run(home.path(), "web", "260718-072617-822");
+        let abandoned = write_abandoned_dir(home.path(), "web", "260718-072617");
+        set_mtime(&real_old, 1_000);
+        set_mtime(&real_new, 2_000);
+        set_mtime(&abandoned, 3_000); // newest by mtime, yet trace-less
+
+        // The predicate itself: a real dir is real, an abandoned dir is not.
+        assert!(is_real_run_dir(&real_new));
+        assert!(!is_real_run_dir(&abandoned));
+
+        // The tree/log source excludes the abandoned dir and holds only real runs.
+        let recent = recent_run_dirs(&base, TREE_BACKFILL_RUNS);
+        assert!(
+            !recent.iter().any(|p| p == &abandoned),
+            "recent_run_dirs excludes the abandoned dir",
+        );
+        assert!(
+            recent.iter().all(|p| p.join(TRACE_FILE).is_file()),
+            "every recent dir is a real run",
+        );
+        // The log anchor is the newest entry of that same list — the newest real run, never the
+        // abandoned newest.
+        assert_eq!(
+            recent.last(),
+            Some(&real_new),
+            "the log anchors on the newest *real* run, not the abandoned newest",
+        );
+
+        // The activity anchor is deliberately the raw newest dir (arming counts as activity), so
+        // it *does* return the abandoned dir here — the role split the log deliberately avoids.
+        assert_eq!(
+            latest_run_dir(&base).as_ref(),
+            Some(&abandoned),
+            "latest_run_dir (the activity anchor) stays un-filtered by design",
+        );
+    }
+
+    #[test]
+    fn a_fixed_disk_folds_to_a_byte_identical_peek_and_tree() {
+        // Bug B's literal AC ("same disk state → same peek, every attach"). Seed a burst of
+        // force-fires as distinct monotonic roots (ids 3,4,5,…), including a same-second `-<ms>`
+        // conflict pair and a subset carrying the rare clone-path guard child, plus one
+        // abandoned trace-less dir. Fold the *identical* disk into two fresh models and assert
+        // the peek's recent-window projection and the roots are byte-identical — no read-dir
+        // order sensitivity, and the abandoned dir never perturbs the fold.
+        use afkd_tui::tracetree::NodeStatus as TreeStatus;
+
+        // A force-fire with a clone-path guard child: `not is_dir …/.git` skipped, then the cmd.
+        let fire_with_guard = |root: u64, child: u64, label: &str| -> Vec<TraceEvent> {
+            vec![
+                open_ev(root, None, label),
+                TraceEvent::Opened {
+                    node: TraceNode {
+                        id: child,
+                        parent: Some(root),
+                        kind: NodeKind::Guard,
+                        label: "not is_dir /tmp/clone/.git".into(),
+                        detail: String::new(),
+                    },
+                    at: stamp(),
+                },
+                TraceEvent::Closed {
+                    id: child,
+                    status: NodeStatus::Skipped,
+                    elapsed_ms: 0,
+                    out: None,
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+                close_ev(root),
+            ]
+        };
+
+        // Fold the fixed disk into a fresh model, returning the peek + roots projection.
+        let fold = |home: &Path| -> (Vec<u64>, Vec<(u64, String, TreeStatus)>) {
+            let mut model = model_with_card("web");
+            backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home));
+            let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+            let roots = card.trace.roots().to_vec();
+            let recent = card
+                .trace
+                .recent(TREE_BACKFILL_RUNS)
+                .iter()
+                .map(|n| (n.id, n.label.clone(), n.status))
+                .collect();
+            (roots, recent)
+        };
+
+        // Build the identical burst under two independent homes.
+        let build = |home: &Path| {
+            // init (id 1) + a plain fire (id 2).
+            let init = write_trace_run(
+                home,
+                "web",
+                "260718-072300-init",
+                &root_events(1, NodeKind::Guard, "boot-init", NodeStatus::Skipped),
+            );
+            let f2 = write_trace_run(
+                home,
+                "web",
+                "260718-072331-m",
+                &root_events(2, NodeKind::Cmd, "fire2", NodeStatus::Ok),
+            );
+            // A same-second `-<ms>` conflict pair: two force-fires within one second, ids 3 & 4,
+            // one carrying the clone-path guard child.
+            let f3 = write_trace_run(
+                home,
+                "web",
+                "260718-072617-m",
+                &fire_with_guard(3, 30, "fire3"),
+            );
+            let f4 = write_trace_run(
+                home,
+                "web",
+                "260718-072617-822-m",
+                &root_events(4, NodeKind::Cmd, "fire4", NodeStatus::Ok),
+            );
+            let f5 = write_trace_run(
+                home,
+                "web",
+                "260718-072659-m",
+                &fire_with_guard(5, 50, "fire5"),
+            );
+            // An abandoned trace-less dir, newest of all — must never perturb the fold.
+            let abandoned = write_abandoned_dir(home, "web", "260718-072700");
+            // A fixed total order: (mtime, name) with the conflict pair sharing a second.
+            set_mtime(&init, 1_000);
+            set_mtime(&f2, 2_000);
+            set_mtime(&f3, 3_000);
+            set_mtime(&f4, 3_000); // same second as f3 (the conflict pair)
+            set_mtime(&f5, 4_000);
+            set_mtime(&abandoned, 9_999);
+        };
+
+        let home_a = tempfile::tempdir().expect("tempdir a");
+        let home_b = tempfile::tempdir().expect("tempdir b");
+        build(home_a.path());
+        build(home_b.path());
+
+        let a = fold(home_a.path());
+        let b = fold(home_b.path());
+        assert_eq!(
+            a, b,
+            "same disk state folds to a byte-identical peek + tree"
+        );
+        // Sanity: the burst genuinely unioned (init + five distinct fire roots), and the guard
+        // children rode along — not a trivially-equal empty tree. Roots are in fold order (the
+        // same-second conflict pair's `-<ms>` name sorts f4 before f3), so compare the *set*.
+        let mut roots = a.0.clone();
+        roots.sort_unstable();
+        assert_eq!(
+            roots,
+            vec![1, 2, 3, 4, 5],
+            "init + five distinct fire roots"
+        );
+        assert!(
+            a.1.iter().any(|(_, label, _)| label.contains(".git")),
+            "the clone-path guard child folded into the peek window",
+        );
     }
 }
