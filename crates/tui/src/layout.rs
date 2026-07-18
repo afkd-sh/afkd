@@ -152,6 +152,15 @@ pub struct Row {
     /// countdown and a running elapsed never both show. Pre-rendered from the card's local
     /// `next_fire_at` deadline against the front-end clock.
     pub next: String,
+    /// Whether this row's [`next`](Self::next) countdown is **far off** — the fire is more than
+    /// [`NEXT_SOON_WINDOW`] out from the render `now`, so the shell dims the cell and lets it
+    /// recede while an imminent one keeps full weight (mirroring
+    /// [`liveness_stale`](Self::liveness_stale) on the FUTURE side). Minted together with the text
+    /// in the one [`next_cell`] seam, so it cannot drift from the countdown; always `false` for a
+    /// blank cell (no countdown ⇒ no emphasis, never dimmed — a group header, peek sub-row, or
+    /// no-schedule service). Rides the heartbeat `now` exactly like the countdown, so it flips as
+    /// the clock crosses the window.
+    pub next_far: bool,
     /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
     /// flag for the shell's styling; a group header carries only its collapse state. A
     /// group row leaves every string cell above empty except [`service`](Self::service)
@@ -520,6 +529,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     // aggregate lesson) — the earliest-firing member is a future change, not a
                     // freebie here.
                     next: String::new(),
+                    // A blank `Next` carries no countdown, so no dim.
+                    next_far: false,
                     kind: RowKind::Group {
                         collapsed,
                         crashed: rollup.any_crashed,
@@ -574,7 +585,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     trigger: card.trigger_label.clone(),
                     liveness: liveness.text,
                     liveness_stale: liveness.stale,
-                    next,
+                    next: next.text,
+                    next_far: next.far,
                     // The ADR-0028 orphan flag rides the row so the shell can render the
                     // trailing `!` name sigil. Suppressed while quitting (the rows show
                     // per-card `stopping`/`stopped` drain progress then — a transient drain
@@ -641,6 +653,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     liveness: String::new(),
                     liveness_stale: false,
                     next: String::new(),
+                    // A peek sub-row has no countdown, so no dim.
+                    next_far: false,
                     kind: RowKind::Peek { status },
                 }
             }
@@ -763,6 +777,15 @@ pub(crate) struct LivenessCell {
 pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
 
+/// How soon a parked service's next fire must be for its `Next` cell to keep **full weight** —
+/// the FUTURE-side twin of [`ACTIVITY_FRESH_WINDOW`]. The shell leaves any countdown `<=` this at
+/// the base tone (imminent, draw the eye) and dims a farther one so it recedes, through the exact
+/// same recede style the `Last Activity` dim uses. Measured `now`→`next_fire_at` (the same value
+/// [`format_next`] already renders), so it ticks off the same 1 Hz heartbeat and flips dim→bright
+/// as the clock crosses the window — no navigation sensitivity. The single tuning knob for the
+/// soon/far cut; 10 min makes a `45s`/`2m` next-run bright and a `33m`/`59m` one dim.
+pub(crate) const NEXT_SOON_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
 /// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
 /// [`next_fire_at`](crate::model::CardModel::next_fire_at) deadline — the complementary
@@ -773,13 +796,39 @@ pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
 /// stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`, which never report a
 /// next fire) — renders blank, never a `—`. The countdown ticks for free off the shell's
 /// 1 Hz heartbeat repaint (the same `now` that ticks [`liveness_cell`]).
-fn next_cell(card: &crate::model::CardModel, now: Instant) -> String {
+///
+/// Returns the countdown text plus a [`far`](NextCell::far) bit: whether the fire is more than
+/// [`NEXT_SOON_WINDOW`] out, so the shell can dim it through the same recede style the
+/// `Last Activity` dim uses. The two are minted from the one `countdown` value so the emphasis
+/// can never outlive or mismatch the number it dims — the invariant [`liveness_cell`] documents.
+fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
     match card.next_fire_at {
         Some(deadline) if card.badge == Badge::Idle => {
-            format_next(deadline.saturating_duration_since(now))
+            // Computed once so the text and the `far` bit read the same instant.
+            let countdown = deadline.saturating_duration_since(now);
+            NextCell {
+                text: format_next(countdown),
+                far: countdown > NEXT_SOON_WINDOW,
+            }
         }
-        _ => String::new(),
+        _ => NextCell {
+            text: String::new(),
+            far: false,
+        },
     }
+}
+
+/// The `Next` cell minted by [`next_cell`]: the pre-rendered countdown text plus the
+/// [`far`](Self::far) bit that drives the shell's next-fire dim. Bundled into one struct — the
+/// FUTURE-side twin of [`LivenessCell`] — so the two travel together from the single seam and
+/// cannot diverge (the emphasis can never drift from the countdown it dims).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NextCell {
+    /// The coarse countdown text (or empty), byte-identical to what the cell showed before this
+    /// bit existed.
+    pub text: String,
+    /// Whether the fire is far off (see [`Row::next_far`]); always `false` for a blank cell.
+    pub far: bool,
 }
 
 /// Format a duration as **single-unit coarse** text: the one largest whole unit, seconds
@@ -2471,6 +2520,12 @@ mod tests {
         service_rows(&v)[0].next.clone()
     }
 
+    /// The `next_far` flag of the lone service row at `now`.
+    fn next_far_of(m: &DashboardModel, now: Instant) -> bool {
+        let v = view(m, now);
+        service_rows(&v)[0].next_far
+    }
+
     #[test]
     fn armed_scheduler_renders_a_bare_countdown() {
         // ADR-0070 Proof-1: an Idle scheduler with a next-fire deadline renders the bare
@@ -2650,6 +2705,69 @@ mod tests {
         assert!(!fresh.liveness_stale, "27s ago keeps full weight");
         assert_eq!(stale.liveness, "37m 0s ago");
         assert!(stale.liveness_stale, "37m 0s ago recedes to the base");
+    }
+
+    #[test]
+    fn next_far_in_a_realistic_mixed_frame() {
+        // Two Idle services in one frame — one firing in 45s (soon) and another in 59m (far) —
+        // read the two bands together. The far row's `Next` recedes; the soon one keeps full
+        // weight, in the same render. Both text bands, multi-row, not `foo`/`bar`.
+        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+        m.cards[0].name = "printouts".to_string();
+        for c in &mut m.cards {
+            c.badge = Badge::Idle;
+        }
+        let now = Instant::now();
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45)); // 45s out — soon
+        m.cards[2].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        let v = view(&m, now);
+        let rows = service_rows(&v);
+        let soon = rows.iter().find(|r| r.name == "printouts").unwrap();
+        let far = rows.iter().find(|r| r.name == "s2").unwrap();
+        assert_eq!(soon.next, "45s");
+        assert!(!soon.next_far, "45s away keeps full weight");
+        assert_eq!(far.next, "59m");
+        assert!(far.next_far, "59m away recedes");
+    }
+
+    #[test]
+    fn next_far_flips_across_the_soon_window() {
+        // The same card read at `NEXT_SOON_WINDOW − 1s` (just
+        // under ⇒ imminent, full weight), at the window edge (strict `>`, so the edge itself is
+        // still full weight), and at `+ 1s` (just over ⇒ far, recedes). Offsets are derived from
+        // the const, not a literal. The text stays well-formed on every side.
+        let mut m = next_model(Badge::Idle);
+        let t0 = Instant::now();
+        let sec = Duration::from_secs(1);
+        m.cards[0].next_fire_at = Some(t0 + (NEXT_SOON_WINDOW + sec));
+        // Read from a fixed deadline by advancing the render `now`, so the countdown shrinks
+        // across the window exactly as the heartbeat drives it.
+        assert!(
+            !next_far_of(&m, t0 + sec + sec),
+            "just under the window ⇒ imminent, full weight"
+        );
+        assert!(
+            !next_far_of(&m, t0 + sec),
+            "the window edge itself is full weight (strict `>`)"
+        );
+        assert!(next_far_of(&m, t0), "just over the window ⇒ far, recedes");
+    }
+
+    #[test]
+    fn next_far_is_false_for_a_blank_or_overdue_cell() {
+        // The blank boundary carries no emphasis: a never-scheduled card (blank `Next`) is never
+        // far. And an overdue deadline saturates to a 0s countdown, which is `<= window` ⇒ full
+        // weight (an about-to/overdue fire should draw the eye), matching the `0s` text there.
+        let mut m = next_model(Badge::Idle);
+        let now = Instant::now();
+        assert_eq!(next_of(&m, now), "", "no schedule ⇒ blank Next");
+        assert!(!next_far_of(&m, now), "a blank Next cell never dims");
+        m.cards[0].next_fire_at = Some(now - Duration::from_secs(5)); // 5s overdue
+        assert_eq!(next_of(&m, now), "0s", "an overdue deadline reads 0s");
+        assert!(
+            !next_far_of(&m, now),
+            "an overdue 0s countdown stays full weight"
+        );
     }
 
     #[test]

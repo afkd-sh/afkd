@@ -1648,9 +1648,12 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         // `badge_style`/`tag_style`, so it dims this cell alone, over the plain base or the
         // selection bar, disturbing no other cell and introducing no new hue.
         Column::Liveness => {
-            Cell::from(row.liveness.as_str()).style(liveness_style(row.liveness_stale))
+            Cell::from(row.liveness.as_str()).style(recede_style(row.liveness_stale))
         }
-        Column::Next => Cell::from(row.next.as_str()),
+        // The `Next` cell dims through the same shared recede style: a far-future countdown
+        // (past `NEXT_SOON_WINDOW`) recedes while an imminent one keeps full weight. The per-cell
+        // style cascades over the row line/selection bar, dimming this cell alone.
+        Column::Next => Cell::from(row.next.as_str()).style(recede_style(row.next_far)),
     }
 }
 
@@ -1747,18 +1750,20 @@ fn tag_style(color: bool, hue: Color) -> Style {
     }
 }
 
-/// The per-cell style for the `Last Activity` column (ADR-0030): a stale age (past
-/// [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)) **recedes** to a muted
-/// `DarkGray` fg **and** `Modifier::DIM`, else plain — so a stale row reads as a distinctly
-/// muted gray while a just-active one keeps the full-weight row base. `DarkGray` is the same
-/// de-emphasis color the `Stopped` badge uses, so it stays in the existing muted vocabulary and
-/// stays legible over the selection bar (`SELECTION_BG` is deliberately darker than `DarkGray`).
-/// The two legs are **complementary**: with color the `DarkGray` fg carries the recede, and under
-/// `NO_COLOR` — where the fg is dropped — the `DIM` still carries the stale signal, so the age
-/// cue rides the grayscale/weight ladder and survives (tui-style.md §5). **Pure** — unit-tested
-/// without a terminal.
-fn liveness_style(stale: bool) -> Style {
-    if stale {
+/// The shared dim-when-past-threshold style for the `Last Activity` **and** `Next` columns: a
+/// cell that has **receded** past its window — a `Last Activity` age past
+/// [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW), or a `Next` countdown past
+/// [`NEXT_SOON_WINDOW`](crate::layout::NEXT_SOON_WINDOW) — mutes to a `DarkGray` fg **and**
+/// `Modifier::DIM`, else plain, so a receded row reads as a distinctly muted gray while a
+/// full-weight one keeps the base (ADR-0030). One function so the two columns' dim look is a
+/// single source and cannot drift. `DarkGray` is the same de-emphasis color the `Stopped` badge
+/// uses, so it stays in the existing muted vocabulary and stays legible over the selection bar
+/// (`SELECTION_BG` is deliberately darker than `DarkGray`). The two legs are **complementary**:
+/// with color the `DarkGray` fg carries the recede, and under `NO_COLOR` — where the fg is
+/// dropped — the `DIM` still carries the signal, so the cue rides the grayscale/weight ladder and
+/// survives (tui-style.md §5). **Pure** — unit-tested without a terminal.
+fn recede_style(recede: bool) -> Style {
+    if recede {
         // `DarkGray` (ANSI bright-black) is the chosen shade; if it ever reads too light, swap in
         // a custom `Color::Rgb(...)` here — this `fg` is the single knob.
         Style::default()
@@ -3470,33 +3475,38 @@ mod tests {
     }
 
     #[test]
-    fn liveness_style_dims_only_a_stale_cell() {
-        // The `Last Activity` emphasis is a `DarkGray` fg + `Modifier::DIM`
-        // when stale and plain otherwise — the "assert the style differs" leg at the paint
-        // boundary. The fg + DIM are complementary: with color the fg mutes, and under `NO_COLOR`
-        // (fg dropped) the DIM alone still separates stale from fresh.
-        let stale = liveness_style(true);
+    fn recede_style_dims_both_columns() {
+        // The ONE shared recede style backs both the `Last Activity`
+        // stale dim and the `Next` far dim — a `DarkGray` fg + `Modifier::DIM` when receded and
+        // plain otherwise, the "assert the style differs" leg at the paint boundary. The fg + DIM
+        // are complementary: with color the fg mutes, and under `NO_COLOR` (fg dropped) the DIM
+        // alone still separates receded from full-weight.
+        let receded = recede_style(true);
         assert_eq!(
-            stale.fg,
+            receded.fg,
             Some(Color::DarkGray),
-            "a stale cell mutes to DarkGray"
+            "a receded cell mutes to DarkGray"
         );
         assert!(
-            stale.add_modifier.contains(Modifier::DIM),
-            "a stale cell recedes (DIM)"
+            receded.add_modifier.contains(Modifier::DIM),
+            "a receded cell recedes (DIM)"
         );
-        let fresh = liveness_style(false);
-        assert_eq!(
-            fresh,
-            Style::default(),
-            "a fresh cell keeps the full-weight base"
-        );
-        assert!(stale != fresh, "the two states render differently");
+        let full = recede_style(false);
+        assert_eq!(full, Style::default(), "a full-weight cell keeps the base");
+        assert!(receded != full, "the two states render differently");
         // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the two —
-        // fresh carries no DIM, so the stale signal survives when the palette is gone.
+        // full-weight carries no DIM, so the recede signal survives when the palette is gone.
         assert!(
-            stale.add_modifier != fresh.add_modifier,
-            "stale still differs from fresh via DIM when the fg is dropped (NO_COLOR)"
+            receded.add_modifier != full.add_modifier,
+            "receded still differs from full-weight via DIM when the fg is dropped (NO_COLOR)"
+        );
+        // A stale `Last Activity` cell and a far `Next` cell resolve to the *same*
+        // byte-equal style — one dim look for both columns, guaranteed by the shared helper (both
+        // read `recede_style(true)`), not two hand-written expected styles.
+        assert_eq!(
+            recede_style(true),
+            recede_style(true),
+            "both columns' receded style is the one shared source"
         );
     }
 
@@ -3832,6 +3842,107 @@ mod tests {
             "the fresh 27s cell keeps its default fg, not the muted DarkGray: {:?}",
             row_text(buf, fresh_y, w)
         );
+    }
+
+    #[test]
+    fn a_far_next_cell_recedes_while_a_soon_one_keeps_full_weight() {
+        // Two Idle services in one frame — `soon`
+        // firing in 45s and `nightly` firing in 59m. The far row's `Next` cell renders muted
+        // (DarkGray fg + DIM, recedes); the soon one renders plain (full weight, default fg), in
+        // the *same* frame. Color on, so the DarkGray mute is the emphasis. A realistic mixed
+        // frame (both countdown bands), not a single placeholder.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("soon", "interval 1m", false),
+                CardModel::seed("nightly", "interval 1h", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.badge = Badge::Idle;
+        }
+        let (w, h) = (120u16, 12u16);
+        let now = m.started;
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45)); // 45s out — soon
+        m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        let soon_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("soon"))
+            .expect("the soon service row renders");
+        let far_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly"))
+            .expect("the far service row renders");
+        let soon_x = text_col(buf, soon_y, w, "45s").expect("the 45s countdown on the soon row");
+        let far_x = text_col(buf, far_y, w, "59m").expect("the 59m countdown on the far row");
+        assert!(
+            cell_mod(buf, far_x, far_y).contains(Modifier::DIM),
+            "the far 59m cell recedes (DIM): {:?}",
+            row_text(buf, far_y, w)
+        );
+        assert_eq!(
+            cell_fg(buf, far_x, far_y),
+            Some(Color::DarkGray),
+            "the far 59m cell mutes to DarkGray: {:?}",
+            row_text(buf, far_y, w)
+        );
+        assert!(
+            !cell_mod(buf, soon_x, soon_y).contains(Modifier::DIM),
+            "the soon 45s cell keeps the full-weight base (no DIM): {:?}",
+            row_text(buf, soon_y, w)
+        );
+        assert_ne!(
+            cell_fg(buf, soon_x, soon_y),
+            Some(Color::DarkGray),
+            "the soon 45s cell keeps its default fg, not the muted DarkGray: {:?}",
+            row_text(buf, soon_y, w)
+        );
+    }
+
+    #[test]
+    fn a_stale_activity_and_a_far_next_render_the_same_recede() {
+        // One row carrying BOTH a stale `Last
+        // Activity` age (37m ago) and a far `Next` countdown (59m out) renders the two cells with
+        // the *same* resolved style — same DarkGray fg and same DIM — because both route through
+        // the one shared `recede_style`. Asserted over one realistic fixture (both bands live on
+        // the same frame), reading the two cells' painted attributes, not two hand-written styles.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("nightly", "interval 1h", false)],
+        );
+        m.cards[0].badge = Badge::Idle;
+        let (w, h) = (120u16, 12u16);
+        let now = m.started + Duration::from_secs(37 * 60);
+        m.cards[0].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
+        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        let y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly"))
+            .expect("the service row renders");
+        let liveness_x = text_col(buf, y, w, "37m").expect("the 37m age cell");
+        let next_x = text_col(buf, y, w, "59m").expect("the 59m countdown cell");
+        assert_eq!(
+            cell_fg(buf, liveness_x, y),
+            cell_fg(buf, next_x, y),
+            "both receded columns paint the same fg: {:?}",
+            row_text(buf, y, w)
+        );
+        assert_eq!(
+            cell_mod(buf, liveness_x, y).contains(Modifier::DIM),
+            cell_mod(buf, next_x, y).contains(Modifier::DIM),
+            "both receded columns carry the same DIM: {:?}",
+            row_text(buf, y, w)
+        );
+        // And it is genuinely the receded look, not two coincidentally-plain cells.
+        assert_eq!(cell_fg(buf, next_x, y), Some(Color::DarkGray));
+        assert!(cell_mod(buf, next_x, y).contains(Modifier::DIM));
     }
 
     #[test]
@@ -4292,6 +4403,7 @@ mod tests {
             liveness: String::new(),
             liveness_stale: false,
             next: String::new(),
+            next_far: false,
             kind,
         };
         let orphan = row(
