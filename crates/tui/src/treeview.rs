@@ -90,7 +90,7 @@ pub struct TreeRow {
     pub chevron: Option<bool>,
     /// The node's step kind — the shell maps it to an icon glyph.
     pub kind: NodeKind,
-    /// The node's label: its headline, plus `· detail` when the node carries one.
+    /// The node's label: its headline, plus a space then its `detail` when the node carries one.
     /// [`tree_view`] rewrites this to the **width-budgeted** (possibly `…`-elided) label,
     /// so the shell renders it verbatim into the label region without re-measuring.
     pub label: String,
@@ -889,7 +889,7 @@ pub(crate) fn footer(following: bool) -> Vec<Hint> {
     ]
 }
 
-/// The text after the kind glyph for one node: its `label`, or `label · detail` when the node
+/// The text after the kind glyph for one node: its `label`, or `label detail` when the node
 /// carries a detail. Shared by the run-tree render ([`flatten`]) and the service-view peek
 /// (`model::refresh_peek`) so the two surfaces cannot drift. Each caller prepends
 /// [`kind_glyph`] itself (the tree row carries `kind` separately; the peek stringifies it).
@@ -897,7 +897,7 @@ pub fn node_line(node: &Node) -> String {
     let composed = if node.detail.is_empty() {
         node.label.clone()
     } else {
-        format!("{} · {}", node.label, node.detail)
+        format!("{} {}", node.label, node.detail)
     };
     sanitize_label(&composed)
 }
@@ -909,7 +909,7 @@ pub fn node_line(node: &Node) -> String {
 /// [`truncate_width`] call on both surfaces, kills the drift and lets the width budget and `…`
 /// land on the final text. Each whitespace-or-control char folds to a single space and
 /// consecutive such chars collapse to one, so a continuation line's indentation doesn't leave a
-/// long gap; single spaces inside the command (and the ` · ` separator) are preserved.
+/// long gap; single spaces inside the command are preserved.
 fn sanitize_label(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
@@ -937,7 +937,7 @@ fn sanitize_label(s: &str) -> String {
 /// the same helpers the run tree uses — the peek and the tree can never drift into two rails.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeekLine {
-    /// The untruncated peek label: the kind glyph then the shared `label · detail`
+    /// The untruncated peek label: the kind glyph then the shared `label detail`
     /// ([`node_line`]). [`peek_row_line`] budget-truncates it so the right-flushed rail
     /// lands after it.
     pub label: String,
@@ -1329,12 +1329,12 @@ mod tests {
             at: stamp(),
         });
         let rows = flatten(&tree, &none(), None);
-        assert_eq!(rows[0].label, "builder · 20-plan-build.md");
+        assert_eq!(rows[0].label, "builder 20-plan-build.md");
     }
 
     #[test]
     fn node_line_composes_label_and_detail() {
-        // The shared helper the tree render and the peek both route through: `label · detail`
+        // The shared helper the tree render and the peek both route through: `label detail`
         // when a detail is present, a bare `label` when it is empty.
         let mut tree = TraceTree::default();
         tree.apply(TraceEvent::Opened {
@@ -1357,10 +1357,7 @@ mod tests {
             },
             at: stamp(),
         });
-        assert_eq!(
-            node_line(tree.get(1).unwrap()),
-            "builder · 20-plan-build.md"
-        );
+        assert_eq!(node_line(tree.get(1).unwrap()), "builder 20-plan-build.md");
         assert_eq!(node_line(tree.get(2).unwrap()), "test -f blocked");
     }
 
@@ -1920,7 +1917,7 @@ mod tests {
 
     #[test]
     fn peek_line_from_node_carries_the_label_and_the_rail_facts() {
-        // `from_node` composes the same `<glyph> <label> · <detail>` the tree does, and its rail
+        // `from_node` composes the same `<glyph> <label> <detail>` the tree does, and its rail
         // facts flow through the shared helpers exactly as a tree row would render them.
         let mut tree = TraceTree::default();
         tree.apply(TraceEvent::Opened {
@@ -1945,7 +1942,7 @@ mod tests {
         let pl = PeekLine::from_node(tree.get(1).unwrap());
         assert_eq!(
             pl.label,
-            format!("{} Bash · cargo test", kind_glyph(NodeKind::Tool))
+            format!("{} Bash cargo test", kind_glyph(NodeKind::Tool))
         );
         assert_eq!(out_content(&pl), "16 ln");
         assert_eq!(took_content(&pl, stamp()), "1.2s");

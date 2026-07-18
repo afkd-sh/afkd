@@ -4531,7 +4531,7 @@ mod tests {
     }
 
     /// [`peeked_service`], but the node also carries `detail` — so the peek line is the composed
-    /// `<glyph> <label> · <detail>` (a tool node's shape).
+    /// `<glyph> <label> <detail>` (a tool node's shape).
     fn peeked_service_detail(label: &str, detail: &str) -> DashboardModel {
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
@@ -4784,7 +4784,7 @@ mod tests {
 
     #[test]
     fn peek_line_with_a_detail_truncates_with_an_ellipsis() {
-        // A longer `label · detail` (a tool node's shape) still sheds its label to `…`
+        // A longer `label detail` (a tool node's shape) still sheds its label to `…`
         // at the stamped full width — it never reflows onto a second row — with the rail
         // right-flushed after it and the ST glyph surviving on the last column.
         use crate::tracetree::NodeStatus;
@@ -4801,7 +4801,7 @@ mod tests {
         let peek = peeks[0];
         assert!(
             peek.service.contains('…'),
-            "the composed label · detail sheds to an ellipsis: {:?}",
+            "the composed label detail sheds to an ellipsis: {:?}",
             peek.service
         );
         assert!(

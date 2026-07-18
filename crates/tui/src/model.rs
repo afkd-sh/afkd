@@ -297,7 +297,7 @@ pub struct CardModel {
     /// The heartbeat-throttled snapshot of this service's most-recent activity, shown inline
     /// when the service's **peek** is expanded (the service-tree third expand level): the last
     /// [`PEEK_LINES`] trace nodes as [`PeekLine`](treeview::PeekLine)s, oldest→newest — each
-    /// carrying the untruncated `<kind-glyph> <label> · <detail>` label plus the run tree's
+    /// carrying the untruncated `<kind-glyph> <label> <detail>` label plus the run tree's
     /// OUT/TOOK/ST rail facts (result/duration/output/cost), so the layout renders the same
     /// metadata rail the `o` tree shows (the rail is width-budgeted and the ticking TOOK read
     /// at render, ADR-0068/ADR-0070). Written **only** by
@@ -692,7 +692,7 @@ pub enum VisibleRow<'a> {
         top_level: bool,
     },
     /// A **non-selectable** activity-peek row emitted beneath an expanded service: one line of
-    /// its recent trace/narration (`<kind-glyph> <label> · <detail>` + the OUT/TOOK/ST rail),
+    /// its recent trace/narration (`<kind-glyph> <label> <detail>` + the OUT/TOOK/ST rail),
     /// or the dim-italic [`PEEK_EMPTY`] placeholder when the service has no captured activity.
     /// The cursor skips these
     /// ([`is_selectable`]); [`top_level`](Self::Peek::top_level)/[`last`](Self::Peek::last)
@@ -3052,7 +3052,7 @@ impl DashboardModel {
     /// feedback), so a busy service folding many `apply_trace` events between heartbeats yields
     /// exactly **one** peek recompute, not one per event: the per-line folds never touch
     /// `peek`, only this does. Each peeked service's snapshot is the newest [`PEEK_LINES`] trace
-    /// nodes as [`PeekLine`](treeview::PeekLine)s (the `<kind-glyph> <label> · <detail>` label
+    /// nodes as [`PeekLine`](treeview::PeekLine)s (the `<kind-glyph> <label> <detail>` label
     /// plus the OUT/TOOK/ST rail facts, oldest→newest); a service whose peek is closed has its
     /// snapshot cleared, so it never carries stale lines into a later re-open.
     pub fn refresh_peek(&mut self) {
@@ -5808,7 +5808,7 @@ mod tests {
     #[test]
     fn peek_appends_the_node_detail_like_the_run_tree() {
         // A tool node puts "Bash" in `label` and the command in `detail`; the peek must append it
-        // as `<glyph> <label> · <detail>` (identical to the run tree, via the shared
+        // as `<glyph> <label> <detail>` (identical to the run tree, via the shared
         // `treeview::node_line`), while a detail-less node stays a bare `<glyph> <label>`.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
@@ -5828,7 +5828,7 @@ mod tests {
 
         let g = treeview::kind_glyph;
         let expected = vec![
-            format!("{} Bash · cargo test -p afkd-config", g(NodeKind::Tool)),
+            format!("{} Bash cargo test -p afkd-config", g(NodeKind::Tool)),
             format!("{} test -f blocked", g(NodeKind::Guard)),
         ];
         assert_eq!(

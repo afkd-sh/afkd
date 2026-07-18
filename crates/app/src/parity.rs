@@ -99,7 +99,7 @@ fn closed(
 /// - **id2** `Cmd`, a **multi-line** label (`\`-continuation + an indented second line): the
 ///   newline/indentation class the peek↔tree label drifted on.
 /// - **id3** `Cmd`, **unicode/wide** chars and a very **long** path — the truncation/width class.
-/// - **id4** `Agent` "builder" with a **rich detail** — the `label · detail` compose.
+/// - **id4** `Agent` "builder" with a **rich detail** — the `label detail` compose.
 /// - **id5** `Guard`, empty detail, closed `Skipped`, **`out: None`** — the guard/zero-output
 ///   class the backfill dropped after a restart.
 /// - **id6** `Agent` "reviewer", closed Ok carrying **cost/turns/tokens**.
