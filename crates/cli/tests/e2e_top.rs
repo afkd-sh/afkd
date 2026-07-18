@@ -3138,6 +3138,58 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
     detach_and_drain(tui, daemon);
 }
 
+/// **Observed end to end**: with the inline activity-peek held **open**, a real
+/// fire's trace folds into that one service's peek **in-band** — the peek renders the newest
+/// run-tree node beside the `Last Activity` cell it resets, without waiting on the 1 Hz
+/// heartbeat. A service fires a workflow whose distinctively-labelled command
+/// (`echo peek-node-abc`) folds `wf pulse → ⚙ echo peek-node-abc` over the wire; the client
+/// opens the peek (`Space`) and the folded node's label paints under the svc row. The
+/// sub-second lockstep window itself is pinned deterministically by the model test
+/// `peeked_service_peek_reflects_new_node_in_the_same_fold` (no `refresh_peek()` between fold
+/// and assertion); here we prove the real attach→fire→`refresh_peek_for` wire path renders it.
+#[test]
+fn top_open_peek_renders_a_fired_nodes_activity_in_band() {
+    let dir = dir_with_config(
+        r#"
+        workflow pulse {
+          run_cmd "echo peek-node-abc"
+        }
+        service svc {
+          trigger interval { every 200ms }
+          run { run_workflow pulse }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Wait for the svc row, then step off the group header onto it (`j`) so `Space` peeks a
+    // rendered, selected service.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+
+    // `Space` opens the inline peek; the repeating fire folds `wf pulse → ⚙ echo peek-node-abc`
+    // over the wire, and `refresh_peek_for` (beside the age stamp) paints the node's label into
+    // the open peek in the same folded frame — no heartbeat needed.
+    tui.send(b" ");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("peek-node-abc")),
+        "the open peek never rendered the fired node's activity label; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
 /// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
 /// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that

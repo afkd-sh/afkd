@@ -3000,6 +3000,11 @@ impl DashboardModel {
                 self.ui.log_scroll.on_evict(n);
             }
         }
+        // Pull a peeked service's tree snapshot forward in lockstep with the age stamp above,
+        // so the inline peek doesn't lag the reset `Last Activity` cell by up to a heartbeat.
+        // A log push never touches `card.trace`, so this reproduces the current snapshot — a
+        // content no-op today, kept for symmetry with the trace sibling below.
+        self.refresh_peek_for(&line.service);
     }
 
     /// Fold one [`TraceEvent`](afkd_engine::trace::TraceEvent) into its service's run
@@ -3014,6 +3019,10 @@ impl DashboardModel {
             // backfill's replayed folds are later overridden by `seed_activity`.
             card.last_activity_at = Some(Instant::now());
         }
+        // Rebuild this one service's peek in-band (if peeked) so the inline run tree reflects
+        // the just-folded node in the same frame the age above resets — no 1-frame/heartbeat
+        // lag. Scoped and gated: a busy collapsed service short-circuits and pays nothing.
+        self.refresh_peek_for(service);
     }
 
     /// Seed a service's list `Liveness` last-output anchor to a **recorded** time (ADR-0030), the
@@ -3040,15 +3049,42 @@ impl DashboardModel {
     pub fn refresh_peek(&mut self) {
         for card in &mut self.cards {
             if self.ui.is_peeked(&card.name) {
-                card.peek = card
-                    .trace
-                    .recent(PEEK_LINES)
-                    .into_iter()
-                    .map(treeview::PeekLine::from_node)
-                    .collect();
+                Self::rebuild_peek(card);
             } else {
                 card.peek.clear();
             }
+        }
+    }
+
+    /// Rebuild one card's cached peek snapshot from its run tree — the newest [`PEEK_LINES`]
+    /// trace nodes as [`PeekLine`](treeview::PeekLine)s (oldest→newest). Shared by the
+    /// heartbeat sweep [`refresh_peek`](Self::refresh_peek) and the scoped in-band
+    /// [`refresh_peek_for`](Self::refresh_peek_for), so the two can't drift on the
+    /// `recent(PEEK_LINES) → from_node` expression. Callers own the peeked-gate decision.
+    fn rebuild_peek(card: &mut CardModel) {
+        card.peek = card
+            .trace
+            .recent(PEEK_LINES)
+            .into_iter()
+            .map(treeview::PeekLine::from_node)
+            .collect();
+    }
+
+    /// Recompute **one** service's peek snapshot in-band, the moment its frame folds — the
+    /// single-service twin of the heartbeat's [`refresh_peek`](Self::refresh_peek). Called from
+    /// [`apply_trace`](Self::apply_trace)/[`apply_log`](Self::apply_log) right where they stamp
+    /// `last_activity_at`, so a peeked service's peek and its `Last Activity` age move in
+    /// lockstep instead of the peek lagging up to ~1s behind the next heartbeat. Gated on the
+    /// service actually being peeked: a busy **collapsed** service pays nothing (its peek is
+    /// owned by the sweep's `clear()` branch), and on-attach backfill — which replays folds
+    /// before any user toggle — no-ops here because the `peeked` set is empty. Only rebuilds,
+    /// never clears: the close-and-clear case stays with the sweep and the toggle path.
+    pub fn refresh_peek_for(&mut self, service: &str) {
+        if !self.ui.is_peeked(service) {
+            return;
+        }
+        if let Some(card) = self.card_mut(service) {
+            Self::rebuild_peek(card);
         }
     }
 
@@ -5821,34 +5857,120 @@ mod tests {
     }
 
     #[test]
-    fn peek_refreshes_on_heartbeat_not_per_event() {
-        // Folding many activity events between heartbeats leaves the cached peek
-        // unchanged (zero recomputes per event); one `refresh_peek` (the 1 Hz heartbeat) then
-        // reflects them all — exactly one recompute per refresh.
+    fn peeked_service_peek_moves_in_band_per_event() {
+        // A busy **peeked** service rebuilds its peek in-band on every fold (the scoped
+        // `refresh_peek_for` beside the age stamp), so a heartbeat no longer folds a backlog —
+        // there is none.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
         topen_kind(&mut m, "svc", 1, None, NodeKind::Cmd, "first");
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse); // open + refresh once
-        let baseline = m.cards[0].peek.clone();
-        assert_eq!(baseline.len(), 1);
+        assert_eq!(m.cards[0].peek.len(), 1);
 
-        // Nineteen more activity events, no heartbeat between them.
+        // Nineteen more activity events, no heartbeat between them — each rebuilds in-band.
         for id in 2..=20u64 {
             topen_kind(&mut m, "svc", id, None, NodeKind::Cmd, &format!("n{id}"));
         }
         assert_eq!(
-            m.cards[0].peek, baseline,
-            "the peek snapshot does not move per activity event"
+            m.cards[0].peek.len(),
+            PEEK_LINES,
+            "the peek has already moved — no `refresh_peek` call needed"
         );
-
-        // One heartbeat refresh folds the backlog into a single recompute.
-        m.refresh_peek();
-        assert_eq!(m.cards[0].peek.len(), PEEK_LINES);
         assert_eq!(
             m.cards[0].peek.last().unwrap().label,
             format!("{} n20", treeview::kind_glyph(NodeKind::Cmd)),
-            "the refreshed peek reflects the newest event"
+            "the in-band peek reflects the newest event without a heartbeat"
+        );
+
+        // The heartbeat is now idempotent: no backlog to fold.
+        let before = m.cards[0].peek.clone();
+        m.refresh_peek();
+        assert_eq!(
+            m.cards[0].peek, before,
+            "the heartbeat sweep is a no-op once the peek is already current"
+        );
+    }
+
+    #[test]
+    fn peeked_service_peek_reflects_new_node_in_the_same_fold() {
+        // After a single trace fold for a **peeked** service, the rendered peek reflects
+        // the new node in the same step its `Last Activity` age resets — no 1-frame/heartbeat
+        // lag. Assert BOTH cells are current with NO `refresh_peek()` call between the fold and
+        // the assertion.
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Tool, "Bash: seeded");
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // open the peek
+        assert!(
+            !peek_texts(&m).iter().any(|p| p.contains("fresh-node")),
+            "the fresh node is not in the peek before its fold"
+        );
+
+        // A single fresh event lands — no heartbeat after it.
+        let before = card(&m, "svc").last_activity_at;
+        topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Agent, "fresh-node");
+
+        // (a) The peek is current in-band — the new node's label is already rendered.
+        assert!(
+            peek_texts(&m).iter().any(|p| p.contains("fresh-node")),
+            "the peek reflects the just-folded node with no refresh_peek() call"
+        );
+        // (b) The age anchor is freshly (re-)stamped in the same fold — both cells move together.
+        let after = card(&m, "svc").last_activity_at;
+        assert!(after.is_some(), "the fold stamps the activity anchor");
+        assert!(
+            after >= before,
+            "the age anchor is re-stamped by the same fold that moved the peek"
+        );
+    }
+
+    #[test]
+    fn peeked_service_peek_refreshes_on_a_trailing_log_fold() {
+        // The `apply_log` sibling call site: a log push never enters the trace-derived peek
+        // (raw stdout lives in a separate ring), but it must not stall the peek either. Fold a
+        // trace node, then a log line tagged to it, on a peeked service — the peek stays current
+        // (reflects the trace node) across the log fold, no heartbeat needed.
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // open the peek
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Cmd, "build");
+        assert!(peek_texts(&m).iter().any(|p| p.contains("build")));
+
+        // A raw stdout line tagged to the node — folds through `apply_log`'s scoped refresh.
+        tpush(&mut m, "svc", Some(1), "half a git diff fragment");
+        assert!(
+            peek_texts(&m).iter().any(|p| p.contains("build")),
+            "the trace-derived peek stays current across a log fold"
+        );
+        assert!(
+            peek_texts(&m).iter().all(|p| !p.contains("git diff")),
+            "raw stdout never leaks into the peek even via the log call site"
+        );
+    }
+
+    #[test]
+    fn busy_collapsed_service_peek_stays_empty_no_rebuild() {
+        // The scoped refresh must NOT rebuild peeks for a non-peeked service. A busy
+        // service folding many events while its peek is **collapsed** short-circuits on the
+        // `is_peeked` gate and never builds a snapshot — its `card.peek` stays empty. (Contrast
+        // `peeked_service_peek_moves_in_band_per_event`, where an open peek does move in-band.)
+        use afkd_engine::trace::NodeKind;
+        let mut m = peekable();
+        m.select_initial(); // svc selected but NOT toggled open
+        for id in 1..=20u64 {
+            topen_kind(&mut m, "svc", id, None, NodeKind::Cmd, &format!("n{id}"));
+        }
+        assert!(
+            m.cards[0].peek.is_empty(),
+            "a collapsed service never builds its peek snapshot per event"
+        );
+        assert!(
+            peek_texts(&m).is_empty(),
+            "no peek rows render for a collapsed service"
         );
     }
 

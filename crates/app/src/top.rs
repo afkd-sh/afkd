@@ -741,10 +741,12 @@ where
 
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
-        // Refresh each expanded service's activity peek on the 1 Hz heartbeat only (the
-        // service-tree third expand level): the per-line `apply_trace`/`apply_log` folds grow
-        // the run tree but never touch the peek snapshot, so a busy service does not repaint the
-        // tree per event — the peek recomputes at most once per wall-second.
+        // Refresh every peeked service's activity peek on the 1 Hz heartbeat as the
+        // time-derived catch-all (elapsed-in-peek, a just-closed peek's `clear()`). A peeked
+        // service's *content* already moved in-band: `apply_trace`/`apply_log` recompute that
+        // one service's peek beside the age stamp (`refresh_peek_for`), so the peek and the
+        // `Last Activity` cell it's drawn beside reset in lockstep instead of the peek lagging
+        // this heartbeat. A busy *collapsed* service is spared either way (both gate on peeked).
         if heartbeat {
             model.refresh_peek();
         }
