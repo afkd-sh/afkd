@@ -477,14 +477,18 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 } else {
                     TREE_CHEVRON_EXPANDED
                 };
-                let svc_word = if members == 1 { "service" } else { "services" };
                 Row {
                     // The chevron leads the Service cell, in front of the folder icon (the
-                    // `#` column that used to hold it is gone) — `⊟ 📜 web.conf`.
-                    service: format!("{chevron} {} {}", group_icon(name), name),
-                    // A group header's footer reads the whole `service` cell, not this.
+                    // `#` column that used to hold it is gone), and the member count rides the
+                    // name in parens — `⊟ 📜 web.conf (2)`. A group has no trigger, so the count
+                    // describes the group and belongs on its name, not in the Trigger cell; the
+                    // parenthesized number carries singular/plural without a word.
+                    service: format!("{chevron} {} {} ({members})", group_icon(name), name),
+                    // A group header's footer recomputes the worded count itself, not this.
                     name: String::new(),
-                    trigger: format!("{members} {svc_word}"),
+                    // A group belongs to no single member, so it has no trigger — empty, like
+                    // `next` two lines down.
+                    trigger: String::new(),
                     // The group `Last Activity` cell folds the same rollup instants a service
                     // row folds its own anchors (ADR-0030): the most-recent member's last-output
                     // age — "this group was last alive Y ago" — unlike the old summed
@@ -973,8 +977,10 @@ fn footer(
         // A group header is selected: no operator/log/info keys apply (they are inert on a
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
-        // globals. The `service`/`trigger` cells are reused (chevron+icon+name, member
-        // count); a ` · ` connector before the hints matches the service-row footer. Keys
+        // globals. The `service` cell is reused (chevron+icon+name+`(N)`); the worded member
+        // count is recomputed here from the selected group's members (the Trigger cell no
+        // longer carries it); a ` · ` connector before the hints matches the service-row footer.
+        // Keys
         // whiten structurally as `Hint::Key`, so the dot inside the `Bare` prefix stays dim
         // regardless — the old worry about a scanner mis-whitening punctuation no longer
         // applies (ADR-0066). (The drain footer keeps a plain space gap: it has no trailing
@@ -993,12 +999,17 @@ fn footer(
             } else {
                 Hint::key("Enter/h", "collapse")
             };
-            // The prefix names the group + trigger, ending in a ` · ` connector (matching the
-            // service row) baked into a glued `Bare`. Operator hints lead (mirroring the
+            // The prefix names the group + its worded member count, ending in a ` · ` connector
+            // (matching the service row) baked into a glued `Bare`. The count is recomputed from
+            // the selected group's members (same `/`-filtered, group-folded set the row's `(N)`
+            // folds) rather than the now-empty Trigger cell. Operator hints lead (mirroring the
             // service row's order), each advertised only when ≥1 member can take it (ADR-0064);
             // then the collapse toggle and the globals.
-            let mut hints = vec![Hint::bare(format!("{} · {} · ", row.service, row.trigger))];
-            hints.extend(group_control_hints(&model.selected_targets()));
+            let targets = model.selected_targets();
+            let n = targets.len();
+            let svc_word = if n == 1 { "service" } else { "services" };
+            let mut hints = vec![Hint::bare(format!("{} · {n} {svc_word} · ", row.service))];
+            hints.extend(group_control_hints(&targets));
             hints.push(collapse);
             hints.extend([
                 Hint::key("H/L", "fold all"),
@@ -1775,16 +1786,17 @@ mod tests {
     #[test]
     fn group_rows_carry_chevron_icon_name_and_member_count() {
         // Two file-derived groups in first-member order, each leading its Service cell
-        // with the chevron in front of the `icon name`, and a pluralized member count in
-        // Trigger; the members render `├─`/`└─` connectors.
+        // with the chevron in front of the `icon name`, followed by a parenthesized member
+        // count `(N)`; the Trigger cell is empty (a group has no trigger); the members render
+        // `├─`/`└─` connectors.
         let mut m = grouped();
         park(&mut m); // pin the small 🔹 members (seeded cards are `Starting` → large otherwise)
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 5);
 
         // web.conf header + its two members.
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
-        assert_eq!(v.rows[0].trigger, "2 services");
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf (2)");
+        assert!(v.rows[0].trigger.is_empty());
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -1795,9 +1807,9 @@ mod tests {
         assert_eq!(v.rows[1].service, "├─ 🔹 s1");
         assert_eq!(v.rows[2].service, "└─ 🔹 s2");
 
-        // workers.conf header + its lone member (singular "service").
-        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf");
-        assert_eq!(v.rows[3].trigger, "1 service");
+        // workers.conf header + its lone member (parenthesized singular `(1)`).
+        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf (1)");
+        assert!(v.rows[3].trigger.is_empty());
         assert_eq!(v.rows[4].service, "└─ 🔹 s3");
     }
 
@@ -1806,15 +1818,16 @@ mod tests {
         // The bug this whole card fixes: without a service icon the connector's indent is
         // exactly cancelled by the group's icon, so member and group names share a column and
         // the tree reads flat. The service icon pushes the member name past the group name.
-        // Group cell `⊟ 📜 web.conf`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
+        // Group cell `⊟ 📜 web.conf (2)`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
         // Member cell `└─ 🔹 s1`: connector `└─ ` (3) + 🔹 (2) + space (1) ⇒ name at col 6.
         use unicode_width::UnicodeWidthStr;
         let m = grouped();
         let v = view(&m, m.started);
-        // The display column each name begins at = the width of everything before it.
+        // The display column each name begins at = the width of everything before it. The group
+        // cell now trails a `(N)` suffix, so locate the name rather than strip it off the end.
         let name_col = |cell: &str, name: &str| {
-            let prefix = cell.strip_suffix(name).expect("cell ends with the name");
-            UnicodeWidthStr::width(prefix)
+            let at = cell.find(name).expect("cell contains the name");
+            UnicodeWidthStr::width(&cell[..at])
         };
         let group_name_col = name_col(&v.rows[0].service, "web.conf");
         let member_name_col = name_col(&v.rows[1].service, "s1");
@@ -2050,7 +2063,7 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Group { .. }))
             .map(|r| r.service.as_str())
             .collect();
-        assert_eq!(group_cells, ["⊞ 📜 web.conf", "⊞ 📦 selfdev"]);
+        assert_eq!(group_cells, ["⊞ 📜 web.conf (2)", "⊞ 📦 selfdev (1)"]);
     }
 
     #[test]
@@ -2122,7 +2135,8 @@ mod tests {
             v.rows[0].service.starts_with(TREE_CHEVRON_EXPANDED),
             "force-expanded chevron"
         );
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
+        // Only s1 passes the filter, so the count folds the filtered members → `(1)`.
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf (1)");
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -2278,6 +2292,34 @@ mod tests {
         assert!(
             v.footer_text().contains("Enter/l expand"),
             "got {:?}",
+            v.footer_text()
+        );
+    }
+
+    #[test]
+    fn a_selected_singleton_group_footer_words_the_count_singularly_matching_the_row_suffix() {
+        // A selected group's footer recomputes the worded member count from the same
+        // filtered, folded member set the row's `(N)` suffix folds. So a singleton group reads
+        // `1 service` (never `1 services`) in the footer AND `(1)` on its Service cell — the two
+        // surfaces agree over one fixture. The plural `2 services` is covered by
+        // group_selected_footer_offers_the_collapse_toggle_and_globals_only.
+        let mut m = grouped();
+        // Walk to the lone-member workers.conf header (row 3 with both groups expanded).
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        for _ in 0..3 {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        let v = view(&m, m.started);
+        let sel = v.selected.expect("a group row is selected");
+        assert_eq!(v.rows[sel].service, "⊟ 📜 workers.conf (1)");
+        assert!(
+            v.footer_text().contains("1 service · "),
+            "singular footer word matching the (1) suffix: {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("1 services"),
+            "no plural for a singleton group: {:?}",
             v.footer_text()
         );
     }

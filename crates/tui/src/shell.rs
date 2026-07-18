@@ -3068,9 +3068,11 @@ mod tests {
             whole.contains("web.conf"),
             "the group name is painted: {whole:?}",
         );
+        // The member count now rides the group name in parens in the Service cell (`web.conf
+        // (2)`); ASCII, so it paints contiguously after the wide icon.
         assert!(
-            whole.contains("2 services"),
-            "the member count is painted: {whole:?}",
+            whole.contains("web.conf (2)"),
+            "the member count is painted after the name: {whole:?}",
         );
         // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
         // after it — assert the connector + default icon prefix, not the name adjacency.
@@ -3081,6 +3083,58 @@ mod tests {
         assert!(
             whole.contains("└─ 🔹"),
             "the last member's connector + default icon is painted: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn a_group_member_count_suffix_extends_the_service_width_and_truncates_gracefully() {
+        // The `(N)` suffix rides the content-fit Service column, so it just extends the
+        // measured name width (no fixed-width concern) — and at a terminal too narrow to hold
+        // the whole cell, the suffixed name truncates gracefully via the existing path (no
+        // panic, no overflow past the column).
+        use crate::layout::list_view;
+        use crate::model::{CardModel, DashboardModel};
+        let long = "a_very_long_group_name_that_would_blow_the_service_column_wide_open.conf";
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("m1", "manual", false),
+                CardModel::seed("m2", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = long.to_string();
+            card.badge = crate::model::Badge::Idle;
+        }
+        m.select_initial(); // row 0 — the group header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        let now = m.started;
+
+        // The header cell reads `⊟ 📜 <long>.conf (2)`; the content-fit width folds it (the
+        // suffix included), so the measured width reserves the whole suffixed cell.
+        let view = list_view(&m, now);
+        let header = &view.rows[0];
+        assert_eq!(header.service, format!("⊟ 📜 {long} (2)"));
+        assert!(
+            view.service_content_width >= service_cell_content_width(header),
+            "the content-fit width ({}) measures the suffixed header ({})",
+            view.service_content_width,
+            service_cell_content_width(header),
+        );
+
+        // Render far too narrow to hold the long name: the cell truncates to the column — the
+        // render doesn't panic, the full name is gone, and the chevron+icon prefix still paints.
+        let (w, h) = (24u16, 8u16);
+        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            !whole.contains(long),
+            "the long name is truncated to the narrow column: {whole:?}",
+        );
+        assert!(
+            whole.contains("⊟ 📜"),
+            "the chevron+icon prefix survives truncation: {whole:?}",
         );
     }
 
