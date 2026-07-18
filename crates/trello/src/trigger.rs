@@ -75,7 +75,7 @@ const NOTE_MARKER: &str = "[afkd-note]";
 const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// The default settle period waited after posting a claim before re-reading.
-const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
+const DEFAULT_SETTLE: Duration = Duration::from_secs(1);
 
 // --- Scratch-directory layout (internal spellings, referenced
 // by these constants, never spelled inline). ---
