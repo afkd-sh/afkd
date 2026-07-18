@@ -1447,7 +1447,12 @@ fn handle_connection(
         "{}\n",
         proto::to_line(&Handshake::Welcome {
             proto: PROTO_VERSION,
-            daemon: env!("CARGO_PKG_VERSION").to_string(),
+            // Test-only seam (NOT a user feature): e2e spawns daemon + client from the same
+            // binary, so their baked versions always match and the skew display can't be
+            // exercised. AFKD_DAEMON_VERSION forces the daemon's reported version so a test can
+            // observe daemon≠client. Falls back to the compile-time version when unset.
+            daemon: std::env::var("AFKD_DAEMON_VERSION")
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()),
             auth: auth_used,
         })
     )

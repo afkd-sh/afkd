@@ -547,10 +547,12 @@ pub fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
 
 /// Like [`spawn_headless`], but sets each `(name, value)` in `extra_env` on the child
 /// in addition to the pinned `HOME` — the headless counterpart of [`spawn_captured_with_env`].
-/// It carries the two env axes the sentinel corpus needs: `AFKD_FAKE_NOW=<instant>` (pin
-/// the binary's civil "now" at/just-before a boundary for a wall-clock trigger) and a
-/// stub-led `PATH` (resolve a fake `claude`). [`spawn_headless`] delegates here with an
-/// empty slice, so existing callers are byte-identical.
+/// It carries the env axes the tests need: `AFKD_FAKE_NOW=<instant>` (pin the binary's
+/// civil "now" at/just-before a boundary for a wall-clock trigger), a stub-led `PATH`
+/// (resolve a fake `claude`), and `AFKD_DAEMON_VERSION=<ver>` (override the daemon's
+/// reported handshake version so an e2e can force daemon≠client and exercise the version
+/// skew display). [`spawn_headless`] delegates here with an empty slice, so existing
+/// callers are byte-identical.
 pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Daemon {
     let mut cmd = Command::new(bin_path());
     cmd.current_dir(dir)

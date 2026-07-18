@@ -2195,6 +2195,137 @@ fn top_survives_a_daemon_restart_and_resumes() {
     detach_and_drain(tui, daemon2);
 }
 
+/// A single autostart `interval { every 1h }` service — settles `Idle`, never fires — the
+/// minimal config for the version-skew round-trip tests, which only read the header row.
+fn one_service_config() -> tempfile::TempDir {
+    dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+}
+
+/// The daemon's reported version is `env!("CARGO_PKG_VERSION")` baked at compile time, and
+/// e2e spawns the daemon + client from the **same** binary — so they always match and the
+/// skew display (`afkd {daemon} · top {client} ·`, shown only when they differ) is dark. A
+/// daemon spawned with `AFKD_DAEMON_VERSION=9.9.9` reports 9.9.9 on the wire while the client
+/// keeps its real baked version C, so the client stamps `model.version=9.9.9` and renders both
+/// the primary `afkd 9.9.9` token AND the `top {C}` skew segment — proving daemon≠client is
+/// surfaced end to end, not hidden. Needles are bracket-free per the e2e_top scrape convention.
+#[test]
+fn top_renders_a_version_skew_on_a_daemon_client_diff() {
+    let dir = one_service_config();
+
+    let daemon = spawn_headless_with_env(dir.path(), &[], &[("AFKD_DAEMON_VERSION", "9.9.9")]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    let client = env!("CARGO_PKG_VERSION");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .contains(&format!("afkd 9.9.9 · top {client} · "))),
+        "the header never showed the daemon's 9.9.9 as primary with the top {client} skew \
+         segment; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The operator's regression, reproduced end to end: a still-running `afkd top` must adopt the
+/// **new** daemon's version after a reconnect, not keep showing the old one. Start a daemon at
+/// `AFKD_DAEMON_VERSION=9.9.9`, confirm the header reads 9.9.9, drain it away (the client shows
+/// the reconnecting overlay), then restart at `AFKD_DAEMON_VERSION=8.8.8` on the same HOME. On
+/// re-attach the reseed re-stamps `model.version` from the fresh `Welcome`, so the header flips
+/// to `afkd 8.8.8` — NOT still 9.9.9, and NOT the client's baked build. The three-way spread
+/// (9.9.9 daemon, 8.8.8 daemon, C client) means no single version sticking can pass it.
+#[test]
+fn top_adopts_the_new_daemon_version_after_a_reconnect() {
+    let dir = one_service_config();
+
+    let daemon1 = spawn_headless_with_env(dir.path(), &[], &[("AFKD_DAEMON_VERSION", "9.9.9")]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the first daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd 9.9.9 · ")),
+        "the header never showed the first daemon's 9.9.9; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Drain the first daemon (SIGINT → graceful drain, exit 0, socket released), then fully
+    // reap it so its run-lock is free before the second daemon rebinds the same-HOME socket.
+    signal_child(&daemon1, libc::SIGINT);
+    let out1 = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    // The client holds the TUI over the lost connection and shows the reconnecting overlay.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")),
+        "the client never showed the reconnecting overlay; last screen:\n{}",
+        tui.screen()
+    );
+
+    // A second daemon rebinds the socket, reporting a *different* version.
+    let daemon2 = spawn_headless_with_env(dir.path(), &[], &[("AFKD_DAEMON_VERSION", "8.8.8")]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never re-bound the control socket"
+    );
+
+    // The overlay clears and the header adopts the *new* daemon's 8.8.8 — the regression.
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
+            && s.contains("afkd 8.8.8 · ")),
+        "the header never flipped to the reconnected daemon's 8.8.8; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon2);
+}
+
+/// The equal-version case must render **no** skew segment, so the diff tests above aren't
+/// vacuous: a matched (no-override) daemon + client report the same version C, so the header
+/// is the plain `afkd {C} ·` prefix with no `top` segment. Scoped to header row 0 (mirroring
+/// the shell.rs unit test) so the word "top" elsewhere on the 40-row grid can't false-hit.
+#[test]
+fn top_renders_no_skew_segment_when_versions_match() {
+    let dir = one_service_config();
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    let client = env!("CARGO_PKG_VERSION");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().next().is_some_and(|row0| row0
+            .starts_with(&format!("afkd {client} · "))
+            && !row0.contains(" top "))),
+        "the matched header never rendered the plain prefix without a skew segment; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The shared teardown for every ported render case: the client `q` **detaches** (exit 0),
 /// and the daemon — a pure observer's quit never touches it — still drains cleanly on
 /// SIGINT (exit 0). Every render port ends here, mirroring the interactive suite's
