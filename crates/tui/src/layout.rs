@@ -2268,6 +2268,36 @@ mod tests {
     }
 
     #[test]
+    fn next_run_countdown_matches_the_list_next_cell() {
+        // Parity (duplicated surface): the info view's `Next run` row and the list's `Next`
+        // cell render the **same** countdown datum, routed through the one `format_next`
+        // formatter — so a change to one can never silently diverge from the other. Read both
+        // off a single fixture at one `now` and assert the list cell (`12m`) is exactly the
+        // countdown embedded in the info value (`14:52 (in 12m)`), not two hand-written strings.
+        let mut m = next_model(Badge::Idle);
+        m.set_started_tod(14 * 3600 + 40 * 60); // launch reads 14:40
+        let now = m.started;
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(12 * 60));
+        // The list cell.
+        let list_next = next_of(&m, now);
+        assert_eq!(list_next, "12m");
+        // The info row for the same card + `now`.
+        m.apply_intent(crate::model::UiIntent::InfoToggle);
+        let info = crate::infoview::info_view(&m, now).unwrap();
+        let next_run = info
+            .rows()
+            .find(|(l, _)| l == "Next run")
+            .map(|(_, v)| v.clone())
+            .expect("the info view carries a Next run row");
+        assert_eq!(next_run, "14:52 (in 12m)");
+        assert!(
+            next_run.contains(&format!("(in {list_next})")),
+            "the info Next run must embed the list Next countdown verbatim: {next_run:?} vs \
+             {list_next:?}",
+        );
+    }
+
+    #[test]
     fn armed_poller_renders_a_bare_countdown() {
         // ADR-0070 §4b (sigil dropped): an Idle **poller**'s `Next` renders the bare
         // single-unit countdown, identical in form to a scheduler's — `is_poller` is no longer
@@ -3168,8 +3198,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::InfoToggle);
         let info = crate::infoview::info_view(&m, m.started).unwrap();
         let info_row = info
-            .rows
-            .iter()
+            .rows()
             .find(|(l, _)| l == "Recovery")
             .map(|(_, v)| v.clone())
             .expect("poisoned info view carries a Recovery row");

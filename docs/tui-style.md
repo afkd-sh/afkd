@@ -22,9 +22,12 @@ overlay-dialog key-hint amendment).
 
 *Enforced by* `legend::assert_title_case_labels` — the one source guarding all
 three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
-(`layout.rs`), and the info-view field labels (`infoview.rs`). It rejects an
-all-lowercase label; it is applied only to label sets that are Title-case by
-contract, never to the deliberately-lowercase key hints or config-state tags.
+(`layout.rs`), and the info-view **section headers + field labels**
+(`infoview.rs`). The info view groups its rows into bold-headed sections
+(`Overview` / `Activity` / `Usage` / `Health`, `infoview::Section`); both the
+headers and the field labels pass this guard. It rejects an all-lowercase label;
+it is applied only to label sets that are Title-case by contract, never to the
+deliberately-lowercase key hints or config-state tags.
 
 ## 2. Key-hint rendering
 

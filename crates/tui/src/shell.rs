@@ -1035,13 +1035,16 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
-/// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the
-/// labelled detail rows as aligned `label  value` lines, and a pinned footer of info-view
-/// keys — no outer frame. Mirrors [`render_log`]'s pinning discipline (title band is
-/// `Constraint::Length(TITLE_ROWS)` — title + blank spacer — the footer a `Constraint::Length`
-/// chunk; the body flexes via `Constraint::Min(0)`) but has no scrollbar
-/// gutter — the info view is a static detail page. The label column is padded to the widest
-/// label so the values align (pure formatting, owned by the shell).
+/// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the grouped
+/// detail [`Section`]s — each a bold header followed by its aligned `label  value` rows (the
+/// bold header is the sole group separator; no blank spacers, so the whole page fits an 80×24
+/// body) — and a pinned footer of info-view keys — no outer frame.
+/// Mirrors [`render_log`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
+/// — title + blank spacer — the footer a `Constraint::Length` chunk; the body flexes via
+/// `Constraint::Min(0)`) but has no scrollbar gutter — the info view is a static detail page.
+/// The label column is padded to the widest label **within each section** so the values align
+/// per group (pure formatting, owned by the shell); the `State` row value carries the badge's
+/// accent hue ([`badge_style`]).
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
@@ -1058,25 +1061,40 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         chunks[0],
     );
 
-    // Pad every label to the widest so the values line up; the label run is dimmed and
-    // the value runs at full intensity (under color) for a quiet-label/clear-value read.
-    let label_w = view
-        .rows
-        .iter()
-        .map(|(l, _)| l.chars().count())
-        .max()
-        .unwrap_or(0);
+    // Draw each section as a bold header line followed by its `label  value` rows. The header
+    // is bold and color-independent (the accent degrades identically under NO_COLOR — cyan
+    // stays reserved for `Busy`) and is the *sole* group separator — the page is deliberately
+    // spacer-free so the whole grouped detail fits the canonical 80×24 body (~21 rows) without
+    // clipping the Health fault rows. The label run is dimmed and the value runs at full
+    // intensity for a quiet-label/clear-value read. The lone colored accent is the `State` row
+    // value, styled with the badge's own hue (`badge_style`), consistent with the list badge
+    // cell — keyed off the fixed `"State"` label (unique by the info-view label contract).
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let lines: Vec<Line> = view
-        .rows
-        .iter()
-        .map(|(label, value)| {
-            Line::from(vec![
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let state_style = badge_style(view.state_badge, color);
+    let mut lines: Vec<Line> = Vec::new();
+    for section in &view.sections {
+        lines.push(Line::from(Span::styled(section.header.clone(), bold)));
+        // Pad every label to the widest **within this section** so the values line up per
+        // group (the card's "aligned within each section").
+        let label_w = section
+            .rows
+            .iter()
+            .map(|(l, _)| l.chars().count())
+            .max()
+            .unwrap_or(0);
+        for (label, value) in &section.rows {
+            let value_style = if label == "State" {
+                state_style
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(vec![
                 Span::styled(format!("{label:<label_w$}   "), dim),
-                Span::raw(value.clone()),
-            ])
-        })
-        .collect();
+                Span::styled(value.clone(), value_style),
+            ]));
+        }
+    }
     frame.render_widget(Paragraph::new(lines), chunks[1]);
 
     let footer: Vec<Line> = footer
@@ -3240,7 +3258,11 @@ mod tests {
         use ratatui::backend::TestBackend;
         let view = InfoView {
             title: "afkd › svc · idle".to_string(),
-            rows: vec![("state".to_string(), "idle".to_string())],
+            sections: vec![crate::infoview::Section {
+                header: "Identity".to_string(),
+                rows: vec![("state".to_string(), "idle".to_string())],
+            }],
+            state_badge: Badge::Idle,
             footer: vec![
                 Hint::key("i/Esc", "back"),
                 Hint::key("?", "help"),
@@ -4121,6 +4143,114 @@ mod tests {
         assert!(
             whole.contains("Failures"),
             "Failures stays on the info view at 86"
+        );
+    }
+
+    #[test]
+    fn info_section_headers_are_bold_and_no_color_safe() {
+        // AC: NO_COLOR degrades cleanly. The section headers are the grouping accent and are
+        // bold + color-**independent** (cyan stays reserved for `Busy`): a header cell carries
+        // `BOLD` and no fg whether or not color is on. Read the first glyph of the `Overview`
+        // header (found by scanning) in both modes.
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 30u16);
+        let mut m = one_service_model();
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started).expect("the info view is open");
+
+        let header_cell = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
+            (0..h)
+                .find_map(|y| {
+                    let line = row_text(buf, y, w);
+                    line.starts_with("Overview").then_some((0u16, y))
+                })
+                .expect("the Overview header renders on its own line")
+        };
+
+        for color in [false, true] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_info(frame, &view, color))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let (hx, hy) = header_cell(buf);
+            let cell = buf.cell((hx, hy)).unwrap();
+            assert!(
+                cell.modifier.contains(Modifier::BOLD),
+                "the section header is bold (color={color})"
+            );
+            assert_eq!(
+                cell.fg,
+                Color::Reset,
+                "the section header carries no fg — the accent is color-independent (color={color})"
+            );
+        }
+    }
+
+    #[test]
+    fn info_state_row_carries_badge_accent() {
+        use crate::event::ServiceEvent;
+        use ratatui::backend::TestBackend;
+
+        // AC: a status accent on the State line consistent with the badge colors. Drive a
+        // service busy → its `State` value reads `Busy … (running)`; under color the value is
+        // cyan (== `badge_style(Busy)`, the one accent), under NO_COLOR it is bold with no fg
+        // (the busy baseline). Locate the `B` of `Busy` by scan (ASCII → byte offset == column).
+        let (w, h) = (100u16, 30u16);
+        let mut m = one_service_model();
+        let svc = m.cards[0].name.clone();
+        m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(8))
+            .expect("the info view is open");
+
+        let busy_cell = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
+            (0..h)
+                .find_map(|y| {
+                    let line = row_text(buf, y, w);
+                    line.find("Busy 8s (running)").map(|x| (x as u16, y))
+                })
+                .expect("the State row renders the busy running phrase")
+        };
+
+        // Under color: the `Busy` value cell is cyan.
+        let mut colored = Terminal::new(TestBackend::new(w, h)).unwrap();
+        colored
+            .draw(|frame| render_info(frame, &view, true))
+            .unwrap();
+        let buf = colored.backend().buffer();
+        let (bx, by) = busy_cell(buf);
+        assert_eq!(
+            cell_fg(buf, bx, by),
+            Some(Color::Cyan),
+            "the State value carries the Busy badge accent (cyan)"
+        );
+        assert!(
+            buf.cell((bx, by))
+                .unwrap()
+                .modifier
+                .contains(Modifier::BOLD),
+            "the Busy State value stays bold under color"
+        );
+
+        // Under NO_COLOR: bold, no fg (the busy baseline — the accent degrades to the modifier).
+        let mut plain = Terminal::new(TestBackend::new(w, h)).unwrap();
+        plain
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = plain.backend().buffer();
+        let (bx, by) = busy_cell(buf);
+        assert_eq!(
+            cell_fg(buf, bx, by),
+            Some(Color::Reset),
+            "NO_COLOR carries no fg on the State value"
+        );
+        assert!(
+            buf.cell((bx, by))
+                .unwrap()
+                .modifier
+                .contains(Modifier::BOLD),
+            "the Busy State value stays bold under NO_COLOR"
         );
     }
 
@@ -6045,14 +6175,24 @@ mod tests {
         }
     }
 
-    /// A sample [`InfoView`] for the render tests.
+    /// A sample [`InfoView`] for the render tests: two sections so the header/spacer draw is
+    /// exercised. Labels stay lowercase here (a raw render fixture, not the pure label
+    /// contract) — the Title-case guard lives on the real `info_view` in `infoview.rs`.
     fn sample_info_view() -> InfoView {
+        use crate::infoview::Section;
         InfoView {
             title: "afkd › svc · idle".to_string(),
-            rows: vec![
-                ("state".to_string(), "idle".to_string()),
-                ("runs".to_string(), "3".to_string()),
+            sections: vec![
+                Section {
+                    header: "Identity".to_string(),
+                    rows: vec![("state".to_string(), "idle".to_string())],
+                },
+                Section {
+                    header: "Usage".to_string(),
+                    rows: vec![("runs".to_string(), "3".to_string())],
+                },
             ],
+            state_badge: Badge::Idle,
             footer: vec![Hint::key("i/Esc", "back"), Hint::key("q", "quit")],
         }
     }
@@ -6688,7 +6828,8 @@ mod tests {
             row_text(buf, 2, w),
         );
 
-        // Info: row 0 the title bar, row 2 the first labelled detail row.
+        // Info: row 0 the title bar, row 2 the first section header (the overhaul groups the
+        // rows under bold headers, so the body now opens with `Identity`, not a bare row).
         let info = sample_info_view();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
@@ -6698,8 +6839,8 @@ mod tests {
         assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
         blank(buf);
         assert!(
-            row_text(buf, 2, w).contains("state"),
-            "row 2 is the first detail row: {:?}",
+            row_text(buf, 2, w).contains("Identity"),
+            "row 2 is the first section header: {:?}",
             row_text(buf, 2, w),
         );
 

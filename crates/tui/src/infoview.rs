@@ -7,27 +7,53 @@
 //! [`crate::logview`] for the log view). The info view is a **static** detail page —
 //! no scrollback, no scrollbar — so it is simpler than the log view.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::layout::{format_elapsed, format_tokens};
+use crate::layout::{format_elapsed, format_next, format_tokens, DEFAULT_ICON};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 
 /// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
 const SECS_PER_DAY: u32 = 86_400;
 
-/// The neutral info/detail view (ADR-0030): a title bar, the labelled detail rows, and
-/// a footer of info-view keys. The shell pins the title/footer and renders the rows
-/// (aligned `label  value`) between them.
+/// One labelled group of detail rows in the info view (ADR-0030): a Title-case section
+/// `header` followed by its aligned `(label, value)` rows. The shell draws the header
+/// (bold, color-independent), then pads each row's label to the widest **within this
+/// section** so the values line up per group. Purely `String` — no `ratatui` type leaks
+/// into the pure core (the ADR-0024 boundary), so it is unit-tested without a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// The section header, one of `Overview` / `Activity` / `Usage` / `Health`.
+    pub header: String,
+    /// The section's labelled detail rows as neutral `(label, value)` pairs.
+    pub rows: Vec<(String, String)>,
+}
+
+/// The neutral info/detail view (ADR-0030): a title bar, the grouped detail
+/// [`Section`]s, and a footer of info-view keys. The shell pins the title/footer, draws
+/// each section header, and renders the rows (aligned `label  value`) between them. The
+/// `State` row's value carries a badge-consistent accent (`state_badge`) — the one
+/// colored accent on the page; every other row is neutral.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfoView {
     /// The title-bar text: `afkd › <name> · <state>`.
     pub title: String,
-    /// The labelled detail rows as neutral `(label, value)` pairs — the shell owns the
-    /// alignment/styling so no `ratatui` type leaks into the pure core.
-    pub rows: Vec<(String, String)>,
+    /// The grouped detail sections, in display order (Overview → Health).
+    pub sections: Vec<Section>,
+    /// The detailed service's badge — the accent the shell layers on the `State` row value
+    /// (via `badge_style`), so no `ratatui`/`Color` type leaks into the pure core.
+    pub state_badge: Badge,
     /// The footer of info-view keybindings.
     pub footer: Vec<Hint>,
+}
+
+impl InfoView {
+    /// Flatten every section's rows into one label→value stream — the section-aware value
+    /// lookup the pure tests and the [`crate::layout`] poisoned-recovery parity test use, so a
+    /// `(label, value)` can be found regardless of which section owns it.
+    pub fn rows(&self) -> impl Iterator<Item = &(String, String)> {
+        self.sections.iter().flat_map(|s| s.rows.iter())
+    }
 }
 
 /// Lay the info view out into a neutral [`InfoView`] (ADR-0030). `now` is the shell's
@@ -49,44 +75,84 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         None => card.busy_total,
     };
 
-    // The list row shows only the bare `failures` count (ADR-0030 §B); this detail page is
-    // the lone place afkd's swallowed-trigger `diagnostics` count is surfaced, on its own
-    // explicitly-labelled row, so the two signals stay distinct without making a healthy
-    // service read as broken in the list. The timing rows (`State`/`Started`/`Last run`,
-    // ADR-0034) project from the wall-clock anchor.
-    let mut rows = vec![
-        ("Trigger".to_string(), card.trigger_detail.clone()),
-        ("State".to_string(), state_phrase(card, model, now)),
-        ("Started".to_string(), started_phrase(card, model, now)),
-        ("Runs".to_string(), card.fires.to_string()),
-        ("Failures".to_string(), card.fail.to_string()),
-        (
-            "Diagnostics (swallowed)".to_string(),
-            card.errors.to_string(),
-        ),
-        ("Total run time".to_string(), format_elapsed(total_run_time)),
-        // The per-service usage counter (session-only): tokens + cost summed from each
-        // `AgentFinished`. A never-fired (or non-agent) service reads a calm `0` / `$0.00`.
-        ("Tokens".to_string(), format_tokens(card.tokens_total)),
-        ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-        ("Last run".to_string(), last_fire_phrase(card, model, now)),
-        (
-            "Last error".to_string(),
-            card.last_error
-                .clone()
-                .unwrap_or_else(|| "none".to_string()),
-        ),
-        (
-            "Sandbox".to_string(),
-            sandbox_label(card.confined).to_string(),
-        ),
-    ];
+    // **Overview** — who the service is and when it fires, at a glance: the accented state
+    // phrase, its dashboard group and icon (both surfaced here for the first time, the card's
+    // Identity ask), the verbatim trigger detail, and the live next-fire countdown (`Next run`,
+    // the same datum the list `Next` cell shows, routed through the one `format_next`
+    // formatter). Identity and Schedule fold into one section so the whole page fits the
+    // canonical 80×24 terminal without clipping the Health fault rows below (the grouped view is
+    // deliberately spacer-free — the bold headers carry the grouping — since blank spacers would
+    // overflow the ~21-row body).
+    let overview = Section {
+        header: "Overview".to_string(),
+        rows: vec![
+            ("State".to_string(), state_phrase(card, model, now)),
+            ("Group".to_string(), group_label(card)),
+            ("Icon".to_string(), icon_label(card)),
+            ("Trigger".to_string(), card.trigger_detail.clone()),
+            ("Next run".to_string(), next_run_phrase(card, model, now)),
+        ],
+    };
+
+    // **Activity** — the timing rows (`Started`/`Last run`, ADR-0034) projected from the
+    // wall-clock anchor, plus the running total that folds the live in-flight tail.
+    let activity = Section {
+        header: "Activity".to_string(),
+        rows: vec![
+            ("Started".to_string(), started_phrase(card, model, now)),
+            ("Last run".to_string(), last_fire_phrase(card, model, now)),
+            ("Total run time".to_string(), format_elapsed(total_run_time)),
+        ],
+    };
+
+    // **Usage** — the session counters (runs, tokens, cost) plus one derived `Stats` row the
+    // flat view lacked: the ok/fail success rate and the completed-fire average run time, both
+    // cheap folds of the existing counters. A never-fired (or non-agent) service reads a calm
+    // `0` / `$0.00` / `n/a`.
+    let usage = Section {
+        header: "Usage".to_string(),
+        rows: vec![
+            ("Runs".to_string(), card.fires.to_string()),
+            ("Tokens".to_string(), format_tokens(card.tokens_total)),
+            ("Cost".to_string(), format!("${:.2}", card.cost_total)),
+            (
+                "Stats".to_string(),
+                stats_phrase(card.fires, card.fail, card.busy_total),
+            ),
+        ],
+    };
+
+    // **Health** — the fault signals. `Failures` is the per-fire fault count; this detail
+    // page is the lone place afkd's swallowed-trigger `Diagnostics` count is surfaced, on its
+    // own explicitly-labelled row, so the two signals stay distinct without making a healthy
+    // service read as broken in the list (ADR-0030 §B). The conditional `Config` (orphan) and
+    // `Recovery` (poisoned) rows append here when present.
+    let mut health = Section {
+        header: "Health".to_string(),
+        rows: vec![
+            ("Failures".to_string(), card.fail.to_string()),
+            (
+                "Diagnostics (swallowed)".to_string(),
+                card.errors.to_string(),
+            ),
+            (
+                "Last error".to_string(),
+                card.last_error
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+            (
+                "Sandbox".to_string(),
+                sandbox_label(card.confined).to_string(),
+            ),
+        ],
+    };
 
     // The ADR-0028 reconcile state, only when the service was orphaned (removed but still
     // running). A healthy service has no `Config` row, so the fixed-label contract sees it
     // only when present; the value sentence is actionable and lowercase.
     if card.orphan {
-        rows.push((
+        health.rows.push((
             "Config".to_string(),
             "orphan - removed from config; restart to stop, or re-add it".to_string(),
         ));
@@ -99,14 +165,74 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
     // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
     if card.poisoned {
-        rows.push(("Recovery".to_string(), POISON_RECOVERY.to_string()));
+        health
+            .rows
+            .push(("Recovery".to_string(), POISON_RECOVERY.to_string()));
     }
 
     Some(InfoView {
         title,
-        rows,
+        sections: vec![overview, activity, usage, health],
+        state_badge: card.badge,
         footer: footer(),
     })
+}
+
+/// The `Group` row value (ADR-0066): the card's dashboard group, or `top-level` for an
+/// empty group (a `group none` service is a top-level row, not a bucket header — the same
+/// empty == top-level convention the tree view folds on).
+fn group_label(card: &CardModel) -> String {
+    if card.group.is_empty() {
+        "top-level".to_string()
+    } else {
+        card.group.clone()
+    }
+}
+
+/// The `Icon` row value: the card's icon verbatim, falling back to [`DEFAULT_ICON`] (🔹) for
+/// an empty value — the same default the list's service cell resolves at its render point, so
+/// the detail page never shows a blank glyph for an un-iconed service.
+fn icon_label(card: &CardModel) -> String {
+    if card.icon.is_empty() {
+        DEFAULT_ICON.to_string()
+    } else {
+        card.icon.clone()
+    }
+}
+
+/// The `Next run` row value (ADR-0070): the parked service's next-fire moment as
+/// `HH:MM (in <countdown>)` — the wall-clock time projected from the launch anchor plus the
+/// coarse single-unit countdown [`format_next`] renders, so the info countdown and the list
+/// `Next` cell are one formatter by construction (no divergent fourth variant). Shown **only**
+/// for an `Idle` card carrying a live `next_fire_at` (mirroring the list `next_cell` gate);
+/// every other case — running, stopped, crashed, or a no-schedule idle — reads `none`.
+fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
+    match card.next_fire_at {
+        Some(deadline) if card.badge == Badge::Idle => {
+            let at = format_hm(time_of_day_secs(model, deadline));
+            let countdown = format_next(deadline.saturating_duration_since(now));
+            format!("{at} (in {countdown})")
+        }
+        _ => "none".to_string(),
+    }
+}
+
+/// The derived `Stats` row value: two cheap folds of the existing counters on one line —
+/// the ok/fail **success rate** and the **average** completed-fire run time — as
+/// `"<pct>% ok · <avg> avg"` (e.g. `"75% ok · 4s avg"`). A never-fired service reads a calm
+/// `"n/a"` (no fires to derive from). The two stats share the completed-fire domain: the rate
+/// is `(fires - fail) * 100 / fires` (`fail` never exceeds `fires` — every fault is a fire — so
+/// the subtraction cannot underflow), and the average is `busy_total / fires` formatted like
+/// `Total run time`. Completed-fire average only — a still-in-flight fire's live tail is *not*
+/// counted here (it lives on `Total run time`). The two derivations ride one row so the grouped
+/// page stays inside the 80×24 body budget.
+fn stats_phrase(fires: u64, fail: u64, busy_total: Duration) -> String {
+    if fires == 0 {
+        return "n/a".to_string();
+    }
+    let pct = (fires - fail) * 100 / fires;
+    let avg = format_elapsed(busy_total / fires as u32);
+    format!("{pct}% ok · {avg} avg")
 }
 
 /// The sandbox/scope label for the info view's `sandbox` row (bonus context): whether
@@ -284,8 +410,7 @@ mod tests {
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
         let get = |label: &str| -> String {
-            v.rows
-                .iter()
+            v.rows()
                 .find(|(l, _)| l == label)
                 .map(|(_, val)| val.clone())
                 .unwrap_or_default()
@@ -302,34 +427,160 @@ mod tests {
     }
 
     #[test]
-    fn field_labels_are_title_case() {
-        // The info-view field labels obey the house Title/sentence-case rule documented on
-        // `Column::label`, the same way the list's column labels do — none is all-lowercase.
+    fn info_view_groups_into_sections() {
+        // AC: the info view renders as grouped sections (not a flat list). The four headers
+        // appear in the fixed display order, and a known row lands in its expected section.
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
-        let labels: Vec<&str> = v.rows.iter().map(|(l, _)| l.as_str()).collect();
+        let headers: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
+        assert_eq!(headers, vec!["Overview", "Activity", "Usage", "Health"]);
+        let section_of = |label: &str| -> &str {
+            v.sections
+                .iter()
+                .find(|s| s.rows.iter().any(|(l, _)| l == label))
+                .map(|s| s.header.as_str())
+                .unwrap_or("<none>")
+        };
+        assert_eq!(section_of("Runs"), "Usage");
+        assert_eq!(section_of("Failures"), "Health");
+        assert_eq!(section_of("Next run"), "Overview");
+        assert_eq!(section_of("State"), "Overview");
+    }
+
+    #[test]
+    fn next_run_row_shows_wallclock_and_countdown() {
+        // AC (new detail the flat view lacked): an armed `Idle` service carrying a live
+        // next-fire deadline reads `HH:MM (in <countdown>)` — the wall-clock projected from the
+        // launch anchor plus the coarse single-unit countdown the list `Next` cell uses.
+        let mut m = five();
+        let t = m.started;
+        // Anchor the wall clock so launch reads 14:40, and arm deploy_stage → Idle with a
+        // deadline 12 minutes out.
+        m.set_started_tod(14 * 3600 + 40 * 60);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        m.cards[0].next_fire_at = Some(t + Duration::from_secs(12 * 60));
+        open_info(&mut m);
+        // Rendered at launch: 12m out from 14:40 → 14:52, countdown `12m`.
+        let v = info_view(&m, t).unwrap();
+        assert_eq!(row_value(&v, "Next run"), "14:52 (in 12m)");
+        // A never-scheduled (no deadline) service reads a calm `none`.
+        let mut none = five();
+        none.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            none.started,
+        );
+        open_info(&mut none);
+        let v = info_view(&none, none.started).unwrap();
+        assert_eq!(row_value(&v, "Next run"), "none");
+        // Adversarial: a *busy* card with a stale deadline still reads `none` — the gate is
+        // `Idle`, mirroring the list `next_cell`, so a countdown and a `▶ Busy` badge are never
+        // both live.
+        let mut busy = five();
+        let bt = busy.started;
+        busy.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            bt,
+        );
+        busy.cards[0].next_fire_at = Some(bt + Duration::from_secs(90));
+        open_info(&mut busy);
+        let v = info_view(&busy, bt).unwrap();
+        assert_eq!(row_value(&v, "Next run"), "none");
+    }
+
+    #[test]
+    fn usage_stats_row_derives_success_rate_and_avg_run_time() {
+        // AC (a derived stat the flat view lacked): the `Stats` row folds the ok/fail success
+        // rate and the completed-fire average run time. Drive four fires — three ok, one failed —
+        // with realistic multi-unit durations so the average exercises `format_elapsed`, not a
+        // single trivial second.
+        let mut m = five();
+        let t = m.started;
+        // Three ok fires of 90s / 30s / 60s and one failed fire of 60s → 4 runs, 1 fail,
+        // busy_total 240s ⇒ 75% ok, 60s average = "1m 0s".
+        let mut at = t;
+        for (ok, secs) in [(true, 90u64), (true, 30), (false, 60), (true, 60)] {
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: "deploy_stage".into(),
+                },
+                at,
+            );
+            let ev = if ok {
+                ServiceEvent::FireOk {
+                    service: "deploy_stage".into(),
+                    elapsed: Duration::from_secs(secs),
+                }
+            } else {
+                ServiceEvent::FireFailed {
+                    service: "deploy_stage".into(),
+                    reason: "boom".into(),
+                    elapsed: Duration::from_secs(secs),
+                }
+            };
+            m.apply(ev, at + Duration::from_secs(secs));
+            at += Duration::from_secs(secs + 1);
+        }
+        open_info(&mut m);
+        let v = info_view(&m, at).unwrap();
+        assert_eq!(row_value(&v, "Stats"), "75% ok · 1m 0s avg");
+        // A never-fired service reads a calm `n/a` (nothing to derive).
+        let mut clean = five();
+        open_info(&mut clean);
+        let v = info_view(&clean, clean.started).unwrap();
+        assert_eq!(row_value(&v, "Stats"), "n/a");
+    }
+
+    #[test]
+    fn field_labels_are_title_case() {
+        // The info-view field labels + section headers obey the house Title/sentence-case rule
+        // documented on `Column::label`, the same way the list's column labels do — none is
+        // all-lowercase. This also proves nothing was dropped in the section overhaul: every
+        // legacy value row still appears (flattened across the sections).
+        let mut m = five();
+        open_info(&mut m);
+        let v = info_view(&m, m.started).unwrap();
+        let labels: Vec<&str> = v.rows().map(|(l, _)| l.as_str()).collect();
         assert_eq!(
             labels,
             vec![
-                "Trigger",
+                // Overview
                 "State",
+                "Group",
+                "Icon",
+                "Trigger",
+                "Next run",
+                // Activity
                 "Started",
-                "Runs",
-                "Failures",
-                "Diagnostics (swallowed)",
+                "Last run",
                 "Total run time",
+                // Usage
+                "Runs",
                 "Tokens",
                 "Cost",
-                "Last run",
+                "Stats",
+                // Health
+                "Failures",
+                "Diagnostics (swallowed)",
                 "Last error",
                 "Sandbox",
             ],
         );
-        // No label slipped back to its old all-lowercase form — checked through the one shared
-        // casing source that also guards `Badge::label` and `Column::label`, so the three
-        // Title-case label sets can never drift apart (see `docs/tui-style.md`).
-        let names: Vec<&str> = v.rows.iter().map(|(l, _)| l.as_str()).collect();
+        // No label or header slipped back to its old all-lowercase form — checked through the
+        // one shared casing source that also guards `Badge::label` and `Column::label`, so the
+        // Title-case label sets can never drift apart (see `docs/tui-style.md`). Headers and
+        // row labels both go through the guard.
+        let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
+        names.extend(v.rows().map(|(l, _)| l.as_str()));
         crate::legend::assert_title_case_labels(&names);
     }
 
@@ -360,7 +611,7 @@ mod tests {
         );
         open_info(&mut m);
         let v = info_view(&m, t + Duration::from_secs(30)).unwrap();
-        let total = v.rows.iter().find(|(l, _)| l == "Total run time").unwrap();
+        let total = v.rows().find(|(l, _)| l == "Total run time").unwrap();
         assert_eq!(total.1, "15s", "completed 5s + live 10s tail");
     }
 
@@ -404,7 +655,7 @@ mod tests {
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
-        let last = v.rows.iter().find(|(l, _)| l == "Last error").unwrap();
+        let last = v.rows().find(|(l, _)| l == "Last error").unwrap();
         assert_eq!(last.1, "none", "a clean service shows an explicit none");
     }
 
@@ -452,10 +703,10 @@ mod tests {
 
     // ---- ADR-0034 timing rows: State / Started / Last run ---------------------
 
-    /// The value of `v`'s row labelled `label`, or empty if absent.
+    /// The value of `v`'s row labelled `label`, or empty if absent — flattened across the
+    /// sections so a lookup does not need to know which group owns the row.
     fn row_value(v: &InfoView, label: &str) -> String {
-        v.rows
-            .iter()
+        v.rows()
             .find(|(l, _)| l == label)
             .map(|(_, val)| val.clone())
             .unwrap_or_default()
@@ -706,9 +957,9 @@ mod tests {
         open_info(&mut healthy);
         let v = info_view(&healthy, healthy.started).unwrap();
         assert!(
-            v.rows.iter().all(|(l, _)| l != "Config"),
+            v.rows().all(|(l, _)| l != "Config"),
             "a healthy service has no Config row: {:?}",
-            v.rows
+            v.sections
         );
     }
 
@@ -744,9 +995,9 @@ mod tests {
         open_info(&mut plain);
         let v = info_view(&plain, plain.started).unwrap();
         assert!(
-            v.rows.iter().all(|(l, _)| l != "Recovery"),
+            v.rows().all(|(l, _)| l != "Recovery"),
             "a plain crash has no Recovery row: {:?}",
-            v.rows
+            v.sections
         );
     }
 
