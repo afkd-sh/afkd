@@ -272,6 +272,16 @@ const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 /// visual language (an intentional, documented override, not a regression).
 const SELECTION_MARKER: &str = "> ";
 
+/// The selected list row's background bar (ADR-look experiment): a subtle dark gray
+/// ([`Color::Indexed`] 237, `#3a3a3a`-class — the fzf/lazygit idiom) painted under the whole
+/// selected row so the eye lands on a filled block rather than hunting for "the brightest
+/// row". Chosen **darker than every status fg** (White/Green/Red/DarkGray/default) so each
+/// per-cell tint — including the DarkGray `Stopped` de-emphasis — stays legible on top; the
+/// bar carries selection, the fg keeps carrying status. Under `NO_COLOR` there is no palette,
+/// so [`row_style`] falls back to [`Modifier::REVERSED`] instead (theme-adaptive). A single
+/// const: trivially retunable, and the whole scheme is reversible by design.
+const SELECTION_BG: Color = Color::Indexed(237);
+
 /// The two body lines of the disconnected overlay (ADR-0060), drawn as a centered popup
 /// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
 /// pins the render clock), so the overlay is the one moving-looking element the operator
@@ -861,9 +871,10 @@ fn render_list(
     let header = TableRow::new(cols.iter().map(|c| Cell::from(c.label())))
         .style(Style::default().add_modifier(Modifier::BOLD));
 
-    // Each row is dimmed unless it is the selected one, which bolds (and brightens under
-    // color) so the selection is unmistakable — the per-cell `badge_style` still patches
-    // the state cell's fg on top, so the badge accent survives a dimmed row.
+    // Each row renders plain except the selected one, which carries a filled background bar
+    // (`SELECTION_BG` under color, `REVERSED` under NO_COLOR) so the selection is unmistakable
+    // — the per-cell `badge_style` and status tint keep their fg on top of the bar, so a
+    // selected row keeps its status color instead of flattening to white.
     let body: Vec<TableRow> = view
         .rows
         .iter()
@@ -1424,32 +1435,33 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     cell
 }
 
-/// The row-level style by selection (point 1): a non-selected row is **dimmed**; the
-/// selected row is **bold**, and under color also white-fg for extra pop. Under
-/// `NO_COLOR` it degrades to bold-vs-dim — still obviously distinguishable (the gitui
-/// fallback). The per-cell `badge_style` cascades over this, so the state-cell accent
-/// survives a dimmed row. **Pure** — unit-tested without a terminal.
+/// The row-level style by selection (point 1): the selected row carries a filled
+/// **background bar** ([`SELECTION_BG`]) under color, and [`Modifier::REVERSED`] under
+/// `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom. An unselected row is
+/// **plain** (no DIM: the dim only existed to make the old white row pop; with a bar the
+/// rest of the board returns to full brightness and reads more legibly). Crucially the
+/// selected row keeps its foreground: no forced White, so the per-cell `badge_style` and the
+/// whole-row status tint survive on top of the bar. **Pure** — unit-tested without a
+/// terminal.
 fn row_style(selected: bool, color: bool) -> Style {
-    if selected {
-        let base = Style::default().add_modifier(Modifier::BOLD);
-        if color {
-            base.fg(Color::White)
-        } else {
-            base
-        }
+    if !selected {
+        return Style::default();
+    }
+    if color {
+        Style::default().bg(SELECTION_BG)
     } else {
-        Style::default().add_modifier(Modifier::DIM)
+        Style::default().add_modifier(Modifier::REVERSED)
     }
 }
 
-/// The whole-line style for an activity-peek row: always the dim unselected [`row_style`] (a
-/// peek is never selected), plus [`Modifier::ITALIC`] when it is the `empty` placeholder. The
-/// italic makes an expanded service with no captured activity read as a deliberate absence
-/// rather than a status word (a real activity line stays dim only). Color-independent — the
-/// distinction is a modifier, so it survives `NO_COLOR`. **Pure** — unit-tested without a
-/// terminal.
-fn peek_line_style(empty: bool, color: bool) -> Style {
-    let base = row_style(false, color);
+/// The whole-line style for an activity-peek row: always **dim** (a peek is never selected —
+/// it owns its DIM directly now that an unselected [`row_style`] is plain), plus
+/// [`Modifier::ITALIC`] when it is the `empty` placeholder. The italic makes an expanded
+/// service with no captured activity read as a deliberate absence rather than a status word (a
+/// real activity line stays dim only). Color-independent — the distinction is a modifier, so
+/// it survives `NO_COLOR`. **Pure** — unit-tested without a terminal.
+fn peek_line_style(empty: bool, _color: bool) -> Style {
+    let base = Style::default().add_modifier(Modifier::DIM);
     if empty {
         base.add_modifier(Modifier::ITALIC)
     } else {
@@ -1478,13 +1490,14 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 
 /// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
 /// state tint layered on top, so a stopped service reads its de-emphasis across the *entire*
-/// line. Selection stays carried by the modifier (BOLD selected / DIM unselected) —
-/// independent of the fg — so weight still distinguishes the row; an idle row is unchanged
-/// from today.
+/// line. Selection is now carried by the **background** (the [`SELECTION_BG`] bar under color,
+/// [`Modifier::REVERSED`] under `NO_COLOR`) — independent of the fg — so the status tint keeps
+/// the row's **foreground** unmasked: a selected stopped row reads DarkGray fg *over* the bar,
+/// where the old White-fg scheme flattened it. An idle row is unchanged from today.
 ///
-/// When `color`, `stopped` layers its hue as the row **fg**, overriding the selection's
-/// White so the tint reads on every cell that sets no fg of its own (the per-cell
-/// `badge_style`/`tag_style` still patch their own hue over it):
+/// When `color`, `stopped` layers its hue as the row **fg**, reading on every cell that sets
+/// no fg of its own (the per-cell `badge_style`/`tag_style` still patch their own hue over
+/// it):
 ///   - `stopped` → [`Color::DarkGray`] (drained/quiet — a de-emphasis, not an alarm),
 ///   - `crashed`/`idle`/`starting`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
 ///     so it stays out of the whole-row fg: the red alarm lives in the `state` cell's
@@ -3249,25 +3262,30 @@ mod tests {
     }
 
     #[test]
-    fn row_style_dims_unselected_and_bolds_selected() {
-        // Unselected → DIM (both color values); selected → BOLD, with a White fg only
-        // when color is on. Under NO_COLOR the selection is still bold-vs-dim.
+    fn row_style_bars_selected_and_leaves_unselected_plain() {
+        // Unselected → plain `Style::default()` (both color values): no DIM, no BOLD, no fg,
+        // no bg — the board returns to full brightness now that the bar carries selection.
         for color in [false, true] {
             let unsel = row_style(false, color);
-            assert!(
-                unsel.add_modifier.contains(Modifier::DIM),
-                "unselected dims"
-            );
-            assert!(!unsel.add_modifier.contains(Modifier::BOLD));
-            assert_eq!(unsel.fg, None, "unselected adds no fg");
-
-            let sel = row_style(true, color);
-            assert!(sel.add_modifier.contains(Modifier::BOLD), "selected bolds");
-            assert!(!sel.add_modifier.contains(Modifier::DIM));
+            assert_eq!(unsel, Style::default(), "unselected is plain");
         }
-        // Color on → the selected row also brightens to White; color off → no fg.
-        assert_eq!(row_style(true, true).fg, Some(Color::White));
-        assert_eq!(row_style(true, false).fg, None);
+
+        // Selected + color → a background bar (`SELECTION_BG`), no forced fg, no BOLD/DIM —
+        // the status tint survives on top.
+        let sel = row_style(true, true);
+        assert_eq!(sel.bg, Some(SELECTION_BG), "selected carries the bar bg");
+        assert_eq!(sel.fg, None, "selected forces no fg (status tint survives)");
+        assert!(!sel.add_modifier.contains(Modifier::BOLD));
+        assert!(!sel.add_modifier.contains(Modifier::DIM));
+
+        // Selected + NO_COLOR → REVERSED (no palette to fill), still no bg, no fg.
+        let sel_plain = row_style(true, false);
+        assert!(
+            sel_plain.add_modifier.contains(Modifier::REVERSED),
+            "NO_COLOR selection reverses"
+        );
+        assert_eq!(sel_plain.bg, None, "NO_COLOR selection sets no bg");
+        assert_eq!(sel_plain.fg, None);
     }
 
     #[test]
@@ -3327,21 +3345,40 @@ mod tests {
         assert_eq!(crash_badge.fg, Some(Color::Red));
         assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
 
-        // Selection stays distinct on the now-neutral crashed row: bold-vs-dim carries it,
-        // independent of the fg. A selected crashed row is BOLD (and White, from `row_style`'s
-        // selection, no longer masked by a tint); an unselected one is DIM with no fg.
+        // Selection stays distinct on the now-neutral crashed row: the background **bar**
+        // carries it, independent of the fg — and crucially the fg stays unmasked. A selected
+        // crashed row takes the `SELECTION_BG` bar with **no** forced fg (the old scheme
+        // flattened it to White); an unselected one is plain (no DIM) with no fg.
         let sel_crashed = row_line_style(Badge::Crashed, true, true);
-        assert!(sel_crashed.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(sel_crashed.fg, Some(Color::White));
-        let unsel_crashed = row_line_style(Badge::Crashed, false, true);
-        assert!(unsel_crashed.add_modifier.contains(Modifier::DIM));
-        assert_eq!(unsel_crashed.fg, None);
-
-        // An idle row is unchanged from today: selected keeps White, unselected adds no fg.
+        assert_eq!(sel_crashed.bg, Some(SELECTION_BG));
         assert_eq!(
-            row_line_style(Badge::Idle, true, true).fg,
-            Some(Color::White)
+            sel_crashed.fg, None,
+            "the bar leaves the crashed fg unmasked"
         );
+        assert!(!sel_crashed.add_modifier.contains(Modifier::BOLD));
+        let unsel_crashed = row_line_style(Badge::Crashed, false, true);
+        assert_eq!(
+            unsel_crashed,
+            Style::default(),
+            "unselected crashed is plain"
+        );
+
+        // A selected **stopped** row proves the tint survives the bar: DarkGray fg reads
+        // *over* `SELECTION_BG`, where the old White-fg selection would have flattened it.
+        let sel_stopped = row_line_style(Badge::Stopped, true, true);
+        assert_eq!(sel_stopped.bg, Some(SELECTION_BG));
+        assert_eq!(
+            sel_stopped.fg,
+            Some(Color::DarkGray),
+            "the stopped tint survives the selection bar"
+        );
+
+        // An idle row: selected takes the bar with no fg, unselected adds no fg.
+        assert_eq!(
+            row_line_style(Badge::Idle, true, true).bg,
+            Some(SELECTION_BG)
+        );
+        assert_eq!(row_line_style(Badge::Idle, true, true).fg, None);
         assert_eq!(row_line_style(Badge::Idle, false, true).fg, None);
 
         // NO_COLOR equivalence: for every badge and selection, the row line style is exactly
@@ -4133,6 +4170,121 @@ mod tests {
         );
     }
 
+    #[test]
+    fn selected_row_paints_the_background_bar_and_keeps_its_status_fg() {
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+
+        // The cell where `service`'s name begins (a NON-state cell, so its bg reads the
+        // whole-row bar and its fg reads the status tint). ASCII names → byte offset == col.
+        fn name_cell(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> (u16, u16) {
+            (0..h)
+                .find_map(|y| {
+                    let line: String = (0..w).map(|x| glyph(buf, x, y)).collect();
+                    line.find(service).map(|x| (x as u16, y))
+                })
+                .expect("the service name renders somewhere in the table")
+        }
+
+        // Three top-level services: `calm` idle, `crashy` crashed, `parked` stopped — the two
+        // adversarial fgs (a red badge, a DarkGray whole-row tint) that must stay legible on
+        // the bar. Badges set directly, as the group-crash render test does.
+        fn model() -> DashboardModel {
+            let mut m = DashboardModel::seed(
+                "afkd.conf",
+                Instant::now(),
+                vec![
+                    CardModel::seed("calm", "manual", false),
+                    CardModel::seed("crashy", "manual", false),
+                    CardModel::seed("parked", "manual", false),
+                ],
+            );
+            m.cards[1].badge = Badge::Crashed;
+            m.cards[2].badge = Badge::Stopped;
+            m.select_initial(); // row 0 — `calm`
+            m
+        }
+
+        let (w, h) = (100u16, 24u16);
+
+        // Selection on `calm` (row 0). Under color the selected row's plain name cell carries
+        // the `SELECTION_BG` bar; the unselected `crashy` row's same cell keeps the default bg
+        // and is not dimmed (the board is back at full brightness).
+        let m = model();
+        let colored = render_list_buf(&m, w, h, true);
+        let buf = colored.backend().buffer();
+        let (sx, sy) = name_cell(buf, w, h, "calm");
+        assert_eq!(
+            cell_bg(buf, sx, sy),
+            Some(SELECTION_BG),
+            "the selected row carries the background bar"
+        );
+        let (ux, uy) = name_cell(buf, w, h, "crashy");
+        assert_eq!(
+            cell_bg(buf, ux, uy),
+            Some(Color::Reset),
+            "an unselected row carries no bar"
+        );
+        assert!(
+            !cell_mod(buf, ux, uy).contains(Modifier::DIM),
+            "an unselected row is no longer dimmed"
+        );
+
+        // Under NO_COLOR the selected row reverses (no palette to fill); the unselected does
+        // not — the affordance still reads with no color.
+        let plain = render_list_buf(&m, w, h, false);
+        let buf = plain.backend().buffer();
+        let (sx, sy) = name_cell(buf, w, h, "calm");
+        assert!(
+            cell_mod(buf, sx, sy).contains(Modifier::REVERSED),
+            "the NO_COLOR selected row reverses"
+        );
+        let (ux, uy) = name_cell(buf, w, h, "crashy");
+        assert!(
+            !cell_mod(buf, ux, uy).contains(Modifier::REVERSED),
+            "an unselected NO_COLOR row does not reverse"
+        );
+
+        // Move the cursor onto the **stopped** `parked` row: the bar must not flatten its fg —
+        // the DarkGray whole-row tint reads *over* the bar (the exact flattening the card
+        // retires: the old scheme forced White here).
+        let mut m = model();
+        m.apply_intent(UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown); // row 2 — `parked`
+        let colored = render_list_buf(&m, w, h, true);
+        let buf = colored.backend().buffer();
+        let (px, py) = name_cell(buf, w, h, "parked");
+        assert_eq!(
+            cell_bg(buf, px, py),
+            Some(SELECTION_BG),
+            "the selected stopped row carries the bar"
+        );
+        assert_eq!(
+            cell_fg(buf, px, py),
+            Some(Color::DarkGray),
+            "the stopped tint survives the bar (fg not forced white)"
+        );
+
+        // Move onto the **crashed** `crashy` row: its red `✕` badge cell keeps its fg on the
+        // bar — the alarm stays legible under selection.
+        let mut m = model();
+        m.apply_intent(UiIntent::SelectDown); // row 1 — `crashy`
+        let colored = render_list_buf(&m, w, h, true);
+        let buf = colored.backend().buffer();
+        let (gx, gy) = (0..h)
+            .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
+            .expect("the crash glyph renders");
+        assert_eq!(
+            cell_bg(buf, gx, gy),
+            Some(SELECTION_BG),
+            "the selected crashed row's badge cell sits on the bar"
+        );
+        assert_eq!(
+            cell_fg(buf, gx, gy),
+            Some(Color::Red),
+            "the red crash alarm survives the selection bar"
+        );
+    }
+
     // ---- the outer frame is gone (no `Borders::ALL` around the whole UI) -----
 
     /// The box-drawing glyphs an outer `Borders::ALL` frame would draw.
@@ -4150,6 +4302,11 @@ mod tests {
     /// The foreground colour at `(x, y)` in a render buffer (`None` off the grid).
     fn cell_fg(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Option<Color> {
         buf.cell((x, y)).map(|c| c.fg)
+    }
+
+    /// The background colour at `(x, y)` in a render buffer (`None` off the grid).
+    fn cell_bg(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Option<Color> {
+        buf.cell((x, y)).map(|c| c.bg)
     }
 
     /// Whether any cell on the four terminal edges (row 0, last row, col 0, last col)
@@ -6872,8 +7029,8 @@ mod tests {
     #[test]
     fn quitting_frame_draws_no_selection_marker() {
         // AC-B1 render proof: with `selected == None` the drain frame paints no `> ` cursor,
-        // and the would-be selected row (`alpha`, row 0) carries no bold/bright modifier —
-        // it renders at the dim base like every other draining row.
+        // and the would-be selected row (`alpha`, row 0) carries no selection bar / bright
+        // modifier — it renders at the plain base like every other draining row.
         let (w, h) = (100u16, 24u16);
         let mut m = multi_service_model();
         m.begin_quitting();
@@ -6919,6 +7076,13 @@ mod tests {
             cell.fg,
             Color::White,
             "the unselected row carries no selection brightening"
+        );
+        // The selection bar vanishes on quit too: the would-be-selected row carries the
+        // default bg, not `SELECTION_BG`.
+        assert_eq!(
+            cell.bg,
+            Color::Reset,
+            "the drain frame draws no selection bar"
         );
     }
 }

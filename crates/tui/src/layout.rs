@@ -619,10 +619,10 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         })
         .collect();
 
-    // No selection while quitting: the drain frame drops the `> ` cursor and bold
-    // highlight, returning the row to the dim base (the selection affordance is for an
-    // action already made inert by the input-side `!is_quitting()` gates). Render-side
-    // only — `selected_index()` itself is untouched.
+    // No selection while quitting: the drain frame drops the `> ` cursor and the selection
+    // bar, returning the row to the plain base (the selection affordance is for an action
+    // already made inert by the input-side `!is_quitting()` gates). Render-side only —
+    // `selected_index()` itself is untouched.
     let selected = if rows.is_empty() || model.is_quitting() {
         None
     } else {
