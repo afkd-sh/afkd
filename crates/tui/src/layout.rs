@@ -466,9 +466,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // Squared plus/minus (`⊞`/`⊟`), not triangles, for the collapse glyph.
                 // The collapsed `▸` (U+25B8) is a scaled `▶` (U+25B6) — the busy/running
                 // **state** glyph — and a collapsed group must not share a silhouette with
-                // a running service. The codebase already made this call for the selection
-                // marker (`SELECTION_MARKER`, shell.rs). Keeping the triangle family for
-                // *state* leaves the *tree* its own, universally-read file-tree vocabulary.
+                // a running service. Keeping the triangle family for *state* leaves the
+                // *tree* its own, universally-read file-tree vocabulary.
                 // Both are EAW=Neutral/width 1 (same cell budget as the triangles under the
                 // pinned `unicode-width` 0.2.0), so no layout change — the test below pins
                 // that width so a future "nicer" wide glyph can't silently break the column.
@@ -647,8 +646,8 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         .max()
         .unwrap_or(0);
 
-    // No selection while quitting: the drain frame drops the `> ` cursor and the selection
-    // bar, returning the row to the plain base (the selection affordance is for an action
+    // No selection while quitting: the drain frame drops the selection bar, returning the
+    // row to the plain base (the selection affordance is for an action
     // already made inert by the input-side `!is_quitting()` gates). Render-side only —
     // `selected_index()` itself is untouched.
     let selected = if rows.is_empty() || model.is_quitting() {

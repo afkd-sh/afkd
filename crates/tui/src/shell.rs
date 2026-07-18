@@ -27,8 +27,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, HighlightSpacing, Padding, Paragraph, Row as TableRow, Table,
-    TableState,
+    Block, Borders, Cell, Clear, Padding, Paragraph, Row as TableRow, Table, TableState,
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
@@ -264,14 +263,6 @@ pub struct Shell {
 #[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 
-/// The selection cursor marker drawn left of the highlighted row. Deliberately the
-/// **ASCII** `>` (U+003E): it is unambiguously East-Asian-Width 1 and never renders
-/// wide / emoji-styled, and it can never be mistaken for the busy state glyph `▶`
-/// (U+25B6). A fancier `❯` (U+276F) is EAW=Ambiguous and may render wide or collide
-/// visually with `▶`, so the robust marker is ASCII even under the otherwise-Unicode
-/// visual language (an intentional, documented override, not a regression).
-const SELECTION_MARKER: &str = "> ";
-
 /// The selected list row's background bar (ADR-look experiment): a subtle dark gray
 /// ([`Color::Indexed`] 237, `#3a3a3a`-class — the fzf/lazygit idiom) painted under the whole
 /// selected row so the eye lands on a filled block rather than hunting for "the brightest
@@ -383,24 +374,16 @@ fn column_constraint(col: Column, service_w: u16) -> Constraint {
     }
 }
 
-/// The display width of the [`SELECTION_MARKER`] the table reserves left of every row
-/// (the highlight symbol is always reserved — the list always carries a selection). The
-/// marker is ASCII, so its byte length equals its cell width. The render reserves the gutter
-/// through ratatui's `highlight_spacing`; [`list_content_width`] subtracts this same reserve
-/// when it computes the table's full content width (the region the fixed columns + gaps +
-/// flex `Service` fill, right of the highlight gutter).
-const SELECTION_MARKER_WIDTH: u16 = SELECTION_MARKER.len() as u16;
-
 /// The display width of the table's **content region** at terminal width `term_w` — the whole
-/// span right of the highlight gutter that the fixed columns, their inter-column gaps, and the
-/// flex `Service` column together fill (so its right edge is the terminal's right edge, exactly
-/// where the run tree flushes its rail). The activity peek budgets its full-width line against
+/// span that the fixed columns, their inter-column gaps, and the flex `Service` column together
+/// fill (so its right edge is the terminal's right edge, exactly where the run tree flushes its
+/// rail). Selection is carried entirely by the per-row background bar ([`row_style`]), so no
+/// highlight gutter is carved off the left: the content region is now the full terminal width and
+/// the `Service` column starts at column 0. The activity peek budgets its full-width line against
 /// this and the shell overpaints the line into a rect of this width, so the peek's right-flushed
-/// `ST` lands on the last content column. Just the highlight gutter ([`SELECTION_MARKER_WIDTH`])
-/// carved off `term_w`; saturating, so a tiny terminal floors to 0. **Pure** — unit-tested
-/// without a terminal.
+/// `ST` lands on the last content column. **Pure** — unit-tested without a terminal.
 fn list_content_width(term_w: u16) -> usize {
-    (term_w as usize).saturating_sub(SELECTION_MARKER_WIDTH as usize)
+    term_w as usize
 }
 
 /// The content floor for the `Service` column ([`service_col_width`]'s clamp). It must hold
@@ -910,23 +893,16 @@ fn render_list(
         .map(|(i, r)| render_row(r, &cols, Some(i) == view.selected, color))
         .collect();
 
-    // The cursor marker is the ASCII `>` ([`SELECTION_MARKER`]): width-1 and never
-    // mistaken for the busy state glyph `▶`, so the selection and a service's state never
-    // read as the same role (see the const's doc for the ASCII-override rationale).
-    // `HighlightSpacing::Always` reserves the marker gutter on every frame, even when the
-    // model resolves no selection (an empty filter match set) — so the leading `Service`
-    // column never shifts left as the filter changes, honoring the invariant
-    // `SELECTION_MARKER_WIDTH` promises. Without it ratatui's default (`WhenSelected`) drops
-    // the gutter when
-    // `selected()` is `None`.
+    // Selection is carried entirely by the per-row background bar (`row_style`, applied in
+    // `render_row`), so no highlight symbol or gutter is reserved: the `Service` column starts
+    // flush at column 0 and every row shares that left origin whether or not it is selected (the
+    // bar is a style, not a width, so nothing shifts as the selection or filter moves).
     let table = Table::new(body, widths)
         .header(header)
         .column_spacing(COLUMN_SPACING)
         // `Service` is content-fit, not a sink; `Flex::Start` (the default, pinned here as a
         // now load-bearing dependency) parks the freed width on the right edge.
-        .flex(Flex::Start)
-        .highlight_symbol(SELECTION_MARKER)
-        .highlight_spacing(HighlightSpacing::Always);
+        .flex(Flex::Start);
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
@@ -967,7 +943,6 @@ fn render_peek_rails(
     offset: usize,
     color: bool,
 ) {
-    let gutter = SELECTION_MARKER_WIDTH;
     for (d, row) in view.rows.iter().enumerate() {
         // A real peek row (`Some(status)`); the `None` placeholder has no rail and is left to
         // the normal Service cell (no overpaint). The status keys the ST glyph's hue.
@@ -987,9 +962,9 @@ fn render_peek_rails(
             continue;
         }
         let rect = Rect {
-            x: table.x + gutter,
+            x: table.x,
             y: table.y + below_header,
-            width: table.width.saturating_sub(gutter),
+            width: table.width,
             height: 1,
         };
         frame.render_widget(
@@ -3715,16 +3690,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_marker_is_ascii_width_one() {
-        // The marker glyph (without its trailing space) is a single ASCII byte and is
-        // NOT the busy state glyph `▶` — the marker-side analogue of the glyph pin.
-        let glyph = SELECTION_MARKER.trim();
-        assert_eq!(glyph.len(), 1, "marker glyph is one byte");
-        assert!(glyph.is_ascii(), "marker glyph is ASCII");
-        assert_ne!(glyph, "▶", "marker is distinct from the busy state glyph");
-    }
-
-    #[test]
     fn sample_bucket_is_anchored_and_monotonic() {
         // AC #6: the sample clock is a pure, anchored function of `now` — no phase drift
         // from change-driven paints in between.
@@ -4987,14 +4952,13 @@ mod tests {
     }
 
     #[test]
-    fn list_content_width_is_the_terminal_less_the_highlight_gutter() {
-        // The peek's full-width budget (and the overpaint rect width) is the whole content
-        // region right of the highlight gutter: `term − SELECTION_MARKER_WIDTH`. Its right edge
-        // is the terminal's right edge, exactly where the run tree flushes its rail.
-        assert_eq!(list_content_width(120), 118);
-        assert_eq!(list_content_width(80), 78);
-        // A terminal narrower than the gutter floors to 0 rather than underflowing.
-        assert_eq!(list_content_width(1), 0);
+    fn list_content_width_is_the_full_terminal_width() {
+        // With the selection marker gone, no highlight gutter is carved off the left: the peek's
+        // full-width budget (and the overpaint rect width) is the whole terminal width, whose
+        // right edge is exactly where the run tree flushes its rail.
+        assert_eq!(list_content_width(120), 120);
+        assert_eq!(list_content_width(80), 80);
+        assert_eq!(list_content_width(1), 1);
     }
 
     #[test]
@@ -5043,15 +5007,15 @@ mod tests {
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
             .expect("the peek's activity line renders");
-        // The peek is not the selected row: no `> ` marker on it (the cursor rests on the
-        // service above).
+        // A cell within the peek line is dim (the ambient-glance style) — the peek is not the
+        // selected row (the cursor rests on the service above), so it carries no selection bar.
+        let sx = first_glyph_col(buf, py, w, "/").expect("the `/` of tools/bcx renders");
         assert!(
-            !row_text(buf, py, w).contains(SELECTION_MARKER.trim()),
-            "the peek row carries no selection marker: {:?}",
+            !cell_mod(buf, sx, py).contains(Modifier::REVERSED),
+            "the peek row carries no selection bar: {:?}",
             row_text(buf, py, w)
         );
         // A cell within the peek line is dim (the ambient-glance style).
-        let sx = first_glyph_col(buf, py, w, "/").expect("the `/` of tools/bcx renders");
         assert!(
             cell_mod(buf, sx, py).contains(Modifier::DIM),
             "the peek line renders dim: {:?}",
@@ -6724,27 +6688,43 @@ mod tests {
             "the footer is on the last row: {last:?}"
         );
 
-        // The table reaches column 0: the selection marker `>` for the selected row lands
-        // in the first column — no one-cell frame inset on the left.
+        // No `> ` cursor marker anywhere on the frame — selection is carried entirely by the
+        // per-row background bar now, not a leading glyph.
         assert!(
-            (0..h).any(|y| glyph(buf, 0, y) == ">"),
-            "the selection marker reaches column 0"
+            !(0..h).any(|y| (0..w).any(|x| glyph(buf, x, y) == ">")),
+            "no selection marker `>` is drawn on the frame"
+        );
+
+        // The selected `svc` row reaches column 0: its Service cell starts flush at the left
+        // (the icon is non-blank there, no reserved gutter) and column 0 carries the selection
+        // bar — `REVERSED` at this `color=false` render — proving the bar reaches column 0.
+        let sy = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("svc"))
+            .expect("the `svc` service row renders");
+        assert_ne!(
+            glyph(buf, 0, sy),
+            " ",
+            "the selected row's Service cell starts flush at column 0"
+        );
+        assert!(
+            cell_mod(buf, 0, sy).contains(Modifier::REVERSED),
+            "the selection bar reaches column 0 (REVERSED under NO_COLOR)"
         );
     }
 
     #[test]
-    fn gutter_holds_x_position_across_filter_states() {
-        // Regression lock for the left-gutter collapse: filtering to a needle that matches
-        // nothing drops the model's resolved selection to `None`, and ratatui's default
-        // `HighlightSpacing::WhenSelected` would then reclaim the marker gutter and slide the
-        // leading `Service` column left. `HighlightSpacing::Always` keeps the gutter reserved
-        // on every frame, so the `Service` x-position is invariant across all filter states.
+    fn service_column_holds_x_position_across_filter_states() {
+        // Regression lock for the left origin: filtering to a needle that matches nothing drops
+        // the model's resolved selection to `None`. With no highlight gutter reserved (selection
+        // is the per-row bar), the `Service` column must still start at the same column across
+        // every filter state — the bar is a style, not a width, so nothing shifts as selection
+        // appears or vanishes.
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
 
         // The table header renders on row 2 (row 0 title, row 1 the blank spacer). Find the
         // column of its first non-blank glyph — the start of the leading `Service` header,
-        // which sits just right of the reserved gutter.
+        // which now sits flush at column 0.
         let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
             let terminal = render_list_buf(m, w, h, false);
             let buf = terminal.backend().buffer();
@@ -6776,12 +6756,45 @@ mod tests {
         let (ax, bx, cx) = (hdr_x(&a), hdr_x(&b), hdr_x(&c));
         assert_eq!(ax, bx, "a matching-selection filter never shifts `Service`");
         assert_eq!(ax, cx, "an empty-match filter never shifts `Service`");
-        // Pin the absolute reserved width, not merely mutual equality: the gutter is genuinely
-        // present (2 cells), not consistently absent. Holds even in state (c) where the model
-        // resolves no selection.
+        // Pin the absolute origin, not merely mutual equality: the `Service` column starts flush
+        // at column 0 (no reserved gutter), even in state (c) where the model resolves no
+        // selection.
         assert_eq!(
-            ax, SELECTION_MARKER_WIDTH,
-            "the `Service` column sits right of the 2-cell reserved gutter"
+            ax, 0,
+            "the `Service` column starts flush at column 0 with no reserved gutter"
+        );
+    }
+
+    #[test]
+    fn selected_and_unselected_rows_share_left_origin() {
+        // The selection bar is a row *style*, not a width: a selected row and an unselected row
+        // must start their Service content in the exact same column (0). `multi_service_model`
+        // selects row 0 (`alpha`); `bravo`/`charlie` are unselected. Scan each row's first
+        // non-blank column and assert they coincide at column 0 — no per-row indent for the bar.
+        let (w, h) = (100u16, 24u16);
+        let terminal = render_list_buf(&multi_service_model(), w, h, false);
+        let buf = terminal.backend().buffer();
+
+        let origin = |name: &str| -> u16 {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(name))
+                .unwrap_or_else(|| panic!("the `{name}` row renders"));
+            (0..w)
+                .find(|&x| glyph(buf, x, y) != " ")
+                .unwrap_or_else(|| panic!("the `{name}` row has content"))
+        };
+
+        let selected = origin("alpha");
+        assert_eq!(selected, 0, "the selected row starts flush at column 0");
+        assert_eq!(
+            origin("bravo"),
+            selected,
+            "an unselected row shares the selected row's left origin"
+        );
+        assert_eq!(
+            origin("charlie"),
+            selected,
+            "every unselected row shares the same left origin"
         );
     }
 
@@ -7462,10 +7475,11 @@ mod tests {
     }
 
     #[test]
-    fn quitting_frame_draws_no_selection_marker() {
-        // AC-B1 render proof: with `selected == None` the drain frame paints no `> ` cursor,
-        // and the would-be selected row (`alpha`, row 0) carries no selection bar / bright
-        // modifier — it renders at the plain base like every other draining row.
+    fn quitting_frame_draws_no_selection() {
+        // AC-B1 render proof: with `selected == None` the drain frame paints no selection bar,
+        // and the would-be selected row (`alpha`, row 0) carries no bright modifier / bar — it
+        // renders at the plain base like every other draining row, and no stray gutter remains
+        // (the rows still start flush at column 0).
         let (w, h) = (100u16, 24u16);
         let mut m = multi_service_model();
         m.begin_quitting();
@@ -7483,25 +7497,21 @@ mod tests {
         let terminal = render_list_buf(&m, w, h, true);
         let buf = terminal.backend().buffer();
 
-        // No cell holds the ASCII selection marker glyph anywhere on the drain frame.
-        let marker = SELECTION_MARKER.trim();
-        assert!(
-            (0..h).all(|y| (0..w).all(|x| glyph(buf, x, y) != marker)),
-            "the drain frame draws no `> ` selection marker"
-        );
         // The would-be selected row's leading name glyph is dim base, not the selected
         // bold/White. The `alpha` row is the one whose flattened text carries "alpha"; its
         // first `a` glyph is the name cell.
-        let (ax, ay) = (0..h)
-            .filter(|&y| {
-                (0..w)
-                    .map(|x| glyph(buf, x, y))
-                    .collect::<String>()
-                    .contains("alpha")
-            })
-            .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .find(|&(x, y)| glyph(buf, x, y) == "a")
+        let ay = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("alpha"))
             .expect("the alpha row renders");
+        // The drain row starts flush at column 0 — no leftover selection gutter on the left.
+        assert_ne!(
+            glyph(buf, 0, ay),
+            " ",
+            "the drain frame's rows start flush at column 0 (no leftover gutter)"
+        );
+        let ax = (0..w)
+            .find(|&x| glyph(buf, x, ay) == "a")
+            .expect("the alpha name renders");
         let cell = buf.cell((ax, ay)).unwrap();
         assert!(
             !cell.modifier.contains(Modifier::BOLD),

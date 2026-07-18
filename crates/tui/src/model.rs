@@ -1147,8 +1147,8 @@ pub struct UiState {
     /// Held here beside [`log_viewport`](Self::log_viewport) so the pure core has the
     /// render geometry without owning a terminal.
     log_content_width: usize,
-    /// The most recent list-view **full content width** (the display columns right of the
-    /// highlight gutter — the whole region the fixed columns + gaps + flex `Service` fill),
+    /// The most recent list-view **full content width** (the whole region the fixed columns +
+    /// gaps + flex `Service` fill — now the full terminal width, no highlight gutter carved off),
     /// stamped by the shell each frame via [`DashboardModel::set_list_content_width`]. The
     /// activity-peek renderer reads it as the full-width budget so a real peek line right-flushes
     /// its OUT/TOOK/ST rail to the list's right edge (the label shedding to `…` first) like the
@@ -2017,7 +2017,7 @@ impl DashboardModel {
         self.ui.log_content_width
     }
 
-    /// Stamp the list view's full content width (the columns right of the highlight gutter),
+    /// Stamp the list view's full content width (the full terminal width, no highlight gutter),
     /// called by the shell each frame before [`list_view`](crate::layout::list_view) so the
     /// activity-peek renderer budgets each full-width line against the region the overpaint fills
     /// (the list twin of [`set_log_content_width`](Self::set_log_content_width)). The model holds
