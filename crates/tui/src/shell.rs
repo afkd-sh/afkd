@@ -323,8 +323,14 @@ const LIVENESS_COL_WIDTH: u16 = 13;
 const NEXT_COL_WIDTH: u16 = 6;
 
 /// The cell spacing between adjacent table columns ([`render_list`]'s
-/// `Table::column_spacing`).
-const COLUMN_SPACING: u16 = 1;
+/// `Table::column_spacing`), applied to both the header row and every body row. Widened from 1
+/// to 3 so adjacent headers/cells stop touching — the worst pair is `Last Activity`↔`Next`,
+/// where the 13-wide `"Last Activity"` label fills its [`LIVENESS_COL_WIDTH`] cell exactly and
+/// the bare `Next` reserve fills its own, leaving only the gutter between them. The fixed
+/// cluster grows `COLUMN_SPACING * (n − 1)` cells; the content-fit `Service` column absorbs the
+/// squeeze toward its [`SERVICE_COL_MIN`] floor ([`service_col_width`] derives its `gaps` term
+/// from this same const, so the column layout stays in lockstep).
+const COLUMN_SPACING: u16 = 3;
 
 /// The idle-repaint cadence: how often the shell repaints when nothing else changed, so
 /// the `now`-fed cells (elapsed/uptime timers) tick. A steady 1 s bucket
@@ -3765,10 +3771,13 @@ mod tests {
 
         // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column
         // fails silently. `Service` is the flex sink (ADR-0070): it absorbs the leftover on a
-        // narrow (86-col) terminal, so a long name and every (now full-set) header render in
-        // full — the flex sink covers the squeeze that the retired narrow shed used to.
+        // narrow terminal, so a long name and every (now full-set) header render in full — the
+        // flex sink covers the squeeze that the retired narrow shed used to. `NARROW` is 94:
+        // the 3-cell gutter (COLUMN_SPACING) grows the fixed cluster by 8 cells over the old
+        // 1-cell layout, so this width restores the headroom the 24-char name needs (the
+        // 27-cell `"🔹 " + name` fits `avail = (94 − 2) − (50 + 3·4) = 30`).
         const LONG: &str = "a_very_long_service_name";
-        const NARROW: u16 = 86;
+        const NARROW: u16 = 94;
         let m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -3782,6 +3791,28 @@ mod tests {
         for label in visible_columns().map(Column::label) {
             assert!(whole.contains(label), "the {label:?} header is not clipped");
         }
+    }
+
+    #[test]
+    fn last_activity_and_next_stop_touching() {
+        // The widened gutter separates the tightest header pair. `Last
+        // Activity` (13 cells) fills its `LIVENESS_COL_WIDTH` cell exactly, so the blank run
+        // between the end of that label and where `Next` begins *is* the raw column gutter —
+        // no intra-cell padding hides in it. Assert that gap equals `COLUMN_SPACING`, and pin
+        // the const at 3 so the "stop touching" fix can't silently regress to 1.
+        assert_eq!(COLUMN_SPACING, 3, "the gutter is widened to 3 cells");
+        let m = one_service_model();
+        let (w, h) = (120u16, 24u16);
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+
+        let la_x = header_x(buf, w, h, "Last Activity").expect("Last Activity header");
+        let next_x = header_x(buf, w, h, "Next").expect("Next header");
+        let gap = next_x - (la_x + "Last Activity".width());
+        assert_eq!(
+            gap, COLUMN_SPACING as usize,
+            "the header gutter between `Last Activity` and `Next` is COLUMN_SPACING cells",
+        );
     }
 
     #[test]
