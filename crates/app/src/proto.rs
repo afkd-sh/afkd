@@ -470,6 +470,16 @@ pub struct ServiceState {
     /// The expanded trigger string for the info view (e.g. `"interval · every 100ms"`).
     #[serde(default)]
     pub trigger_detail: String,
+    /// The **structured** trigger config for the info view: the same per-kind settings the
+    /// flat [`trigger_detail`](Self::trigger_detail) folds, but kept as ordered
+    /// `(key, value)` sub-fields so the detail page can lay each key on its own row instead
+    /// of a ` · `-joined line. Empty for a kind outside the expansion set (gitea, `none`,
+    /// unknown), in which case the client falls back to the flat `trigger_detail` line.
+    /// `#[serde(default)]` so an older daemon's snapshot (no field) still decodes to an empty
+    /// vec — the client then renders the flat line, no fault (§3 forward-compat); additive, so
+    /// no `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default)]
+    pub trigger_fields: Vec<(String, String)>,
     /// Whether the service's steps run in a sandbox (the card's confinement flag).
     #[serde(default)]
     pub confined: bool,
@@ -1138,6 +1148,8 @@ mod tests {
                     state: "armed".into(),
                     trigger_label: "interval 30s".into(),
                     trigger_detail: "interval · every 30s".into(),
+                    // A non-empty structured trigger survives the round-trip intact.
+                    trigger_fields: vec![("every".into(), "30s".into())],
                     confined: true,
                     busy_ms: 0,
                     group: "web.conf".into(),
@@ -1157,6 +1169,7 @@ mod tests {
                     state: "busy".into(),
                     trigger_label: "fswatch".into(),
                     trigger_detail: "fswatch · paths src".into(),
+                    trigger_fields: Vec::new(),
                     confined: false,
                     busy_ms: 4200,
                     group: "workers.conf".into(),
@@ -1201,6 +1214,7 @@ mod tests {
                 state: "starting".into(),
                 trigger_label: "interval 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
+                trigger_fields: Vec::new(),
                 confined: true,
                 busy_ms: 0,
                 group: "web.conf".into(),
@@ -1220,6 +1234,7 @@ mod tests {
                 state: "armed".into(),
                 trigger_label: "interval 2h".into(),
                 trigger_detail: "interval · every 2h".into(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: "new".into(),
@@ -1272,7 +1287,7 @@ mod tests {
     #[test]
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
-        // exactly, so the seed field names (`trigger_label`/`trigger_detail`/
+        // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
         // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`stale`/`is_poller`/`tokens`/`cost`/
         // `turns`/`poisoned`) — which a client seeds its dashboard from — cannot drift.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
@@ -1281,6 +1296,7 @@ mod tests {
                 state: "busy".into(),
                 trigger_label: "interval 30s".into(),
                 trigger_detail: "interval · every 30s".into(),
+                trigger_fields: vec![("every".into(), "30s".into())],
                 confined: true,
                 busy_ms: 4200,
                 group: "web.conf".into(),
@@ -1300,7 +1316,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1339,6 +1355,7 @@ mod tests {
                 state: "armed".into(),
                 trigger_label: "interval 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: "web.conf".into(),
@@ -1375,6 +1392,7 @@ mod tests {
                 state: "armed".into(),
                 trigger_label: "interval 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: "web.conf".into(),
@@ -1411,7 +1429,8 @@ mod tests {
     #[test]
     fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
         // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
-        // seed fields default (empty strings, `false`, `busy_ms` `0`, `group` `""`,
+        // seed fields default (empty strings, an empty `trigger_fields` vec so the info view
+        // degrades to the flat trigger line, `false`, `busy_ms` `0`, `group` `""`,
         // `orphan` `false`, and the cumulative usage `tokens`/`cost`/`turns` all `0` —
         // today's degraded-but-not-broken client behaviour) — the additive
         // `#[serde(default)]` forward-compat rule, missing-field direction. A snapshot line
@@ -1428,6 +1447,7 @@ mod tests {
                     state: "armed".into(),
                     trigger_label: String::new(),
                     trigger_detail: String::new(),
+                    trigger_fields: Vec::new(),
                     confined: false,
                     busy_ms: 0,
                     group: String::new(),

@@ -594,6 +594,7 @@ impl SocketHost {
                 Some(entry) => {
                     entry.trigger_label = svc.trigger_label;
                     entry.trigger_detail = svc.trigger_detail;
+                    entry.trigger_fields = svc.trigger_fields;
                     entry.confined = svc.confined;
                     entry.group = svc.group;
                     entry.icon = svc.icon;
@@ -749,6 +750,7 @@ impl BroadcastReporter {
                     state: state.to_string(),
                     trigger_label: String::new(),
                     trigger_detail: String::new(),
+                    trigger_fields: Vec::new(),
                     confined: false,
                     busy_ms: 0,
                     group: String::new(),
@@ -1705,6 +1707,7 @@ mod tests {
                 state: "stopped".to_string(),
                 trigger_label: String::new(),
                 trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: String::new(),
@@ -1748,6 +1751,7 @@ mod tests {
                 state: "stopped".to_string(),
                 trigger_label: String::new(),
                 trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: String::new(),
@@ -1976,6 +1980,7 @@ mod tests {
             state: "starting".into(),
             trigger_label: "interval 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
+            trigger_fields: Vec::new(),
             confined: true,
             busy_ms: 0,
             group: "web.conf".into(),
@@ -2015,6 +2020,7 @@ mod tests {
             state: "stopped".into(),
             trigger_label: "interval 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
+            trigger_fields: Vec::new(),
             confined: true,
             busy_ms: 0,
             group: "web.conf".into(),
@@ -2183,6 +2189,7 @@ mod tests {
             state: "starting".into(),
             trigger_label: "interval 1h".into(),
             trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
             confined: true,
             busy_ms: 0,
             group: "worker.conf".into(),
@@ -2250,6 +2257,7 @@ mod tests {
                 state: "busy".into(),
                 trigger_label: String::new(),
                 trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: String::new(),
@@ -2270,6 +2278,7 @@ mod tests {
             state: "starting".into(),
             trigger_label: "fswatch".into(),
             trigger_detail: "fswatch · paths src".into(),
+            trigger_fields: Vec::new(),
             confined: true,
             busy_ms: 0,
             group: "worker.conf".into(),
@@ -2326,6 +2335,10 @@ mod tests {
             web.state = "busy".into();
             web.busy_ms = 5_000;
             web.group = "old".into();
+            // A **stale** boot-seed structured trigger, so the merge has something old to
+            // overwrite: without the `entry.trigger_fields = svc.trigger_fields` fold a late
+            // attach would read this `1h` block against the new `2h` flat line.
+            web.trigger_fields = vec![("every".into(), "1h".into())];
         }
 
         let changed = ServiceState {
@@ -2334,6 +2347,7 @@ mod tests {
             state: "starting".into(),
             trigger_label: "interval 2h".into(),
             trigger_detail: "interval · every 2h".into(),
+            trigger_fields: vec![("every".into(), "2h".into())],
             confined: true,
             busy_ms: 0,
             group: "new".into(),
@@ -2380,6 +2394,12 @@ mod tests {
         assert_eq!(web.group, "new", "the new group merged in");
         assert_eq!(web.trigger_label, "interval 2h", "the new label merged in");
         assert_eq!(web.trigger_detail, "interval · every 2h");
+        assert_eq!(
+            web.trigger_fields,
+            vec![("every".to_string(), "2h".to_string())],
+            "the new structured trigger merged onto the durable entry — a late attach reads \
+             the fresh block, not the stale boot seed"
+        );
         assert!(web.confined, "the new sandbox flag merged in");
         assert_eq!(web.state, "busy", "the live coarse state is preserved");
         assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
@@ -2404,6 +2424,7 @@ mod tests {
                 state: "idle".into(),
                 trigger_label: "interval 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 busy_ms: 0,
                 group: "ghost.conf".into(),
@@ -2982,6 +3003,7 @@ mod tests {
             state: "stopped".into(),
             trigger_label: String::new(),
             trigger_detail: String::new(),
+            trigger_fields: Vec::new(),
             confined: false,
             busy_ms: 0,
             group: String::new(),

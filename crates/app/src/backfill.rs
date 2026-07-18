@@ -281,6 +281,7 @@ mod tests {
             state: "idle".into(),
             trigger_label: "interval 1h".into(),
             trigger_detail: String::new(),
+            trigger_fields: Vec::new(),
             confined: false,
             busy_ms,
             group: String::new(),

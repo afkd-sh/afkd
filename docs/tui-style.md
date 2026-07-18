@@ -24,10 +24,15 @@ overlay-dialog key-hint amendment).
 three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
 (`layout.rs`), and the info-view **section headers + field labels**
 (`infoview.rs`). The info view groups its rows into bold-headed sections
-(`Overview` / `Activity` / `Usage` / `Health`, `infoview::Section`); both the
-headers and the field labels pass this guard. It rejects an all-lowercase label;
-it is applied only to label sets that are Title-case by contract, never to the
-deliberately-lowercase key hints or config-state tags.
+(`Overview` / `Activity` / `Usage` / `Health`, `infoview::Section`) laid out as a
+detail card: a **blank spacer** before every section but the first, every `Field`
+value aligned to one **page-wide** label column, and the short Usage counters
+paired **two-up** (`Runs`/`Tokens`, `Cost`/`Stats`) via `infoview::Row`. Both the
+headers and the fixed field labels pass this guard. It rejects an all-lowercase
+label; it is applied only to label sets that are Title-case by contract, never to
+the deliberately-lowercase key hints, config-state tags, or the **structured
+trigger sub-field labels** — those echo the config-key vocabulary verbatim
+(`board`, `pick_from`, …), the same lowercase-data exemption.
 
 ## 2. Key-hint rendering
 

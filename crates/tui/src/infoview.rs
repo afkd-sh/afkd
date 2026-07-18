@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::layout::{format_elapsed, format_next, format_tokens, DEFAULT_ICON};
+use crate::layout::{format_elapsed, format_next, format_tokens};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 
@@ -17,16 +17,44 @@ use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 const SECS_PER_DAY: u32 = 86_400;
 
 /// One labelled group of detail rows in the info view (ADR-0030): a Title-case section
-/// `header` followed by its aligned `(label, value)` rows. The shell draws the header
-/// (bold, color-independent), then pads each row's label to the widest **within this
-/// section** so the values line up per group. Purely `String` — no `ratatui` type leaks
-/// into the pure core (the ADR-0024 boundary), so it is unit-tested without a terminal.
+/// `header` followed by its laid-out [`Row`]s. The shell draws the header (bold,
+/// color-independent), pads each `Field` label to a **page-wide** common width so every
+/// value lands in one true column, and lays a `Pair`'s two short scalars two-up on one line.
+/// A blank spacer sits before every section but the first, so the groups read as distinct
+/// blocks. Purely `String` — no `ratatui` type leaks into the pure core (the ADR-0024
+/// boundary), so it is unit-tested without a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     /// The section header, one of `Overview` / `Activity` / `Usage` / `Health`.
     pub header: String,
-    /// The section's labelled detail rows as neutral `(label, value)` pairs.
-    pub rows: Vec<(String, String)>,
+    /// The section's laid-out detail rows.
+    pub rows: Vec<Row>,
+}
+
+/// One laid-out row in an info-view [`Section`]: either a single labelled field on its own
+/// line, or two short scalar fields paired two-up on one line (the Usage counters), so the
+/// page reads as a laid-out detail card rather than one field per line. Purely `String` — no
+/// `ratatui` type — so the pure core stays terminal-free (the ADR-0024 boundary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    /// A single `(label, value)` field on its own line — the value aligned to the page-wide
+    /// label column.
+    Field((String, String)),
+    /// Two `(label, value)` cells paired two-up on one line (short scalars, e.g. the Usage
+    /// `Runs`/`Tokens` counters), so the page stays compact.
+    Pair([(String, String); 2]),
+}
+
+impl Row {
+    /// This row's 1–2 `(label, value)` cells, in display order — the flat cell stream both
+    /// the value-lookup surface ([`InfoView::rows`]) and the render walk, so a `Pair`'s two
+    /// scalars are found by label exactly like a `Field`.
+    pub fn cells(&self) -> &[(String, String)] {
+        match self {
+            Row::Field(cell) => std::slice::from_ref(cell),
+            Row::Pair(cells) => cells,
+        }
+    }
 }
 
 /// The neutral info/detail view (ADR-0030): a title bar, the grouped detail
@@ -52,7 +80,9 @@ impl InfoView {
     /// lookup the pure tests and the [`crate::layout`] poisoned-recovery parity test use, so a
     /// `(label, value)` can be found regardless of which section owns it.
     pub fn rows(&self) -> impl Iterator<Item = &(String, String)> {
-        self.sections.iter().flat_map(|s| s.rows.iter())
+        self.sections
+            .iter()
+            .flat_map(|s| s.rows.iter().flat_map(Row::cells))
     }
 }
 
@@ -76,22 +106,14 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     };
 
     // **Overview** — who the service is and when it fires, at a glance: the accented state
-    // phrase, its dashboard group and icon (both surfaced here for the first time, the card's
-    // Identity ask), the verbatim trigger detail, and the live next-fire countdown (`Next run`,
-    // the same datum the list `Next` cell shows, routed through the one `format_next`
-    // formatter). Identity and Schedule fold into one section so the whole page fits the
-    // canonical 80×24 terminal without clipping the Health fault rows below (the grouped view is
-    // deliberately spacer-free — the bold headers carry the grouping — since blank spacers would
-    // overflow the ~21-row body).
+    // phrase, its dashboard group, the live next-fire countdown (`Next run`, the same datum
+    // the list `Next` cell shows, routed through the one `format_next` formatter), and the
+    // **structured** trigger block. The variable-length trigger block sits last in the
+    // section so the fixed rows above it never shift. The `Icon` row is intentionally gone —
+    // the diamond already rides the list row and is not detail worth a line.
     let overview = Section {
         header: "Overview".to_string(),
-        rows: vec![
-            ("State".to_string(), state_phrase(card, model, now)),
-            ("Group".to_string(), group_label(card)),
-            ("Icon".to_string(), icon_label(card)),
-            ("Trigger".to_string(), card.trigger_detail.clone()),
-            ("Next run".to_string(), next_run_phrase(card, model, now)),
-        ],
+        rows: overview_rows(card, model, now),
     };
 
     // **Activity** — the timing rows (`Started`/`Last run`, ADR-0034) projected from the
@@ -99,26 +121,31 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     let activity = Section {
         header: "Activity".to_string(),
         rows: vec![
-            ("Started".to_string(), started_phrase(card, model, now)),
-            ("Last run".to_string(), last_fire_phrase(card, model, now)),
-            ("Total run time".to_string(), format_elapsed(total_run_time)),
+            Row::Field(("Started".to_string(), started_phrase(card, model, now))),
+            Row::Field(("Last run".to_string(), last_fire_phrase(card, model, now))),
+            Row::Field(("Total run time".to_string(), format_elapsed(total_run_time))),
         ],
     };
 
     // **Usage** — the session counters (runs, tokens, cost) plus one derived `Stats` row the
     // flat view lacked: the ok/fail success rate and the completed-fire average run time, both
-    // cheap folds of the existing counters. A never-fired (or non-agent) service reads a calm
-    // `0` / `$0.00` / `n/a`.
+    // cheap folds of the existing counters. The four short scalars pair two-up (`Runs`/`Tokens`,
+    // then `Cost`/`Stats`) so the section reads as a laid-out card and reclaims two body rows.
+    // A never-fired (or non-agent) service reads a calm `0` / `$0.00` / `n/a`.
     let usage = Section {
         header: "Usage".to_string(),
         rows: vec![
-            ("Runs".to_string(), card.fires.to_string()),
-            ("Tokens".to_string(), format_tokens(card.tokens_total)),
-            ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-            (
-                "Stats".to_string(),
-                stats_phrase(card.fires, card.fail, card.busy_total),
-            ),
+            Row::Pair([
+                ("Runs".to_string(), card.fires.to_string()),
+                ("Tokens".to_string(), format_tokens(card.tokens_total)),
+            ]),
+            Row::Pair([
+                ("Cost".to_string(), format!("${:.2}", card.cost_total)),
+                (
+                    "Stats".to_string(),
+                    stats_phrase(card.fires, card.fail, card.busy_total),
+                ),
+            ]),
         ],
     };
 
@@ -130,21 +157,21 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     let mut health = Section {
         header: "Health".to_string(),
         rows: vec![
-            ("Failures".to_string(), card.fail.to_string()),
-            (
+            Row::Field(("Failures".to_string(), card.fail.to_string())),
+            Row::Field((
                 "Diagnostics (swallowed)".to_string(),
                 card.errors.to_string(),
-            ),
-            (
+            )),
+            Row::Field((
                 "Last error".to_string(),
                 card.last_error
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
-            ),
-            (
+            )),
+            Row::Field((
                 "Sandbox".to_string(),
                 sandbox_label(card.confined).to_string(),
-            ),
+            )),
         ],
     };
 
@@ -152,10 +179,10 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     // running). A healthy service has no `Config` row, so the fixed-label contract sees it
     // only when present; the value sentence is actionable and lowercase.
     if card.orphan {
-        health.rows.push((
+        health.rows.push(Row::Field((
             "Config".to_string(),
             "orphan - removed from config; restart to stop, or re-add it".to_string(),
-        ));
+        )));
     }
 
     // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: its
@@ -165,9 +192,10 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
     // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
     if card.poisoned {
-        health
-            .rows
-            .push(("Recovery".to_string(), POISON_RECOVERY.to_string()));
+        health.rows.push(Row::Field((
+            "Recovery".to_string(),
+            POISON_RECOVERY.to_string(),
+        )));
     }
 
     Some(InfoView {
@@ -189,15 +217,43 @@ fn group_label(card: &CardModel) -> String {
     }
 }
 
-/// The `Icon` row value: the card's icon verbatim, falling back to [`DEFAULT_ICON`] (🔹) for
-/// an empty value — the same default the list's service cell resolves at its render point, so
-/// the detail page never shows a blank glyph for an un-iconed service.
-fn icon_label(card: &CardModel) -> String {
-    if card.icon.is_empty() {
-        DEFAULT_ICON.to_string()
+/// The Overview section's rows (ADR-0030): the fixed `State`/`Group`/`Next run` fields
+/// followed by the **structured** trigger block. The trigger block sits last so the fixed
+/// rows never shift under a variable-length key list. The trigger sub-field labels are
+/// config-key data (echoing the config vocabulary, like the flat line), so they stay verbatim
+/// lowercase — exempt from the Title-case field-label contract (`docs/tui-style.md`), the
+/// same way config-state tags are.
+fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Field(("State".to_string(), state_phrase(card, model, now))),
+        Row::Field(("Group".to_string(), group_label(card))),
+        Row::Field(("Next run".to_string(), next_run_phrase(card, model, now))),
+    ];
+    if card.trigger_fields.is_empty() {
+        // Fallback: no structured fields (older daemon or a bare-kind trigger) → the flat line.
+        rows.push(Row::Field((
+            "Trigger".to_string(),
+            card.trigger_detail.clone(),
+        )));
     } else {
-        card.icon.clone()
+        rows.push(Row::Field(("Trigger".to_string(), trigger_kind(card))));
+        for (key, value) in &card.trigger_fields {
+            rows.push(Row::Field((key.clone(), value.clone())));
+        }
     }
+    rows
+}
+
+/// The bare trigger **kind** for the structured `Trigger` row — the leading segment of the
+/// flat `trigger_detail` (`"trello · board …"` → `"trello"`), which the app always builds as
+/// `<kind>` + ` · <key> <value>` pairs, so the two projections name the same kind by
+/// construction. Falls back to the whole string when it carries no ` · ` separator.
+fn trigger_kind(card: &CardModel) -> String {
+    card.trigger_detail
+        .split(" · ")
+        .next()
+        .unwrap_or(&card.trigger_detail)
+        .to_string()
 }
 
 /// The `Next run` row value (ADR-0070): the parked service's next-fire moment as
@@ -438,7 +494,7 @@ mod tests {
         let section_of = |label: &str| -> &str {
             v.sections
                 .iter()
-                .find(|s| s.rows.iter().any(|(l, _)| l == label))
+                .find(|s| s.rows.iter().flat_map(Row::cells).any(|(l, _)| l == label))
                 .map(|s| s.header.as_str())
                 .unwrap_or("<none>")
         };
@@ -553,12 +609,13 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                // Overview
+                // Overview — no `Icon` row (the diamond rides the list row, not a
+                // detail line); the trigger block sits last (the `five()` fixture carries no
+                // structured `trigger_fields`, so `Trigger` is the lone flat-line row).
                 "State",
                 "Group",
-                "Icon",
-                "Trigger",
                 "Next run",
+                "Trigger",
                 // Activity
                 "Started",
                 "Last run",
@@ -1003,8 +1060,11 @@ mod tests {
 
     #[test]
     fn trigger_row_carries_trigger_detail_verbatim() {
-        // The pure passthrough (ADR-0034 §2/§3): the `Trigger` row renders the stored
-        // `trigger_detail` exactly, whatever the app put there.
+        // Wire back-compat (AC): with **no** structured `trigger_fields` (an older daemon, or
+        // a kind outside the expansion set), the `Trigger` row degrades to the stored flat
+        // `trigger_detail` verbatim — the same one-row line the pre-overhaul view showed — and
+        // no per-key sub-rows appear. `five()` seeds empty `trigger_fields`, so this is the
+        // fallback path.
         let mut m = five();
         m.cards[0].trigger_detail =
             "fswatch · paths docs/ · events modify · glob **/*.md".to_string();
@@ -1013,6 +1073,68 @@ mod tests {
         assert_eq!(
             row_value(&v, "Trigger"),
             "fswatch · paths docs/ · events modify · glob **/*.md"
+        );
+        // The flat line stays one row — the keys are *not* split into sub-rows in the fallback.
+        assert!(
+            v.rows()
+                .all(|(l, _)| l != "paths" && l != "events" && l != "glob"),
+            "the fallback keeps the flat line, no sub-rows: {:?}",
+            v.sections
+        );
+    }
+
+    #[test]
+    fn trigger_block_lays_structured_fields_not_a_dot_line() {
+        // A card carrying structured `trigger_fields` renders the
+        // trigger config as per-key sub-rows — the `Trigger` row names the bare kind and each
+        // key lays on its own row — never a ` · `-joined line. Adversarial values: a URL and a
+        // space-containing list value (`Up for Grabs`), the shapes that break a naive split.
+        let mut m = five();
+        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+             pick_from Up for Grabs · poll_interval 30s · max_attempts 3"
+            .to_string();
+        m.cards[0].trigger_fields = vec![
+            ("board".into(), "https://trello.com/b/abc".into()),
+            ("pick_from".into(), "Up for Grabs".into()),
+            ("poll_interval".into(), "30s".into()),
+            ("max_attempts".into(), "3".into()),
+        ];
+        open_info(&mut m);
+        let v = info_view(&m, m.started).unwrap();
+        // The `Trigger` row is the bare kind — no separator, no key soup.
+        assert_eq!(row_value(&v, "Trigger"), "trello");
+        // Each config key is its own row carrying the exact (adversarial) value.
+        assert_eq!(row_value(&v, "board"), "https://trello.com/b/abc");
+        assert_eq!(row_value(&v, "pick_from"), "Up for Grabs");
+        assert_eq!(row_value(&v, "poll_interval"), "30s");
+        assert_eq!(row_value(&v, "max_attempts"), "3");
+        // No rendered row value is a ` · `-joined trigger line — the thing the overhaul kills.
+        assert!(
+            v.rows().all(|(_, val)| !val.contains(" · ")),
+            "no row carries a ` · `-joined trigger line: {:?}",
+            v.sections
+        );
+    }
+
+    #[test]
+    fn info_view_drops_the_icon_row_and_diamond() {
+        // No `Icon` row anywhere, and no icon glyph appears as a row value — a service's
+        // icon rides the list row, it is not detail worth a line. Drive a non-default icon so a
+        // stray `Icon` row would surface a real glyph.
+        let mut m = five();
+        m.cards[0].icon = "🚀".to_string();
+        open_info(&mut m);
+        let v = info_view(&m, m.started).unwrap();
+        assert!(
+            v.rows().all(|(l, _)| l != "Icon"),
+            "no Icon row: {:?}",
+            v.sections
+        );
+        assert!(
+            v.rows()
+                .all(|(_, val)| !val.contains('🔹') && !val.contains('🚀')),
+            "no icon glyph as a row value: {:?}",
+            v.sections
         );
     }
 }

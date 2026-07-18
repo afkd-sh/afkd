@@ -665,6 +665,7 @@ fn service_state(
         state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
         trigger_label: trigger_label(svc),
         trigger_detail: trigger_detail(svc),
+        trigger_fields: trigger_fields(svc),
         confined: uses_in_sandbox(config, svc, registry),
         busy_ms: 0,
         group: svc.group.clone(),
@@ -749,17 +750,14 @@ fn trigger_label(service: &Service) -> String {
     kind.clone()
 }
 
-/// The attach seed's **expanded** info-view trigger string (ADR-0034 §5, ADR-0060 §3):
-/// the kind plus each present setting as ` · <key> <value>`, raw values echoed from
-/// the settings tree (durations/times read exactly as written — `30s`, `09:00`).
-/// List-valued keys are space-joined; scalar keys are echoed verbatim. Only keys
-/// actually set appear; a kind outside the expansion set (gitea, `none`, unknown)
-/// degrades to the bare kind. Formatted app-side so the settings tree never enters the
-/// pure core (the ADR-0030/ADR-0024 boundary).
-fn trigger_detail(service: &Service) -> String {
-    let kind = service.trigger.kind.as_str();
-    // (key, is_list) in display order, per kind. An empty slice ⇒ the bare-kind fallback.
-    let keys: &[(&str, bool)] = if kind == INTERVAL_KIND {
+/// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
+/// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
+/// can never name a different key set. In display order per kind; an empty slice ⇒ the
+/// bare-kind fallback (gitea, `none`, unknown): no expandable settings, so `trigger_detail`
+/// degrades to the bare kind and `trigger_fields` yields nothing (the client's flat-line
+/// fallback).
+fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
+    if kind == INTERVAL_KIND {
         &[("every", false)]
     } else if kind == DAILY_KIND {
         &[("at", true), ("days", true), ("timezone", false)]
@@ -783,17 +781,27 @@ fn trigger_detail(service: &Service) -> String {
         &[
             ("board", false),
             ("pick_from", false),
+            ("require_label", false),
+            ("require_member", false),
             ("poll_interval", false),
             ("max_attempts", false),
         ]
     } else {
-        // gitea (excluded by scope), `none`, and any unknown kind → bare kind.
-        return kind.to_string();
-    };
+        &[]
+    }
+}
 
+/// The **structured** info-view trigger config (ADR-0034 §5, ADR-0060 §3): each present
+/// setting as an ordered `(key, value)` sub-field, raw values echoed from the settings tree
+/// (durations/times read exactly as written — `30s`, `09:00`). List-valued keys are
+/// space-joined; scalar keys are echoed verbatim. Only keys actually set appear, in
+/// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
+/// client falls back to the flat [`trigger_detail`] line). Formatted app-side so the settings
+/// tree never enters the pure core (the ADR-0030/ADR-0024 boundary).
+fn trigger_fields(service: &Service) -> Vec<(String, String)> {
     let settings = &service.trigger.settings;
-    let mut detail = kind.to_string();
-    for (key, is_list) in keys {
+    let mut fields = Vec::new();
+    for (key, is_list) in trigger_keys(&service.trigger.kind) {
         let value = if *is_list {
             let items = settings.list(key);
             if items.is_empty() {
@@ -806,6 +814,19 @@ fn trigger_detail(service: &Service) -> String {
                 _ => continue,
             }
         };
+        fields.push((key.to_string(), value));
+    }
+    fields
+}
+
+/// The attach seed's **expanded** info-view trigger string (ADR-0034 §5, ADR-0060 §3): the
+/// kind plus each present setting as ` · <key> <value>` — the flat projection of the same
+/// [`trigger_keys`] table [`trigger_fields`] structures, so the flat line and the structured
+/// sub-fields can never disagree (the flat line is the older-daemon fallback for free). A
+/// kind outside the expansion set degrades to the bare kind.
+fn trigger_detail(service: &Service) -> String {
+    let mut detail = service.trigger.kind.clone();
+    for (key, value) in trigger_fields(service) {
         detail.push_str(&format!(" · {key} {value}"));
     }
     detail
@@ -1179,6 +1200,42 @@ mod tests {
     }
 
     #[test]
+    fn trigger_fields_and_detail_are_two_projections_of_one_table() {
+        // The duplicated-surface parity rule (docs/tui-style.md, `crates/app/src/parity.rs`):
+        // the structured `trigger_fields` and the flat `trigger_detail` are two projections of
+        // the *same* per-kind key table, so folding the fields back onto the bare kind with the
+        // same ` · <k> <v>` separator must reproduce the flat line exactly — the two can never
+        // name a different key set. Proven over a rich trello trigger whose values include a URL
+        // and an adversarial spaced list (`Up for Grabs`).
+        let config = load_src(
+            r#"service s { work_dir "/repo"; trigger trello {
+                board "https://trello.com/b/abc"; pick_from "Up for Grabs";
+                require_label "ready"; poll_interval "30s"; max_attempts "3"
+            } run { run_cmd "true" } }"#,
+        );
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        let fields = trigger_fields(svc);
+        // Each config key is its own structured `(key, value)` — no ` · ` inside a value.
+        assert_eq!(
+            fields,
+            vec![
+                ("board".to_string(), "https://trello.com/b/abc".to_string()),
+                ("pick_from".to_string(), "Up for Grabs".to_string()),
+                ("require_label".to_string(), "ready".to_string()),
+                ("poll_interval".to_string(), "30s".to_string()),
+                ("max_attempts".to_string(), "3".to_string()),
+            ]
+        );
+        // The flat line is exactly those fields folded onto the bare kind — parity by
+        // construction, so the older-daemon fallback can never disagree with the structured view.
+        let mut expected = "trello".to_string();
+        for (key, value) in &fields {
+            expected.push_str(&format!(" · {key} {value}"));
+        }
+        assert_eq!(trigger_detail(svc), expected);
+    }
+
+    #[test]
     fn trigger_detail_shows_only_set_keys() {
         // A daily with just `at` omits the unset days/timezone keys entirely (ADR-0034 §5).
         assert_eq!(detail_of(r#"daily { at "09:00" }"#), "daily · at 09:00");
@@ -1273,6 +1330,7 @@ mod tests {
             state: "armed".into(),
             trigger_label: "interval 1h".into(),
             trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
             confined: false,
             busy_ms: 0,
             group: "afkd.conf".into(),

@@ -163,6 +163,10 @@ pub enum ServiceEvent {
         /// The expanded info-view trigger string (ADR-0034), parallel to
         /// `trigger_label` — so a reconcile-added service gets full detail too.
         trigger_detail: String,
+        /// The **structured** trigger config as ordered `(key, value)` sub-fields (the
+        /// info view lays each on its own row), parallel to `trigger_detail`. Empty for a
+        /// kind outside the expansion set → the info view falls back to the flat line.
+        trigger_fields: Vec<(String, String)>,
         /// Whether the new service applies an `in_sandbox` scope (the indicator).
         confined: bool,
         /// The dashboard group (ADR-0066) — buckets the new card on first render. Carrying
@@ -189,6 +193,9 @@ pub enum ServiceEvent {
         trigger_label: String,
         /// The fresh expanded info-view trigger string (ADR-0034).
         trigger_detail: String,
+        /// The fresh **structured** trigger config as ordered `(key, value)` sub-fields,
+        /// parallel to `trigger_detail` — a reconfigure re-lays the info view's sub-rows.
+        trigger_fields: Vec<(String, String)>,
         /// Whether the service now applies an `in_sandbox` scope (the indicator).
         confined: bool,
         /// The fresh dashboard group (ADR-0066) — moves the card to its new bucket.

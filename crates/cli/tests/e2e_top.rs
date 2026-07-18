@@ -3614,6 +3614,64 @@ fn top_info_view_opens_and_renders_the_service_detail() {
     detach_and_drain(tui, daemon);
 }
 
+/// The **structured trigger block** over the wire: the info
+/// view breaks a service's trigger config into per-key sub-rows instead of one ` · `-joined
+/// dot-line, and carries no `Icon` row. An `fswatch` service is rich enough to prove it — the
+/// `Trigger` row reads the bare kind (`fswatch`) and `paths`/`events`/`glob` each land on
+/// their own row with their real (adversarial: a `**/*.md` glob, a spaced-free but multi-key)
+/// values, while the diamond never appears as a detail row. Driving it over the real wire
+/// proves the whole daemon→snapshot→client `trigger_fields` plumbing, not just the pure render.
+#[test]
+fn top_info_view_lays_out_the_structured_trigger_block() {
+    let dir = dir_with_config(
+        r#"
+        service watcher {
+          trigger fswatch {
+            paths    "watched"
+            events   modify
+            glob     "**/*.md"
+            debounce 50ms
+          }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    // The watched root must exist when the watcher arms (the watcher refuses a missing path).
+    std::fs::create_dir_all(dir.path().join("watched")).expect("mk watched dir");
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("watcher")),
+        "the watcher row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    // Step onto the member and open its info view.
+    tui.send(b"j");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd › watcher")
+                // The trigger config is laid out per-key: each setting is its own row.
+                && s.contains("paths")
+                && s.contains("events")
+                && s.contains("glob")
+                // Not the old ` · `-joined dot-line, and no `Icon` row.
+                && !s.contains("fswatch · paths")
+                && !s.contains("Icon")
+        }),
+        "the info view never laid out the structured trigger block; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The info view's execution rows over the wire: a service running its **first**
 /// fire has no completed run yet, so the `Last run` row must show the **current** run
 /// (`HH:MM:SS (running, <elapsed>)`) — never the bare `none` it read before — under a `State`

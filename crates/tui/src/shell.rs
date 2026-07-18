@@ -33,7 +33,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
-use crate::infoview::{info_view, InfoView};
+use crate::infoview::{info_view, InfoView, Row as InfoRow};
 use crate::layout::{
     card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
 };
@@ -1058,38 +1058,92 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         chunks[0],
     );
 
-    // Draw each section as a bold header line followed by its `label  value` rows. The header
-    // is bold and color-independent (the accent degrades identically under NO_COLOR — cyan
-    // stays reserved for `Busy`) and is the *sole* group separator — the page is deliberately
-    // spacer-free so the whole grouped detail fits the canonical 80×24 body (~21 rows) without
-    // clipping the Health fault rows. The label run is dimmed and the value runs at full
-    // intensity for a quiet-label/clear-value read. The lone colored accent is the `State` row
-    // value, styled with the badge's own hue (`badge_style`), consistent with the list badge
-    // cell — keyed off the fixed `"State"` label (unique by the info-view label contract).
+    // Draw each section as a bold header line followed by its laid-out rows, with a blank
+    // spacer before every section but the first so the groups read as distinct blocks (the
+    // card's spacer ask). The header is bold and color-independent (the accent degrades
+    // identically under NO_COLOR — cyan stays reserved for `Busy`). Every `Field` label is
+    // padded to one **page-wide** width so the values line up in a single true column across
+    // the whole page (not just within a section); a `Pair` lays its two short scalars two-up
+    // on one line. The label run is dimmed and the value runs at full intensity for a
+    // quiet-label/clear-value read. The lone colored accent is the `State` row value, styled
+    // with the badge's own hue (`badge_style`), consistent with the list badge cell — keyed
+    // off the fixed `"State"` label (unique by the info-view label contract).
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let state_style = badge_style(view.state_badge, color);
+
+    // The page-wide `Field` label column: the widest single-field label across *all* sections,
+    // so every value starts at the same column. `Pair` cells lay out their own two-up columns
+    // and don't widen this.
+    let field_label_w = view
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter_map(|row| match row {
+            InfoRow::Field((label, _)) => Some(label.chars().count()),
+            InfoRow::Pair(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    // A `Pair`'s left cell is padded to a common column so the right cell aligns across the
+    // pair rows: the widest `label + " " + value` of any pair's first cell.
+    let pair_label_w = view
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter_map(|row| match row {
+            InfoRow::Pair(cells) => Some(cells),
+            InfoRow::Field(_) => None,
+        })
+        .flat_map(|cells| cells.iter())
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let pair_first_w = view
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter_map(|row| match row {
+            InfoRow::Pair([(_, value), _]) => Some(pair_label_w + 1 + value.chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
     let mut lines: Vec<Line> = Vec::new();
-    for section in &view.sections {
+    for (i, section) in view.sections.iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(Span::styled(section.header.clone(), bold)));
-        // Pad every label to the widest **within this section** so the values line up per
-        // group (the card's "aligned within each section").
-        let label_w = section
-            .rows
-            .iter()
-            .map(|(l, _)| l.chars().count())
-            .max()
-            .unwrap_or(0);
-        for (label, value) in &section.rows {
-            let value_style = if label == "State" {
-                state_style
-            } else {
-                Style::default()
-            };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{label:<label_w$}   "), dim),
-                Span::styled(value.clone(), value_style),
-            ]));
+        for row in &section.rows {
+            match row {
+                InfoRow::Field((label, value)) => {
+                    let value_style = if label == "State" {
+                        state_style
+                    } else {
+                        Style::default()
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{label:<field_label_w$}   "), dim),
+                        Span::styled(value.clone(), value_style),
+                    ]));
+                }
+                InfoRow::Pair([(la, va), (lb, vb)]) => {
+                    // Lay two short scalars two-up: `la va` then a gap to the aligned second
+                    // column and `lb vb`. Labels dim, values full-intensity (both neutral —
+                    // the State accent is a `Field`, never a paired scalar).
+                    let used = pair_label_w + 1 + va.chars().count();
+                    let gap = pair_first_w.saturating_sub(used) + 3;
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{la:<pair_label_w$} "), dim),
+                        Span::raw(va.clone()),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(format!("{lb:<pair_label_w$} "), dim),
+                        Span::raw(vb.clone()),
+                    ]));
+                }
+            }
         }
     }
     frame.render_widget(Paragraph::new(lines), chunks[1]);
@@ -3359,7 +3413,7 @@ mod tests {
             title: "afkd › svc · idle".to_string(),
             sections: vec![crate::infoview::Section {
                 header: "Identity".to_string(),
-                rows: vec![("state".to_string(), "idle".to_string())],
+                rows: vec![InfoRow::Field(("state".to_string(), "idle".to_string()))],
             }],
             state_badge: Badge::Idle,
             footer: vec![
@@ -4479,6 +4533,149 @@ mod tests {
                 .modifier
                 .contains(Modifier::BOLD),
             "the Busy State value stays bold under NO_COLOR"
+        );
+    }
+
+    /// Drive the real `info_view` for a service carrying a **structured** trello trigger,
+    /// render it, and return the body lines — the fixture the spacer/grid/two-up render tests
+    /// share, so all three read one realistic (URL + spaced list value) render, not a canned
+    /// fixture per assertion.
+    fn structured_trigger_info_lines(w: u16, h: u16) -> Vec<String> {
+        use crate::event::ServiceEvent;
+        use crate::model::UiIntent;
+        use ratatui::backend::TestBackend;
+        let mut m = one_service_model();
+        // A realistic trello trigger block: a URL board and a space-containing pick list, plus
+        // a couple of fires so the Usage two-up carries real counters.
+        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+             pick_from Up for Grabs · poll_interval 30s"
+            .to_string();
+        m.cards[0].trigger_fields = vec![
+            ("board".into(), "https://trello.com/b/abc".into()),
+            ("pick_from".into(), "Up for Grabs".into()),
+            ("poll_interval".into(), "30s".into()),
+        ];
+        let svc = m.cards[0].name.clone();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: svc.clone(),
+            },
+            m.started,
+        );
+        m.apply(
+            ServiceEvent::FireOk {
+                service: svc,
+                elapsed: std::time::Duration::from_secs(4),
+            },
+            m.started + std::time::Duration::from_secs(4),
+        );
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(4))
+            .expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h).map(|y| row_text(buf, y, w)).collect()
+    }
+
+    #[test]
+    fn info_view_spacer_before_every_section_but_the_first() {
+        // A blank spacer sits between sections — the line directly above each section
+        // header (Activity/Usage/Health, all but the first Overview) is entirely blank.
+        let (w, h) = (100u16, 40u16);
+        let lines = structured_trigger_info_lines(w, h);
+        for header in ["Activity", "Usage", "Health"] {
+            let y = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(header))
+                .unwrap_or_else(|| panic!("the {header} header renders: {lines:?}"));
+            assert!(
+                y > 0 && lines[y - 1].trim().is_empty(),
+                "a blank spacer sits above the {header} header: {:?}",
+                lines[y - 1]
+            );
+        }
+        // The first section (Overview) has no *leading* spacer — the row above it is the title
+        // band's blank row, but Overview isn't preceded by a second, wasted blank line. The
+        // Activity header being the first with a spacer above it (asserted above) is the proof
+        // that the spacer is a between-sections rule, not a before-every-header one.
+        let overview_y = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("Overview"))
+            .expect("the Overview header renders");
+        let activity_y = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("Activity"))
+            .expect("the Activity header renders");
+        assert!(
+            activity_y > overview_y,
+            "sections render top-down (Overview before Activity)"
+        );
+    }
+
+    #[test]
+    fn info_view_values_align_in_one_page_wide_column() {
+        // Every `Field` value starts at the same column across *all* sections (one true
+        // column, not per-section) — including the trigger sub-field rows. Compare rows whose
+        // labels carry no internal space (so the value-start scan is unambiguous): `State`
+        // (Overview), a `board` trigger sub-field, and `Sandbox` (Health).
+        let (w, h) = (100u16, 40u16);
+        let lines = structured_trigger_info_lines(w, h);
+        // The column of a row's value: skip the leading label (a non-space run), then the pad.
+        let value_col = |label: &str| -> usize {
+            let line = lines
+                .iter()
+                .find(|l| l.trim_start().starts_with(label))
+                .unwrap_or_else(|| panic!("row {label} renders: {lines:?}"));
+            let chars: Vec<char> = line.chars().collect();
+            let mut i = 0;
+            while i < chars.len() && chars[i] != ' ' {
+                i += 1;
+            }
+            while i < chars.len() && chars[i] == ' ' {
+                i += 1;
+            }
+            i
+        };
+        let state = value_col("State");
+        let board = value_col("board");
+        let sandbox = value_col("Sandbox");
+        assert_eq!(
+            state, board,
+            "State and a trigger sub-field share the value column"
+        );
+        assert_eq!(state, sandbox, "State and Sandbox share the value column");
+        // The column is past the widest label (`Diagnostics (swallowed)` = 23) — a real
+        // aligned column, not a coincidence at 0.
+        assert!(
+            state >= 23,
+            "the value column clears the widest label: {state}"
+        );
+    }
+
+    #[test]
+    fn info_view_usage_counters_pair_two_up() {
+        // The four short Usage scalars lay two per line — `Runs`/`Tokens` on one
+        // line and `Cost`/`Stats` on the next — so the section reads as a laid-out card.
+        let (w, h) = (100u16, 40u16);
+        let lines = structured_trigger_info_lines(w, h);
+        let runs = lines
+            .iter()
+            .find(|l| l.contains("Runs"))
+            .expect("a Runs line renders");
+        assert!(
+            runs.contains("Tokens"),
+            "Runs and Tokens pair on one line: {runs:?}"
+        );
+        let cost = lines
+            .iter()
+            .find(|l| l.contains("Cost"))
+            .expect("a Cost line renders");
+        assert!(
+            cost.contains("Stats"),
+            "Cost and Stats pair on one line: {cost:?}"
         );
     }
 
@@ -6412,11 +6609,11 @@ mod tests {
             sections: vec![
                 Section {
                     header: "Identity".to_string(),
-                    rows: vec![("state".to_string(), "idle".to_string())],
+                    rows: vec![InfoRow::Field(("state".to_string(), "idle".to_string()))],
                 },
                 Section {
                     header: "Usage".to_string(),
-                    rows: vec![("runs".to_string(), "3".to_string())],
+                    rows: vec![InfoRow::Field(("runs".to_string(), "3".to_string()))],
                 },
             ],
             state_badge: Badge::Idle,

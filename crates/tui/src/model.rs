@@ -242,6 +242,13 @@ pub struct CardModel {
     /// Defaults to [`trigger_label`](Self::trigger_label) (the bare-kind fallback the
     /// app overwrites); kinds outside the expansion set keep that bare value.
     pub trigger_detail: String,
+    /// The **structured** trigger config for the info view's `Trigger` block (ADR-0034):
+    /// the same per-kind settings [`trigger_detail`](Self::trigger_detail) folds, kept as
+    /// ordered `(key, value)` sub-fields so the detail page lays each key on its own row.
+    /// Empty until stamped by `seed_from_snapshot` / an `Added`/`Changed` fold — and empty
+    /// for a kind outside the expansion set (or an older daemon), where the info view falls
+    /// back to the flat `trigger_detail` line.
+    pub trigger_fields: Vec<(String, String)>,
     /// Whether the service applies an `in_sandbox`/`in_worktree` scope, seeded from
     /// config (ADR-0024 §0.5) — the sandbox/net indicator source, never probed.
     // retained for ADR-0026 sandbox/net indicator (control seam slice consumes it)
@@ -407,6 +414,10 @@ impl CardModel {
             name: name.into(),
             trigger_detail: trigger_label.clone(),
             trigger_label,
+            // Seeded empty; `seed_from_snapshot` / an `Added`/`Changed` fold stamps the real
+            // structured sub-fields post-seed (like `trigger_detail`). Empty ⇒ the info view
+            // renders the flat `trigger_detail` line.
+            trigger_fields: Vec::new(),
             confined,
             // Seeded empty; `seed_from_snapshot` stamps the real group post-seed
             // (like `trigger_detail`), keeping this constructor 3-arg.
@@ -3277,6 +3288,7 @@ impl DashboardModel {
                 service,
                 trigger_label,
                 trigger_detail,
+                trigger_fields,
                 confined,
                 group,
                 icon,
@@ -3287,6 +3299,7 @@ impl DashboardModel {
                 // a `Starting` card could not be started.
                 let mut card = CardModel::seed(service, trigger_label, confined);
                 card.trigger_detail = trigger_detail;
+                card.trigger_fields = trigger_fields;
                 // Stamp the config-derived group/icon post-seed (the seed leaves them
                 // empty by design) so a reload-added card renders under its declared
                 // group without a client restart — parity with the `Changed` path.
@@ -3303,6 +3316,7 @@ impl DashboardModel {
                 service,
                 trigger_label,
                 trigger_detail,
+                trigger_fields,
                 confined,
                 group,
                 icon,
@@ -3317,6 +3331,7 @@ impl DashboardModel {
                     // to nothing.
                     card.trigger_label = trigger_label;
                     card.trigger_detail = trigger_detail;
+                    card.trigger_fields = trigger_fields;
                     card.confined = confined;
                     card.group = group;
                     card.icon = icon;
@@ -5229,6 +5244,7 @@ mod tests {
                 service: "svc".into(),
                 trigger_label: "interval 2h".into(),
                 trigger_detail: "interval · every 2h".into(),
+                trigger_fields: Vec::new(),
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
@@ -5260,6 +5276,7 @@ mod tests {
                 service: "ghost".into(),
                 trigger_label: "interval 2h".into(),
                 trigger_detail: "interval · every 2h".into(),
+                trigger_fields: Vec::new(),
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
@@ -6318,6 +6335,7 @@ mod tests {
                 service: "s4".into(),
                 trigger_label: "manual".into(),
                 trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
@@ -6354,6 +6372,7 @@ mod tests {
                 service: "s2".into(),
                 trigger_label: "manual".into(),
                 trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
@@ -7734,6 +7753,7 @@ mod tests {
                 service: "fresh".into(),
                 trigger_label: "interval 5s".into(),
                 trigger_detail: "interval · every 5s".into(),
+                trigger_fields: Vec::new(),
                 confined: true,
                 group: "grp".into(),
                 icon: "📁".into(),
