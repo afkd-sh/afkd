@@ -194,16 +194,42 @@ impl TraceTree {
     /// from a prior fire; then the node is inserted, linked to its parent (or re-parented
     /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
     fn open(&mut self, node: EngineTraceNode, at: StampTime) {
-        // Reset-on-reopen (ADR-0068): within one daemon generation the per-service id
-        // allocator is strictly monotonic and never re-mints an id, so an `Opened` for an
-        // id we already hold can only mean the daemon **restarted** and reset its counter
-        // to 1 — the case where a client that seeded this tree from a completed run's
-        // persisted `trace.jsonl` on attach now meets the fresh post-restart fire re-using
-        // the low id range. Clear the stale tree and rebuild from this fresh root so the
-        // re-opened id never double-links (a dup root, an overwritten node, dangling
-        // leftovers). A no-op in all normal operation (an id is never re-opened within a
-        // generation), so every in-generation fold is unaffected.
-        if self.nodes.contains_key(&node.id) {
+        // Reopen of an id we already hold splits two ways (ADR-0068), because a busy
+        // service's in-progress run is now backfilled from disk *and* streamed live, so
+        // the `[register, disk-read]` overlap window replays a handful of the same
+        // `Opened`s twice:
+        //
+        // - **Identical replay → no-op.** Within one daemon generation the per-service id
+        //   allocator is strictly monotonic and never re-mints an id, so a same-id
+        //   `Opened` carrying the same parent/kind/label/detail/`at` is the *same emit*
+        //   reaching the tree twice through that overlap. Dropping it leaves the already
+        //   folded node (and its since-attached children/close) untouched — no wipe, no
+        //   duplicate sibling.
+        // - **Genuinely different node → reset.** A same id with a different shape can only
+        //   mean the daemon **restarted** and reset its counter to 1, the fresh
+        //   post-restart fire re-using the low id range a completed backfilled run left
+        //   behind. Clear the stale tree and rebuild from this fresh root so the re-opened
+        //   id never double-links. Across a real restart the re-mint has a later
+        //   wall-clock `at` (seconds apart), so `at` discriminates it even when the label
+        //   repeats.
+        //
+        // The check runs **before** rule 4 below so an identical replayed root does not
+        // spuriously abandon still-open siblings opened live since the backfill.
+        if let Some(existing) = self.nodes.get(&node.id) {
+            // Resolve the incoming's declared parent the way the insert below will (rule
+            // 2), so an orphan replayed identically still compares equal.
+            let incoming_parent = match node.parent {
+                Some(p) if self.nodes.contains_key(&p) => Some(p),
+                _ => None,
+            };
+            if existing.parent == incoming_parent
+                && existing.kind == node.kind
+                && existing.label == node.label
+                && existing.detail == node.detail
+                && existing.at == at
+            {
+                return;
+            }
             self.nodes.clear();
             self.roots.clear();
         }
@@ -671,6 +697,72 @@ mod tests {
         assert_eq!(tree.newest(), Some(1), "no high stale id lingers");
         assert_eq!(tree.recent(5).len(), 1);
         assert_eq!(tree.recent(5)[0].label, "live-only");
+    }
+
+    #[test]
+    fn reopening_an_identical_node_is_a_noop() {
+        // The backfill↔live overlap (a busy service's in-progress run is read from disk AND
+        // streamed live): the same `Opened` reaches the tree twice. A byte-identical replay
+        // is a no-op — it must NOT wipe the tree (the reset path) nor duplicate the node.
+        // The wedged e2e cannot exercise this (a parked service emits nothing during the
+        // attach window), so it is proven here.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "cat wedge.fifo")); // still open — a mid-fire leaf
+
+        // The overlap replays both `Opened`s verbatim.
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "cat wedge.fifo"));
+
+        assert_eq!(tree.roots(), &[1], "still one root — no wipe, no dup root");
+        assert_eq!(tree.len(), 2, "no duplicate node folded");
+        assert_eq!(
+            tree.get(1).expect("root").children,
+            vec![2],
+            "the root keeps exactly one child, not doubled"
+        );
+        assert_eq!(
+            tree.get(2).expect("leaf").status,
+            NodeStatus::Running,
+            "the still-open leaf stays Running — the replay did not abandon it"
+        );
+
+        // A live close for the replayed id then settles it in place.
+        tree.apply(closed(2));
+        assert_eq!(tree.len(), 2, "the close did not add a sibling");
+        assert_eq!(tree.get(2).expect("leaf").status, NodeStatus::Ok);
+    }
+
+    #[test]
+    fn reopening_a_same_id_with_a_later_stamp_resets() {
+        // The restart discriminator is the wall-clock `at`, not just the label: a same-id,
+        // same-label `Opened` with a *later* stamp is a genuine re-mint (a daemon restart
+        // seconds later), so it resets the stale tree rather than being treated as a replay.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "poll"));
+        tree.apply(opened(2, Some(1), "child"));
+        tree.apply(closed(2));
+        tree.apply(closed(1));
+
+        // Same id 1, same label "poll", but a later civil stamp → a fresh generation.
+        let later = StampTime {
+            second: 20,
+            ..stamp()
+        };
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Cmd,
+                label: "poll".into(),
+                detail: String::new(),
+            },
+            at: later,
+        });
+
+        assert_eq!(tree.roots(), &[1], "the stale run was cleared");
+        assert_eq!(tree.len(), 1, "only the fresh root remains");
+        assert_eq!(tree.get(1).expect("fresh root").at, later);
     }
 
     #[test]

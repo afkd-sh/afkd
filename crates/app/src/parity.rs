@@ -315,6 +315,59 @@ fn backfilled_tree_equals_live_folded_tree() {
     );
 }
 
+#[test]
+fn busy_backfill_then_live_overlap_equals_live_only_tree() {
+    // That overlap must fold idempotently: a client that backfills the in-progress
+    // `trace.jsonl` then replays the same events live must end with the *same* tree a
+    // purely-live client built — no duplicate sibling, no wiped subtree.
+    //
+    // `parity_events` doubles as the in-progress fixture: its root (id1) and id7 are left open
+    // (`Running`), exactly a mid-fire tree, and it carries the adversarial classes (multi-line
+    // id2, unicode/long id3, rich-detail id4, guard/zero-output id5). Assert the busy
+    // backfill+overlap tree equals the live-only tree node-for-node.
+    let events = parity_events();
+
+    // Live-only: a client that saw every event on the wire, no backfill.
+    let mut live = seed_model("busy");
+    for ev in &events {
+        live.apply_trace("busy", ev.clone());
+    }
+
+    // Busy backfill + overlap: write the in-progress run to disk, backfill it as a busy
+    // service, then replay the *same* events live (the worst-case whole-buffer overlap).
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir = run_dir(home.path(), "busy", "260716-093015-m");
+    write_trace_jsonl(&dir, &events);
+    set_mtime(&dir, 2_000);
+    let mut backfill = seed_model("busy");
+    backfill_latest_runs(
+        &mut backfill,
+        &[service_state_busy("busy", 4200)],
+        Some(home.path()),
+    );
+    for ev in &events {
+        backfill.apply_trace("busy", ev.clone());
+    }
+
+    let live_tree = card_trace(&live, "busy");
+    let backfill_tree = card_trace(&backfill, "busy");
+    assert_eq!(
+        live_tree.roots(),
+        backfill_tree.roots(),
+        "the busy backfill+overlap keeps one root, like the live-only client"
+    );
+    assert_eq!(
+        live_tree.len(),
+        backfill_tree.len(),
+        "no duplicate node folded across the backfill↔live overlap"
+    );
+    assert_eq!(
+        all_nodes(live_tree),
+        all_nodes(backfill_tree),
+        "the busy backfill+overlap tree equals the live-only tree node-for-node"
+    );
+}
+
 /// The **init** run's events: a service's `init` body persists a single `Guard` root (id 1),
 /// closed `Skipped` with **no output** — the `⊘ not is_dir …/.git` guard afkd_selfupdate
 /// shows. Its own run dir; the fire below is a *separate* one.
@@ -370,15 +423,16 @@ fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
         .expect("set mtime");
 }
 
-/// A not-busy [`ServiceState`] for `service` — the shape a cold attach seeds before backfill.
-fn service_state(service: &str) -> ServiceState {
+/// A [`ServiceState`] for `service` with an explicit `busy_ms` — the shape a cold attach
+/// seeds before backfill (`busy_ms == 0` for an idle service, non-zero for a mid-fire one).
+fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
     ServiceState {
         name: service.to_string(),
         state: "idle".into(),
         trigger_label: "interval 1h".into(),
         trigger_detail: String::new(),
         confined: false,
-        busy_ms: 0,
+        busy_ms,
         group: String::new(),
         icon: String::new(),
         orphan: false,
@@ -391,6 +445,11 @@ fn service_state(service: &str) -> ServiceState {
         next_ms: None,
         last_activity_ms: None,
     }
+}
+
+/// A not-busy [`ServiceState`] for `service` — the shape a cold attach seeds before backfill.
+fn service_state(service: &str) -> ServiceState {
+    service_state_busy(service, 0)
 }
 
 #[test]

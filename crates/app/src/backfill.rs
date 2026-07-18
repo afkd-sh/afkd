@@ -12,13 +12,22 @@
 //! `Frame::Trace` client runs), and the log path is [`logfile::tail_run_log`] +
 //! [`DashboardModel::apply_log`] — no parallel tree/log logic.
 //!
-//! **Only a not-busy service is backfilled** (its latest run is closed): its `run.log` is
-//! final and will never re-stream, and its `trace.jsonl` is complete, so the backfilled
-//! content and the live stream never overlap — no doubled log line, no duplicate in-progress
-//! trace node, by construction. A service firing at attach owns its current run via the live
-//! stream exactly as today. The remaining hazard — a daemon restart resetting the per-service
-//! trace-id counter so a fresh live fire re-uses a backfilled run's ids — is handled inside
-//! the tree fold itself (`TraceTree::open`'s reset-on-reopen), not here.
+//! **The tree is backfilled for every service, busy or not** — a busy (mid-fire) service's
+//! in-progress run is the newest run dir and folds like any other, so a client attaching N
+//! minutes into a fire recovers the pre-attach subtree instead of a run tree that starts at
+//! the attach instant. The disk-backfill and the live stream overlap on the `[register,
+//! disk-read]` window (an event flushed to `trace.jsonl` before the fan-out is read from both
+//! disk and the buffered live channel), but the per-node id fold is idempotent for that
+//! overlap: `TraceTree::open` treats an identical same-id `Opened` as a no-op, so a replayed
+//! node neither doubles nor wipes. The same fold also handles the daemon-restart re-mint (a
+//! genuinely different node under a reused id resets the stale tree).
+//!
+//! **The log tail stays not-busy-only.** The log ring has no idempotent key
+//! (`DashboardModel::apply_log` unconditionally pushes), so backfilling a busy service's
+//! in-progress `run.log` and then streaming its live tail would double every seam line — the
+//! exact double-fold the tree's id-fold avoids. A not-busy service's `run.log` is final and
+//! will never re-stream, so its tail is safe; a busy service's log keeps its live-only
+//! forward-fill.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
 //! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
@@ -45,8 +54,9 @@ use crate::RUNS_SUBDIR;
 /// times since boot loses its init node (the honest cost of a bounded attach).
 const TREE_BACKFILL_RUNS: usize = 8;
 
-/// Fold each not-busy service's latest persisted run into `model` from the daemon's
-/// `~/.afkd/runs` on disk (ADR-0068). Called on the initial local attach and every local
+/// Fold each service's latest persisted run(s) into `model` from the daemon's
+/// `~/.afkd/runs` on disk (ADR-0068) — the tree for every service (busy included), the log
+/// tail only for a not-busy one. Called on the initial local attach and every local
 /// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
 /// consumes any wire frame — so backfilled content precedes live content in both the tree
 /// (lower ids first) and the ring (older stamps first). `home` is `None` when no home anchor
@@ -61,40 +71,47 @@ pub(crate) fn backfill_latest_runs(
     };
     let runs_base = home.join(RUNS_SUBDIR);
     for svc in services {
-        // A service firing at attach owns its current run via the live stream; only a
-        // not-busy service's latest run is closed and safe to backfill (no overlap with the
-        // live stream, so no doubled log line / duplicate in-progress trace node).
-        if svc.busy_ms != 0 {
-            continue;
-        }
+        let busy = svc.busy_ms != 0;
         let service_runs = runs_base.join(&svc.name);
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
-        // offline reader and the live fold. Fold the recent-N run dirs **oldest→newest** so the
-        // client rebuilds the same per-service union the live stream did: the init lifecycle
-        // (id 1) and each fire (ids 2, 3, …) live in separate run dirs, and chronological
-        // folding lets a newer generation's id-1 reopen clear the prior generation via
-        // `TraceTree::open`'s reset-on-reopen — no disk-side generation bookkeeping.
+        // offline reader and the live fold — for **every** service, busy included. A busy
+        // service's in-progress run dir is the newest, so a client attaching mid-fire
+        // recovers its pre-attach subtree; the disk↔live overlap is made safe by the
+        // idempotent id fold in `TraceTree::open` (an identical replayed `Opened` is a
+        // no-op). Fold the recent-N run dirs **oldest→newest** so the client rebuilds the
+        // same per-service union the live stream did: the init lifecycle (id 1) and each
+        // fire (ids 2, 3, …) live in separate run dirs, and chronological folding lets a
+        // newer generation's id-1 reopen clear the prior generation via `TraceTree::open`'s
+        // reset-on-reopen — no disk-side generation bookkeeping.
         for run_dir in recent_run_dirs(&service_runs, TREE_BACKFILL_RUNS) {
             for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
                 model.apply_trace(&svc.name, event);
             }
         }
-        // Log → the scrollback ring, reusing the tail reader and the live fold. Latest run
-        // only (the tree's multi-run union is a tree concern; the log stays "what just
-        // happened"). The stamp is split off for correct time rendering; the
-        // `[service]`/narration tag stays as the persisted transcript wrote it (re-running it
-        // through the live sink would re-time / re-stamp it).
+        // Latest run — resolved for both the log tail and the activity-seed fallback.
         let Some(run_dir) = latest_run_dir(&service_runs) else {
             continue;
         };
-        for (stamp, line) in logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY) {
-            model.apply_log(LogLine {
-                service: svc.name.clone(),
-                stream: LogStream::Stdout,
-                stamp,
-                line,
-                node: None,
-            });
+        // Log → the scrollback ring, reusing the tail reader and the live fold. Latest run
+        // only (the tree's multi-run union is a tree concern; the log stays "what just
+        // happened"), and only for a **not-busy** service: the log ring has no idempotent
+        // key, so backfilling a busy service's in-progress `run.log` then streaming its live
+        // tail would double every seam line. A busy service's log keeps its live-only
+        // forward-fill. The stamp is split off for correct time rendering; the
+        // `[service]`/narration tag stays as the persisted transcript wrote it (re-running it
+        // through the live sink would re-time / re-stamp it).
+        if !busy {
+            for (stamp, line) in
+                logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY)
+            {
+                model.apply_log(LogLine {
+                    service: svc.name.clone(),
+                    stream: LogStream::Stdout,
+                    stamp,
+                    line,
+                    node: None,
+                });
+            }
         }
         // Seed the list `Liveness` last-output anchor, overriding the `now` stamp the replayed
         // folds above left behind (ADR-0030) — else a just-attached client's backfilled services
@@ -331,6 +348,44 @@ mod tests {
         ]
     }
 
+    /// An `Opened` for a `Cmd` node `id` under `parent`, labelled `label`.
+    fn open_ev(id: u64, parent: Option<u64>, label: &str) -> TraceEvent {
+        TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        }
+    }
+
+    /// A `Closed` for node `id`, status `Ok`, no usage.
+    fn close_ev(id: u64) -> TraceEvent {
+        TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 0,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        }
+    }
+
+    /// An **in-progress** run's events: a root, one closed child, and one still-open child —
+    /// the shape a busy (mid-fire) service's `trace.jsonl` holds on disk at attach.
+    fn in_progress_events() -> Vec<TraceEvent> {
+        vec![
+            open_ev(1, None, "wf"),
+            open_ev(2, Some(1), "done-cmd"),
+            close_ev(2),
+            open_ev(3, Some(1), "cat wedge.fifo"),
+        ]
+    }
+
     /// Write `events` to a `trace.jsonl` under `home/runs/service/run` through the real
     /// `JsonlTraceSink` writer, returning the run dir. Unlike [`write_run`] the caller supplies
     /// the node shape, so a test can plant distinct per-generation init/fire runs.
@@ -467,8 +522,9 @@ mod tests {
     #[test]
     fn a_never_run_service_leaves_activity_blank() {
         // A never-active service (no run dir on disk) is never seeded, so its anchor stays
-        // `None` → the layout renders a blank `Liveness` cell (idle + no fire). Likewise a busy
-        // service, which the backfill skips entirely (its live stream owns the current run).
+        // `None` → the layout renders a blank `Liveness` cell (idle + no fire). A **busy**
+        // service with no trace on disk (fired but nothing persisted yet) likewise degrades
+        // to empty without faulting.
         use afkd_tui::list_view;
 
         let home = tempfile::tempdir().expect("tempdir");
@@ -485,29 +541,114 @@ mod tests {
             "a never-active service renders blank"
         );
 
-        // A busy service with a run on disk is skipped, so it too stays unseeded.
-        write_run(home.path(), "busy", "260714-093015");
+        // A never-run **busy** service (no trace.jsonl at all) still degrades to an empty
+        // tree and an unseeded anchor — no fault.
         let mut busy = model_with_card("busy");
         backfill_latest_runs(&mut busy, &[service_state("busy", 4200)], Some(home.path()));
         assert!(
+            busy.cards[0].trace.is_empty(),
+            "a never-run busy service has an empty tree"
+        );
+        assert!(
             busy.cards[0].last_activity_at.is_none(),
-            "a busy service is skipped, so its anchor stays None"
+            "a never-run busy service is never seeded"
         );
     }
 
     #[test]
-    fn a_busy_service_is_skipped() {
-        // Decision 2: a service firing at attach (busy_ms != 0) owns its run via the live
-        // stream, so its latest run is not backfilled — the tree and log stay empty.
+    fn a_busy_service_backfills_its_in_progress_tree() {
+        // The fix: a service firing at attach (busy_ms != 0) now has its in-progress run
+        // tree backfilled — a client attaching mid-fire recovers the pre-attach nodes
+        // instead of an empty (then post-attach-only) tree. The activity anchor is seeded
+        // too (it now runs for busy services).
         let home = tempfile::tempdir().expect("tempdir");
-        write_run(home.path(), "web", "260714-093015");
+        write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
 
         let mut model = model_with_card("web");
         backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(card.trace.is_empty(), "a busy service's tree stays empty");
-        assert_eq!(card.log.len(), 0, "a busy service's log stays empty");
+        assert_eq!(card.trace.len(), 3, "the whole in-progress tree is folded");
+        assert_eq!(card.trace.roots(), &[1]);
+        assert_eq!(card.trace.get(2).expect("closed child").label, "done-cmd");
+        // The still-open node reads Running — a mid-fire node, not reconciled away.
+        let open = card.trace.get(3).expect("open child");
+        assert_eq!(open.label, "cat wedge.fifo");
+        assert_eq!(open.status, afkd_tui::tracetree::NodeStatus::Running);
+        assert!(
+            card.last_activity_at.is_some(),
+            "the busy service's activity anchor is seeded"
+        );
+    }
+
+    #[test]
+    fn a_busy_service_log_is_not_backfilled() {
+        // The deliberate asymmetry: a busy service's in-progress tree is seeded but its
+        // `run.log` is **not** — the log ring has no idempotent key, so backfilling it then
+        // streaming the live tail would double every seam line. Tree non-empty, log empty.
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
+        std::fs::write(
+            run_dir.join(RUN_LOG_FILE),
+            "260714 09:30:15.250 [web] mid-fire line\n",
+        )
+        .expect("write log");
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert_eq!(card.trace.len(), 3, "the busy tree is seeded");
+        assert_eq!(
+            card.log.len(),
+            0,
+            "the busy log is withheld (no idempotent ring key)"
+        );
+    }
+
+    #[test]
+    fn a_busy_backfill_then_live_overlap_is_idempotent() {
+        // The unit-level guard for the double-fold the card's e2e test 2 names: the disk
+        // backfill folds the in-progress tree, then the live stream replays the same
+        // `Opened`s (the `[register, disk-read]` overlap window) and finally closes the
+        // still-open node. No duplicate sibling appears, and the open node transitions to
+        // closed **in place**.
+        let home = tempfile::tempdir().expect("tempdir");
+        write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+        let before = model
+            .cards
+            .iter()
+            .find(|c| c.name == "web")
+            .expect("card")
+            .trace
+            .len();
+        assert_eq!(before, 3);
+
+        // Live overlap: the same events stream in again, then the open node closes.
+        for ev in in_progress_events() {
+            model.apply_trace("web", ev);
+        }
+        model.apply_trace("web", close_ev(3));
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert_eq!(
+            card.trace.len(),
+            3,
+            "the replayed overlap folds idempotently — no duplicate siblings"
+        );
+        assert_eq!(
+            card.trace.get(1).expect("root").children,
+            vec![2, 3],
+            "the root keeps exactly its two children, not doubled"
+        );
+        assert_eq!(
+            card.trace.get(3).expect("was-open child").status,
+            afkd_tui::tracetree::NodeStatus::Ok,
+            "the mid-fire node closed in place, not as a new sibling"
+        );
     }
 
     /// Stamp `dir`'s modification time (Linux `futimens` on the dir fd) so the mtime-ordered

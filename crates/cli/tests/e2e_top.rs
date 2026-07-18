@@ -870,6 +870,199 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     detach_and_drain(cold, daemon);
 }
 
+/// Stand up a daemon whose `busy` service (`trigger none`) fires `echo PRE''MARK` then wedges
+/// on `cat wedge.fifo`, and hold it there mid-fire: a throwaway client force-fires it, waits
+/// until the PRE-attach nodes are on disk AND the card reads `Busy`, then detaches (exit 0).
+/// Returns the pinned tempdir, the FIFO path (its write end releases the wedge at teardown),
+/// and the still-busy daemon — ready for a fresh **cold** client to attach mid-fire and
+/// exercise the busy in-progress-run backfill.
+fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = dir_with_config(
+        r#"
+        service busy {
+          trigger none
+          run { run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo" }
+        }
+        "#,
+    );
+    // The FIFO the fire wedges on: `cat` blocks on the FIFO's open until a writer appears, so
+    // the fire is genuinely in flight (the card `Busy`) with no client watching.
+    let fifo = dir.path().join("wedge.fifo");
+    let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
+    assert_eq!(
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed"
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // A throwaway client force-fires the `none` service, then detaches once it is genuinely
+    // wedged — the `echo PRE''MARK` node has closed and the `cat wedge.fifo` node is on disk
+    // (so the cold client below has a real in-progress tree to backfill).
+    let firing = attach_and_expand(dir.path());
+    firing.send(b"j");
+    assert!(
+        firing.wait_until(BUDGET, |s| s.contains("busy")
+            && s.contains("Idle")
+            && s.contains("t trigger")),
+        "busy never armed Idle with the trigger hint; last screen:\n{}",
+        firing.screen()
+    );
+    firing.send(b"t");
+    assert!(
+        firing.wait_until(BUDGET, |s| s.contains("Busy")),
+        "busy never went Busy after `t`; last screen:\n{}",
+        firing.screen()
+    );
+
+    // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
+    // `echo PRE''MARK` already opened AND closed (the run body is sequential).
+    let runs = dir.path().join(".afkd").join("runs").join("busy");
+    let trace_has = |needle: &str| {
+        std::fs::read_dir(&runs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path().join("trace.jsonl"))
+                    .map(|body| body.contains(needle))
+                    .unwrap_or(false)
+            })
+    };
+    let deadline = std::time::Instant::now() + BUDGET;
+    while std::time::Instant::now() < deadline && !trace_has("cat wedge") {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        trace_has("cat wedge") && trace_has("PRE"),
+        "the wedged fire never persisted its PRE-attach nodes under {}",
+        runs.display()
+    );
+
+    // Detach the throwaway client (exit 0); the daemon keeps the fire wedged, no client
+    // watching — the exact "attach N minutes into a fire" field condition.
+    firing.send(b"q");
+    assert_eq!(
+        firing.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the firing client detaches with exit 0"
+    );
+
+    (dir, fifo, daemon)
+}
+
+/// Release the wedge: open the FIFO's write end (a blocking open succeeds because the wedged
+/// `cat` is the reader) and immediately drop it, so `cat` reads EOF, the fire drains, and the
+/// daemon can exit cleanly on the teardown SIGINT.
+fn release_wedge(fifo: &std::path::Path) {
+    drop(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(fifo)
+            .expect("open the FIFO write end to release the wedge"),
+    );
+}
+
+/// The busy-at-attach backfill: a client re-attaching `afkd top` while a service
+/// is mid-fire must recover the run's **PRE-attach** tree from disk — not the empty (then
+/// post-attach-only) tree the old `if busy { continue }` skip left. A daemon holds `busy`
+/// wedged mid-fire; a fresh **cold** client attaches, drills into the run tree, and sees the
+/// `echo PRE''MARK` node that completed *before* it attached (nothing streams live while `cat`
+/// is parked, so the node can only have come from the on-attach backfill).
+#[test]
+fn top_busy_reattach_backfills_the_in_progress_tree() {
+    let (dir, fifo, daemon) = wedged_busy_daemon();
+
+    // A fresh client attaches **cold**, mid-fire. Drilling into the run tree (`o`, whose
+    // tree-only `o log` footer is the discriminator), the on-attach backfill has folded the
+    // in-progress `trace.jsonl`, so both the closed PRE-attach `echo PRE''MARK` leaf and the
+    // still-open `cat wedge.fifo` leaf render — the tree is NOT empty.
+    let cold = attach_and_expand(dir.path());
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("busy")),
+        "the cold client never rendered the busy row; last screen:\n{}",
+        cold.screen()
+    );
+    cold.send(b"j");
+    cold.send(b"o");
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("o log")
+            && s.contains("echo PRE")
+            && s.contains("cat wedge")),
+        "the cold busy-attach tree never backfilled its in-progress PRE-attach nodes; \
+         last screen:\n{}",
+        cold.screen()
+    );
+
+    // Teardown: release the wedge so the fire drains and the daemon exits cleanly.
+    release_wedge(&fifo);
+    detach_and_drain(cold, daemon);
+}
+
+/// No duplication across the backfill→live seam: after the cold busy
+/// attach backfills the in-progress tree, releasing the wedge closes the leaf **live**. The
+/// disk-backfilled node must NOT double (its `Opened` is on disk *and*, in the overlap window,
+/// on the live channel), and the in-progress leaf must transition to **closed in place**, not
+/// spawn a duplicate sibling. Guards the log seam too: the busy log is deliberately not
+/// backfilled, so no doubled line appears.
+#[test]
+fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
+    let (dir, fifo, daemon) = wedged_busy_daemon();
+
+    let cold = attach_and_expand(dir.path());
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("busy")),
+        "the cold client never rendered the busy row; last screen:\n{}",
+        cold.screen()
+    );
+    cold.send(b"j");
+    cold.send(b"o");
+    // The backfilled tree shows the still-open `cat wedge.fifo` leaf as Running (its `⋯` ST
+    // glyph), alongside the closed `echo PRE''MARK` leaf.
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("o log")
+            && s.contains("echo PRE")
+            && s.contains("cat wedge")
+            && s.contains('⋯')),
+        "the busy-attach tree never showed the running wedged leaf; last screen:\n{}",
+        cold.screen()
+    );
+
+    // Release the wedge: `cat` reads EOF and closes **live**. The live `Closed` settles the
+    // in-place leaf (Running `⋯` → done ✓), so no `⋯` remains — a duplicate sibling from the
+    // seam would have left the original leaf Running.
+    release_wedge(&fifo);
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("echo PRE")
+            && s.contains("cat wedge")
+            && !s.contains('⋯')),
+        "the live close never settled the wedged leaf in place; last screen:\n{}",
+        cold.screen()
+    );
+
+    // Neither node is doubled across the backfill→live seam: each renders exactly once.
+    let screen = cold.screen();
+    assert_eq!(
+        screen.matches("echo PRE").count(),
+        1,
+        "the disk-backfilled node must appear once, not doubled across the seam; screen:\n{screen}",
+    );
+    assert_eq!(
+        screen.matches("cat wedge").count(),
+        1,
+        "the wedged leaf closed in place, not as a new sibling; screen:\n{screen}",
+    );
+
+    detach_and_drain(cold, daemon);
+}
+
 /// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
 /// drill-down from it, observed over the wire. A daemon fires a short-interval service that
 /// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the
