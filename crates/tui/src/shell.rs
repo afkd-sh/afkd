@@ -314,19 +314,19 @@ const TRIGGER_COL_WIDTH: u16 = 16;
 /// [`liveness_cell_fits_its_column`] pins this against drift; a >3-digit-day age clips like
 /// every `Length` cell (unchanged precedent).
 const LIVENESS_COL_WIDTH: u16 = 13;
-/// The `Next` column width (ADR-0070). A **format-derived**, stable reserve so the
-/// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next"` header
-/// (4 — ratatui does not auto-fit headers) and the widest bare single-unit value
+/// The `Next Run` column width (ADR-0070). A **format-derived**, stable reserve so the
+/// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next Run"` header
+/// (8 — ratatui does not auto-fit headers) and the widest bare single-unit value
 /// (`59s`/`59m`/`23h`/`365d`, ≤ 4) — poller and scheduler render the identical bare token.
-/// Content-wise 4 would fit; `6` is kept for glance room. A `Constraint::Length` cell
-/// truncates without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
-const NEXT_COL_WIDTH: u16 = 6;
+/// The 8-char header is the floor (values fit comfortably below it). A `Constraint::Length`
+/// cell truncates without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
+const NEXT_COL_WIDTH: u16 = 8;
 
 /// The cell spacing between adjacent table columns ([`render_list`]'s
 /// `Table::column_spacing`), applied to both the header row and every body row. Widened from 1
-/// to 3 so adjacent headers/cells stop touching — the worst pair is `Last Activity`↔`Next`,
+/// to 3 so adjacent headers/cells stop touching — the worst pair is `Last Activity`↔`Next Run`,
 /// where the 13-wide `"Last Activity"` label fills its [`LIVENESS_COL_WIDTH`] cell exactly and
-/// the bare `Next` reserve fills its own, leaving only the gutter between them. The fixed
+/// the `"Next Run"` header fills its own, leaving only the gutter between them. The fixed
 /// cluster grows `COLUMN_SPACING * (n − 1)` cells; the content-fit `Service` column absorbs the
 /// squeeze toward its [`SERVICE_COL_MIN`] floor ([`service_col_width`] derives its `gaps` term
 /// from this same const, so the column layout stays in lockstep).
@@ -3863,7 +3863,7 @@ mod tests {
         let m = one_service_model();
         for w in [86u16, 120u16] {
             let header = header_row(&m, w);
-            for label in ["Service", "State", "Trigger", "Last Activity", "Next"] {
+            for label in ["Service", "State", "Trigger", "Last Activity", "Next Run"] {
                 assert!(
                     header.contains(label),
                     "{label:?} renders at {w}: {header:?}"
@@ -3894,7 +3894,7 @@ mod tests {
         // flex sink covers the squeeze that the retired narrow shed used to. `NARROW` is 94:
         // the 3-cell gutter (COLUMN_SPACING) grows the fixed cluster by 8 cells over the old
         // 1-cell layout, so this width restores the headroom the 24-char name needs (the
-        // 27-cell `"🔹 " + name` fits `avail = (94 − 2) − (50 + 3·4) = 30`).
+        // 27-cell `"🔹 " + name` fits `avail = (94 − 2) − (52 + 3·4) = 28`).
         const LONG: &str = "a_very_long_service_name";
         const NARROW: u16 = 94;
         let m = DashboardModel::seed(
@@ -3926,11 +3926,11 @@ mod tests {
         let buf = terminal.backend().buffer();
 
         let la_x = header_x(buf, w, h, "Last Activity").expect("Last Activity header");
-        let next_x = header_x(buf, w, h, "Next").expect("Next header");
+        let next_x = header_x(buf, w, h, "Next Run").expect("Next Run header");
         let gap = next_x - (la_x + "Last Activity".width());
         assert_eq!(
             gap, COLUMN_SPACING as usize,
-            "the header gutter between `Last Activity` and `Next` is COLUMN_SPACING cells",
+            "the header gutter between `Last Activity` and `Next Run` is COLUMN_SPACING cells",
         );
     }
 

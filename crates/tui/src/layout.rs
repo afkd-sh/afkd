@@ -108,7 +108,7 @@ impl Column {
             Column::Service => "Service",
             Column::Trigger => "Trigger",
             Column::Liveness => "Last Activity",
-            Column::Next => "Next",
+            Column::Next => "Next Run",
         }
     }
 }
@@ -2372,7 +2372,7 @@ mod tests {
         // is Service·State·Trigger·Liveness·Next.
         assert_eq!(
             COLUMN_ORDER.map(Column::label),
-            ["Service", "State", "Trigger", "Last Activity", "Next"]
+            ["Service", "State", "Trigger", "Last Activity", "Next Run"]
         );
     }
 
