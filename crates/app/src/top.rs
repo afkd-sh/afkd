@@ -709,6 +709,13 @@ where
     // A tiny per-service sink cache avoids re-minting a `ChannelLogSink` per log line.
     let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
     let mut pending_redraw = true;
+    // The held 1 Hz render clock: every draw this loop renders against `render_now`, which
+    // advances only when a new heartbeat bucket begins (`render_clock`, gated on the same
+    // `bucket_due` as `heartbeat_due`). Nav/folded-frame redraws thus repaint fresh content but
+    // read the held instant for every time-derived cell (elapsed/age/uptime/Next), so those
+    // timers tick at exactly 1 Hz instead of racing per keypress. This is the live analogue of
+    // `await_reconnect`'s `frozen` pin: pinned between ticks here, released each second.
+    let mut render_now = Instant::now();
     loop {
         // Fold every pending wire frame into the model (an event → the shared reducer, a
         // log → the reused sink, a meta-error → a flash). A frame is visible change, so it
@@ -741,6 +748,11 @@ where
 
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
+        // Advance the held render clock only when the heartbeat bucket rolls (before `draw`, so
+        // it compares against the on-screen frame's bucket). Between ticks it holds, so a nav or
+        // folded-frame redraw shows new content but leaves the time cells put — content is
+        // event-driven, timers are 1 Hz.
+        render_now = shell.render_clock(render_now, now);
         // Refresh every peeked service's activity peek on the 1 Hz heartbeat as the
         // time-derived catch-all (elapsed-in-peek, a just-closed peek's `clear()`). A peeked
         // service's *content* already moved in-band: `apply_trace`/`apply_log` recompute that
@@ -752,7 +764,7 @@ where
         }
         let log_visible = got_line && model.is_log_view();
         if pending_redraw || folded_frame || log_visible || heartbeat {
-            let _ = shell.draw(model, now);
+            let _ = shell.draw(model, render_now);
         }
 
         let polled = shell

@@ -506,6 +506,25 @@ impl Shell {
         bucket_due(self.anchor, now, self.heartbeat_bucket, HEARTBEAT_CADENCE)
     }
 
+    /// The instant the live loop should feed to [`draw`](Self::draw): a 1 Hz-quantized render
+    /// clock that advances only when a new heartbeat bucket begins, holding `render_now` (the
+    /// bucket instant of the frame currently on screen) between ticks. Nav/event redraws thus
+    /// repaint fresh *content* but read the held instant for every `now`-fed cell, so the
+    /// elapsed/age/uptime/Next timers tick at exactly 1 Hz instead of racing per keypress. The
+    /// live generalization of `await_reconnect`'s `frozen` pin: pinned *between* ticks here,
+    /// released each second. Must be called **before** `draw`, mirroring
+    /// [`heartbeat_due`](Self::heartbeat_due): `heartbeat_bucket` reflects the on-screen frame,
+    /// so calling after `draw` would compare against the just-stamped bucket and never advance.
+    pub fn render_clock(&self, render_now: Instant, now: Instant) -> Instant {
+        quantized_render_clock(
+            self.anchor,
+            now,
+            self.heartbeat_bucket,
+            render_now,
+            HEARTBEAT_CADENCE,
+        )
+    }
+
     /// Render the **list** view (the default, and the log/info fallback). `Service` is the
     /// lone flex sink (ADR-0070), so ratatui lays out the fixed columns and gives `Service`
     /// the leftover; the layout still owns the vertical flex/pin.
@@ -1771,6 +1790,27 @@ fn sample_bucket(anchor: Instant, now: Instant, cadence: Duration) -> u64 {
 /// the effectful draw (the clock — `now` — is still supplied by the shell).
 fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) -> bool {
     sample_bucket(anchor, now, cadence) > painted
+}
+
+/// The instant a redraw should render against: the raw `now` iff a new heartbeat bucket has
+/// begun since the frame currently on screen (`painted`), otherwise the held `render_now`
+/// unchanged. Single source of truth for "advance the render clock iff a new bucket rolled",
+/// so it fires in lockstep with [`bucket_due`]/[`heartbeat_due`](Shell::heartbeat_due) — a
+/// nav/event redraw inside a bucket keeps the held instant (timers stay put), a redraw across a
+/// bucket boundary jumps forward exactly one bucket (timers tick 1 Hz). **Pure**, so unit-tested
+/// directly.
+fn quantized_render_clock(
+    anchor: Instant,
+    now: Instant,
+    painted: u64,
+    render_now: Instant,
+    cadence: Duration,
+) -> Instant {
+    if bucket_due(anchor, now, painted, cadence) {
+        now
+    } else {
+        render_now
+    }
 }
 
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
@@ -7094,6 +7134,125 @@ mod tests {
         assert!(
             moved.contains("Busy 8s"),
             "the badge reads Busy 8s at later: {moved:?}"
+        );
+    }
+
+    #[test]
+    fn quantized_render_clock_advances_only_on_a_bucket_crossing() {
+        // The pure clock behind the live loop's held `render_now` (drives `Shell::render_clock`,
+        // which is itself effect-excluded loop glue). Held at bucket B's instant, it returns the
+        // held instant for every raw `now` still inside B, and only jumps to the raw `now` once a
+        // later bucket rolls — the loop reuse pattern that keeps nav/event redraws on one clock.
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        let painted = 3; // the frame on screen is in bucket 3
+        let held = anchor + Duration::from_secs(3); // its bucket-3 render instant
+
+        // Two more raw instants inside bucket 3 → the held instant, unchanged both times.
+        let in_b_early = anchor + Duration::from_millis(3100);
+        let in_b_late = anchor + Duration::from_millis(3700);
+        assert_eq!(
+            quantized_render_clock(anchor, in_b_early, painted, held, cad),
+            held,
+            "a redraw inside the painted bucket holds the render clock"
+        );
+        assert_eq!(
+            quantized_render_clock(anchor, in_b_late, painted, held, cad),
+            held,
+            "a later redraw still inside the bucket holds it too (no drift)"
+        );
+
+        // An instant in bucket 4 → the raw `now`, so the clock advances exactly at the boundary.
+        let in_b_plus_one = anchor + Duration::from_millis(4100);
+        assert_eq!(
+            quantized_render_clock(anchor, in_b_plus_one, painted, held, cad),
+            in_b_plus_one,
+            "the first redraw past the bucket boundary advances to the raw now"
+        );
+    }
+
+    #[test]
+    fn nav_within_a_bucket_freezes_every_timer_then_ticks_1hz() {
+        // The card's "drive it" case: compose the quantizer with the real list render and prove
+        // rapid nav (redraws inside one heartbeat bucket) advances NO time cell, while crossing a
+        // bucket boundary advances by exactly 1s. The fixture MISALIGNS the display-second
+        // boundaries from the bucket anchor by 400 ms, so a display-second falls *inside* a
+        // bucket — without that skew the whole-second formatters would floor identically for any
+        // two raw instants in one wall-second and the test would pass against the buggy raw-clock
+        // code too (the single most important detail, per the plan).
+        use crate::event::ServiceEvent;
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let (w, h) = (100u16, 24u16);
+        // A busy service (ticking `▶ Busy {elapsed}` + `{age} ago`) plus an idle card carrying a
+        // `next_fire_at` deadline (ticking `Next`), so the whole-frame assertions also cover the
+        // Next countdown and the header uptime line — every time-derived surface at once.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("worker", "manual", false),
+                CardModel::seed("poller", "interval·1h", false),
+            ],
+        );
+        let skew = Duration::from_millis(400);
+        // Start the fire 400 ms into the session and anchor its silence age to the same instant,
+        // so both the badge elapsed and the `… ago` age cross their display-second mid-bucket.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "worker".into(),
+            },
+            m.started + skew,
+        );
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].last_activity_at = Some(m.started + skew);
+        m.cards[1].next_fire_at = Some(m.started + Duration::from_secs(10));
+
+        let anchor = m.started; // the render clock's session anchor
+        let cad = Duration::from_secs(1);
+        let painted = 3; // the frame on screen sits in bucket 3
+        let held = m.started + Duration::from_secs(3); // its bucket-3 render instant
+
+        // Two rapid nav redraws inside bucket 3, at distinct raw instants either side of the
+        // busy service's display-second boundary (2.6 s of run at `held`).
+        let now_a = m.started + Duration::from_millis(3100);
+        let now_b = m.started + Duration::from_millis(3700);
+        let clk_a = quantized_render_clock(anchor, now_a, painted, held, cad);
+        let clk_b = quantized_render_clock(anchor, now_b, painted, held, cad);
+        let frame_a = render_list_buf_at(&m, clk_a, w, h, false);
+        let frame_b = render_list_buf_at(&m, clk_b, w, h, false);
+        let a = whole_buf(frame_a.backend().buffer(), w, h);
+        let b = whole_buf(frame_b.backend().buffer(), w, h);
+        assert_eq!(
+            a, b,
+            "rapid nav within one bucket is byte-identical — no elapsed/age/Next/uptime cell moved"
+        );
+        assert!(
+            a.contains("Busy 2s") && a.contains("2s ago"),
+            "the held frame reads the bucket-3 timers (elapsed 2.6s, age 2.6s both floor to 2s): {a:?}"
+        );
+
+        // Contrast: feeding the RAW instant (the pre-fix behaviour) crosses the display-second
+        // and reads `Busy 3s` — so it is the quantization, not the formatter, that holds the cell.
+        let raw_b = render_list_buf_at(&m, now_b, w, h, false);
+        let raw = whole_buf(raw_b.backend().buffer(), w, h);
+        assert!(
+            raw.contains("Busy 3s") && raw != a,
+            "the raw clock advances the cell mid-bucket (the freeze bites): {raw:?}"
+        );
+
+        // Cross into bucket 4: the clock releases to the raw `now` and every timer advances 1s.
+        let now_c = m.started + Duration::from_millis(4100);
+        let clk_c = quantized_render_clock(anchor, now_c, painted, held, cad);
+        assert_eq!(clk_c, now_c, "the bucket-4 redraw advances the held clock");
+        let frame_c = render_list_buf_at(&m, clk_c, w, h, false);
+        let c = whole_buf(frame_c.backend().buffer(), w, h);
+        assert_ne!(
+            a, c,
+            "crossing the bucket boundary repaints the advanced timers"
+        );
+        assert!(
+            c.contains("Busy 3s") && c.contains("3s ago"),
+            "one bucket later the timers ticked exactly 1s (2s → 3s): {c:?}"
         );
     }
 
