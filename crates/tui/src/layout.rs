@@ -369,6 +369,13 @@ pub struct ListView {
     pub header: HeaderView,
     /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
     pub rows: Vec<Row>,
+    /// The widest `Service`-cell content over the **fully-expanded** tree (every group's
+    /// members, whether or not currently collapsed — the `/` filter still applies). The shell
+    /// sizes the content-fit `Service` column to this so a collapse/expand can't reflow the
+    /// column: measuring the collapse-filtered `rows` would drop a folded group's members —
+    /// often the longest names — and narrow the column. Folded once here (over
+    /// [`DashboardModel::expanded_rows`]) via [`shell::service_cell_content_width`].
+    pub service_content_width: u16,
     /// The selected row index over `rows` (the visible set), clamped. The shell syncs
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
@@ -439,10 +446,12 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
     // member services indented beneath (unless collapsed). A group header leads its Service
     // cell with the collapse chevron; a service is indented by its tree connector. Selection
     // indexes over this same flattened sequence.
-    let rows: Vec<Row> = model
-        .visible_rows()
-        .into_iter()
-        .map(|row| match row {
+    // One `VisibleRow → Row` mapping, reused for both the displayed rows and the Service-column
+    // measurement below. `to_row` captures `model`/`now` by shared ref (a `Fn`), so it can be
+    // borrowed into two `.map`s. Folding the width off the same builder keeps a single drift
+    // surface: the measured content is exactly what renders.
+    let to_row = |row: VisibleRow<'_>| -> Row {
+        match row {
             VisibleRow::Group {
                 name,
                 members,
@@ -616,8 +625,23 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     kind: RowKind::Peek { status },
                 }
             }
-        })
-        .collect();
+        }
+    };
+
+    let rows: Vec<Row> = model.visible_rows().into_iter().map(&to_row).collect();
+
+    // The Service column is content-fit to the FULLY-EXPANDED tree, not `rows` (the visible,
+    // collapse-filtered set): fold the widest Service-cell content over every group's members
+    // (the `/` filter still applies) so a collapse/expand never reflows the column — the folded
+    // groups' members, often the longest names, keep counting. Same `to_row` + width fn the
+    // shell would use, so the measurement can't drift from what renders.
+    let service_content_width = model
+        .expanded_rows()
+        .into_iter()
+        .map(&to_row)
+        .map(|r| crate::shell::service_cell_content_width(&r))
+        .max()
+        .unwrap_or(0);
 
     // No selection while quitting: the drain frame drops the `> ` cursor and the selection
     // bar, returning the row to the plain base (the selection affordance is for an action
@@ -634,6 +658,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
     ListView {
         header,
         rows,
+        service_content_width,
         selected,
         footer,
     }
@@ -1672,6 +1697,79 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst); // back to web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand web.conf
         m
+    }
+
+    #[test]
+    fn service_content_width_stable_across_collapse() {
+        // The content-fit Service column is sized to the FULLY-EXPANDED tree, so collapsing a
+        // group can't reflow it. Build one group whose members carry adversarial names — one
+        // very long ASCII name and one wide-unicode (CJK, width-2 glyphs) name — so a
+        // visible-only measurement would drop the widest content the instant the group folds.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("short", "manual", false),
+                CardModel::seed(
+                    "a_very_long_service_name_that_would_blow_the_service_column_wide_open",
+                    "manual",
+                    false,
+                ),
+                CardModel::seed("宽字符宽字符宽字符服务", "manual", false),
+            ],
+        );
+        // One group of three; a folded group emits only its header (dropping the wide members).
+        for card in &mut m.cards {
+            card.group = "root.conf".to_string();
+        }
+        park(&mut m); // small 🔹 members (seeds are `Starting` → large diamond otherwise)
+
+        // Default seed → the group is collapsed (ADR-0066): only the header renders, so a
+        // visible-only measurement would see none of the long member names.
+        let now = m.started;
+        let collapsed = view(&m, now);
+        assert!(
+            !collapsed
+                .rows
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Service { .. })),
+            "group starts collapsed — no member rows are visible"
+        );
+        let w_collapsed = collapsed.service_content_width;
+
+        // Expand it: all three members now render.
+        m.select_initial(); // row 0 — the root.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        let expanded = view(&m, now);
+        assert_eq!(
+            service_rows(&expanded).len(),
+            3,
+            "all three members are visible once expanded"
+        );
+        let w_expanded = expanded.service_content_width;
+
+        // Collapse/expand does NOT change the measured content (same terminal width). Since
+        // `service_col_width` is a deterministic clamp of this single scalar, an equal input
+        // yields an equal column — the whole point of the fix.
+        assert_eq!(w_collapsed, w_expanded);
+
+        // The widest member's own cell width was already reserved WHILE collapsed — the
+        // width holds it, so the long name fits the moment its group expands. Meaningful only
+        // because the widest member is genuinely wider than the always-visible header.
+        let widest_member = service_rows(&expanded)
+            .iter()
+            .map(|r| crate::shell::service_cell_content_width(r))
+            .max()
+            .unwrap();
+        let header_w = crate::shell::service_cell_content_width(&collapsed.rows[0]);
+        assert!(
+            widest_member > header_w,
+            "the long member ({widest_member}) outweighs the header ({header_w})"
+        );
+        assert!(
+            w_collapsed >= widest_member,
+            "the collapsed width ({w_collapsed}) already reserved the widest member ({widest_member})"
+        );
     }
 
     #[test]

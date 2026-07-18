@@ -1759,6 +1759,15 @@ impl DashboardModel {
         self.build_rows(self.visible_cards(), filtering)
     }
 
+    /// The row set as if **every** group were expanded (the collapse set ignored), still
+    /// honoring the `/` filter's [`visible_cards`](Self::visible_cards) survivors. Used only
+    /// for **measurement**: the layout sizes the content-fit `Service` column to this stable
+    /// set so a collapse/expand can't reflow the column (a folded group's members — often the
+    /// longest names — would otherwise drop out of the measured width). Not rendered.
+    pub(crate) fn expanded_rows(&self) -> Vec<VisibleRow<'_>> {
+        self.build_rows(self.visible_cards(), true)
+    }
+
     /// Bucket `cards` (config order) into the interleaved group/top-level row sequence
     /// shared by [`visible_rows`](Self::visible_rows) (the view) and a filtered view's
     /// force-expand. A top-level (`group none`)

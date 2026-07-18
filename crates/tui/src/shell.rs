@@ -418,7 +418,10 @@ const SERVICE_COL_MIN: u16 = 8;
 /// `Group` header and an **empty** `Peek` carry `row.service` raw; a **real** `Peek` empties
 /// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
 /// trace text must **not** inflate the column — it counts as zero. **Pure**.
-fn service_cell_content_width(row: &Row) -> u16 {
+///
+/// `pub(crate)` so [`layout::list_view`](crate::layout::list_view) can fold the same width over
+/// the **fully-expanded** row set (one drift surface — the measurement matches what renders).
+pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
     let width = |s: &str| s.width() as u16;
     match row.kind {
         RowKind::Service { orphan, stale, .. } => width(&row.service) + u16::from(orphan || stale),
@@ -427,22 +430,21 @@ fn service_cell_content_width(row: &Row) -> u16 {
     }
 }
 
-/// The `Service` column's content-fit width for one frame's `rows` at terminal width `term_w`:
-/// the widest visible name (indent + sigil included, via [`service_cell_content_width`]),
-/// clamped to `[SERVICE_COL_MIN, avail]` where `avail` is the width left for `Service` once the
-/// fixed columns and their inter-column gaps are subtracted from the table's content region.
-/// The arithmetic reproduces ratatui's own column layout exactly — `list_content_width` is the
-/// post-gutter region, `fixed + spacing` is what the other columns and gaps consume — so a
-/// content-fit `Length` never clips a fixed column: when the content fits, the remainder parks
-/// on the right under `Flex::Start`; when it doesn't, it floors at `avail` and fills the row.
-/// The floor wins on a sub-64-col terminal (`avail < MIN`), the same crush the old `Min(8)`
-/// sink imposed. **Pure** — unit-tested without a terminal.
-fn service_col_width(rows: &[Row], term_w: u16) -> u16 {
-    let content = rows
-        .iter()
-        .map(service_cell_content_width)
-        .max()
-        .unwrap_or(0);
+/// The `Service` column's content-fit width at terminal width `term_w`, given the precomputed
+/// `content` width — the widest Service-cell content over the **fully-expanded** row set
+/// (indent + sigil included, via [`service_cell_content_width`]), folded once by
+/// [`layout::list_view`](crate::layout::list_view) and stamped on the view. Measuring over the
+/// expanded set (not the collapse-filtered visible rows) makes the column collapse-independent:
+/// a folded group's members — often the longest names — still count, so an expand/collapse never
+/// reflows the table. The `content` is clamped to `[SERVICE_COL_MIN, avail]` where `avail` is the
+/// width left for `Service` once the fixed columns and their inter-column gaps are subtracted
+/// from the table's content region. The arithmetic reproduces ratatui's own column layout exactly
+/// — `list_content_width` is the post-gutter region, `fixed + spacing` is what the other columns
+/// and gaps consume — so a content-fit `Length` never clips a fixed column: when the content
+/// fits, the remainder parks on the right under `Flex::Start`; when it doesn't, it floors at
+/// `avail` and fills the row. The floor wins on a sub-64-col terminal (`avail < MIN`), the same
+/// crush the old `Min(8)` sink imposed. **Pure** — unit-tested without a terminal.
+fn service_col_width(content: u16, term_w: u16) -> u16 {
     // Derived from the visible set so it can't drift from the actual columns: the fixed
     // columns' reserved widths + one gap between each adjacent pair (n − 1 gaps).
     let fixed: u16 = visible_columns().filter_map(column_width).sum();
@@ -883,11 +885,12 @@ fn render_list(
     let cols: Vec<Column> = visible_columns().collect();
 
     // Column widths: every fixed cell is a `Length` ([the named `*_COL_WIDTH` consts]) and
-    // `Service` is content-fit — sized to the widest visible name (floored at
-    // `SERVICE_COL_MIN`, capped at what the fixed columns leave) so the fixed columns hug the
-    // names instead of being shoved to the right edge. The freed width parks as dead space on
-    // the right under the table's `Flex::Start` (see the `.flex` below).
-    let service_w = service_col_width(&view.rows, area.width);
+    // `Service` is content-fit — sized to the widest name over the **fully-expanded** tree
+    // (folded once by `list_view` into `service_content_width`, floored at `SERVICE_COL_MIN`,
+    // capped at what the fixed columns leave) so the fixed columns hug the names instead of
+    // being shoved to the right edge, and a collapse/expand never reflows the column. The freed
+    // width parks as dead space on the right under the table's `Flex::Start` (see the `.flex`).
+    let service_w = service_col_width(view.service_content_width, area.width);
     let widths: Vec<Constraint> = cols
         .iter()
         .map(|c| column_constraint(*c, service_w))
@@ -3919,6 +3922,54 @@ mod tests {
     }
 
     #[test]
+    fn collapsing_a_group_does_not_reflow_the_service_column() {
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+
+        // Render-level proof of the fix: the content-fit `Service` column is sized to the
+        // FULLY-EXPANDED tree, so a collapse can't drop a folded group's (long-named) members
+        // from the measured width and narrow the column. Build one group whose members carry
+        // an adversarial mix — a very long ASCII name and a wide-unicode (CJK) name — then
+        // render it expanded vs. collapsed and assert the first fixed column (`State`, which
+        // follows `Service`) lands at the SAME x. On the old visible-only measurement the
+        // collapsed frame would narrow `Service` and pull `State` leftward.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("short", "manual", false),
+                CardModel::seed(
+                    "a_very_long_service_name_that_would_blow_the_service_column_wide_open",
+                    "manual",
+                    false,
+                ),
+                CardModel::seed("宽字符宽字符宽字符服务", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "root.conf".to_string();
+        }
+        let (w, h) = (200u16, 24u16);
+
+        let state_x = |m: &DashboardModel| {
+            let terminal = render_list_buf(m, w, h, false);
+            header_x(terminal.backend().buffer(), w, h, "State").expect("State header")
+        };
+
+        // Default seed → collapsed: only the header renders, the long members are folded away.
+        let collapsed_x = state_x(&m);
+
+        // Expand the group so all three members render.
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse);
+        let expanded_x = state_x(&m);
+
+        assert_eq!(
+            collapsed_x, expanded_x,
+            "the Service column (and thus State) holds its x across collapse/expand",
+        );
+    }
+
+    #[test]
     fn a_long_service_name_is_not_truncated_on_a_wide_terminal() {
         use crate::model::{CardModel, DashboardModel};
 
@@ -4069,7 +4120,6 @@ mod tests {
                 crashed: false,
             },
         );
-        let empty_peek = row("     empty", "", RowKind::Peek { status: None });
         let real_peek = row(
             "     a very long captured trace line that would blow the column wide open",
             "",
@@ -4077,8 +4127,6 @@ mod tests {
                 status: Some(NodeStatus::Ok),
             },
         );
-        let rows = vec![orphan.clone(), group.clone(), empty_peek, real_peek.clone()];
-
         // The real peek's long trace is excluded (its Service cell is emptied): the widest
         // counted content is the orphan row — `🔹 lunchbox_report` (width 18) + the `!` sigil.
         let widest = orphan.service.width() as u16 + 1;
@@ -4086,12 +4134,14 @@ mod tests {
         assert_eq!(service_cell_content_width(&orphan), widest);
         assert!(widest > group.service.width() as u16);
 
-        // Wide terminal: returns the widest non-peek content, unclamped.
-        assert_eq!(service_col_width(&rows, 200), widest);
+        // `service_col_width` now takes the precomputed content width (folded by `list_view`
+        // over the fully-expanded set) — the clamp/avail math is unchanged.
+        // Wide terminal: returns the content width, unclamped.
+        assert_eq!(service_col_width(widest, 200), widest);
         // Sub-64-col terminal: `avail < SERVICE_COL_MIN`, so it floors.
-        assert_eq!(service_col_width(&rows, 40), SERVICE_COL_MIN);
-        // Empty frame: no rows ⇒ the floor.
-        assert_eq!(service_col_width(&[], 200), SERVICE_COL_MIN);
+        assert_eq!(service_col_width(widest, 40), SERVICE_COL_MIN);
+        // Zero content (an empty frame): the floor.
+        assert_eq!(service_col_width(0, 200), SERVICE_COL_MIN);
     }
 
     #[test]
