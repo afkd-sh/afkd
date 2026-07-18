@@ -25,7 +25,7 @@ const SECS_PER_DAY: u32 = 86_400;
 /// boundary), so it is unit-tested without a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
-    /// The section header, one of `Overview` / `Activity` / `Usage` / `Health`.
+    /// The section header, one of `Overview` / `Trigger` / `Activity` / `Usage` / `Health`.
     pub header: String,
     /// The section's laid-out detail rows.
     pub rows: Vec<Row>,
@@ -106,14 +106,21 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
     };
 
     // **Overview** — who the service is and when it fires, at a glance: the accented state
-    // phrase, its dashboard group, the live next-fire countdown (`Next run`, the same datum
-    // the list `Next` cell shows, routed through the one `format_next` formatter), and the
-    // **structured** trigger block. The variable-length trigger block sits last in the
-    // section so the fixed rows above it never shift. The `Icon` row is intentionally gone —
-    // the diamond already rides the list row and is not detail worth a line.
+    // phrase, its dashboard group, and the live next-fire countdown (`Next run`, the same datum
+    // the list `Next` cell shows, routed through the one `format_next` formatter). The `Icon`
+    // row is intentionally gone — the diamond already rides the list row and is not detail worth
+    // a line. The trigger block is its own **Trigger** section now (below), so these three
+    // at-a-glance scalars no longer sit level with loose config keys.
     let overview = Section {
         header: "Overview".to_string(),
         rows: overview_rows(card, model, now),
+    };
+
+    // **Trigger** — the trigger kind + its structured config, pulled out of Overview into a
+    // block of its own so the config keys read as one trigger group, not loose Overview fields.
+    let trigger = Section {
+        header: "Trigger".to_string(),
+        rows: trigger_rows(card),
     };
 
     // **Activity** — the timing rows (`Started`/`Last run`, ADR-0034) projected from the
@@ -200,7 +207,7 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
 
     Some(InfoView {
         title,
-        sections: vec![overview, activity, usage, health],
+        sections: vec![overview, trigger, activity, usage, health],
         state_badge: card.badge,
         footer: footer(),
     })
@@ -217,29 +224,33 @@ fn group_label(card: &CardModel) -> String {
     }
 }
 
-/// The Overview section's rows (ADR-0030): the fixed `State`/`Group`/`Next run` fields
-/// followed by the **structured** trigger block. The trigger block sits last so the fixed
-/// rows never shift under a variable-length key list. The trigger sub-field labels are
-/// config-key data (echoing the config vocabulary, like the flat line), so they stay verbatim
-/// lowercase — exempt from the Title-case field-label contract (`docs/tui-style.md`), the
-/// same way config-state tags are.
+/// The Overview section's rows (ADR-0030): the fixed `State`/`Group`/`Next run` at-a-glance
+/// scalars. The trigger block moved out to its own [`trigger_rows`] section, so Overview is
+/// now exactly these three fixed fields — no variable-length key list to shift them.
 fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<Row> {
-    let mut rows = vec![
+    vec![
         Row::Field(("State".to_string(), state_phrase(card, model, now))),
         Row::Field(("Group".to_string(), group_label(card))),
         Row::Field(("Next run".to_string(), next_run_phrase(card, model, now))),
-    ];
+    ]
+}
+
+/// The Trigger section's rows (ADR-0030): the trigger **kind** on a `Kind` row, then the
+/// **structured** config keys. The `Kind` label is Title-case; the trigger sub-field labels
+/// are config-key data (echoing the config vocabulary, like the flat line), so they stay
+/// verbatim lowercase — exempt from the Title-case field-label contract
+/// (`docs/tui-style.md`), the same way config-state tags are.
+fn trigger_rows(card: &CardModel) -> Vec<Row> {
     if card.trigger_fields.is_empty() {
         // Fallback: no structured fields (older daemon or a bare-kind trigger) → the flat line.
-        rows.push(Row::Field((
-            "Trigger".to_string(),
+        return vec![Row::Field((
+            "Kind".to_string(),
             card.trigger_detail.clone(),
-        )));
-    } else {
-        rows.push(Row::Field(("Trigger".to_string(), trigger_kind(card))));
-        for (key, value) in &card.trigger_fields {
-            rows.push(Row::Field((key.clone(), value.clone())));
-        }
+        ))];
+    }
+    let mut rows = vec![Row::Field(("Kind".to_string(), trigger_kind(card)))];
+    for (key, value) in &card.trigger_fields {
+        rows.push(Row::Field((key.clone(), value.clone())));
     }
     rows
 }
@@ -471,7 +482,7 @@ mod tests {
                 .map(|(_, val)| val.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(get("Trigger"), "interval 30s");
+        assert_eq!(get("Kind"), "interval 30s");
         assert_eq!(get("Runs"), "2");
         // The two error counts are disambiguated on their own rows (ADR-0030 §A): one
         // failed fire, no swallowed trigger diagnostics.
@@ -484,13 +495,17 @@ mod tests {
 
     #[test]
     fn info_view_groups_into_sections() {
-        // AC: the info view renders as grouped sections (not a flat list). The four headers
-        // appear in the fixed display order, and a known row lands in its expected section.
+        // AC: the info view renders as grouped sections (not a flat list). The five headers
+        // appear in the fixed display order (Trigger now its own section between Overview and
+        // Activity), and a known row lands in its expected section.
         let mut m = five();
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
         let headers: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
-        assert_eq!(headers, vec!["Overview", "Activity", "Usage", "Health"]);
+        assert_eq!(
+            headers,
+            vec!["Overview", "Trigger", "Activity", "Usage", "Health"]
+        );
         let section_of = |label: &str| -> &str {
             v.sections
                 .iter()
@@ -502,6 +517,53 @@ mod tests {
         assert_eq!(section_of("Failures"), "Health");
         assert_eq!(section_of("Next run"), "Overview");
         assert_eq!(section_of("State"), "Overview");
+        // The trigger kind now lives under `Trigger`, not `Overview`.
+        assert_eq!(section_of("Kind"), "Trigger");
+    }
+
+    #[test]
+    fn trigger_config_is_its_own_section_not_overview() {
+        // The trigger kind + config keys render under their OWN `Trigger` section, and the
+        // Overview section is exactly the at-a-glance scalars — no trigger config key leaks in.
+        // Adversarial values: a URL board and a space-containing `Up for Grabs` pick list.
+        let mut m = five();
+        m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
+             pick_from Up for Grabs · poll_interval 30s · max_attempts 3"
+            .to_string();
+        m.cards[0].trigger_fields = vec![
+            ("board".into(), "https://trello.com/b/abc".into()),
+            ("pick_from".into(), "Up for Grabs".into()),
+            ("poll_interval".into(), "30s".into()),
+            ("max_attempts".into(), "3".into()),
+        ];
+        open_info(&mut m);
+        let v = info_view(&m, m.started).unwrap();
+        let labels_of = |header: &str| -> Vec<String> {
+            v.sections
+                .iter()
+                .find(|s| s.header == header)
+                .map(|s| {
+                    s.rows
+                        .iter()
+                        .flat_map(Row::cells)
+                        .map(|(l, _)| l.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // The Trigger section carries the `Kind` row + every config key, in order.
+        assert_eq!(
+            labels_of("Trigger"),
+            vec![
+                "Kind",
+                "board",
+                "pick_from",
+                "poll_interval",
+                "max_attempts"
+            ]
+        );
+        // The Overview section is exactly the fixed scalars — no trigger key leaked back in.
+        assert_eq!(labels_of("Overview"), vec!["State", "Group", "Next run"]);
     }
 
     #[test]
@@ -610,12 +672,13 @@ mod tests {
             labels,
             vec![
                 // Overview — no `Icon` row (the diamond rides the list row, not a
-                // detail line); the trigger block sits last (the `five()` fixture carries no
-                // structured `trigger_fields`, so `Trigger` is the lone flat-line row).
+                // detail line); the trigger block is its own section now.
                 "State",
                 "Group",
                 "Next run",
-                "Trigger",
+                // Trigger — its own section (the `five()` fixture carries no structured
+                // `trigger_fields`, so `Kind` is the lone flat-line row).
+                "Kind",
                 // Activity
                 "Started",
                 "Last run",
@@ -1061,7 +1124,7 @@ mod tests {
     #[test]
     fn trigger_row_carries_trigger_detail_verbatim() {
         // Wire back-compat (AC): with **no** structured `trigger_fields` (an older daemon, or
-        // a kind outside the expansion set), the `Trigger` row degrades to the stored flat
+        // a kind outside the expansion set), the `Kind` row degrades to the stored flat
         // `trigger_detail` verbatim — the same one-row line the pre-overhaul view showed — and
         // no per-key sub-rows appear. `five()` seeds empty `trigger_fields`, so this is the
         // fallback path.
@@ -1071,7 +1134,7 @@ mod tests {
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
         assert_eq!(
-            row_value(&v, "Trigger"),
+            row_value(&v, "Kind"),
             "fswatch · paths docs/ · events modify · glob **/*.md"
         );
         // The flat line stays one row — the keys are *not* split into sub-rows in the fallback.
@@ -1086,7 +1149,7 @@ mod tests {
     #[test]
     fn trigger_block_lays_structured_fields_not_a_dot_line() {
         // A card carrying structured `trigger_fields` renders the
-        // trigger config as per-key sub-rows — the `Trigger` row names the bare kind and each
+        // trigger config as per-key sub-rows — the `Kind` row names the bare kind and each
         // key lays on its own row — never a ` · `-joined line. Adversarial values: a URL and a
         // space-containing list value (`Up for Grabs`), the shapes that break a naive split.
         let mut m = five();
@@ -1101,8 +1164,8 @@ mod tests {
         ];
         open_info(&mut m);
         let v = info_view(&m, m.started).unwrap();
-        // The `Trigger` row is the bare kind — no separator, no key soup.
-        assert_eq!(row_value(&v, "Trigger"), "trello");
+        // The `Kind` row is the bare kind — no separator, no key soup.
+        assert_eq!(row_value(&v, "Kind"), "trello");
         // Each config key is its own row carrying the exact (adversarial) value.
         assert_eq!(row_value(&v, "board"), "https://trello.com/b/abc");
         assert_eq!(row_value(&v, "pick_from"), "Up for Grabs");

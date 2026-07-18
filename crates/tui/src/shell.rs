@@ -33,7 +33,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
-use crate::infoview::{info_view, InfoView, Row as InfoRow};
+use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
 use crate::layout::{
     card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
 };
@@ -322,6 +322,14 @@ const NEXT_COL_WIDTH: u16 = 8;
 /// squeeze toward its [`SERVICE_COL_MIN`] floor ([`service_col_width`] derives its `gaps` term
 /// from this same const, so the column layout stays in lockstep).
 const COLUMN_SPACING: u16 = 3;
+
+/// The info view's minimum body width before it opens a second column ([`render_info`]'s
+/// grid). Below this the detail page stays a single column; at or above it a second column
+/// opens *only* when the page's widest row also fits inside a half-width column (the
+/// content-aware gate below), so "degrade without clipping" is structural, not hoped-for.
+const INFO_TWO_COL_MIN_WIDTH: u16 = 100;
+/// The horizontal gutter between the info view's grid columns ([`render_info`]).
+const INFO_COL_GUTTER: u16 = 2;
 
 /// The idle-repaint cadence: how often the shell repaints when nothing else changed, so
 /// the `now`-fed cells (elapsed/uptime timers) tick. A steady 1 s bucket
@@ -1033,14 +1041,18 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
 }
 
 /// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the grouped
-/// detail [`Section`]s — each a bold header followed by its aligned `label  value` rows (the
-/// bold header is the sole group separator; no blank spacers, so the whole page fits an 80×24
-/// body) — and a pinned footer of info-view keys — no outer frame.
+/// detail [`Section`]s laid out across the body as a responsive **multi-column grid** (the card's
+/// stop-wasting-width ask), and a pinned footer of info-view keys — no outer frame.
 /// Mirrors [`render_log`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
 /// — title + blank spacer — the footer a `Constraint::Length` chunk; the body flexes via
 /// `Constraint::Min(0)`) but has no scrollbar gutter — the info view is a static detail page.
-/// The label column is padded to the widest label **within each section** so the values align
-/// per group (pure formatting, owned by the shell); the `State` row value carries the badge's
+///
+/// The body opens a second column only when it is [`INFO_TWO_COL_MIN_WIDTH`] wide *and* the
+/// page's widest row still fits inside a half-width (minus the [`INFO_COL_GUTTER`]) column, so a
+/// narrow terminal degrades to one column without clipping a long value. Sections are packed
+/// greedily onto the shortest column (balanced by total row height), each stacking its sections
+/// with a blank spacer between them. Every column reuses the **page-wide** label widths so values
+/// line up in one true column across the whole page; the `State` row value carries the badge's
 /// accent hue ([`badge_style`]).
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     let area = frame.area();
@@ -1058,16 +1070,11 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         chunks[0],
     );
 
-    // Draw each section as a bold header line followed by its laid-out rows, with a blank
-    // spacer before every section but the first so the groups read as distinct blocks (the
-    // card's spacer ask). The header is bold and color-independent (the accent degrades
-    // identically under NO_COLOR — cyan stays reserved for `Busy`). Every `Field` label is
-    // padded to one **page-wide** width so the values line up in a single true column across
-    // the whole page (not just within a section); a `Pair` lays its two short scalars two-up
-    // on one line. The label run is dimmed and the value runs at full intensity for a
-    // quiet-label/clear-value read. The lone colored accent is the `State` row value, styled
-    // with the badge's own hue (`badge_style`), consistent with the list badge cell — keyed
-    // off the fixed `"State"` label (unique by the info-view label contract).
+    // The shared row styling handed to every column's `info_section_lines`: the header is bold
+    // and color-independent (the accent degrades identically under NO_COLOR — cyan stays reserved
+    // for `Busy`), labels dim, values full-intensity, and the lone colored accent is the `State`
+    // row value styled with the badge's own hue (`badge_style`), consistent with the list badge
+    // cell.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let state_style = badge_style(view.state_badge, color);
@@ -1110,8 +1117,102 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         .max()
         .unwrap_or(0);
 
+    // The page's widest rendered row (over every section), so the grid never opens a second
+    // column narrower than the widest value needs — the content-aware gate that makes "degrade
+    // without clipping" structural. A `Field` spans `label + 3 (pad) + value`; a `Pair` spans its
+    // two-up layout (`pair_first_w + 3 (gap) + pair_label_w + 1 + right value`).
+    let widest_row = view
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .map(|row| match row {
+            InfoRow::Field((label, value)) => {
+                field_label_w.max(label.chars().count()) + 3 + value.chars().count()
+            }
+            InfoRow::Pair([_, (lb, vb)]) => {
+                pair_first_w + 3 + pair_label_w.max(lb.chars().count()) + 1 + vb.chars().count()
+            }
+        })
+        .max()
+        .unwrap_or(0);
+
+    // Column count from the body width: two columns only when the body clears the minimum *and*
+    // two content-wide columns (plus the gutter) fit — otherwise one column, so a long value is
+    // never squeezed into a half-width column and clipped.
+    let body_w = chunks[1].width as usize;
+    let cols = if chunks[1].width >= INFO_TWO_COL_MIN_WIDTH
+        && body_w >= 2 * (widest_row + INFO_COL_GUTTER as usize)
+    {
+        2
+    } else {
+        1
+    };
+
+    // Greedy bin-pack: assign each section (in display order) to the currently shortest column,
+    // balancing the columns by total row height. A section's weight is its header + rows + the
+    // blank spacer, so a long trello Trigger section re-balances the split rather than crowding a
+    // fixed half. Stable given the fixed section order.
+    let mut columns: Vec<Vec<&InfoSection>> = vec![Vec::new(); cols];
+    let mut heights = vec![0usize; cols];
+    for section in &view.sections {
+        let weight = 1 + section.rows.len() + 1; // header + rows + spacer
+        let target = heights
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, h)| **h)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        columns[target].push(section);
+        heights[target] += weight;
+    }
+
+    // Split the body into `cols` equal columns with the gutter between them, and render each
+    // column's section lines. One shared `info_section_lines` builder feeds every column, so the
+    // render logic is not duplicated per column.
+    let areas = Layout::horizontal(vec![Constraint::Fill(1); cols])
+        .spacing(INFO_COL_GUTTER)
+        .split(chunks[1]);
+    for (col, area) in columns.iter().zip(areas.iter()) {
+        let lines = info_section_lines(
+            col,
+            field_label_w,
+            pair_label_w,
+            pair_first_w,
+            dim,
+            bold,
+            state_style,
+        );
+        frame.render_widget(Paragraph::new(lines), *area);
+    }
+
+    let footer: Vec<Line> = footer
+        .iter()
+        .map(|row| hint_line(row, dim, color))
+        .collect();
+    frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+/// Build one grid column's lines for [`render_info`]: each section a bold header followed by its
+/// laid-out rows, with a blank spacer before every section but the first *in this column* so the
+/// groups read as distinct blocks (the card's spacer ask). Every `Field` label is padded to the
+/// **page-wide** `field_label_w` (computed across all sections) so values line up in one true
+/// column across the whole page, not just within a column; a `Pair` lays its two short scalars
+/// two-up on one line. The label run is dimmed and the value runs at full intensity for a
+/// quiet-label/clear-value read. The lone colored accent is the `State` row value, styled with
+/// the badge's own hue (`state_style`) — keyed off the fixed `"State"` label (unique by the
+/// info-view label contract). One shared builder feeds every column so the render logic is not
+/// duplicated per column.
+fn info_section_lines(
+    sections: &[&InfoSection],
+    field_label_w: usize,
+    pair_label_w: usize,
+    pair_first_w: usize,
+    dim: Style,
+    bold: Style,
+    state_style: Style,
+) -> Vec<Line<'static>> {
     let mut lines: Vec<Line> = Vec::new();
-    for (i, section) in view.sections.iter().enumerate() {
+    for (i, section) in sections.iter().enumerate() {
         if i > 0 {
             lines.push(Line::from(""));
         }
@@ -1146,13 +1247,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
             }
         }
     }
-    frame.render_widget(Paragraph::new(lines), chunks[1]);
-
-    let footer: Vec<Line> = footer
-        .iter()
-        .map(|row| hint_line(row, dim, color))
-        .collect();
-    frame.render_widget(Paragraph::new(footer), chunks[2]);
+    lines
 }
 
 /// Render the neutral [`TreeView`] into the frame (ADR-0068): a pinned title line, the
@@ -4494,15 +4589,18 @@ mod tests {
             "the poisoned footer still gates `[s]` off: {whole:?}"
         );
 
-        // The info view paints the `Recovery` row with the same wording.
+        // The info view paints the `Recovery` row with the same wording. (At 120 the 75-wide
+        // recovery row is too wide for a half-width column, so the content gate would keep it
+        // single-column and overflow vertically.)
+        let (iw, ih) = (160u16, 24u16);
         let mut mi = m.clone();
         mi.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&mi, mi.started).expect("the info view is open");
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(iw, ih)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
             .unwrap();
-        let info_whole = whole_buf(terminal.backend().buffer(), w, h);
+        let info_whole = whole_buf(terminal.backend().buffer(), iw, ih);
         assert!(
             info_whole.contains("Recovery"),
             "the info view paints a Recovery row: {info_whole:?}"
@@ -4788,6 +4886,68 @@ mod tests {
         assert!(
             cost.contains("Stats"),
             "Cost and Stats pair on one line: {cost:?}"
+        );
+    }
+
+    /// The five section headers, in display order — the drift-checked set the grid tests scan
+    /// for (`Trigger` is its own section now, between `Overview` and `Activity`).
+    const INFO_SECTION_HEADERS: [&str; 5] = ["Overview", "Trigger", "Activity", "Usage", "Health"];
+
+    #[test]
+    fn info_grid_uses_two_columns_when_wide() {
+        // On a wide terminal the sections lay out across the width in >= 2 columns. Render
+        // the realistic structured-trello fixture (URL board + spaced pick list) at 160 wide and
+        // prove (a) all five section headers still render (nothing dropped) and (b) at least one
+        // header renders in a right-hand column (x > 0) — impossible in a single column, so this
+        // is structural proof the grid opened a second column, robust to the exact bin-pack.
+        let (w, h) = (160u16, 30u16);
+        let rows = structured_trigger_info_lines(w, h);
+        let whole = rows.concat();
+        for header in INFO_SECTION_HEADERS {
+            assert!(
+                whole.contains(header),
+                "the {header} header renders at 160 wide: {rows:?}"
+            );
+        }
+        let right_col_header = INFO_SECTION_HEADERS.iter().any(|header| {
+            rows.iter()
+                .any(|line| line.match_indices(header).any(|(x, _)| x > 0))
+        });
+        assert!(
+            right_col_header,
+            "a section header renders in a right column (>= 2 columns): {rows:?}"
+        );
+        // The adversarial URL value renders intact in its column — no clip when the grid splits.
+        assert!(
+            whole.contains("https://trello.com/b/abc"),
+            "the URL board value renders intact in a grid column: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn info_grid_single_column_when_narrow() {
+        // A narrow terminal degrades to a single column without clipping. At 80 wide every
+        // section header starts at column 0 (a single stacked column) and none appears at x > 0,
+        // and the realistic values (the URL board, the spaced `Up for Grabs` pick list) render
+        // intact — nothing is squeezed into a half-width column and truncated.
+        let (w, h) = (80u16, 30u16);
+        let rows = structured_trigger_info_lines(w, h);
+        for header in INFO_SECTION_HEADERS {
+            assert!(
+                rows.iter().any(|l| l.starts_with(header)),
+                "the {header} header starts at column 0 (single column): {rows:?}"
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|l| l.match_indices(header).any(|(x, _)| x > 0)),
+                "the {header} header never lands in a second column at 80 wide: {rows:?}"
+            );
+        }
+        let whole = rows.concat();
+        assert!(
+            whole.contains("https://trello.com/b/abc") && whole.contains("Up for Grabs"),
+            "the long/spaced trigger values render intact in the single column: {rows:?}"
         );
     }
 

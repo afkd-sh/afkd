@@ -24,15 +24,20 @@ overlay-dialog key-hint amendment).
 three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
 (`layout.rs`), and the info-view **section headers + field labels**
 (`infoview.rs`). The info view groups its rows into bold-headed sections
-(`Overview` / `Activity` / `Usage` / `Health`, `infoview::Section`) laid out as a
-detail card: a **blank spacer** before every section but the first, every `Field`
-value aligned to one **page-wide** label column, and the short Usage counters
-paired **two-up** (`Runs`/`Tokens`, `Cost`/`Stats`) via `infoview::Row`. Both the
-headers and the fixed field labels pass this guard. It rejects an all-lowercase
-label; it is applied only to label sets that are Title-case by contract, never to
-the deliberately-lowercase key hints, config-state tags, or the **structured
-trigger sub-field labels** — those echo the config-key vocabulary verbatim
-(`board`, `pick_from`, …), the same lowercase-data exemption.
+(`Overview` / `Trigger` / `Activity` / `Usage` / `Health`, `infoview::Section`),
+laid out across the body as a responsive **multi-column grid** (`render_info`):
+two columns when the terminal is wide enough — sections packed greedily onto the
+shortest column — degrading to a single column when narrow, never clipping a long
+value. Within and across columns a **blank spacer** sits before every section but
+the first (in its column), every `Field` value aligns to one **page-wide** label
+column, and the short Usage counters pair **two-up** (`Runs`/`Tokens`,
+`Cost`/`Stats`) via `infoview::Row`. The `Trigger` section names the kind on a
+`Kind` row, then the structured config keys. Both the headers and the fixed field
+labels pass this guard. It rejects an all-lowercase label; it is applied only to
+label sets that are Title-case by contract, never to the deliberately-lowercase
+key hints, config-state tags, or the **structured trigger sub-field labels** —
+those echo the config-key vocabulary verbatim (`board`, `pick_from`, …), the same
+lowercase-data exemption.
 
 ## 2. Key-hint rendering
 
