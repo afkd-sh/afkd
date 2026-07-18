@@ -1693,17 +1693,23 @@ fn tag_style(color: bool, hue: Color) -> Style {
     }
 }
 
-/// The per-cell style for the `Last Activity` column (ADR-0030): a `Modifier::DIM` **recede** when
-/// the age is stale (past [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)), else
-/// plain — so a stale row dims and a just-active one keeps the full-weight row base. Deliberately
-/// **color-independent** (no `color` param): `DIM` fades the cell's own fg on any theme and stays
-/// legible over the selection bar without a forced `fg` (which vanishes on a light theme and would
-/// fight the selected stopped row's `DarkGray` fg), and it introduces **no new hue** — the age
-/// signal rides the grayscale/weight ladder, so it survives `NO_COLOR` too (tui-style.md §5).
-/// **Pure** — unit-tested without a terminal.
+/// The per-cell style for the `Last Activity` column (ADR-0030): a stale age (past
+/// [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW)) **recedes** to a muted
+/// `DarkGray` fg **and** `Modifier::DIM`, else plain — so a stale row reads as a distinctly
+/// muted gray while a just-active one keeps the full-weight row base. `DarkGray` is the same
+/// de-emphasis color the `Stopped` badge uses, so it stays in the existing muted vocabulary and
+/// stays legible over the selection bar (`SELECTION_BG` is deliberately darker than `DarkGray`).
+/// The two legs are **complementary**: with color the `DarkGray` fg carries the recede, and under
+/// `NO_COLOR` — where the fg is dropped — the `DIM` still carries the stale signal, so the age
+/// cue rides the grayscale/weight ladder and survives (tui-style.md §5). **Pure** — unit-tested
+/// without a terminal.
 fn liveness_style(stale: bool) -> Style {
     if stale {
-        Style::default().add_modifier(Modifier::DIM)
+        // `DarkGray` (ANSI bright-black) is the chosen shade; if it ever reads too light, swap in
+        // a custom `Color::Rgb(...)` here — this `fg` is the single knob.
+        Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::DIM)
     } else {
         Style::default()
     }
@@ -3411,10 +3417,16 @@ mod tests {
 
     #[test]
     fn liveness_style_dims_only_a_stale_cell() {
-        // The `Last Activity` emphasis is a `Modifier::DIM` when stale and
-        // plain otherwise — the "assert the style differs" leg at the paint boundary.
-        // Color-independent, so no `color` axis (the same DIM carries the signal under `NO_COLOR`).
+        // The `Last Activity` emphasis is a `DarkGray` fg + `Modifier::DIM`
+        // when stale and plain otherwise — the "assert the style differs" leg at the paint
+        // boundary. The fg + DIM are complementary: with color the fg mutes, and under `NO_COLOR`
+        // (fg dropped) the DIM alone still separates stale from fresh.
         let stale = liveness_style(true);
+        assert_eq!(
+            stale.fg,
+            Some(Color::DarkGray),
+            "a stale cell mutes to DarkGray"
+        );
         assert!(
             stale.add_modifier.contains(Modifier::DIM),
             "a stale cell recedes (DIM)"
@@ -3426,6 +3438,12 @@ mod tests {
             "a fresh cell keeps the full-weight base"
         );
         assert!(stale != fresh, "the two states render differently");
+        // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the two —
+        // fresh carries no DIM, so the stale signal survives when the palette is gone.
+        assert!(
+            stale.add_modifier != fresh.add_modifier,
+            "stale still differs from fresh via DIM when the fg is dropped (NO_COLOR)"
+        );
     }
 
     #[test]
@@ -3707,9 +3725,10 @@ mod tests {
     fn a_stale_activity_cell_recedes_while_a_fresh_one_keeps_full_weight() {
         // Two services in one frame —
         // `printouts` last active 27s ago (fresh) and `nightly` last active 37m ago (stale). The
-        // stale row's `Last Activity` cell renders DIM (recedes); the fresh one renders plain
-        // (full weight), in the *same* frame. Color on, so the dim is the one emphasis and
-        // introduces no new hue. A realistic mixed frame (both text bands), not a single placeholder.
+        // stale row's `Last Activity` cell renders muted (DarkGray fg + DIM, recedes); the fresh
+        // one renders plain (full weight, default fg), in the *same* frame. Color on, so the
+        // DarkGray mute is the emphasis and stays in the `Stopped`-badge muted vocabulary. A
+        // realistic mixed frame (both text bands), not a single placeholder.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3742,9 +3761,21 @@ mod tests {
             "the stale 37m cell recedes (DIM): {:?}",
             row_text(buf, stale_y, w)
         );
+        assert_eq!(
+            cell_fg(buf, stale_x, stale_y),
+            Some(Color::DarkGray),
+            "the stale 37m cell mutes to DarkGray: {:?}",
+            row_text(buf, stale_y, w)
+        );
         assert!(
             !cell_mod(buf, fresh_x, fresh_y).contains(Modifier::DIM),
             "the fresh 27s cell keeps the full-weight base (no DIM): {:?}",
+            row_text(buf, fresh_y, w)
+        );
+        assert_ne!(
+            cell_fg(buf, fresh_x, fresh_y),
+            Some(Color::DarkGray),
+            "the fresh 27s cell keeps its default fg, not the muted DarkGray: {:?}",
             row_text(buf, fresh_y, w)
         );
     }
