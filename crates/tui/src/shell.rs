@@ -36,7 +36,7 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
 use crate::layout::{
     self, card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
-    TREE_BODY_BAR,
+    TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
@@ -1834,6 +1834,46 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
     }
 }
 
+/// Mirrors [`peek_prefix_spans`], with one difference: a peek's *whole line* is untinted, so its
+/// guide can reuse the (empty) unselected [`row_style`]; a service row's line **is** tinted, so
+/// a no-fg guide span would still inherit the DarkGray via ratatui's line→cell→span cascade. The
+/// guide therefore sets [`Color::Reset`] under color — the terminal default fg, exactly what a
+/// running/idle sibling's connector already reads (its line sets no fg), so the two render an
+/// unbroken, constant-weight guide down the group. It sets no bg, so the row's selection bar is
+/// inherited unchanged. The content span is raw, so it inherits the whole-line tint and dims to
+/// DarkGray under `Stopped` exactly as today.
+///
+///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (reset fg / plain)
+///     then the content (raw, inherits the line).
+///   - a **top-level** `group none` row (connector `""`, so no prefix) ⇒ one raw span,
+///     byte-identical to today's flat cell — an emoji icon never starts with `├─`/`└─`, so
+///     there is no false split.
+///
+/// Under `!color` the guide style is plain and `row_line_style` is neutral, so the two adjacent
+/// same-style spans render byte-for-byte today's single-string cell — `NO_COLOR` is unchanged.
+/// **Pure**.
+fn service_prefix_spans(service: &str, color: bool) -> Vec<Span<'static>> {
+    let guide_style = if color {
+        Style::default().fg(Color::Reset)
+    } else {
+        Style::default()
+    };
+    match service
+        .strip_prefix(TREE_CONNECTOR_MID)
+        .map(|body| (TREE_CONNECTOR_MID, body))
+        .or_else(|| {
+            service
+                .strip_prefix(TREE_CONNECTOR_LAST)
+                .map(|body| (TREE_CONNECTOR_LAST, body))
+        }) {
+        Some((guide, body)) => vec![
+            Span::styled(guide.to_string(), guide_style),
+            Span::raw(body.to_string()),
+        ],
+        None => vec![Span::raw(service.to_string())],
+    }
+}
+
 /// Split a **real** peek's pre-rendered full-width line ([`peek_row_line`](crate::treeview))
 /// into spans so its rightmost `ST` glyph carries the tree's status hue and its leading group
 /// guide keeps full weight: the group guide + dim label/OUT/TOOK prefix via
@@ -1905,14 +1945,21 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             // A group with no crash, and every peek row, carry no state badge.
             RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
         },
-        // A service cell carries its composed `service` string verbatim — tree-connector,
-        // status icon, the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, or a reserved
-        // width-2 blank), then the name — all built in [`layout::service_row`]. The marker sits
-        // right of the status diamond, not masking it, and carries its own emoji presentation, so
-        // it reads at full weight under color and `NO_COLOR` alike (no per-cell style). A group
-        // cell likewise carries its icon-prefixed name raw (no marker).
+        // A service cell carries its composed `service` string — tree-connector, status icon,
+        // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, or a reserved width-2 blank),
+        // then the name — all built in [`layout::service_row`]. The marker sits right of the
+        // status diamond, not masking it, and carries its own emoji presentation, so it reads at
+        // full weight under `NO_COLOR`. The leading tree connector is peeled onto its own span
+        // ([`service_prefix_spans`]) so the structural guide stays full-weight while the content
+        // recedes under a state tint. A group cell carries its icon-prefixed name raw (no marker).
         Column::Service => match row.kind {
-            RowKind::Service { .. } => Cell::from(row.service.as_str()),
+            // Split the leading tree connector off the content so the structural `├─`/`└─`
+            // guide keeps full weight while a `Stopped` service's icon + name recede under the
+            // whole-line tint (mirrors the peek path, [`service_prefix_spans`]).
+            RowKind::Service { .. } => Cell::from(Line::from(service_prefix_spans(
+                row.service.as_str(),
+                color,
+            ))),
             // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`).
             RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
@@ -3514,6 +3561,108 @@ mod tests {
         assert!(
             whole.contains("└─ 🔹"),
             "the last member's connector + default icon is painted: {whole:?}",
+        );
+    }
+
+    #[test]
+    fn service_prefix_spans_peels_the_connector_at_a_reset_weight() {
+        // The pure split: a `├─`/`└─`-prefixed service string yields two spans — the guide at
+        // `Color::Reset` (terminal default, so it escapes the whole-line badge tint) and the
+        // content raw (no fg, so it inherits the line's state tint). Exercised with a realistic
+        // composed string (connector + wide default icon + reconcile-marker blank + name), not a
+        // placeholder, for both connectors and both color values.
+        for connector in [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST] {
+            let service = format!("{connector}🔹   harbour_grooming");
+            let spans = service_prefix_spans(&service, true);
+            assert_eq!(spans.len(), 2, "connector row splits into guide + content");
+            assert_eq!(spans[0].content, connector, "guide span is the connector");
+            assert_eq!(
+                spans[0].style.fg,
+                Some(Color::Reset),
+                "the guide reads terminal-default fg, not the badge tint"
+            );
+            assert!(
+                spans[1].content.ends_with("harbour_grooming"),
+                "content span carries the icon + name: {:?}",
+                spans[1].content
+            );
+            assert_eq!(
+                spans[1].style.fg, None,
+                "content sets no fg — it inherits the whole-line state tint"
+            );
+
+            // Under `!color` the guide is plain (no fg), so the two spans re-join to today's
+            // flat cell byte-for-byte.
+            let plain = service_prefix_spans(&service, false);
+            assert_eq!(
+                plain[0].style.fg, None,
+                "the guide carries no fg under !color"
+            );
+        }
+
+        // A top-level (`group none`) row has no connector — one raw span, byte-identical to
+        // today's single-string cell; an emoji icon never opens a false split.
+        let flat = service_prefix_spans("🔹   harbour_dev", true);
+        assert_eq!(flat.len(), 1, "a connector-less row stays one span");
+        assert_eq!(flat[0].content, "🔹   harbour_dev");
+        assert_eq!(
+            flat[0].style.fg, None,
+            "no tint on a connector-less content span"
+        );
+    }
+
+    #[test]
+    fn a_stopped_service_keeps_its_tree_connector_at_full_weight() {
+        // Under color, the Stopped row's `└─` connector must escape the whole-line DarkGray
+        // tint that dims its name, and must read the *same* weight as the Idle sibling's `├─`
+        // connector — an unbroken guide down the group.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let mut idle = CardModel::seed("harbour_dev", "trello", false);
+        idle.badge = Badge::Idle;
+        let mut stopped = CardModel::seed("harbour_grooming", "trello", false);
+        stopped.badge = Badge::Stopped;
+        let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
+        for card in &mut m.cards {
+            card.group = "harbour.conf".to_string();
+        }
+        m.select_initial(); // row 0 — the harbour.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        let (w, h) = (120u16, 12u16);
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        // The `(x, y)` of the first cell holding `g` on the row carrying `name`.
+        let cell_at = |name: &str, g: &str| -> (u16, u16) {
+            let y = (0..h - 1)
+                .find(|&y| row_text(buf, y, w).contains(name))
+                .unwrap_or_else(|| panic!("service {name:?} not rendered"));
+            let x = (0..w)
+                .find(|&x| glyph(buf, x, y) == g)
+                .unwrap_or_else(|| panic!("glyph {g:?} not on the {name:?} row"));
+            (x, y)
+        };
+
+        // Stopped row: the connector escapes the tint while the name still recedes.
+        let (cx, cy) = cell_at("harbour_grooming", "└");
+        let (nx, ny) = cell_at("harbour_grooming", "v"); // first letter of the name
+        assert_ne!(
+            cell_fg(buf, cx, cy),
+            Some(Color::DarkGray),
+            "the Stopped service's connector escapes the whole-line dim"
+        );
+        assert_eq!(
+            cell_fg(buf, nx, ny),
+            Some(Color::DarkGray),
+            "the Stopped service's name still recedes (the receded look is preserved)"
+        );
+
+        // The Stopped connector reads the *same* weight as the Idle sibling's — a
+        // constant-weight guide, asserted as a read-equality of the two buffer cells.
+        let (ix, iy) = cell_at("harbour_dev", "├");
+        assert_eq!(
+            cell_fg(buf, cx, cy),
+            cell_fg(buf, ix, iy),
+            "the Stopped and Idle connectors read one unbroken weight down the group"
         );
     }
 
