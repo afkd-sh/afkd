@@ -186,12 +186,13 @@ pub enum RowKind {
         /// Whether the service's definition drifted across a reload but is still running on
         /// the old recipe (ADR-0028) — the `*` stale sigil, staged for the operator's `r`.
         stale: bool,
-        /// The running fire's elapsed time, appended to the `▶ Busy` badge as `Busy
-        /// {elapsed}` (ADR-0030). `Some` **only** for a live `Busy` fire (`badge == Busy` and
-        /// `in_flight_since == Some`); every other badge, and an idle card, carries `None`.
-        /// The clock source is the card's `in_flight_since` against the front-end clock, so it
-        /// ticks off the heartbeat exactly like the `Last Activity` age it used to share a cell
-        /// with — rendered next to the badge now, never in the age cell.
+        /// The state's elapsed time, appended to the badge as `{label} {elapsed}` (ADR-0030).
+        /// `Some` for three badges, each from its own clock: a live `Busy` fire from
+        /// `in_flight_since` (the running fire's age), and a transitional `Starting`/`Stopping`
+        /// from `state_entered_at` (the dwell time in that state). Every other badge, and an
+        /// idle card, carries `None`. All read the front-end clock, so the value ticks off the
+        /// heartbeat exactly like the `Last Activity` age — rendered next to the badge now,
+        /// never in the age cell.
         elapsed: Option<String>,
     },
     /// A group header row: whether the group is collapsed (its members hidden) and whether
@@ -547,19 +548,20 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
                 // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
                 // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
-                // remap — the model already carries the truthful drain state. The run elapsed
-                // (below) is gated on `Badge::Busy`, so a card that has flipped to `Stopping`
-                // drops it — the badge word alone carries the drain (Decision 1).
+                // remap — the model already carries the truthful drain state.
                 let badge = card.badge;
                 let next = next_cell(card, now);
-                // The running fire's elapsed rides the `▶ Busy` badge (`Busy {elapsed}`) —
-                // computed once here, where the card + `now` live, and gated on a live `Busy`
-                // fire so no other badge (nor an idle card) carries it. Same clock source
-                // (`in_flight_since`) and formatter the retired liveness `busy` facet used.
-                let elapsed = (badge == Badge::Busy)
-                    .then_some(card.in_flight_since)
-                    .flatten()
-                    .map(|since| format_elapsed(now.saturating_duration_since(since)));
+                // The elapsed rides three badges, each off its own clock — computed once here,
+                // where the card + `now` live: a live `▶ Busy` fire shows the running fire's age
+                // (`in_flight_since`), a transitional `Starting`/`Stopping` shows its dwell time
+                // in that state (`state_entered_at`), and no other badge (nor an idle card)
+                // carries one. Same `format_elapsed` and front-end clock throughout.
+                let elapsed = match badge {
+                    Badge::Busy => card.in_flight_since,
+                    Badge::Starting | Badge::Stopping => card.state_entered_at,
+                    _ => None,
+                }
+                .map(|since| format_elapsed(now.saturating_duration_since(since)));
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the flex Service
                 // cell, which grows to fill the leftover width, so it never clips. A **top-level**
@@ -2091,50 +2093,93 @@ mod tests {
     }
 
     #[test]
-    fn executing_icon_agrees_with_the_busy_badge_elapsed() {
-        // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
-        // icon's size and the `▶ Busy` badge's run elapsed read the one `in_flight_since` truth,
-        // not a third notion of busyness. Over one card walked across a live-fire Busy, a
-        // live-fire drain, a settling drain, and parked, assert two invariants against the built
-        // row: the *icon* is large ⟺ a fire is in flight (any badge), and the *badge elapsed* is
-        // `Some` ⟺ a `Busy` fire is in flight (the gated running signal — a draining `Stopping`
-        // fire runs the icon large but no longer carries the elapsed, Decision 1).
+    fn badge_elapsed_reads_each_badges_own_clock() {
+        // The badge elapsed rides three states, each off its own clock (the layout gate):
+        // a live `▶ Busy` fire shows the *run* age (`in_flight_since`), a transitional
+        // `Starting`/`Stopping` shows its *dwell* time in that state (`state_entered_at`),
+        // and every other badge carries none. Over one card walked across the states, assert
+        // the value comes from the right clock — including a `Stopping` whose `in_flight_since`
+        // is cleared (a settling drain) that still shows a dwell elapsed, which the Busy clock
+        // could never produce (source is genuinely distinct, not coincidentally shadowed).
         let now = Instant::now();
-        let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
+        let dwell = Duration::from_secs(5 * 60 + 2); // 5m 2s in the state
+        let run = Duration::from_secs(42); // 42s of a live fire
+        let entered = now - dwell;
+        let fired = now - run;
+        let want_dwell = Some(format_elapsed(dwell)); // "5m 2s"
+        let want_run = Some(format_elapsed(run)); // "42s"
         let mut m = model();
-        for (badge, in_flight) in [
-            (Badge::Busy, Some(now)),     // live fire
-            (Badge::Stopping, Some(now)), // drain, fire still running
-            (Badge::Stopping, None),      // settling drain, fire cleared
-            (Badge::Idle, None),          // parked
+        // (badge, in_flight_since, state_entered_at, expected badge elapsed).
+        for (badge, in_flight, state_at, want) in [
+            (Badge::Busy, Some(fired), Some(entered), want_run.clone()), // run age, not dwell
+            (Badge::Starting, None, Some(entered), want_dwell.clone()),  // dwell, no fire clock
+            (
+                Badge::Stopping,
+                Some(fired),
+                Some(entered),
+                want_dwell.clone(),
+            ), // dwell, not run
+            (Badge::Stopping, None, Some(entered), want_dwell.clone()), // settling drain: dwell survives a cleared fire clock
+            (Badge::Idle, None, Some(entered), None),                   // no composite
+            (Badge::Stopped, None, Some(entered), None),
+            (Badge::Crashed, None, Some(entered), None),
         ] {
             m.cards[0].badge = badge;
             m.cards[0].in_flight_since = in_flight;
-            let firing = in_flight.is_some();
+            m.cards[0].state_entered_at = state_at;
             let v = view(&m, now);
             let row = service_rows(&v)[0];
-            let icon_large = is_large(card_icon(&m.cards[0]));
-            assert_eq!(firing, icon_large, "{badge:?}: in-flight ⟺ large icon");
-            // The badge elapsed shows iff a *Busy* fire is in flight — a draining `Stopping`
-            // fire is in flight (large icon) yet carries no elapsed.
-            let want_elapsed = badge == Badge::Busy && firing;
             assert_eq!(
-                elapsed_of(row).is_some(),
-                want_elapsed,
-                "{badge:?}: Busy-in-flight ⟺ badge elapsed",
+                elapsed_of(row),
+                want,
+                "{badge:?} (in_flight={in_flight:?}) badge elapsed",
             );
         }
-        // `Starting` is the one intentional gap (called out in `is_executing`): its init/arming
-        // executes — large icon — but there is no fire clock yet, so no badge elapsed shows.
-        m.cards[0].badge = Badge::Starting;
+    }
+
+    #[test]
+    fn executing_icon_agrees_with_the_in_flight_fire() {
+        // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
+        // icon's size and the fire clock read the one `in_flight_since` truth, not a third notion
+        // of busyness. The *icon* is large ⟺ a fire is in flight (any badge) **or** the card is
+        // arming (`Starting`, whose init executes with no fire clock yet — the intentional gap
+        // called out in `is_executing`).
+        let now = Instant::now();
+        let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
+        let mut m = model();
+        for (badge, in_flight, want_large) in [
+            (Badge::Busy, Some(now), true),     // live fire
+            (Badge::Stopping, Some(now), true), // drain, fire still running
+            (Badge::Stopping, None, false),     // settling drain, fire cleared
+            (Badge::Starting, None, true),      // arming: init executes, no fire clock yet
+            (Badge::Idle, None, false),         // parked
+        ] {
+            m.cards[0].badge = badge;
+            m.cards[0].in_flight_since = in_flight;
+            assert_eq!(
+                is_large(card_icon(&m.cards[0])),
+                want_large,
+                "{badge:?}: executing ⟺ large icon",
+            );
+        }
+    }
+
+    #[test]
+    fn badge_elapsed_ticks_off_the_render_clock() {
+        // The dwell elapsed advances with the front-end clock (the 1 Hz heartbeat feeds a fresh
+        // `now`), exactly like the Busy run age — nav does not advance it, only a new `now` does.
+        // Feed the same `Stopping` card two render clocks 5s apart and watch its elapsed climb.
+        let mut m = model();
+        m.cards[0].badge = Badge::Stopping;
         m.cards[0].in_flight_since = None;
-        let v = view(&m, now);
-        let row = service_rows(&v)[0];
-        assert!(
-            is_large(card_icon(&m.cards[0])),
-            "Starting ⇒ large icon (init executes)"
-        );
-        assert_eq!(elapsed_of(row), None, "Starting has no fire clock yet");
+        let entered = Instant::now();
+        m.cards[0].state_entered_at = Some(entered);
+        let at = |d: Duration| {
+            let v = view(&m, entered + d);
+            elapsed_of(service_rows(&v)[0])
+        };
+        assert_eq!(at(Duration::from_secs(8)), Some("8s".to_string()));
+        assert_eq!(at(Duration::from_secs(75)), Some("1m 15s".to_string()));
     }
 
     #[test]
@@ -3199,6 +3244,10 @@ mod tests {
     fn liveness_shows_the_for_elapsed_for_a_busy_service_and_is_blank_otherwise() {
         let mut m = model();
         let t = m.started;
+        // Park the second card to `Idle` — a normal armed, waiting service — so it is the
+        // genuinely-idle comparison below (a bare seed is `Starting`, which now carries a
+        // dwell elapsed and would not be the "never-active, no elapsed" case).
+        m.cards[1].badge = Badge::Idle;
         m.apply(
             ServiceEvent::FireStarted {
                 service: "deploy_stage".into(),
@@ -4202,8 +4251,10 @@ mod tests {
         let now = m.started + Duration::from_secs(134);
         let v = view(&m, now);
 
-        // The still-draining busy card: `stopping`, and — per Decision 1 — no run elapsed on
-        // the (non-`Busy`) badge and a blank `Last Activity` cell. Rows carry the tree
+        // The still-draining busy card: `stopping`, now carrying its **dwell** elapsed (time
+        // since it entered Stopping, from `state_entered_at` — it entered at `m.started`, so
+        // 134s = "2m 14s"), and a blank `Last Activity` cell (no output anchor). The dwell
+        // sources `state_entered_at`, not the in-flight fire clock. Rows carry the tree
         // connector on the name, so match on the suffix.
         let busy = service_rows(&v)
             .into_iter()
@@ -4216,8 +4267,8 @@ mod tests {
         );
         assert_eq!(
             elapsed_of(busy),
-            None,
-            "a draining Stopping card carries no badge elapsed (Decision 1): {:?}",
+            Some("2m 14s".to_string()),
+            "a draining Stopping card shows its dwell elapsed: {:?}",
             elapsed_of(busy),
         );
         assert_eq!(

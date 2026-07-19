@@ -289,12 +289,13 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// ADR-0030 `Last Activity` last-output-age column, which is a fixed-width cell here).
 ///
 /// The `State` column width: the glyph + space + widest label — but the widest cell is no
-/// longer a bare label. A live `▶ Busy` fire appends its run elapsed as `Busy {elapsed}`
-/// (ADR-0030), so the reserve holds that composite at the 3-digit-day ceiling —
-/// `▶`(1), ` `(1), `Busy`(4), ` `(1), `365d 23h`(8) = 15 — which also clears the wider bare
-/// labels (`Starting`/`Stopping` → glyph, space, 8 = 10). A `Constraint::Length` cell truncates
-/// without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
-const STATE_COL_WIDTH: u16 = 15;
+/// longer a bare label. Three badges append an elapsed as `{label} {elapsed}` (ADR-0030): a
+/// live `▶ Busy` fire (its run age) and a transitional `Starting`/`Stopping` (its dwell time).
+/// The widest composite at the 3-digit-day ceiling is `■ Stopping 365d 23h` —
+/// `■`(1), ` `(1), `Stopping`(8), ` `(1), `365d 23h`(8) = 19 (`Starting` is identical width) —
+/// which also clears the shorter `▶ Busy` composite and the bare labels. A `Constraint::Length`
+/// cell truncates without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
+const STATE_COL_WIDTH: u16 = 19;
 /// The `Trigger` column width.
 const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
@@ -698,9 +699,9 @@ fn color_enabled() -> bool {
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
 /// unconditionally (`crashed` and `busy` bold; `stopped` dims) so the no-color render
 /// still carries the signal. When `color`, the palette fg is layered on **additively**
-/// (the modifier stays): `starting`/`stopping` are bright white, `busy` is cyan (the one
-/// accent), `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral. All
-/// `Color` decisions live here, never on the neutral `Row`.
+/// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
+/// cyan (the one accent), `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral.
+/// All `Color` decisions live here, never on the neutral `Row`.
 fn badge_style(badge: Badge, color: bool) -> Style {
     let base = match badge {
         // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
@@ -714,8 +715,9 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         return base;
     }
     match badge {
-        // The arming/draining states pop in bright white against the dimmed table.
-        Badge::Starting | Badge::Stopping => base.fg(Color::White),
+        // The arming/draining states pop in yellow — transitional/caution against the dimmed
+        // table (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
+        Badge::Starting | Badge::Stopping => base.fg(Color::Yellow),
         // `busy` is the lone accent — cyan reads "in progress", not a health verdict.
         Badge::Busy => base.fg(Color::Cyan),
         Badge::Crashed => base.fg(Color::Red),
@@ -729,18 +731,18 @@ fn badge_style(badge: Badge, color: bool) -> Style {
 /// state cells can never drift (ADR-0064). Owns its strings (`glyph().to_string()`; `label()`
 /// is `'static`), so the cell borrows nothing from the row.
 ///
-/// When `elapsed` is `Some` (a live `▶ Busy` fire, ADR-0030), the run's elapsed appends to the
-/// label as `Busy {elapsed}` — the running signal reads next to its badge instead of at the
-/// far-right `Last Activity` cell. The whole label inherits the badge's own accent
-/// ([`badge_style`], unchanged: `Busy` is cyan+bold), so the elapsed carries the same tint. Only
-/// [`Badge::Busy`] is ever passed a `Some` here (the caller gates it), so no other state grows a
-/// composite label.
+/// When `elapsed` is `Some` (ADR-0030), it appends to the label as `{label} {elapsed}` — the
+/// signal reads next to its badge instead of at the far-right `Last Activity` cell. The whole
+/// label inherits the badge's own accent ([`badge_style`], unchanged), so the elapsed carries
+/// the same tint. The caller passes a `Some` for a live `▶ Busy` fire (its run age) and a
+/// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
+/// grows no composite label.
 fn badge_cell(badge: Badge, elapsed: Option<&str>, color: bool) -> Cell<'static> {
     Cell::from(Line::from(badge_state_text(badge, elapsed))).style(badge_style(badge, color))
 }
 
-/// The exact text a `State` cell renders — `"{glyph} {label}"`, with the run elapsed appended
-/// as `{label} {elapsed}` for a live `▶ Busy` fire ([`badge_cell`]). Factored out so the
+/// The exact text a `State` cell renders — `"{glyph} {label}"`, with the elapsed appended
+/// as `{label} {elapsed}` whenever the caller supplies one ([`badge_cell`]). Factored out so the
 /// [`state_cell_fits_its_column`](tests::state_cell_fits_its_column) width-pin measures the same
 /// string the cell paints, not a re-typed copy of the composition.
 fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
@@ -2858,6 +2860,17 @@ mod tests {
         // No color is layered when off.
         assert_eq!(badge_style(Badge::Busy, false).fg, None);
         assert_eq!(badge_style(Badge::Crashed, false).fg, None);
+        // The transitional states carry their signal in the label word + elapsed, not a
+        // modifier — so with color off they are the bare default: no fg, no added modifier.
+        for badge in [Badge::Starting, Badge::Stopping] {
+            let style = badge_style(badge, false);
+            assert_eq!(style.fg, None, "{badge:?} adds no color when off");
+            assert_eq!(
+                style,
+                Style::default(),
+                "{badge:?} is the bare baseline when off"
+            );
+        }
     }
 
     #[test]
@@ -2875,10 +2888,10 @@ mod tests {
             stopped.add_modifier.contains(Modifier::DIM),
             "stopped keeps dim under color"
         );
-        // The arming/draining states pop bright white; busy is the lone cyan accent
-        // (keeping its bold); stopped dark-gray; idle stays neutral.
-        assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::White));
-        assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::White));
+        // The arming/draining states pop yellow (transitional/caution); busy is the lone cyan
+        // accent (keeping its bold); stopped dark-gray; idle stays neutral.
+        assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::Yellow));
+        assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::Yellow));
         let busy = badge_style(Badge::Busy, true);
         assert_eq!(busy.fg, Some(Color::Cyan));
         assert!(
@@ -3524,10 +3537,15 @@ mod tests {
         let h = 12u16;
         let now = m.started + Duration::from_secs(90);
 
+        // Locate the group header by its icon (📜), not its name: since the State column widened
+        // to fit the `Stopping {elapsed}` composite (+4 cells), the flex Service column squeezes
+        // at 80 and the name truncates (`web.conf` → `web.con`) — but the Liveness age still
+        // renders in its fixed cell, which is what this test pins. The header is the *first* 📜
+        // row (the selected-group footer at the bottom echoes the icon too).
         let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
             let buf = t.backend().buffer();
             (0..h)
-                .find(|&y| row_text(buf, y, w).contains("web.conf"))
+                .find(|&y| row_text(buf, y, w).contains("📜"))
                 .map(|y| row_text(buf, y, w))
                 .expect("the group header row renders")
         };
@@ -3898,11 +3916,13 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
 
         // A fixed-`Length` `Table` cell truncates without an ellipsis, so every `State` cell —
-        // the bare badge labels *and* the live `▶ Busy {elapsed}` composite (ADR-0030) — must
-        // fit STATE_COL_WIDTH, or a long-running row's badge silently clips. The width is
+        // the bare badge labels *and* every `{label} {elapsed}` composite (ADR-0030) — must fit
+        // STATE_COL_WIDTH, or a long-running row's badge silently clips. The width is
         // format-**derived** (the 3-digit-day elapsed ceiling), so drive `badge_state_text` (the
         // exact string `badge_cell` paints) with the real formatter at every unit band up to that
-        // ceiling and pin the worst case, not a hand-typed string.
+        // ceiling and pin the worst case, not a hand-typed string. The three composite-bearing
+        // badges are Busy (run age) and the transitional Starting/Stopping (dwell time); the
+        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve.
         let bounds = [
             0u64,
             59,
@@ -3913,13 +3933,15 @@ mod tests {
             86_400,
             365 * 86_400 + 23 * 3600,
         ];
-        for &e in &bounds {
-            let elapsed = format_elapsed(Duration::from_secs(e));
-            let text = badge_state_text(Badge::Busy, Some(&elapsed));
-            assert!(
-                UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
-                "the busy State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
-            );
+        for badge in [Badge::Busy, Badge::Starting, Badge::Stopping] {
+            for &e in &bounds {
+                let elapsed = format_elapsed(Duration::from_secs(e));
+                let text = badge_state_text(badge, Some(&elapsed));
+                assert!(
+                    UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
+                    "the {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
+                );
+            }
         }
         // Every bare badge label (no elapsed) fits too — the widest is `Starting`/`Stopping`.
         for badge in [
@@ -3945,23 +3967,31 @@ mod tests {
     }
 
     #[test]
-    fn badge_state_text_appends_elapsed_only_for_busy() {
-        // The `State` cell composition (ADR-0030): a live `▶ Busy` fire renders
-        // `▶ Busy {elapsed}` — glyph, label, then the run elapsed — while every other badge, and
-        // a `Busy` with no elapsed, renders the bare `{glyph} {label}`. The elapsed rides the
-        // badge, so the running clock reads next to the state word, not in the far-right cell.
+    fn badge_state_text_appends_elapsed_for_any_some() {
+        // The `State` cell composition (ADR-0030): given a `Some` elapsed, `badge_state_text`
+        // renders `{glyph} {label} {elapsed}` for *any* badge — the gating of *which* badges
+        // carry one lives in the layout, not here. The caller feeds a `Some` for a live `▶ Busy`
+        // fire (run age) and a transitional `Starting`/`Stopping` (dwell time), so the elapsed
+        // reads next to the state word, not in the far-right cell.
         assert_eq!(
             badge_state_text(Badge::Busy, Some("3m 45s")),
             "▶ Busy 3m 45s",
             "a live Busy fire carries its run elapsed on the badge"
         );
         assert_eq!(
-            badge_state_text(Badge::Busy, None),
-            "▶ Busy",
-            "a Busy badge with no in-flight elapsed is the bare label"
+            badge_state_text(Badge::Stopping, Some("8m")),
+            "■ Stopping 8m",
+            "a draining Stopping carries its dwell time on the badge"
         );
-        // Other badges never carry an elapsed (the caller only ever passes `Some` for `Busy`).
+        assert_eq!(
+            badge_state_text(Badge::Starting, Some("1m 2s")),
+            "◌ Starting 1m 2s",
+            "an arming Starting carries its dwell time on the badge"
+        );
+        // A `None` elapsed renders the bare `{glyph} {label}` for every badge.
+        assert_eq!(badge_state_text(Badge::Busy, None), "▶ Busy");
         assert_eq!(badge_state_text(Badge::Stopping, None), "■ Stopping");
+        assert_eq!(badge_state_text(Badge::Starting, None), "◌ Starting");
         assert_eq!(badge_state_text(Badge::Idle, None), "● Idle");
         assert_eq!(badge_state_text(Badge::Crashed, None), "✕ Crashed");
     }
@@ -3992,6 +4022,54 @@ mod tests {
             !text.contains("busy "),
             "the lowercase `busy …` composite is gone from the age cell: {text:?}"
         );
+    }
+
+    #[test]
+    fn transitional_rows_show_a_yellow_dwell_elapsed_in_the_state_cell() {
+        // End-to-end through the real list render: two transitional services in one
+        // frame — `arming` in `Starting` for 1m 2s, `draining` in `Stopping` for 3m 5s (a wedged
+        // drain worth watching). Each `State` cell shows `{label} {elapsed}` painted Yellow
+        // (transitional/caution), distinct from a Busy cyan. Realistic dwell times across the
+        // minute boundary, both bands, in the same colored frame.
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("arming", "manual", false),
+                CardModel::seed("draining", "manual", false),
+            ],
+        );
+        let (w, h) = (120u16, 12u16);
+        let now = m.started + Duration::from_secs(10 * 60);
+        m.cards[0].badge = Badge::Starting;
+        m.cards[0].state_entered_at = Some(now - Duration::from_secs(62)); // 1m 2s arming
+        m.cards[1].badge = Badge::Stopping;
+        m.cards[1].state_entered_at = Some(now - Duration::from_secs(3 * 60 + 5)); // 3m 5s draining
+        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let buf = terminal.backend().buffer();
+
+        for (name, want, glyph) in [
+            ("arming", "◌ Starting 1m 2s", "◌"),
+            ("draining", "■ Stopping 3m 5s", "■"),
+        ] {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(name))
+                .unwrap_or_else(|| panic!("the {name} row renders"));
+            let row = row_text(buf, y, w);
+            assert!(
+                row.contains(want),
+                "the {name} State cell shows the dwell composite {want:?}: {row:?}"
+            );
+            // The whole badge (glyph + label + elapsed) is Yellow. Probe the glyph cell, which
+            // starts the styled `State` cell.
+            let gx = text_col(buf, y, w, glyph).unwrap_or_else(|| panic!("the {name} glyph"));
+            assert_eq!(
+                cell_fg(buf, gx, y),
+                Some(Color::Yellow),
+                "the {name} transitional badge is Yellow: {row:?}"
+            );
+        }
     }
 
     #[test]
