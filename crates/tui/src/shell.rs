@@ -918,6 +918,23 @@ fn render_list(
         // now load-bearing dependency) parks the freed width on the right edge.
         .flex(Flex::Start);
 
+    // Bias the scroll offset down far enough that a selected, expanded service's trailing peek
+    // tail clears the viewport floor (ratatui's `TableState` follows the *selected* row, and a
+    // peek is non-selectable, so nothing else drags the tail into view — worst on the last
+    // service, where no selectable row follows). `peek_floor_offset` bounds the bias by the
+    // service's own row, so the service never scrolls off the top, and only ever bumps the offset
+    // **down** — a natural offset that already shows the tail, and every unexpanded frame, is
+    // untouched. ratatui *retains* a pre-set offset that keeps the selected row visible
+    // (`get_row_bounds`), so this survives the render and `render_peek_rails` inherits it.
+    if let Some(sel) = view.selected {
+        let body_rows = chunks[1].height.saturating_sub(1) as usize;
+        if let Some(want) = peek_floor_offset(&view.rows, sel, body_rows) {
+            if want > table_state.offset() {
+                *table_state.offset_mut() = want;
+            }
+        }
+    }
+
     frame.render_stateful_widget(table, chunks[1], table_state);
 
     // Overpaint each real activity-peek row's full-width line into its full-content-width rect,
@@ -986,6 +1003,33 @@ fn render_peek_rails(
             rect,
         );
     }
+}
+
+/// The minimum table scroll offset that keeps the **selected** service's trailing activity-peek
+/// tail on-screen, or `None` when the selected row has no peek run beneath it (nothing to bias).
+///
+/// The list has no scroll of its own: ratatui's `TableState` owns the offset and only ever moves
+/// it to keep the *selected* row visible (`get_row_bounds`). Peek rows are non-selectable, so an
+/// expanded service's peek tail can spill below the viewport floor with no selectable row past it
+/// to drag the offset down — the bug is worst on the last service, where nothing follows. This
+/// pre-biases the offset so `render_list` can pull that tail into view without touching the
+/// selection-follows model (the caller only ever bumps the offset **down-scroll**, never up).
+///
+/// `body_rows` is the table body's height (the chunk height less the one header row, matching
+/// [`render_peek_rails`]'s `1 +` screen-offset arithmetic). `None` (no peek run) leaves the offset
+/// untouched, so every normal frame is unchanged. **Pure.**
+fn peek_floor_offset(rows: &[Row], selected: usize, body_rows: usize) -> Option<usize> {
+    // Walk the run of Peek rows immediately after the selected service to its tail index.
+    let mut tail = selected;
+    while tail + 1 < rows.len() && matches!(rows[tail + 1].kind, RowKind::Peek { .. }) {
+        tail += 1;
+    }
+    if tail == selected {
+        return None; // the selected row carries no trailing peek — nothing to bias.
+    }
+    // The smallest offset that lands `tail` on the last body row, but never past `selected` (so
+    // the service stays visible and ratatui retains our pre-set offset across the render).
+    Some((tail + 1).saturating_sub(body_rows).min(selected))
 }
 
 /// The height of a run-view pane's title band (ADR-0071): a fixed `Tree`/`Log` label styled
@@ -6281,6 +6325,173 @@ mod tests {
             st_col - label_end > 3,
             "a run of blanks separates the left label from the right-flushed rail: {text:?}"
         );
+    }
+
+    /// Seed the three-service [`multi_service_model`] and give the **last** service (`charlie`)
+    /// a finished run — a `Workflow` container with three closed `Cmd` children (the newest
+    /// labelled `LASTLEAF`) — so its expanded peek is a multi-row branch (the workflow ancestor
+    /// plus three leaves) whose tail is `LASTLEAF`. Returned selected-on-`charlie` and expanded,
+    /// so the caller renders the exact repro: the last service's peek tail sits below the last
+    /// selectable row. `set_list_content_width` is left to the render helper's caller.
+    fn last_service_peeked_model() -> crate::model::DashboardModel {
+        use crate::model::UiIntent;
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
+        let at = StampTime {
+            year: 2026,
+            month: 7,
+            day: 16,
+            hour: 9,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        };
+        let mut m = multi_service_model();
+        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
+            node: TraceNode {
+                id,
+                parent,
+                kind,
+                label: label.into(),
+                detail: String::new(),
+            },
+            at,
+        };
+        let close = |id| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms: 1_200,
+            out: Some(OutSize::Lines(14)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        // A `wf greet` container with three `Cmd` leaves, newest (`LASTLEAF`) opened last so it
+        // is the branch's tail row.
+        m.apply_trace("charlie", open(1, None, NodeKind::Workflow, "greet"));
+        for (id, label) in [(2, "leaf-a"), (3, "leaf-b"), (4, "LASTLEAF")] {
+            m.apply_trace("charlie", open(id, Some(1), NodeKind::Cmd, label));
+        }
+        for id in [2, 3, 4, 1] {
+            m.apply_trace("charlie", close(id));
+        }
+        m.select_initial();
+        m.apply_intent(UiIntent::SelectLast); // onto `charlie`, the last service
+        m.apply_intent(UiIntent::ToggleCollapse); // expand its activity peek
+        m
+    }
+
+    #[test]
+    fn last_service_peek_tail_scrolls_into_view() {
+        // Expand the **last** service's peek under a viewport shorter than
+        // `service_row + peek`, and the trailing peek row (`LASTLEAF`) is dragged into the drawn
+        // body — the list has no scroll of its own, so nothing but this offset bias reveals it.
+        // The selected service stays visible (never scrolled off the top).
+        // Observed through the real list render on the realistic rich fixture (a workflow branch
+        // with three leaves), not a one-line placeholder.
+        let mut m = last_service_peeked_model();
+        // A short viewport: charlie (1) + its peek (workflow ancestor + 3 leaves = 4) is 5 rows,
+        // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
+        // offset must advance to reveal the tail.
+        let (w, h) = (120u16, 9u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let whole = whole_buf(buf, w, h);
+        assert!(
+            whole.contains("LASTLEAF"),
+            "the last peek row is dragged into the drawn body: {whole:?}"
+        );
+        assert!(
+            whole.contains("charlie"),
+            "the selected service stays visible — not scrolled off the top: {whole:?}"
+        );
+        // Prove the offset actually advanced (the test isn't vacuous): the first service scrolled
+        // off the top of the body.
+        assert!(
+            !whole.contains("alpha"),
+            "the body scrolled past the top service: {whole:?}"
+        );
+    }
+
+    #[test]
+    fn an_unexpanded_last_service_keeps_the_top_of_the_list() {
+        // Selection-follows for a **normal** (unexpanded) row is unchanged — with no peek
+        // run beneath the selected last service, the offset is never biased, so the natural
+        // top-of-list frame renders (alpha still visible, no spurious down-scroll). This is the
+        // `peek_floor_offset` → `None` path, observed through the real render.
+        use crate::model::UiIntent;
+        let mut m = multi_service_model();
+        m.select_initial();
+        m.apply_intent(UiIntent::SelectLast); // onto `charlie`, but do NOT expand
+        let (w, h) = (120u16, 9u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        // All three services fit and render from the top — no bias moved the offset.
+        for name in ["alpha", "bravo", "charlie"] {
+            assert!(
+                whole.contains(name),
+                "the unexpanded frame shows {name} from the top of the list: {whole:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn peek_floor_offset_biases_only_a_peek_run_below_the_floor() {
+        // The offset math, proven independently of ratatui: a selected service with a trailing
+        // peek run below the floor returns a `Some(want)` bounded by both the service index and
+        // `tail + 1 - body_rows`; no peek run returns `None`; a peek run that already fits returns
+        // a floor the caller (`want > offset`) leaves alone.
+        let svc = |kind: RowKind| Row {
+            service: String::new(),
+            name: String::new(),
+            trigger: String::new(),
+            liveness: String::new(),
+            liveness_stale: false,
+            next: String::new(),
+            next_far: false,
+            kind,
+        };
+        let service = || {
+            svc(RowKind::Service {
+                badge: crate::model::Badge::Idle,
+                orphan: false,
+                stale: false,
+                elapsed: None,
+            })
+        };
+        let peek = || {
+            svc(RowKind::Peek {
+                status: Some(crate::tracetree::NodeStatus::Ok),
+            })
+        };
+        // alpha, bravo, charlie(sel=2) + a 4-row peek run (indices 3..=6). tail = 6.
+        let rows: Vec<Row> = vec![
+            service(),
+            service(),
+            service(),
+            peek(),
+            peek(),
+            peek(),
+            peek(),
+        ];
+        // (a) body_rows = 5: the whole charlie block (service + 4 peek) fits, so `want` is the
+        // service index (the cap), not the deeper `tail + 1 - body_rows = 2` — here they coincide
+        // at 2, and the cap guarantees the service stays visible.
+        assert_eq!(peek_floor_offset(&rows, 2, 5), Some(2));
+        // A taller body needs less scroll: body_rows = 6 → want = tail + 1 - 6 = 1 (< the cap 2).
+        assert_eq!(peek_floor_offset(&rows, 2, 6), Some(1));
+        // A body tall enough to already show the tail from offset 0 → want saturates to 0, so the
+        // caller (`want > offset`) never bumps.
+        assert_eq!(peek_floor_offset(&rows, 2, 7), Some(0));
+        // (b) no peek run beneath the selected row → `None` (nothing to bias).
+        assert_eq!(peek_floor_offset(&rows, 0, 5), None);
+        assert_eq!(peek_floor_offset(&rows, 1, 5), None);
+        // (c) the `want` is never past the service, even for a peek far taller than the body — the
+        // service must stay visible (the pathological peek > body case overflows the tail, not the
+        // service).
+        assert_eq!(peek_floor_offset(&rows, 2, 1), Some(2));
     }
 
     #[test]
