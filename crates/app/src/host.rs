@@ -542,7 +542,7 @@ impl SocketHost {
     /// `orphaned`/`adopted` set/clear the snapshot entry's `orphan` bit under the same
     /// lock — a removed-but-still-**running** service stays in the registry, so a late
     /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). Each
-    /// `stale` name sets the entry's durable `stale` bit the same way (the `*` sigil for a
+    /// `stale` name sets the entry's durable `stale` bit the same way (the 🕸️ marker for a
     /// changed running service), cleared later on the re-arm rather than by a reconcile. The
     /// `dropped` names (removed-and-not-running services)
     /// ride the frame *and* are **retained out** of the seed registry under the same

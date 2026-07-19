@@ -38,14 +38,14 @@
 //!   reload. The client **now** renders reload deltas (the reconcile outcome crosses the
 //!   split as `Meta::Reloaded` verdicts): [`top_ctrl_r_reloads_the_daemon_config`] asserts
 //!   the added row with its real trigger label, and
-//!   [`top_ctrl_r_orphans_a_removed_running_service`] asserts the `!` orphan sigil.
+//!   [`top_ctrl_r_orphans_a_removed_running_service`] asserts the 🪦 orphan marker.
 //! - `interactive_reload_drops_a_removed_stopped_service`,
 //!   `interactive_reload_re_adds_an_orphan_verbatim_and_adopts_it`,
 //!   `interactive_reload_flipping_autostart_is_changed_but_not_stale` — all assert the
 //!   in-process **reload-summary flash** (`removed` / `1 service adopted` / `1 service
 //!   changed`) computed by the reconcile front-end and not shipped to the client (the
 //!   client renders the per-service verdicts, not the summary counts). No client analogue;
-//!   the `*` stale sigil is retired (a headless reload *applies* a drift, never marks it).
+//!   the 🕸️ stale marker is retired (a headless reload *applies* a drift, never marks it).
 //! - `interactive_quit_key_drains_and_exits_zero` — asserts the in-process `q`-**drain**
 //!   followed by a clean exit 0. The client `q` **detaches** (no daemon drain), so the drain
 //!   half is `-i`-only; the clean-exit tail is the `detach_and_drain` assertion every `top_…`
@@ -1788,9 +1788,9 @@ fn top_ctrl_r_reloads_the_daemon_config() {
 }
 
 /// `victim` keeps running (an orphan — afkd will not re-arm it), so its row **survives**
-/// and the reconcile outcome crossing the split lights the `!` orphan sigil, which the
+/// and the reconcile outcome crossing the split lights the 🪦 orphan marker, which the
 /// contextual footer spells out as `(orphan)` for the selected service (`victim` is first,
-/// so it is the selection). This is the state the `!` sigil was made for, previously
+/// so it is the selection). This is the state the 🪦 marker was made for, previously
 /// invisible to the client.
 #[test]
 fn top_ctrl_r_orphans_a_removed_running_service() {
@@ -1837,10 +1837,13 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     .expect("rewrite config without service victim");
 
     tui.send(b"\x12");
-    // The orphaned service's row survives and the footer names it `(orphan)` (the `!` sigil
-    // spelled out for the selected service — `victim` is the first, selected row).
+    // The orphaned service's row survives, lights the 🪦 marker beside its status diamond, and
+    // the footer names it `(orphan)` (the marker spelled out for the selected service — `victim`
+    // is the first, selected row). The 🪦 on-screen is the render this change added.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        tui.wait_until(BUDGET, |s| s.contains("victim")
+            && s.contains('🪦')
+            && s.contains("(orphan)")),
         "Ctrl-R never surfaced the removed-but-running service as an orphan; last screen:\n{}",
         tui.screen()
     );
@@ -1859,7 +1862,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
 }
 
-/// A **late attach** lights the `!` orphan sigil purely from the daemon's snapshot — the
+/// A **late attach** lights the 🪦 orphan marker purely from the daemon's snapshot — the
 /// orphan-verdict half of the fix. A removed-but-still-**running** service stays in the
 /// daemon's seed registry, so the reconcile verdict must be folded into the snapshot entry's
 /// durable `orphan` bit or a client attaching *after* the reload draws the running orphan as
@@ -1930,14 +1933,14 @@ fn top_late_attach_snapshots_an_orphan() {
     );
 
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received
-    // the orphan broadcast, so its `!`/`(orphan)` can only come from the snapshot's durable
+    // the orphan broadcast, so its 🪦/`(orphan)` can only come from the snapshot's durable
     // bit. Without the fix `victim` snapshots unmarked and this fails (the exact regression).
     let late = attach_and_expand(dir.path());
-    // Select `victim` (the first member) so the footer names it from the snapshot's sigil.
+    // Select `victim` (the first member) so the footer names it from the snapshot's marker.
     late.send(b"j");
     assert!(
         late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
-        "a late attach never lit the orphan sigil from the snapshot; last screen:\n{}",
+        "a late attach never lit the orphan marker from the snapshot; last screen:\n{}",
         late.screen()
     );
 
@@ -1946,10 +1949,10 @@ fn top_late_attach_snapshots_an_orphan() {
 
 /// `Ctrl-R` **marks a changed running service stale** rather than restarting it (ADR-0028
 /// cold reload, restored): a running service whose `run` body drifts keeps running on its old
-/// recipe, the reload stages the new recipe, and the row lights the `*` stale sigil ("press r
-/// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the sigil.
+/// recipe, the reload stages the new recipe, and the row lights the 🕸️ stale marker ("press r
+/// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the marker.
 /// The body edit touches no wire metadata, so `(stale)` is the ONLY signal the reload changed
-/// anything about the running row — proving the sigil, not an incidental metadata push.
+/// anything about the running row — proving the marker, not an incidental metadata push.
 #[test]
 fn top_ctrl_r_marks_a_changed_running_service_stale() {
     let dir = dir_with_config(
@@ -1998,19 +2001,22 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     .expect("rewrite victim's run body");
 
     tui.send(b"\x12");
-    // The changed service keeps running (its row survives) and the footer names it `(stale)`
-    // (the `*` sigil spelled out for the selected, first row).
+    // The changed service keeps running (its row survives), lights the 🕸️ marker beside its
+    // status diamond, and the footer names it `(stale)` (the marker spelled out for the selected,
+    // first row). The 🕸️ on-screen is the render this change added.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        tui.wait_until(BUDGET, |s| s.contains("victim")
+            && s.contains('🕸')
+            && s.contains("(stale)")),
         "Ctrl-R never surfaced the changed running service as stale; last screen:\n{}",
         tui.screen()
     );
 
-    // Adopt: `r` restarts `victim` onto the staged recipe, which re-arms and clears the sigil.
+    // Adopt: `r` restarts `victim` onto the staged recipe, which re-arms and clears the marker.
     tui.send(b"r");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("victim") && !s.contains("(stale)")),
-        "the restart never adopted the staged recipe / cleared the stale sigil; last screen:\n{}",
+        "the restart never adopted the staged recipe / cleared the stale marker; last screen:\n{}",
         tui.screen()
     );
 
@@ -2028,7 +2034,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     );
 }
 
-/// A **late attach** lights the `*` stale sigil purely from the daemon's snapshot — the
+/// A **late attach** lights the 🕸️ stale marker purely from the daemon's snapshot — the
 /// stale-verdict twin of `top_late_attach_snapshots_an_orphan`. A changed-but-still-**running**
 /// service stays in the daemon's seed registry on its old recipe, so the reconcile verdict must
 /// be folded into the snapshot entry's durable `stale` bit or a client attaching *after* the
@@ -2099,13 +2105,13 @@ fn top_late_attach_snapshots_a_stale_service() {
     );
 
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received the
-    // stale broadcast, so its `*`/`(stale)` can only come from the snapshot's durable bit.
+    // stale broadcast, so its 🕸️/`(stale)` can only come from the snapshot's durable bit.
     let late = attach_and_expand(dir.path());
-    // Select `victim` so the footer names it from the snapshot's sigil.
+    // Select `victim` so the footer names it from the snapshot's marker.
     late.send(b"j");
     assert!(
         late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
-        "a late attach never lit the stale sigil from the snapshot; last screen:\n{}",
+        "a late attach never lit the stale marker from the snapshot; last screen:\n{}",
         late.screen()
     );
 
@@ -2378,7 +2384,9 @@ fn top_group_none_renders_a_service_at_the_top_level() {
         .find(|l| l.contains("nightly"))
         .expect("a nightly row");
     assert!(
-        nightly_line.trim_start().starts_with("🔹 nightly"),
+        // Icon at column 0, then the reserved width-2 reconcile-marker slot (a blank here — no
+        // orphan/stale), then the name.
+        nightly_line.trim_start().starts_with("🔹   nightly"),
         "the top-level `nightly` row is not drawn at column 0; line: {nightly_line:?}"
     );
     assert!(

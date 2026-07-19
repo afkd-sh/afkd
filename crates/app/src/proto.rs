@@ -387,7 +387,7 @@ pub enum Meta {
     /// sandbox flag, never a blank husk), each `changed` service carries the fresh
     /// metadata of a surviving service whose wire fields drifted (so a regroup or
     /// cadence change updates its card, never freezing the boot-time seed), each
-    /// `orphaned` name lights the `!` orphan sigil, and each `adopted` name clears
+    /// `orphaned` name lights the 🪦 orphan marker, and each `adopted` name clears
     /// it. All four are `#[serde(default, skip_serializing_if)]`, so a
     /// no-change/failed reload (and an older daemon) omits them and an older client
     /// ignores them — additive, no [`PROTO_VERSION`] bump.
@@ -407,15 +407,15 @@ pub enum Meta {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<ServiceState>,
         /// The removed-but-still-running services (the reconcile "orphaned"
-        /// delta): each lights the client's `!` orphan sigil. Empty otherwise.
+        /// delta): each lights the client's 🪦 orphan marker. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         orphaned: Vec<String>,
         /// The returning services that re-adopted their running orphan (the
-        /// reconcile "adopted" delta): each clears the orphan sigil. Empty otherwise.
+        /// reconcile "adopted" delta): each clears the orphan marker. Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adopted: Vec<String>,
         /// The changed-but-still-running services (the reconcile "stale" delta): each
-        /// lights the client's `*` stale sigil — the running instance keeps its old recipe
+        /// lights the client's 🕸️ stale marker — the running instance keeps its old recipe
         /// until the operator restarts it (ADR-0028). Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stale: Vec<String>,
@@ -501,7 +501,7 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub icon: String,
-    /// Whether this service is a removed-but-still-running **orphan** (the `!` sigil).
+    /// Whether this service is a removed-but-still-running **orphan** (the 🪦 marker).
     /// A reconcile verdict made durable on the snapshot entry so a late attach or a
     /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
     /// rather than drawing a running orphan as a healthy configured row. `#[serde(default)]`
@@ -512,7 +512,7 @@ pub struct ServiceState {
     /// Whether this service is a **stale** running service — its effective definition
     /// drifted across a reload, but a cold reload never bounces a running instance (ADR-0028),
     /// so it keeps running on its old recipe with the new one staged for the operator's next
-    /// `r`/restart (the `*` sigil). A reconcile verdict made durable on the snapshot entry (like
+    /// `r`/restart (the 🕸️ marker). A reconcile verdict made durable on the snapshot entry (like
     /// [`orphan`](Self::orphan)) so a late attach or reconnect lights the sigil the live
     /// `Meta::Reloaded { stale }` broadcast lit; cleared on the re-arm. `#[serde(default)]` so an
     /// older daemon's snapshot (no field) still decodes to `false`; additive, so no

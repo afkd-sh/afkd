@@ -61,7 +61,7 @@ the help overlay (`help.rs`), so coverage is total.
 
 verb **fire** (a trigger fires) vs. noun **run** (the execution it starts);
 **Fails** / **Failures** (fire failures) vs. **errors** (swallowed
-diagnostics); **orphan** vs. **stale** (the two reconcile sigils, `!`/`*`);
+diagnostics); **orphan** vs. **stale** (the two reconcile markers, 🪦/🕸️);
 **Activity** / **Last Activity** (the last-output age signal — the run elapsed
 rides the `▶ Busy` badge, not this column, ADR-0030). One concept is
 never spelled two ways across surfaces.

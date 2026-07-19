@@ -407,9 +407,10 @@ const SERVICE_COL_MIN: u16 = 8;
 
 /// The content width of one row's `Service` cell — the cells [`row_cell`] draws in the
 /// `Service` column, so [`service_col_width`] sizes the column to exactly what renders.
-/// **Mirrors `row_cell`'s `Service` arm** (the one drift surface): a `Service` row is its
-/// tree-connector-prefixed name plus one trailing reconcile sigil (`!`/`*`) when set; a
-/// `Group` header and an **empty** `Peek` carry `row.service` raw; a **real** `Peek` empties
+/// **Mirrors `row_cell`'s `Service` arm** (the one drift surface): a `Service` row carries its
+/// composed `service` string raw — the reconcile marker (or its reserved width-2 blank) is baked
+/// in by [`layout::service_row`], so measuring `row.service` already accounts for it; a `Group`
+/// header and an **empty** `Peek` likewise carry `row.service` raw; a **real** `Peek` empties
 /// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
 /// trace text must **not** inflate the column — it counts as zero. **Pure**.
 ///
@@ -418,15 +419,16 @@ const SERVICE_COL_MIN: u16 = 8;
 pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
     let width = |s: &str| s.width() as u16;
     match row.kind {
-        RowKind::Service { orphan, stale, .. } => width(&row.service) + u16::from(orphan || stale),
-        RowKind::Group { .. } | RowKind::Peek { status: None } => width(&row.service),
+        RowKind::Service { .. } | RowKind::Group { .. } | RowKind::Peek { status: None } => {
+            width(&row.service)
+        }
         RowKind::Peek { status: Some(_) } => 0,
     }
 }
 
 /// The `Service` column's content-fit width at terminal width `term_w`, given the precomputed
 /// `content` width — the widest Service-cell content over the **fully-expanded** row set
-/// (indent + sigil included, via [`service_cell_content_width`]), folded once by
+/// (indent + reconcile marker included, via [`service_cell_content_width`]), folded once by
 /// [`layout::list_view`](crate::layout::list_view) and stamped on the view. Measuring over the
 /// expanded set (not the collapse-filtered visible rows) makes the column collapse-independent:
 /// a folded group's members — often the longest names — still count, so an expand/collapse never
@@ -1624,7 +1626,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
 /// cell padded to the widest across the rows + a two-space gap, then the label. The `Key`
 /// cell whitens **structurally** (bright `Color::White` under `color`, bold under
-/// `NO_COLOR`); the `Note` (`!` sigil) cell stays plain, so the key-vs-legend distinction
+/// `NO_COLOR`); the `Note` (🪦 marker) cell stays plain, so the key-vs-legend distinction
 /// holds on colour alone. Alignment moves out of the string literals and into this
 /// renderer, so no bracket columns are reserved.
 fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
@@ -1816,7 +1818,7 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 /// where the old White-fg scheme flattened it. An idle row is unchanged from today.
 ///
 /// When `color`, `stopped` layers its hue as the row **fg**, reading on every cell that sets
-/// no fg of its own (the per-cell `badge_style`/`tag_style` still patch their own hue over
+/// no fg of its own (the per-cell `badge_style` still patches its own hue over
 /// it):
 ///   - `stopped` → [`Color::DarkGray`] (drained/quiet — a de-emphasis, not an alarm),
 ///   - `crashed`/`idle`/`starting`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
@@ -1859,23 +1861,15 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             // A group with no crash, and every peek row, carry no state badge.
             RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
         },
-        // A service cell carries the name (tree-connector-prefixed) plus a single trailing
-        // ADR-0028 reconcile sigil (`!` orphan, `*` stale) when set — bound directly to the
-        // name with no separating space, styled additively so with color off the literal glyph
-        // carries the meaning and the hue is purely redundant when on. Orphan and stale are
-        // mutually exclusive (removed vs present), so at most one sigil rides the cell. A group
-        // cell carries its icon-prefixed name raw (no sigil).
+        // A service cell carries its composed `service` string verbatim — tree-connector,
+        // status icon, the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, or a reserved
+        // width-2 blank), then the name — all built in [`layout::service_row`]. The marker sits
+        // right of the status diamond, not masking it, and carries its own emoji presentation, so
+        // it reads at full weight under color and `NO_COLOR` alike (no per-cell style). A group
+        // cell likewise carries its icon-prefixed name raw (no marker).
         Column::Service => match row.kind {
-            RowKind::Service { orphan, stale, .. } => {
-                let mut service = vec![Span::raw(row.service.as_str())];
-                if orphan {
-                    service.push(Span::styled("!", tag_style(color, Color::Gray)));
-                } else if stale {
-                    service.push(Span::styled("*", tag_style(color, Color::Blue)));
-                }
-                Cell::from(Line::from(service))
-            }
-            // A group cell carries its icon-prefixed name raw (no orphan sigil), **bold** so the
+            RowKind::Service { .. } => Cell::from(row.service.as_str()),
+            // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`).
             RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
             // An **empty** peek carries its `gutter + empty` word within the Service column: the
@@ -1897,7 +1891,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
         // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
         // just-active one keeps full weight. The per-cell style cascades over the line style like
-        // `badge_style`/`tag_style`, so it dims this cell alone, over the plain base or the
+        // `badge_style`, so it dims this cell alone, over the plain base or the
         // selection bar, disturbing no other cell and introducing no new hue.
         Column::Liveness => {
             Cell::from(row.liveness.as_str()).style(recede_style(row.liveness_stale))
@@ -1916,7 +1910,7 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
 /// whole line. A crash is *not* whole-row-tinted — its red alarm lives in the `state` cell's
 /// `badge_style` (the `✕ Crashed` badge) alone. The per-cell styles ([`row_cell`]) still
 /// **cascade over** the line — the badge is the single source for the `state` cell (its
-/// `badge_style` fg patches over the row tint), and `tag_style` keeps its own accent; every
+/// `badge_style` fg patches over the row tint); every
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
@@ -1991,19 +1985,6 @@ fn log_content_width(term_w: u16) -> usize {
 /// without a terminal.
 fn tree_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
-}
-
-/// The style for a reconcile name sigil (`!` orphan / `*` stale, ADR-0028): DIM baseline
-/// (so the no-color render reads as a quiet annotation, not an alarm — the literal glyph
-/// carries the meaning), with the given hue layered additively only when `color`, where it
-/// is a redundant cue. **Pure** — unit-tested without a terminal.
-fn tag_style(color: bool, hue: Color) -> Style {
-    let base = Style::default().add_modifier(Modifier::DIM);
-    if color {
-        base.fg(hue)
-    } else {
-        base
-    }
 }
 
 /// The shared dim-when-past-threshold style for the `Last Activity` **and** `Next` columns: a
@@ -3159,7 +3140,7 @@ mod tests {
     #[test]
     fn help_overlay_whitens_keys_without_brackets() {
         // The `?` help overlay drops the `[…]` — each `Hint::Key`'s cell
-        // whitens structurally (bright white under color), the `!` orphan `Hint::Note` row
+        // whitens structurally (bright white under color), the 🪦 orphan `Hint::Note` row
         // stays plain, and no rendered row carries a bracket.
         use crate::model::{Pane, ViewMode};
         for view in [
@@ -4077,21 +4058,6 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_tag_style_is_dim_baseline_with_optional_hue() {
-        // ADR-0028 orphan tag: DIM baseline (no-color quiet annotation), hue layered only
-        // under color — the modifier is retained either way.
-        let off = tag_style(false, Color::Gray);
-        assert!(off.add_modifier.contains(Modifier::DIM));
-        assert_eq!(off.fg, None, "no hue without color");
-        let on = tag_style(true, Color::Gray);
-        assert!(
-            on.add_modifier.contains(Modifier::DIM),
-            "DIM retained under color"
-        );
-        assert_eq!(on.fg, Some(Color::Gray));
-    }
-
-    #[test]
     fn liveness_cell_fits_its_column() {
         use crate::layout::liveness_cell;
         use unicode_width::UnicodeWidthStr;
@@ -4904,10 +4870,10 @@ mod tests {
     #[test]
     fn service_col_width_clamps_content_between_floor_and_avail() {
         // `service_col_width` sizes to the widest visible *Service-cell* content,
-        // clamped to `[SERVICE_COL_MIN, avail]`. Realistic/adversarial rows: an orphan-sigil
-        // service (wide icon prefix + `!`), a group header, an empty peek, and a **real** peek
-        // carrying a long trace string that must NOT inflate the column (its cell is emptied and
-        // overpainted).
+        // clamped to `[SERVICE_COL_MIN, avail]`. Realistic/adversarial rows: an orphan-marker
+        // service (wide icon prefix + the 🪦 marker baked into the composed string), a group
+        // header, an empty peek, and a **real** peek carrying a long trace string that must NOT
+        // inflate the column (its cell is emptied and overpainted).
         use crate::tracetree::NodeStatus;
         let row = |service: &str, name: &str, kind: RowKind| Row {
             service: service.to_string(),
@@ -4920,7 +4886,7 @@ mod tests {
             kind,
         };
         let orphan = row(
-            "🔹 lunchbox_report",
+            "🔹🪦 lunchbox_report",
             "lunchbox_report",
             RowKind::Service {
                 badge: crate::model::Badge::Idle,
@@ -4945,8 +4911,9 @@ mod tests {
             },
         );
         // The real peek's long trace is excluded (its Service cell is emptied): the widest
-        // counted content is the orphan row — `🔹 lunchbox_report` (width 18) + the `!` sigil.
-        let widest = orphan.service.width() as u16 + 1;
+        // counted content is the orphan row — its composed string `🔹🪦 lunchbox_report`, marker
+        // already baked in, so no `+1` sigil addend (the width helper just measures the string).
+        let widest = orphan.service.width() as u16;
         assert_eq!(service_cell_content_width(&real_peek), 0);
         assert_eq!(service_cell_content_width(&orphan), widest);
         assert!(widest > group.service.width() as u16);
@@ -7744,134 +7711,179 @@ mod tests {
         );
     }
 
+    /// The `(x, y)` where the ASCII `name` starts in a render buffer — the leftmost column of
+    /// the row whose consecutive cells spell `name` (each ASCII glyph is one cell). Scans body
+    /// rows only (excludes the last row: a selected service spells its name in the footer too).
+    fn name_start(
+        t: &Terminal<ratatui::backend::TestBackend>,
+        w: u16,
+        h: u16,
+        name: &str,
+    ) -> Option<(u16, u16)> {
+        let buf = t.backend().buffer();
+        (0..h - 1)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                name.chars()
+                    .enumerate()
+                    .all(|(i, ch)| glyph(buf, x + i as u16, y) == ch.to_string())
+            })
+    }
+
+    /// The column of the first cell in row `y` whose glyph is `g` (`None` if absent). A
+    /// double-width emoji occupies one cell for its glyph and a padded space in the next, so a
+    /// marker sitting *beside* a width-2 icon lands at `icon_col + 2`.
+    fn col_in_row(
+        t: &Terminal<ratatui::backend::TestBackend>,
+        w: u16,
+        y: u16,
+        g: &str,
+    ) -> Option<u16> {
+        let buf = t.backend().buffer();
+        (0..w).find(|&x| glyph(buf, x, y) == g)
+    }
+
     #[test]
-    fn render_row_emits_name_sigils_not_word_tags() {
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
+    fn render_row_emits_reconcile_markers_beside_icon_not_word_tags() {
+        use crate::layout::{DEFAULT_ICON, ORPHAN_MARKER, STALE_MARKER};
+        use crate::model::{Badge, CardModel, DashboardModel};
         // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // `g/G first/last` nav key pushes it past 100 cols — so the last-row exclusion below
-        // still peels off the whole footer.
+        // `g/G first/last` nav key pushes it past 100 cols.
         let (w, h) = (120u16, 24u16);
 
-        // The table-body rows as one string, for substring scans. The footer (last row) is
-        // excluded: a selected orphan service spells the word out *there* by design
-        // (`svc (orphan)`), so the no-word assertion is about the row cells, not the footer.
-        let body_text = |t: &Terminal<ratatui::backend::TestBackend>| -> String {
+        // One rendered row as a string, for substring scans over a *service* row (not the
+        // footer, which spells `svc (orphan)` out for the selected service by design).
+        let row_text = |t: &Terminal<ratatui::backend::TestBackend>, y: u16| -> String {
             let buf = t.backend().buffer();
-            (0..h - 1)
-                .flat_map(|y| (0..w).map(move |x| (x, y)))
-                .map(|(x, y)| glyph(buf, x, y))
-                .collect()
+            (0..w).map(|x| glyph(buf, x, y)).collect()
         };
 
-        // An orphan service renders `svc!`, never the word.
+        // A realistic mix: an orphan, a stale, and a normal service (default 🔹 icon each, all
+        // parked idle) — proving the marker rides right of the diamond and the reserved blank
+        // keeps every name column-aligned.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
+            vec![
+                CardModel::seed("afkd_selfdev", "trello", false),
+                CardModel::seed("lunchbox_dev", "fswatch", false),
+                CardModel::seed("afkd_selfupdate", "interval", false),
+            ],
         );
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "svc".into(),
-            },
-            m.started,
-        );
-        let orphan = body_text(&render_list_buf(&m, w, h, false));
-        assert!(
-            orphan.contains("svc!"),
-            "orphan row shows `svc!`: {orphan:?}"
-        );
-        assert!(
-            !orphan.contains("orphan"),
-            "no spelled-out word tag in the row: {orphan:?}"
-        );
+        m.cards[0].orphan = true;
+        m.cards[1].stale = true;
+        // Every card parked-idle on the resolved default diamond (seed arms them `Starting`,
+        // which would grow the icon to 🔷); a live daemon sends the literal 🔹.
+        for c in &mut m.cards {
+            c.icon = DEFAULT_ICON.to_string();
+            c.badge = Badge::Idle;
+        }
 
-        // A stale service renders `svc*`, never the word (ADR-0028).
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
+        let term = render_list_buf(&m, w, h, false);
+        // Each marker sits immediately right of the diamond — a width-2 icon at column
+        // `c` puts the marker at `c + 2`. The normal row carries the reserved blank there, not a
+        // marker.
+        let orphan_y = name_start(&term, w, h, "afkd_selfdev")
+            .expect("orphan rendered")
+            .1;
+        let stale_y = name_start(&term, w, h, "lunchbox_dev")
+            .expect("stale rendered")
+            .1;
+        let normal_y = name_start(&term, w, h, "afkd_selfupdate")
+            .expect("normal rendered")
+            .1;
+        let icon = |y| col_in_row(&term, w, y, DEFAULT_ICON).expect("diamond rendered");
+        assert_eq!(
+            col_in_row(&term, w, orphan_y, ORPHAN_MARKER),
+            Some(icon(orphan_y) + 2),
+            "orphan 🪦 sits one glyph-slot right of its 🔹"
         );
-        m.apply(
-            ServiceEvent::Staled {
-                service: "svc".into(),
-            },
-            m.started,
+        assert_eq!(
+            col_in_row(&term, w, stale_y, STALE_MARKER),
+            Some(icon(stale_y) + 2),
+            "stale 🕸️ sits one glyph-slot right of its 🔹"
         );
-        let stale = body_text(&render_list_buf(&m, w, h, false));
-        assert!(stale.contains("svc*"), "stale row shows `svc*`: {stale:?}");
-        assert!(
-            !stale.contains("stale"),
-            "no spelled-out word tag in the row: {stale:?}"
+        assert_eq!(
+            col_in_row(&term, w, normal_y, ORPHAN_MARKER),
+            None,
+            "the normal row carries no marker (reserved blank slot)"
+        );
+        assert_eq!(col_in_row(&term, w, normal_y, STALE_MARKER), None);
+
+        // The retired bare sigils and the spelled-out words never appear in the service rows
+        // themselves (the footer still names the state in words — a separate surface).
+        for (label, y) in [
+            ("orphan", orphan_y),
+            ("stale", stale_y),
+            ("normal", normal_y),
+        ] {
+            let row = row_text(&term, y);
+            assert!(
+                !row.contains('!') && !row.contains('*'),
+                "the {label} row has no `!`/`*` sigil: {row:?}"
+            );
+            assert!(
+                !row.contains("orphan") && !row.contains("stale"),
+                "the {label} row spells no word tag: {row:?}"
+            );
+        }
+
+        // The reserved blank makes all three names start at the same column, so
+        // the orphan/stale markers never shove their names out of the flush Service column.
+        let orphan_x = name_start(&term, w, h, "afkd_selfdev").unwrap().0;
+        let stale_x = name_start(&term, w, h, "lunchbox_dev").unwrap().0;
+        let normal_x = name_start(&term, w, h, "afkd_selfupdate").unwrap().0;
+        assert_eq!(
+            (orphan_x, stale_x),
+            (normal_x, normal_x),
+            "orphan/stale/normal names all start at the same column (reserved marker slot)"
         );
     }
 
     #[test]
-    fn render_row_sigils_carry_new_hues_under_color() {
-        use crate::event::ServiceEvent;
-        use crate::model::{CardModel, DashboardModel};
-        let (w, h) = (100u16, 24u16);
+    fn render_row_marker_coexists_with_diamond_and_survives_no_color() {
+        use crate::layout::{EXEC_ICON, ORPHAN_MARKER, STALE_MARKER, WARN_ICON};
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let (w, h) = (120u16, 24u16);
 
-        // The `fg` of the first body cell holding `sym`, scanning the rows above the footer
-        // (row h-1 spells `(orphan)` out for the selected service by design).
-        let sigil_fg = |t: &Terminal<ratatui::backend::TestBackend>, sym: &str| -> Option<Color> {
-            let buf = t.backend().buffer();
-            (0..h - 1)
-                .flat_map(|y| (0..w).map(move |x| (x, y)))
-                .find(|&(x, y)| glyph(buf, x, y) == sym)
-                .and_then(|(x, y)| cell_fg(buf, x, y))
-        };
-
-        // The orphan `!` sigil carries the Gray hue at its call site under color.
+        // An orphan that is *also* executing keeps its grown 🔷
+        // diamond and shows 🪦 beside it (`🔷🪦`); a stale service that *crashed* keeps its 🔸 and
+        // shows 🕸️ (`🔸🕸️`). The marker rides beside the diamond, never masking the run-state.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
+            vec![
+                CardModel::seed("afkd_grooming", "trello", false),
+                CardModel::seed("lunchbox_ship", "fswatch", false),
+            ],
         );
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "svc".into(),
-            },
-            m.started,
-        );
-        assert_eq!(
-            sigil_fg(&render_list_buf(&m, w, h, true), "!"),
-            Some(Color::Gray),
-            "orphan `!` sigil renders Gray under color"
-        );
+        m.cards[0].orphan = true;
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].in_flight_since = Some(m.started); // → is_executing() → 🔷
+        m.cards[1].stale = true;
+        m.cards[1].badge = Badge::Crashed; // trouble, parked → 🔸
 
-        // The stale `*` sigil carries the Blue hue at its call site under color (ADR-0028) —
-        // distinct from the orphan Gray.
-        let mut sm = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        sm.apply(
-            ServiceEvent::Staled {
-                service: "svc".into(),
-            },
-            sm.started,
-        );
-        assert_eq!(
-            sigil_fg(&render_list_buf(&sm, w, h, true), "*"),
-            Some(Color::Blue),
-            "stale `*` sigil renders Blue under color"
-        );
-
-        // The three chosen accents are pairwise distinct and distinct from every
-        // reserved palette slot, so all can coexist on screen without collision.
-        let chosen = [Color::Cyan, Color::Blue, Color::Gray];
-        for (i, a) in chosen.iter().enumerate() {
-            for b in &chosen[i + 1..] {
-                assert_ne!(a, b, "the three new accents must be mutually distinct");
-            }
-        }
-        let reserved = [Color::Green, Color::Red, Color::DarkGray, Color::White];
-        for a in &chosen {
-            for r in &reserved {
-                assert_ne!(a, r, "a new accent collides with a reserved palette slot");
-            }
+        // The emoji marker carries its own presentation,
+        // so it renders identically either way (the whole point of dropping the DIM sigil).
+        for color in [true, false] {
+            let term = render_list_buf(&m, w, h, color);
+            let exec_y = name_start(&term, w, h, "afkd_grooming")
+                .expect("orphan rendered")
+                .1;
+            let crash_y = name_start(&term, w, h, "lunchbox_ship")
+                .expect("stale rendered")
+                .1;
+            // The run-state diamond is intact (never masked) and the marker sits right of it.
+            assert_eq!(
+                col_in_row(&term, w, exec_y, ORPHAN_MARKER),
+                col_in_row(&term, w, exec_y, EXEC_ICON).map(|c| c + 2),
+                "orphan+executing shows 🔷 then 🪦 (color={color})"
+            );
+            assert_eq!(
+                col_in_row(&term, w, crash_y, STALE_MARKER),
+                col_in_row(&term, w, crash_y, WARN_ICON).map(|c| c + 2),
+                "stale+crashed shows 🔸 then 🕸️ (color={color})"
+            );
         }
     }
 

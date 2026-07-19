@@ -29,11 +29,11 @@ pub enum Hint {
         /// The action label, rendered in the calm base tone.
         label: String,
     },
-    /// A legend row that occupies the key column but is **not** a key — the list `!`
-    /// orphan sigil. Rendered `glyph label`, never whitened, so the key-vs-legend
+    /// A legend row that occupies the key column but is **not** a key — the list 🪦
+    /// orphan marker. Rendered `glyph label`, never whitened, so the key-vs-legend
     /// distinction survives on colour alone.
     Note {
-        /// The sigil glyph aligned in the key column (the `!` orphan marker) — never whitened.
+        /// The marker glyph aligned in the key column (the 🪦 orphan marker) — never whitened.
         glyph: String,
         /// The explanation label, rendered in the base tone.
         label: String,
@@ -53,7 +53,7 @@ impl Hint {
         }
     }
 
-    /// A non-key legend row aligned in the key column (the `!` orphan sigil).
+    /// A non-key legend row aligned in the key column (the 🪦 orphan marker).
     pub(crate) fn note(glyph: impl Into<String>, label: impl Into<String>) -> Self {
         Hint::Note {
             glyph: glyph.into(),

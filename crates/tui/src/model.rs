@@ -317,11 +317,11 @@ pub struct CardModel {
     /// single dim-italic [`PEEK_EMPTY`] row).
     pub peek: Vec<treeview::PeekLine>,
     /// Whether the service was removed from the config but is still running (ADR-0028):
-    /// a small `orphan` tag beside the state cell. A **flag**, not a [`Badge`], so the
+    /// a 🪦 marker beside the status diamond. A **flag**, not a [`Badge`], so the
     /// orphan keeps its running badge; cleared when a returning id re-adopts it.
     pub orphan: bool,
     /// Whether the service's definition drifted across a reload while still running
-    /// (ADR-0028): a small `stale` `*` sigil. A cold reload never bounces a running instance,
+    /// (ADR-0028): a 🕸️ marker beside the status diamond. A cold reload never bounces a running instance,
     /// so — like [`orphan`](Self::orphan) — this is a **flag**, not a [`Badge`]: the service
     /// keeps its running badge on the old recipe, and the flag clears on the next re-arm
     /// (`Armed`) once the operator's `r` adopts the staged recipe.

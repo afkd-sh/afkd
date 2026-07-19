@@ -801,7 +801,7 @@ where
 /// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash — and a
 /// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
 /// ADR-0060 split): each `added` service becomes a card with its full trigger label +
-/// sandbox flag, each `orphaned` lights the `!` sigil, each `adopted` clears it, and each
+/// sandbox flag, each `orphaned` lights the 🪦 marker, each `adopted` clears it, and each
 /// `dropped` (removed + not running) has its card pulled from the dashboard. Every
 /// other frame (snapshot / command / unknown meta / unknown) is ignored.
 fn apply_frame<F>(
@@ -1252,11 +1252,11 @@ fn seed_from_snapshot(
             card.trigger_fields.clone_from(&svc.trigger_fields);
             card.group.clone_from(&svc.group);
             card.icon.clone_from(&svc.icon);
-            // A removed-but-running orphan carries its `!` sigil in the snapshot (host
+            // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
             card.orphan = svc.orphan;
-            // A changed-but-running stale service carries its `*` sigil in the snapshot (host
+            // A changed-but-running stale service carries its 🕸️ marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
             card.stale = svc.stale;
@@ -1965,7 +1965,7 @@ mod tests {
     #[test]
     fn a_reload_result_lights_the_stale_sigil_and_a_rearm_clears_it() {
         // ADR-0028 restored: a changed-but-running service rides the `Meta::Reloaded { stale }`
-        // verdict → the `*` sigil, without its badge being disturbed (a cold reload never
+        // verdict → the 🕸️ marker, without its badge being disturbed (a cold reload never
         // bounces it). The operator's `r` re-arms and adopts the staged recipe, whose `armed`
         // event clears the sigil.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
@@ -1986,7 +1986,7 @@ mod tests {
             &mut sinks,
         );
         let web = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert!(web.stale, "the stale verdict lit the `*` sigil");
+        assert!(web.stale, "the stale verdict lit the 🕸️ marker");
         assert_eq!(web.badge, Badge::Idle, "the running badge is untouched");
 
         // The re-arm (Event::ServiceArmed → ServiceEvent::Armed) adopts the staged recipe and

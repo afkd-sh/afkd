@@ -29,9 +29,9 @@ use crate::model::{Pane, ViewMode};
 /// dialog convention (ADR-0032's amendment): named keys spelled out and Title-cased
 /// (`Enter`/`Space`/`Esc`/`PgUp`/`PgDn`), `Ctrl+<X>` chords with the letter uppercased,
 /// bare single keys lowercase (case is semantic), arrows vim-first, and sentence-cased
-/// action labels. The list-mode `!` orphan sigil row is NOT a key — it explains what the
+/// action labels. The list-mode 🪦 orphan marker row is NOT a key — it explains what the
 /// row glyph means — so it is a [`Hint::Note`], aligned in the key column but never
-/// whitened, and a blank [`Hint::bare`] separates the pressable rows from those sigils.
+/// whitened, and a blank [`Hint::bare`] separates the pressable rows from those markers.
 pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
     if quitting {
         return vec![Hint::key("q", "Quit"), Hint::key("?", "Close help")];
@@ -58,8 +58,8 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             // A blank separator between the pressable-key rows and the sigil rows below:
             // "keys you press" and "glyphs you'll see" must not blur together.
             Hint::bare(""),
-            Hint::note("!", "Orphan (removed from config)"),
-            Hint::note("*", "Stale (new config; press r to adopt)"),
+            Hint::note("🪦", "Orphan (removed from config)"),
+            Hint::note("🕸️", "Stale (new config; press r to adopt)"),
             Hint::note("🔷", "Executing now (init/run/cleanup)"),
             Hint::note("🔸", "Failed fires or crashed (clears on restart)"),
         ],
@@ -142,11 +142,11 @@ mod tests {
             "Output",
             "Info view",
             "?",
-            "!",
+            "🪦",
             "Orphan",
             // ADR-0028 restored: a changed running service is staged, not bounced, and the
-            // legend documents the `*` stale sigil that says "press r to adopt".
-            "*",
+            // legend documents the 🕸️ stale marker that says "press r to adopt".
+            "🕸️",
             "Stale",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
             // the Enter/Space toggle (which folds a group *or* peeks a service's activity)
@@ -167,7 +167,7 @@ mod tests {
                 "list legend names {needle:?}: {list}"
             );
         }
-        // No brackets anywhere (keys whiten structurally). The `!`/`*` sigil-legend
+        // No brackets anywhere (keys whiten structurally). The 🪦/🕸️ marker-legend
         // rows are `Note`s (aligned but never whitened); every other row is a pressable `Key`.
         assert!(
             !list.contains('['),
@@ -186,11 +186,11 @@ mod tests {
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {
-                // ADR-0028: the two reconcile sigils (`!` orphan, `*` stale) plus the two icon
+                // ADR-0028: the two reconcile markers (🪦 orphan, 🕸️ stale) plus the two icon
                 // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
                 Hint::Note { glyph, .. } => assert!(
-                    glyph == "!" || glyph == "*" || glyph == "🔷" || glyph == "🔸",
-                    "a sigil row is the !, *, 🔷 or 🔸 note, got {glyph:?}"
+                    glyph == "🪦" || glyph == "🕸️" || glyph == "🔷" || glyph == "🔸",
+                    "a marker row is the 🪦, 🕸️, 🔷 or 🔸 note, got {glyph:?}"
                 ),
                 Hint::Key { .. } => {}
                 // The only bare row is the empty separator between the pressable keys and the
@@ -201,16 +201,16 @@ mod tests {
                 ),
             }
         }
-        // The blank separator sits immediately before the first `Note` (sigil) row, so the
+        // The blank separator sits immediately before the first `Note` (marker) row, so the
         // pressable keys and the "glyphs you'll see" rows never blur together.
         let rows = help_lines(&ViewMode::List, false);
         let first_note = rows
             .iter()
             .position(|h| matches!(h, Hint::Note { .. }))
-            .expect("the list legend has a sigil note row");
+            .expect("the list legend has a marker note row");
         assert!(
             matches!(&rows[first_note - 1], Hint::Bare(b) if b.is_empty()),
-            "a blank separator precedes the first sigil row: {rows:?}"
+            "a blank separator precedes the first marker row: {rows:?}"
         );
 
         let log = joined(
