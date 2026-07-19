@@ -937,11 +937,13 @@ pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 /// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
 /// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
 ///
-/// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing))
-/// and turns *orange* once a fire has failed **or** the service crashes (clearing when the fail
-/// counter resets and the badge leaves `Crashed` on restart). A crash is terminal, so it can only
-/// select the small orange 🔸, never the large 🔶. A custom icon is returned verbatim (the operator
-/// chose it — the info view's `Failures` row is the truth, and its icon is never resized).
+/// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing)) —
+/// a live fire, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
+/// states, which execute service code with no fire clock of their own — and turns *orange* once a
+/// fire has failed **or** the service crashes (clearing when the fail counter resets and the badge
+/// leaves `Crashed` on restart). A crash is terminal, so it can only select the small orange 🔸,
+/// never the large 🔶. A custom icon is returned verbatim (the operator chose it — the info view's
+/// `Failures` row is the truth, and its icon is never resized).
 ///
 /// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
 /// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-config`'s `validate`),
@@ -1971,9 +1973,10 @@ mod tests {
     fn default_icon_carries_health_and_activity_as_a_2x2() {
         // AC: a default-icon service's diamond encodes health × activity as the full 2×2 —
         // 🔹 parked+clean, 🔸 parked+failed, 🔷 executing+clean, 🔶 executing+failed — and shrinks
-        // back when parked. A draining service with a still-running fire stays large; a settling
-        // drain is small. A custom icon never flips or resizes in any state. Drive it over the
-        // real grouped tree so each glyph rides the actual service cell the list renders.
+        // back when parked. A draining `Stopping` service stays large the whole time (its cleanup
+        // executes), whether or not a fire is still in flight, twin of `Starting`. A custom icon
+        // never flips or resizes in any state. Drive it over the real grouped tree so each glyph
+        // rides the actual service cell the list renders.
         let mut m = grouped();
         // Mirror the wire: a current daemon resolves an omitted `icon` to the literal 🔹
         // (config layer), so s1 (web.conf) arrives carrying `DEFAULT_ICON`, not an empty string.
@@ -2023,14 +2026,18 @@ mod tests {
         run_s1(&mut m, 2);
         assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // 🔶 executing, failed
 
-        // Drain distinction: Stopping + a live in-flight marker stays large; a settling Stopping
-        // whose fire already cleared shrinks back to the small parked glyph.
+        // Drain stays large throughout, symmetric with Starting: Stopping executes its cleanup
+        // whether or not a fire is still mid-flight, so both the live-fire and settled legs keep
+        // the large diamond — clean (🔷) or, with a failed fire, the large warn (🔶).
         m.cards[0].badge = Badge::Stopping;
         m.cards[0].in_flight_since = Some(m.started);
         m.cards[0].fail = 0;
         assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, fire live ⇒ large
         m.cards[0].in_flight_since = None;
-        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // settling drain ⇒ small
+        assert_only(&view(&m, m.started), "s1", EXEC_ICON); // settling drain ⇒ still large
+        m.cards[0].fail = 2;
+        assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // troubled settling drain ⇒ large warn
+        m.cards[0].fail = 0; // reset so the crash leg below starts from a clean fail count
 
         // The crash leg of the health axis: a crash is not a fire failure (`fail` stays 0), yet the
         // terminal `Crashed` fault must still colour the diamond orange. Drive the *real* crash and
@@ -2173,16 +2180,16 @@ mod tests {
     fn executing_icon_agrees_with_the_in_flight_fire() {
         // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
         // icon's size and the fire clock read the one `in_flight_since` truth, not a third notion
-        // of busyness. The *icon* is large ⟺ a fire is in flight (any badge) **or** the card is
-        // arming (`Starting`, whose init executes with no fire clock yet — the intentional gap
-        // called out in `is_executing`).
+        // of busyness. The *icon* is large ⟺ a fire is in flight (any badge) **or** the card is in
+        // a transitional phase — `Starting` (init) or `Stopping` (cleanup), whose code executes
+        // with no fire clock yet — the intentional gap called out in `is_executing`.
         let now = Instant::now();
         let is_large = |icon: &str| icon == EXEC_ICON || icon == EXEC_WARN_ICON;
         let mut m = model();
         for (badge, in_flight, want_large) in [
             (Badge::Busy, Some(now), true),     // live fire
             (Badge::Stopping, Some(now), true), // drain, fire still running
-            (Badge::Stopping, None, false),     // settling drain, fire cleared
+            (Badge::Stopping, None, true),      // settling drain: cleanup executes, no fire clock
             (Badge::Starting, None, true),      // arming: init executes, no fire clock yet
             (Badge::Idle, None, false),         // parked
         ] {

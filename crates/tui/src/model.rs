@@ -480,8 +480,9 @@ impl CardModel {
     /// while this holds, so the leftmost glyph strip answers "is anything running?" at a
     /// glance (deliberately redundant with the `▶ Busy` badge).
     ///
-    /// The predicate is `Badge::Starting` (its `init` is arming) **or**
-    /// `in_flight_since.is_some()` (a fire is live). The second clause is byte-identical to
+    /// The predicate is `Badge::Starting` (its `init` is arming) **or** `Badge::Stopping`
+    /// (its cleanup drains) **or** `in_flight_since.is_some()` (a fire is live). The fire
+    /// clause is byte-identical to
     /// [`liveness_cell`](crate::layout::liveness_cell)'s notion of "a fire is running" (which
     /// gates its leaf-freeze) — it is set with `Badge::Busy` at `FireStarted` and cleared by
     /// `complete_fire` on `FireOk`/`FireFailed` — so the icon size and the `▶ Busy {elapsed}`
@@ -489,19 +490,19 @@ impl CardModel {
     ///
     /// - `Busy` → true: `FireStarted` sets `in_flight_since = Some` alongside the badge (the
     ///   sole `Busy` writer), so the fire clause always covers it (locked by a unit test).
-    /// - Draining **mid-fire** (`Stopping` + `in_flight_since.is_some()`) → true; a settling
-    ///   `Stopping` whose fire already cleared → false. The fire clause makes exactly this
-    ///   distinction (it mirrors [`is_in_flight`](Self::is_in_flight) sans the badge gate).
+    /// - `Stopping` → true: its cleanup executes, twin of `Starting` — large through the
+    ///   **whole** drain whether or not a fire is still mid-flight. (The fire clause still
+    ///   separately carries any live fire, e.g. a `Stopping` that interrupts a `Busy`.)
     /// - `Idle` / `Stopped` / `Crashed` → false: none carries `in_flight_since` and none is
-    ///   `Starting`.
+    ///   `Starting`/`Stopping`.
     ///
-    /// `Starting` only *extends* the fire notion to the init/arming phase, which has no fire
-    /// clock yet — a `Starting` card's badge shows no `{elapsed}` while its icon
-    /// is large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`), it
-    /// cannot oscillate between workflow steps: large from fire-start through fire-settle,
+    /// `Starting`/`Stopping` *extend* the fire notion to the arming/cleanup phases, which have
+    /// no fire clock yet — a `Starting`/`Stopping` card's badge shows no `{elapsed}` while its
+    /// icon is large. Reading only `badge`/`in_flight_since` (never `breadcrumb`/`StepEntered`),
+    /// it cannot oscillate between workflow steps: large from fire-start through fire-settle,
     /// once each.
     pub(crate) fn is_executing(&self) -> bool {
-        self.badge == Badge::Starting || self.in_flight_since.is_some()
+        matches!(self.badge, Badge::Starting | Badge::Stopping) || self.in_flight_since.is_some()
     }
 }
 
@@ -7900,12 +7901,58 @@ mod tests {
         c.in_flight_since = Some(Instant::now());
         assert!(c.is_executing(), "Busy + live fire ⇒ large");
 
-        // Drain distinction: Stopping mid-fire (live marker) executes; a settling Stopping does
-        // not — exactly the case the fire clause draws.
+        // Drain executes throughout, symmetric with Starting: Stopping mid-fire (live marker)
+        // and a settling Stopping whose fire already cleared both run cleanup ⇒ large.
         c.badge = Badge::Stopping;
         assert!(c.is_executing(), "Stopping + live fire ⇒ large");
         c.in_flight_since = None;
-        assert!(!c.is_executing(), "settling Stopping (no fire) ⇒ small");
+        assert!(
+            c.is_executing(),
+            "settling Stopping: cleanup executes ⇒ large"
+        );
+    }
+
+    #[test]
+    fn stopping_stays_executing_through_the_whole_drain() {
+        // Drive a real drain from folded events — the "wedged Stopping shows large the whole
+        // time" proof. `FireStarted → Stopping → FireOk` is the sequence a control `Stop` lands
+        // mid-fire: the fire settles (`in_flight_since` cleared) while the badge stays
+        // `Stopping` (its `Paused` confirmation hasn't arrived yet). `is_executing()` — hence the
+        // large icon — must hold across *every* step, including after the fire clears.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Busy);
+        assert!(card(&m, "svc").is_executing(), "Busy + live fire ⇒ large");
+
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        assert!(card(&m, "svc").in_flight_since.is_some());
+        assert!(card(&m, "svc").is_executing(), "Stopping mid-fire ⇒ large");
+
+        m.apply(
+            ServiceEvent::FireOk {
+                service: "svc".into(),
+                elapsed: Duration::from_secs(1),
+            },
+            Instant::now(),
+        );
+        // The fire cleared but the drain is still going: badge stays `Stopping`, marker gone.
+        assert_eq!(card(&m, "svc").badge, Badge::Stopping);
+        assert!(card(&m, "svc").in_flight_since.is_none());
+        assert!(
+            card(&m, "svc").is_executing(),
+            "settling Stopping after the fire clears ⇒ still large"
+        );
     }
 
     #[test]
