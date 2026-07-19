@@ -6513,6 +6513,59 @@ mod tests {
     }
 
     #[test]
+    fn a_truncated_tree_label_keeps_a_gap_before_the_rail() {
+        // At the real paint boundary a node whose label is long enough to truncate
+        // renders its `…` with >= RAIL_GAP whitespace before the rail's first cell — never the
+        // butting `…1393 ln` the card reported. A realistic long `Read` path is the fixture.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
+        use treeview::RAIL_GAP;
+        let m = tree_model(&[
+            (Workflow, 1, None, "greet"),
+            (
+                Cmd,
+                2,
+                Some(1),
+                "Read /home/marisa/Projects/afkd/crates/tui/src/treeview.rs 260719-072752-card",
+            ),
+        ]);
+        let mut m = m;
+        m.apply_trace(
+            "svc",
+            afkd_engine::trace::TraceEvent::Closed {
+                id: 2,
+                status: afkd_engine::trace::NodeStatus::Ok,
+                elapsed_ms: 500,
+                out: Some(afkd_engine::trace::OutSize::Lines(1393)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+        // Wide enough that OUT + TOOK + ST all show (content width >= TREE_RAIL_SHOW_OUT), but
+        // the long path still overruns the label budget and truncates.
+        let (w, h) = (70u16, 24u16);
+        let term = render_tree_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        // The child Cmd row: title (y0) + blank spacer (y1) + root (y2) + child (y3).
+        let row = row_text(buf, 3, w);
+        assert!(
+            row.contains("1393 ln"),
+            "the OUT cell renders on the row: {row:?}"
+        );
+        let ell = row.find('…').expect("the long label truncated to an `…`");
+        let after = &row[ell + '…'.len_utf8()..];
+        let spaces = after.chars().take_while(|c| *c == ' ').count();
+        assert!(
+            spaces >= RAIL_GAP,
+            "≥{RAIL_GAP} spaces between the `…` and the rail: {row:?}"
+        );
+        assert!(
+            !row.contains("…1393 ln"),
+            "the `…` never butts the OUT cell: {row:?}"
+        );
+    }
+
+    #[test]
     fn the_rail_st_lands_on_one_column_across_kinds() {
         // A root with one child of each kind whose icon width differs — the width-2
         // `🤖` (Agent) and the VS15-forced width-1 `⚙`/`✎`/`⬢` (Cmd/Fs/Sandbox). The `ST`

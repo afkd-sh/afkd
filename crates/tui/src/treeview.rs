@@ -44,8 +44,9 @@ use crate::tracetree::{Node, NodeStatus, TraceTree};
 const RAIL_OUT_W: usize = 7;
 const RAIL_TOOK_W: usize = 6;
 const RAIL_ST_W: usize = 1;
-/// The two-space gap between adjacent rail cells.
-const RAIL_GAP: usize = 2;
+/// The two-space gap between adjacent rail cells — also reserved between a maximally
+/// truncated label's `…` and the rail's leading cell, so a shed label never butts the rail.
+pub(crate) const RAIL_GAP: usize = 2;
 
 /// The minimum pane width at which the full rail (`OUT` + `TOOK` + `ST`) shows — the
 /// 18-cell rail plus a useful label. Below it `OUT` is shed first (the narrow-pane policy,
@@ -535,11 +536,12 @@ pub fn tree_view(
                     String::new()
                 };
                 // The label's remaining room is the pane minus the drawn gutter minus the
-                // rail (right-flushed). Both the budget here and the shell's drawn gutter
-                // read the one `gutter(row)` string, so the two can never drift.
+                // rail (right-flushed) minus a `RAIL_GAP` so a shed label's `…` never butts
+                // the rail. Both the budget here and the shell's drawn gutter read the one
+                // `gutter(row)` string, so the two can never drift.
                 let rail_w = rail_width(&row.out_cell, &row.took_cell);
                 let gutter_w = UnicodeWidthStr::width(gutter(row).as_str());
-                let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
+                let budget = pane_w.saturating_sub(gutter_w + rail_w + RAIL_GAP).max(1);
                 row.label = truncate_width(&row.label, budget);
             }
             // A body row carries no rail; its text budget is the pane minus its gutter (the
@@ -600,12 +602,13 @@ fn offline_row(row: &TreeRow, pane_w: usize, now: StampTime) -> String {
 }
 
 /// The shared full-width line layout for a rail-bearing row ([`TreeRow`] or [`PeekLine`]):
-/// the `gutter`, the width-budgeted `label` (sheds to `…` first), a pad, then the
-/// right-flushed rail cells (`OUT`/`TOOK` — empty when the narrow pane shed them via
-/// [`tree_columns`] — and the always-present `ST` glyph) joined by [`RAIL_GAP`] gaps. The
-/// label budget and pad read the same [`rail_width`] the shell does, so the rail's `ST`
-/// lands on the fixed rightmost column at `pane_w` — the single layout the offline text
-/// dump, the styled tree view, and the activity peek all reuse, so they cannot drift.
+/// the `gutter`, the width-budgeted `label` (sheds to `…` first, with a reserved [`RAIL_GAP`]
+/// so its `…` never butts the rail), a pad, then the right-flushed rail cells (`OUT`/`TOOK` —
+/// empty when the narrow pane shed them via [`tree_columns`] — and the always-present `ST`
+/// glyph) joined by [`RAIL_GAP`] gaps. The label budget and pad read the same [`rail_width`]
+/// the shell does, so the rail's `ST` lands on the fixed rightmost column at `pane_w` — the
+/// single layout the offline text dump, the styled tree view, and the activity peek all
+/// reuse, so they cannot drift.
 fn rail_line<R: RailNode>(
     gutter: &str,
     label: &str,
@@ -627,7 +630,8 @@ fn rail_line<R: RailNode>(
     };
     let rail_w = rail_width(&out_cell, &took_cell);
     let gutter_w = UnicodeWidthStr::width(gutter);
-    let budget = pane_w.saturating_sub(gutter_w + rail_w).max(1);
+    // Reserve a `RAIL_GAP` so a maximally truncated label's `…` keeps its gap before the rail.
+    let budget = pane_w.saturating_sub(gutter_w + rail_w + RAIL_GAP).max(1);
     let label = truncate_width(label, budget);
     let label_w = UnicodeWidthStr::width(label.as_str());
     let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
@@ -1566,6 +1570,47 @@ mod tests {
         assert_eq!(lines.len(), 2, "the agent's tool subtree folds: {lines:?}");
         assert!(lines.iter().any(|l| l.contains("builder")));
         assert!(!lines.iter().any(|l| l.contains("Bash")), "{lines:?}");
+    }
+
+    #[test]
+    fn rail_line_reserves_a_gap_between_a_truncated_label_and_the_rail() {
+        // A label that would reach the right-flushed rail keeps >= RAIL_GAP whitespace before
+        // the rail's first cell — never the butting `…1393 ln`.
+        let pane_w = 70; // wide enough that OUT + TOOK + ST all show (>= TREE_RAIL_SHOW_OUT)
+        let mut r = row(NodeKind::Cmd, NodeStatus::Ok);
+        r.out = Some(OutSize::Lines(1393)); // the card's `1393 ln` — a full 7-wide OUT cell
+        r.elapsed_ms = 500; // `0.5s`
+        let gutter = gutter(&r);
+        let gutter_w = UnicodeWidthStr::width(gutter.as_str());
+        let out_cell = format!("{:>RAIL_OUT_W$}", out_content(&r));
+        let took_cell = format!("{:>RAIL_TOOK_W$}", took_content(&r, stamp()));
+        let rail_w = rail_width(&out_cell, &took_cell);
+        // The *old* budget: what a label had to reach to butt the rail before this fix.
+        let old_budget = pane_w - gutter_w - rail_w;
+        for extra in [0usize, 6] {
+            r.label = "R".repeat(old_budget + extra);
+            let line = rail_line(&gutter, &r.label, &r, false, pane_w, stamp());
+            assert_eq!(
+                UnicodeWidthStr::width(line.as_str()),
+                pane_w,
+                "still right-flushed to the fixed rail column: {line:?}"
+            );
+            let ell = line.find('…').expect("label truncated to an `…`");
+            let after = &line[ell + '…'.len_utf8()..];
+            let spaces = after.chars().take_while(|c| *c == ' ').count();
+            assert!(
+                spaces >= RAIL_GAP,
+                "≥{RAIL_GAP} spaces between the `…` and the rail (extra={extra}): {line:?}"
+            );
+            assert!(
+                !line.contains("…1393 ln"),
+                "never butts the rail (extra={extra}): {line:?}"
+            );
+            assert!(
+                line.contains("1393 ln"),
+                "the OUT cell still renders: {line:?}"
+            );
+        }
     }
 
     // --- The OUT / TOOK / ST metadata rail (ADR-0068) ---
