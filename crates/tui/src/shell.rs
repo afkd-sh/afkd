@@ -7553,7 +7553,7 @@ mod tests {
     #[test]
     fn the_rail_st_lands_on_one_column_across_kinds() {
         // A root with one child of each kind whose icon width differs — the width-2
-        // `🤖` (Agent) and the VS15-forced width-1 `⚙`/`✎`/`🛡` (Cmd/Fs/Sandbox). The `ST`
+        // `🤖`/`🔒` (Agent/Sandbox) and the VS15-forced width-1 `⚙`/`✎` (Cmd/Fs). The `ST`
         // glyph lands on the *same* right-flushed column on every row regardless of which
         // kind icon it carries (measured == painted, so the pad math holds for all).
         use afkd_engine::trace::NodeKind::{Agent, Cmd, Fs, Sandbox, Workflow};

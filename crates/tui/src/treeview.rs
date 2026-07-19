@@ -1175,17 +1175,16 @@ pub(crate) fn peek_row_line(
 ///
 /// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
 /// terminal paints, so the right-flushed rail (OUT/TOOK/ST) lands on one column on
-/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀`) already paint 2; every width-1
+/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀 🔒`) already paint 2; every width-1
 /// symbol carries a trailing VS15 (`\u{fe0e}`) forcing *text* presentation, so an
-/// emoji-presentation-default terminal paints 1 (measured) instead of 2 — including
-/// `🛡`, which has a text-presentation form the VS15 selects.
+/// emoji-presentation-default terminal paints 1 (measured) instead of 2.
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Workflow => "🚀",
         NodeKind::Agent => "🤖",
         NodeKind::Cmd => "⚙\u{fe0e}",
         NodeKind::Tool => "🔧",
-        NodeKind::Sandbox => "🛡\u{fe0e}",
+        NodeKind::Sandbox => "🔒",
         NodeKind::Worktree => "🌿",
         NodeKind::Guard => "⊘\u{fe0e}",
         NodeKind::Parallel => "∥\u{fe0e}",
@@ -1644,9 +1643,9 @@ mod tests {
         assert_alignment_safe(status_glyph(NodeStatus::Ok, true)); // recovered `↻`
 
         // Pin the two ADR-0068 swap targets so a silent future re-swap trips here: the
-        // Sandbox shield is VS15-forced to width 1, the Workflow rocket is a bare width-2
-        // emoji (no text form exists — VS15 would be inert), both proven alignment-safe above.
-        assert_eq!(kind_glyph(NodeKind::Sandbox), "🛡\u{fe0e}");
+        // Sandbox lock and the Workflow rocket are both genuine width-2 emoji (no text
+        // form to select — VS15 would be inert), both proven alignment-safe above.
+        assert_eq!(kind_glyph(NodeKind::Sandbox), "🔒");
         assert_eq!(kind_glyph(NodeKind::Workflow), "🚀");
     }
 
