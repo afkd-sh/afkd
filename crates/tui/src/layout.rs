@@ -767,8 +767,8 @@ pub(crate) fn service_row(
 ///   emits nothing for minutes; `now` reads honestly throughout and is forced *fresh* even when
 ///   the underlying silence runs past [`ACTIVITY_FRESH_WINDOW`] — an executing command is the
 ///   freshest possible state. The badge keeps ticking `Busy {elapsed}` alongside. On the leaf
-///   close the anchor re-stamps, so the age reappears (reading `0s ago`) and grows only through
-///   the genuine inter-command gap.
+///   close the anchor re-stamps, so the age reappears (reading `now`, then climbing through the
+///   gap) and grows only through the genuine inter-command gap.
 /// - **In-flight** with no anchor yet (defensive; prod stamps `last_activity_at` at arm) →
 ///   blank (no anchor ⇒ nothing to age from, and no leaf output to call `now`; the elapsed shows
 ///   on the badge).
@@ -776,9 +776,9 @@ pub(crate) fn service_row(
 ///
 /// The age renders via the shared two-unit [`format_elapsed`] (seconds below the hour, dropped
 /// above it: `45s`/`1m 2s`/`1h 2m`) — the same formatter that now feeds the badge's elapsed, so
-/// no fourth divergent variant. A service active *right now* reads `0s ago` (an anchor at
-/// `now`), never blank. Ticks for free off the shell's 1 Hz heartbeat: the same `now` grows the
-/// age between emissions.
+/// no fourth divergent variant. A service active *right now* reads `now` (a sub-second anchor —
+/// an age of zero seconds *is* now), never blank or the meaningless `0s ago`. Ticks for free off
+/// the shell's 1 Hz heartbeat: the same `now` grows the age between emissions.
 ///
 /// The one seam both a service row (the card's `in_flight_since` / `last_activity_at`) and a
 /// group header (the rollup's `oldest_in_flight_since` / `latest_activity`) call, so the two
@@ -792,15 +792,25 @@ pub(crate) fn liveness_cell(
     // The raw silence duration, computed once so the age text and the freshness bit read the
     // same instant — a cell shows an age *and* is fresh from the one `elapsed`.
     let elapsed = last_activity_at.map(|a| now.saturating_duration_since(a));
-    let age = elapsed.map(format_elapsed);
+    // A resting/gap age renders as a duration — *unless* it is sub-second, which reads `now`: an
+    // age of zero seconds *is* now (the previous `0s ago` was meaningless). Single-sources the
+    // `now` signal with the executing arm below, and can't false-match a future `format_elapsed`
+    // shape because it thresholds the raw `Duration`, not the formatted string.
+    let age_text = |e: std::time::Duration| {
+        if e < std::time::Duration::from_secs(1) {
+            "now".to_string()
+        } else {
+            format!("{} ago", format_elapsed(e))
+        }
+    };
     // A command is executing right now: in-flight, its `Cmd` leaf open, and an anchor stamped.
     // Single-sourced from the same three predicates the `now` arm keys on, so the freshness bit
     // below can never drift from the text it dims.
     let leaf_now = in_flight_since.is_some() && leaf_open && last_activity_at.is_some();
-    let text = match (in_flight_since, age) {
+    let text = match (in_flight_since, elapsed) {
         // In-flight with an anchor and no open leaf: show the silence age against the genuine
-        // inter-command gap.
-        (Some(_), Some(age)) if !leaf_open => format!("{age} ago"),
+        // inter-command gap (sub-second reads `now`).
+        (Some(_), Some(e)) if !leaf_open => age_text(e),
         // In-flight with an open leaf and an anchor: a command is executing → `now`. Not the
         // climbing silence age (an active command is not dead air) and not blank (blank reads as
         // "nothing" when the truth is "active right now"). The badge still ticks `Busy {elapsed}`.
@@ -808,7 +818,7 @@ pub(crate) fn liveness_cell(
         // In-flight with no anchor yet (defensive; prod stamps `last_activity_at` at arm): nothing
         // to age from, and no leaf output to call `now` — blank.
         (Some(_), None) => String::new(),
-        (None, Some(age)) => format!("{age} ago"),
+        (None, Some(e)) => age_text(e),
         (None, None) => String::new(),
     };
     // Stale only when the cell actually shows an age (a blanked cell — never-active, or in-flight
@@ -3021,19 +3031,19 @@ mod tests {
     }
 
     #[test]
-    fn liveness_is_blank_until_the_service_is_active_then_zero_at_now() {
+    fn liveness_is_blank_until_the_service_is_active_then_now_at_now() {
         // The whole cell turns on this boundary. A never-active,
         // parked card (both anchors `None`) renders `""`; a parked card active *right now* (an
-        // anchor at `now`) renders `"0s ago"`, NOT blank — active-just-now is distinct from
-        // never-active.
+        // anchor at `now`) renders `"now"` (a sub-second age is `now`, not the meaningless
+        // `0s ago`), NOT blank — active-just-now is distinct from never-active.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
         assert_eq!(liveness_of(&m, now), "", "never active, parked ⇒ blank");
         m.cards[0].last_activity_at = Some(now);
         assert_eq!(
             liveness_of(&m, now),
-            "0s ago",
-            "active just now, parked ⇒ 0s ago, not blank"
+            "now",
+            "active just now, parked ⇒ now, not 0s ago and not blank"
         );
     }
 
@@ -3145,6 +3155,45 @@ mod tests {
     }
 
     #[test]
+    fn liveness_cell_sub_second_age_reads_now() {
+        // A resting/gap age under a second reads `now` (an age of zero seconds *is* now —
+        // never the meaningless `0s ago`), and it reads fresh; 1s and up climb as a duration. The
+        // seam is one map, so both age-bearing arms — resting `(None, Some)` and in-flight with a
+        // closed leaf `(Some, Some) if !leaf_open` — fold identically.
+        let t0 = Instant::now();
+        for leg in [
+            // (in_flight_since, label)
+            (None, "resting"),
+            (Some(t0), "in-flight, no open leaf"),
+        ] {
+            let (since, label) = leg;
+            // Exactly zero and a realistic non-zero-but-sub-second offset both read `now`.
+            let at_zero = liveness_cell(since, Some(t0), false, t0);
+            assert_eq!(at_zero.text, "now", "{label}: an age of 0s reads `now`");
+            assert!(!at_zero.stale, "{label}: a sub-second `now` reads fresh");
+            let mid_band = liveness_cell(since, Some(t0), false, t0 + Duration::from_millis(700));
+            assert_eq!(
+                mid_band.text, "now",
+                "{label}: a 700ms age is still sub-second ⇒ `now`"
+            );
+            assert!(!mid_band.stale, "{label}: a 700ms `now` reads fresh");
+            // The 1s boundary and beyond render the duration as before.
+            for (offset, want) in [
+                (Duration::from_secs(1), "1s ago"),
+                (Duration::from_secs(27), "27s ago"),
+                (Duration::from_secs(61), "1m 1s ago"),
+            ] {
+                assert_eq!(
+                    liveness_cell(since, Some(t0), false, t0 + offset).text,
+                    want,
+                    "{label}: {}s reads the duration, not `now`",
+                    offset.as_secs()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn busy_service_liveness_hides_climbing_age_while_cmd_runs() {
         // End-to-end through the service-row render: a busy card runs a long silent `run_cmd`
         // (the leaf opens once, stamps the anchor, then emits nothing). The row's `Last Activity`
@@ -3244,6 +3293,47 @@ mod tests {
         assert!(
             member.contains(" ago"),
             "member age reappears in the gap: {member:?}"
+        );
+    }
+
+    #[test]
+    fn group_and_service_liveness_read_now_for_a_sub_second_age() {
+        // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): a group whose
+        // sole idle member last acted a sub-second ago reads `now` on BOTH the group-header row's
+        // Liveness (the rollup's `latest_activity`) and the member row's (the card's
+        // `last_activity_at`), off the one `liveness_cell` seam — the resting sub-second case, not
+        // the executing-leaf one. A 700ms age (a realistic non-zero-but-sub-second gap, not the
+        // trivial exact-zero) folds to `now` on both, so neither surface leaks `0s ago`.
+        let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
+        let t0 = m.started;
+        let s1 = m.cards[0].name.clone();
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].last_activity_at = Some(t0);
+        let now = t0 + Duration::from_millis(700);
+
+        let member_liveness = |v: &ListView| {
+            service_rows(v)
+                .into_iter()
+                .find(|r| r.name == s1)
+                .expect("s1 row")
+                .liveness
+                .clone()
+        };
+        let v = view(&m, now);
+        // Row 0 is the web.conf header; the member row is s1 among the service rows.
+        let header = v.rows[0].liveness.clone();
+        let member = member_liveness(&v);
+        assert_eq!(
+            header, "now",
+            "the group header folds a sub-second age to `now`"
+        );
+        assert_eq!(
+            member, "now",
+            "the member row reads `now` too — the same seam"
+        );
+        assert!(
+            !header.contains("0s") && !member.contains("0s"),
+            "neither surface leaks the meaningless `0s ago`: {header:?} / {member:?}"
         );
     }
 

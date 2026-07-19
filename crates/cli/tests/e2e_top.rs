@@ -812,11 +812,11 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 /// `Next` cell is blank and — while `Idle` — no `▶ Busy {elapsed}` badge shows either, leaving the
 /// bare `Ns ago` age the *only* duration token on the row) has a `run` that **echoes output**. The service's arming
 /// already counts as observable output (a persisted trace node the on-attach backfill seeds), so
-/// its age starts near `0s` and **ticks up** off the client heartbeat as it sits quiet (`0s ago →
-/// 1s ago → 2s ago …`). A force-fire (`t`) then echoes a fresh line, so the client folds
-/// `apply_log`/`apply_trace` and re-stamps `last_activity_at` — the age **drops back to `0s`**.
-/// Observing the climb *then* the reset proves the age is a live signal folded at the real wire
-/// chokepoint, not a frozen value.
+/// its age starts at `now` (a sub-second age reads `now`, never the meaningless `0s ago`) and
+/// **ticks up** off the client heartbeat as it sits quiet (`now → 1s ago → 2s ago …`). A
+/// force-fire (`t`) then echoes a fresh line, so the client folds `apply_log`/`apply_trace` and
+/// re-stamps `last_activity_at` — the age **drops back to `now`**. Observing the climb *then* the
+/// reset proves the age is a live signal folded at the real wire chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     let dir = dir_with_config(
@@ -854,15 +854,15 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     );
 
     // Force-fire it (`t` on the selected member): the `run` echoes a line, so the client folds a
-    // fresh log + trace and re-stamps the anchor — the age drops back to `0s` (a reset only a
-    // real emission can produce, since the quiet climb is monotonic upward).
+    // fresh log + trace and re-stamps the anchor — the age drops back to `now` (a sub-second reset
+    // only a real emission can produce, since the quiet climb is monotonic upward).
     tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
-            .any(|l| l.contains("svc") && l.contains("0s"))),
-        "the svc row's Liveness age never refreshed back to 0s after the fire's output; last \
+            .any(|l| l.contains("svc") && l.contains("now"))),
+        "the svc row's Liveness age never refreshed back to `now` after the fire's output; last \
          screen:\n{}",
         tui.screen()
     );
