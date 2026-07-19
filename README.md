@@ -275,7 +275,7 @@ prints that transcript to your terminal as before.
 |-------------|----------------------------------------------------|
 | `j` / `k`   | Move the selection                                 |
 | `g` / `G`   | Jump to the first / last service                   |
-| `Ctrl-U` / `Ctrl-D` | Move half a page (also the log and run tree)|
+| `Ctrl-U` / `Ctrl-D` | Scroll half a page in the log view (the list & run tree use `g` / `G`) |
 | `1`–`9`     | Jump to a service by number                        |
 | `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
@@ -323,7 +323,7 @@ picture, `o` opens the run tree and its `o` drills into the log's whole scrollba
 The per-service run-tree view is the **default** run view (`o` to enter from the list,
 `Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls
 to keep the deepest active node in view. `f` toggles follow, `G` jumps to the frontier
-and follows, any manual move (`j` / `k` / `g` / `Ctrl-U` / `Ctrl-D`) disengages, and a `●` / `○` in the footer
+and follows, any manual move (`j` / `k` / `g`) disengages, and a `●` / `○` in the footer
 shows the state — the same discipline as the log view's follow mode. When the tree is
 taller than the pane a 1-column `░` track / `█` thumb scrollbar rides the right edge —
 proportional to what is on screen, tracking the scroll offset (and the frontier under

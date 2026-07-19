@@ -533,13 +533,6 @@ impl Shell {
         // once per frame and threaded as data — the pure core stays clock-free.
         model.set_civil_now(self.clock.now_local());
         let view = list_view(model, now);
-        // Stamp the list body height so the half-page selection step (`Ctrl-U`/`Ctrl-D`) knows
-        // how far half a screen is (mirrors `draw_log`/`draw_tree`). The footer height comes
-        // from the same pure `footer_rows` the render uses, and the table eats one extra row for
-        // its column-header line, so the selectable body is `log_body_height(..) - 1`.
-        let footer_h = footer_rows(&view.footer, size.width, size.height).len() as u16;
-        let body_h = log_body_height(size.height, footer_h).saturating_sub(1);
-        model.set_list_viewport(body_h);
         // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
         let color = self.color;
@@ -1030,7 +1023,7 @@ struct SplitGeometry {
 /// Lay the combined run view out into its four bands (ADR-0071): header · tree pane · log
 /// pane · footer, the two panes an even 50/50 split of the body. **Pure** — a `ratatui`
 /// `Layout` over the given `area`, unit-tested without a terminal (the split's geometry twin
-/// of [`log_body_height`]/[`tree_content_width`]).
+/// of [`tree_content_width`]).
 ///
 /// When `maximized` (slice B, `z`), the whole body band goes to the **focused** pane and the
 /// other pane gets a zero-**height** rect that keeps the full **width** — so the hidden pane's
@@ -1913,8 +1906,8 @@ const FOOTER_BODY_FLOOR: u16 = 3;
 /// info, tree): the title line (1) plus one blank spacer row (1) so the dense chrome line
 /// and the body's first row (the list's column-header, a log/info/tree first line) don't
 /// read as one flush block. This is the single source of the band's height — threaded
-/// through each view's vertical split *and* both shared height fns ([`footer_rows`],
-/// [`log_body_height`]) so the drawn geometry and the computed geometry cannot drift. The
+/// through each view's vertical split *and* the shared [`footer_rows`] height fn so the drawn
+/// geometry and the computed geometry cannot drift. The
 /// title `Paragraph` is still one `Line`; painted into a `TITLE_ROWS`-tall rect it lands on
 /// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
 const TITLE_ROWS: u16 = 2;
@@ -1932,12 +1925,14 @@ fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
     rows
 }
 
-/// The height of the log/info **body** between the pinned title band and footer
-/// ([`render_log`]/[`render_info`]): the terminal height minus the [`TITLE_ROWS`] title band
-/// (title + spacer) and the `footer_h` footer rows — no outer frame rows. Saturating, so a
-/// tiny terminal floors to 0 rather than underflowing. `footer_h` is the wrapped footer's row
-/// count ([`footer_rows`]), 1 in the common fits-case. **Pure** — unit-tested without a
+/// The height of a title-pinned **body** between the pinned title band and footer: the
+/// terminal height minus the [`TITLE_ROWS`] title band (title + spacer) and the `footer_h`
+/// footer rows — no outer frame rows. Saturating, so a tiny terminal floors to 0 rather than
+/// underflowing. `footer_h` is the wrapped footer's row count ([`footer_rows`]), 1 in the
+/// common fits-case. **Pure** — a test-only geometry twin of the `Layout`-driven
+/// [`split_geometry`], used to compute a log-pane viewport in the render tests without a
 /// terminal.
+#[cfg(test)]
 fn log_body_height(term_h: u16, footer_h: u16) -> usize {
     (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
 }
@@ -2221,21 +2216,15 @@ fn translate_split_key(tree_focused: bool, key: KeyEvent) -> Control {
 }
 
 /// The **tree pane's** nav keys (ADR-0071): `k`/`↑` and `j`/`↓` move the cursor,
-/// `Ctrl-U`/`Ctrl-D` half-page, `Enter`/`Space` toggle collapse, `h`/`←` collapse (else step
-/// to parent), `l`/`→` expand (else step to first child), `g` top, `f` toggle follow, `G`
-/// follow the frontier, `L`/`H` expand-all/collapse-all. The surface-wide keys
-/// (quit/reload/`Tab`/back/help) are handled by [`translate_split_key`] before this — these
-/// are only the keys that drive the focused tree pane. Everything else is inert.
+/// `Enter`/`Space` toggle collapse, `h`/`←` collapse (else step to parent), `l`/`→` expand
+/// (else step to first child), `g` top, `f` toggle follow, `G` follow the frontier, `L`/`H`
+/// expand-all/collapse-all. Half-page paging (`Ctrl-U`/`Ctrl-D`) is **not** bound — the tree
+/// is short and navigable; that key belongs to the log pane's long scroll only. The
+/// surface-wide keys (quit/reload/`Tab`/back/help) are handled by [`translate_split_key`]
+/// before this — these are only the keys that drive the focused tree pane. Everything else is
+/// inert.
 fn translate_tree_nav(key: KeyEvent) -> Control {
     match key.code {
-        // Ctrl-U/Ctrl-D move the cursor half a viewport, mirroring the log; checked before the
-        // bare-char arms so their control-modified forms page rather than reading a bare key.
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::TreeHalfPageUp)
-        }
-        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::TreeHalfPageDown)
-        }
         KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::TreeCursorUp),
         KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::TreeCursorDown),
         KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::TreeToggleCollapse),
@@ -2303,14 +2292,6 @@ fn translate_log_nav(key: KeyEvent) -> Control {
 fn translate_list_key(key: KeyEvent) -> Control {
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
-        // Ctrl-U/Ctrl-D move the selection half a viewport, mirroring the log; checked before
-        // the bare-char arms so their control-modified forms page rather than reading a bare key.
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::SelectHalfPageUp)
-        }
-        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::SelectHalfPageDown)
-        }
         // Ctrl-R reloads the config (ADR-0028); checked before the bare `r` restart arm.
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         // q = quit (raises the graceful drain).
@@ -2737,12 +2718,10 @@ mod tests {
         assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
         assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
         assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
-        // Ctrl-U/Ctrl-D page the selection half a viewport (mirroring the log/tree).
-        assert_eq!(list(ctrl('u')), Control::Intent(UiIntent::SelectHalfPageUp));
-        assert_eq!(
-            list(ctrl('d')),
-            Control::Intent(UiIntent::SelectHalfPageDown)
-        );
+        // Ctrl-U/Ctrl-D are unbound in the list — half-page paging belongs to the long,
+        // scrollable log only, not this short navigable table (`g`/`G` cover it).
+        assert_eq!(list(ctrl('u')), Control::Continue);
+        assert_eq!(list(ctrl('d')), Control::Continue);
         assert_eq!(
             list(code(KeyCode::Enter)),
             Control::Intent(UiIntent::ToggleCollapse)
@@ -2806,15 +2785,10 @@ mod tests {
             treeview(code(KeyCode::Down)),
             Control::Intent(UiIntent::TreeCursorDown)
         );
-        // Ctrl-U/Ctrl-D page the cursor half a viewport (mirroring the log/list).
-        assert_eq!(
-            treeview(ctrl('u')),
-            Control::Intent(UiIntent::TreeHalfPageUp)
-        );
-        assert_eq!(
-            treeview(ctrl('d')),
-            Control::Intent(UiIntent::TreeHalfPageDown)
-        );
+        // Ctrl-U/Ctrl-D are unbound in the tree — half-page paging belongs to the long,
+        // scrollable log pane only, not this short navigable tree (`g`/`G` cover it).
+        assert_eq!(treeview(ctrl('u')), Control::Continue);
+        assert_eq!(treeview(ctrl('d')), Control::Continue);
         assert_eq!(
             treeview(code(KeyCode::Enter)),
             Control::Intent(UiIntent::TreeToggleCollapse)
@@ -7514,8 +7488,8 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // ½page nav key pushed it past 100 cols — so the last-row exclusion below still peels
-        // off the whole footer.
+        // `g/G first/last` nav key pushes it past 100 cols — so the last-row exclusion below
+        // still peels off the whole footer.
         let (w, h) = (120u16, 24u16);
 
         // The table-body rows as one string, for substring scans. The footer (last row) is
@@ -7832,7 +7806,8 @@ mod tests {
     #[test]
     fn content_fills_the_reclaimed_edges() {
         // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // ½page nav key pushed it past 100 cols — so the footer pins to the last row below.
+        // `g/G first/last` nav key pushes it past 100 cols — so the footer pins to the last row
+        // below.
         let (w, h) = (120u16, 24u16);
         let terminal = render_list_buf(&one_service_model(), w, h, false);
         let buf = terminal.backend().buffer();

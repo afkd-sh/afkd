@@ -890,7 +890,6 @@ pub(crate) fn tree_nav_hints(following: bool) -> Vec<Hint> {
     };
     vec![
         Hint::key("j/k", "move"),
-        Hint::key("Ctrl+U/D", "½page"),
         Hint::key("Enter", "toggle"),
         Hint::key("h/l", "collapse/expand"),
         Hint::key("g/G", "top/frontier"),
@@ -1709,7 +1708,6 @@ mod tests {
         let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, false));
         for needle in [
             "j/k move",
-            "Ctrl+U/D ½page",
             "Enter toggle",
             "h/l collapse/expand",
             "g/G top/frontier",
@@ -1728,10 +1726,18 @@ mod tests {
                 "tree footer names {needle:?}: {tree}"
             );
         }
+        // Half-page paging is gone from the tree — it is a short, navigable surface; the key
+        // survives only on the long, scrollable log pane below.
+        assert!(
+            !tree.contains("Ctrl+U/D"),
+            "tree footer drops the half-page key: {tree}"
+        );
         // The log-focus footer names the log nav keys (scroll/page) + the same shared tail.
         let log = crate::legend::render_text(&split_footer(Pane::Log, false, false));
         for needle in [
             "scroll",
+            // Half-page paging stays on the log pane — long, scrollable output is where it pays.
+            "Ctrl+U/D ½page",
             "PgUp/PgDn page",
             "Tab switch",
             "z zoom",

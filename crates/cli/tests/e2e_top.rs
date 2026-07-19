@@ -1491,6 +1491,19 @@ fn top_l_and_h_bulk_fold_every_group() {
         "the group footer never advertised `H/L fold all`; last screen:\n{}",
         tui.screen()
     );
+    // The footer now names the `g/G` first/last jump (constantly useful on this short table)
+    // and no longer wastes a slot on `Ctrl+U/D ½page` half-paging (dead weight where the
+    // content fits) — that key survives only on the long, scrollable log pane.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("g/G first/last")),
+        "the group footer never advertised `g/G first/last`; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("½page") && !tui.screen().contains("Ctrl+U/D"),
+        "the list footer still advertises the dropped half-page key; last screen:\n{}",
+        tui.screen()
+    );
 
     // `L` expands every group at once — all three members from both groups render.
     tui.send(b"L");

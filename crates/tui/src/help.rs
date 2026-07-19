@@ -39,7 +39,6 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
     match view {
         ViewMode::List => vec![
             Hint::key("k/↑  j/↓", "Move selection"),
-            Hint::key("Ctrl+U/D", "Half page up / down"),
             Hint::key("g/G", "First / last"),
             Hint::key("Enter/Space", "Toggle group / peek service activity"),
             Hint::key("h/←", "Collapse group"),
@@ -77,7 +76,6 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             focus: Pane::Tree, ..
         } => vec![
             Hint::key("k/↑  j/↓", "Move cursor"),
-            Hint::key("Ctrl+U/D", "Half page up / down"),
             Hint::key("Enter/Space", "Toggle collapse / leaf output"),
             Hint::key("h/←", "Collapse / to parent"),
             Hint::key("l/→", "Expand / to child"),
@@ -137,9 +135,6 @@ mod tests {
             "Trigger",
             "Restart",
             "g/G",
-            // The list now binds the half-page nav keys (Ctrl+U/D), so the legend names them.
-            "Ctrl+U/D",
-            "Half page",
             "Ctrl+R",
             "Esc",
             // The `o` key opens the run tree — a service's live output/activity — so the legend
@@ -182,6 +177,12 @@ mod tests {
         assert!(
             !list.contains("Run tree"),
             "the o-key label is 'Output', not 'Run tree': {list}"
+        );
+        // Half-page paging (Ctrl+U/D) is gone from the list — the short, navigable table needs
+        // only `g`/`G`; the key survives on the long, scrollable log legend below.
+        assert!(
+            !list.contains("Ctrl+U/D") && !list.contains("Half page"),
+            "the list legend drops the half-page key: {list}"
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {
@@ -263,7 +264,7 @@ mod tests {
         // uppercase the letter — the old lowercase spellings are gone. Assert the new
         // spellings are present in the modes that bind them, and the old ones nowhere.
         assert!(list.contains("Ctrl+R"), "list names Ctrl+R: {list}");
-        assert!(list.contains("Ctrl+U/D"), "list names Ctrl+U/D: {list}");
+        assert!(log.contains("Ctrl+U/D"), "log names Ctrl+U/D: {log}");
         assert!(
             list.contains("Enter/Space"),
             "list names Enter/Space: {list}"
@@ -332,9 +333,6 @@ mod tests {
         );
         for needle in [
             "Move cursor",
-            // The tree pane binds the half-page nav keys (Ctrl+U/D), so the legend names them.
-            "Ctrl+U/D",
-            "Half page",
             "Toggle collapse",
             "Collapse / to parent",
             "Expand / to child",
@@ -356,6 +354,12 @@ mod tests {
                 "tree legend names {needle:?}: {tree}"
             );
         }
+        // Half-page paging (Ctrl+U/D) is gone from the tree — a short, navigable surface; the
+        // key survives only on the run view's long, scrollable log pane.
+        assert!(
+            !tree.contains("Ctrl+U/D") && !tree.contains("Half page"),
+            "the tree legend drops the half-page key: {tree}"
+        );
         // The list-only sigil legend and control keys never appear in the tree legend.
         assert!(
             !tree.contains("orphan"),

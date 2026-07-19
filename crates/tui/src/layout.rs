@@ -1165,7 +1165,7 @@ fn footer(
             hints.extend([
                 Hint::key("H/L", "fold all"),
                 Hint::key("Ctrl+R", "reload"),
-                Hint::key("Ctrl+U/D", "½page"),
+                Hint::key("g/G", "first/last"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
@@ -1241,7 +1241,7 @@ fn footer(
                 // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
                 // Enter/Space only — the hint teaches it.
                 Hint::key("Enter", "peek"),
-                Hint::key("Ctrl+U/D", "½page"),
+                Hint::key("g/G", "first/last"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
@@ -1261,6 +1261,7 @@ fn footer(
                 Hint::key("Ctrl+R", "reload"),
                 Hint::key("o", "output"),
                 Hint::key("i", "info"),
+                Hint::key("g/G", "first/last"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
                 Hint::key("q", "quit"),
@@ -2495,9 +2496,15 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // The half-page nav key is advertised on a group row too (bound in the list view).
+        // The `g/G` first/last jump is advertised on a group row (bound in the list view);
+        // the half-page nav key is gone from the list — it belongs to the long log only.
         assert!(
-            v.footer_text().contains("Ctrl+U/D ½page"),
+            v.footer_text().contains("g/G first/last"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("Ctrl+U/D"),
             "got {:?}",
             v.footer_text()
         );
@@ -3370,7 +3377,7 @@ mod tests {
         // footer spells its glyph in the help overlay's canonical Title-case form — no
         // lowercase `ctrl-`/`enter`/`esc` may creep back into a `Hint::Key` cell. Cover the
         // group footer expanded (`Enter/h`) and collapsed (`Enter/l`) plus the service footer
-        // (`Ctrl+R`, `Ctrl+U/D`).
+        // (`Ctrl+R`, `g/G`).
         let mut g = grouped();
         g.apply_intent(crate::model::UiIntent::SelectFirst); // group header, expanded
         crate::legend::assert_canonical_key_glyphs(&view(&g, g.started).footer);
@@ -3416,9 +3423,15 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // The half-page nav key (bound in the list view) is advertised on a service row too.
+        // The `g/G` first/last jump (bound in the list view) is advertised on a service row
+        // too; the half-page nav key is gone from the list — it belongs to the long log only.
         assert!(
-            v.footer_text().contains("Ctrl+U/D ½page"),
+            v.footer_text().contains("g/G first/last"),
+            "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains("Ctrl+U/D"),
             "got {:?}",
             v.footer_text()
         );
