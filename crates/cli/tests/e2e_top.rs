@@ -2779,6 +2779,120 @@ fn top_survives_a_daemon_restart_and_resumes() {
     detach_and_drain(tui, daemon2);
 }
 
+/// The selection bar **survives the whole restart window**. A daemon's drain edge broadcasts
+/// `Meta::Quitting`, which the client folds — and then the socket drops and the client redraws
+/// that frozen, still-`Quitting` board for however long the restart takes (a self-update: many
+/// seconds). The render-side selection gate suppresses the bar only while quitting *and
+/// connected*, so the operator keeps their cursor on the last-known board instead of watching
+/// the highlight blank for the restart's duration.
+///
+/// Selection is style-only, so this reads the vt100 attributes via `selection_bar_rows()`
+/// rather than the screen text. The board is deliberately rich: three services whose names are
+/// wide-CJK, combining-accented, and long, so the captured bar row is a real multi-cell row,
+/// not a short ASCII placeholder.
+#[test]
+fn top_keeps_the_selection_bar_across_a_daemon_restart() {
+    let dir = dir_with_config(
+        r#"
+        service "デプロイ-svc" {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service "café-née-sync" {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service "a-very-long-service-name-that-fills-the-row" {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon1 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the first daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("デプロイ-svc") && s.contains("Idle")),
+        "the client never rendered the expanded board; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Move the cursor off the boot selection (the group header) onto a service row, so the
+    // bar under test sits on real content.
+    tui.send(b"j");
+    tui.send(b"j");
+    let before = tui
+        .wait_for_selection(BUDGET, |rows| {
+            rows.first().is_some_and(|r| r.contains("café-née-sync"))
+        })
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the selection bar never landed on the café-née-sync row; bars={rows:?}, screen:\n{}",
+                tui.screen()
+            )
+        });
+
+    // Drain the first daemon away, then fully reap it so its run-lock is free.
+    signal_child(&daemon1, libc::SIGINT);
+    let out1 = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    // Wait for the exact combination the fix targets: the client folded the drain edge
+    // (`Quitting`) *and* lost the socket (the `reconnecting` overlay). Pinning both is what
+    // makes this a fail-on-revert rather than a test a never-quitting client could pass.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")
+            && s.contains("Quitting")),
+        "the client never showed the drain edge behind the reconnecting overlay; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The frozen board still highlights the same row — this is the assertion that fails on
+    // the unfixed tree, where `is_quitting()` alone blanked the bar. The row's *text* is not
+    // the same string: the drain moved the service `Idle` → `Stopped` and cleared its next
+    // fire, so the assertion is on which row carries the bar, not on frozen bytes.
+    let after = tui.selection_bar_rows();
+    assert!(
+        after.len() == 1 && after[0].contains("café-née-sync"),
+        "the selection bar vanished from (or moved on) the frozen board: before={before:?} \
+         after={after:?}; screen:\n{}",
+        tui.screen()
+    );
+
+    // A second daemon rebinds the same-HOME socket; the reseed brings back a fresh board
+    // (collapsed, `selected = 0`) that carries a bar again.
+    let daemon2 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never re-bound the control socket"
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
+            && s.contains('⊞')),
+        "the client never re-attached; last screen:\n{}",
+        tui.screen()
+    );
+    tui.wait_for_selection(BUDGET, |rows| !rows.is_empty())
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the reseeded board carries no selection bar; bars={rows:?}, screen:\n{}",
+                tui.screen()
+            )
+        });
+
+    detach_and_drain(tui, daemon2);
+}
+
 /// A single autostart `interval { every 1h }` service — settles `Idle`, never fires — the
 /// minimal config for the version-skew round-trip tests, which only read the header row.
 fn one_service_config() -> tempfile::TempDir {

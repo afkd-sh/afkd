@@ -383,6 +383,35 @@ impl CapturedTui {
         set.into_iter().collect()
     }
 
+    /// The trimmed text of every row carrying the **selection bar**, top to bottom.
+    /// Selection is style-only (no cursor glyph), so it is invisible to
+    /// [`screen`](Self::screen); this reads the vt100 cell attributes instead, the same
+    /// "assert against the grid, not the text" idea as [`glyph_columns`](Self::glyph_columns).
+    /// A row counts as selected on **either** cue the TUI uses — the steel-blue
+    /// `SELECTION_BG` (`Color::Indexed(24)`) under color, or `REVERSED` under `NO_COLOR` —
+    /// so the assertion is palette-independent. `REVERSED` appears nowhere else in the TUI,
+    /// so neither cue can be confused with another surface.
+    pub fn selection_bar_rows(&self) -> Vec<String> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (rows, cols) = screen.size();
+        let mut out = Vec::new();
+        for r in 0..rows {
+            let selected = (0..cols).any(|c| {
+                screen
+                    .cell(r, c)
+                    .is_some_and(|cell| cell.bgcolor() == vt100::Color::Idx(24) || cell.inverse())
+            });
+            if selected {
+                let text: String = (0..cols)
+                    .filter_map(|c| screen.cell(r, c).map(|cell| cell.contents()))
+                    .collect();
+                out.push(text.trim_end().to_string());
+            }
+        }
+        out
+    }
+
     /// Bounded-deadline poll: return `true` as soon as the **rendered** screen satisfies
     /// `pred`, or `false` when `budget` elapses. The reader thread keeps the screen
     /// current independently, so the decision to proceed is driven by *what has
@@ -396,6 +425,28 @@ impl CapturedTui {
             }
             if Instant::now() >= deadline {
                 return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The [`wait_until`](Self::wait_until) shape for the style-carried selection: poll
+    /// [`selection_bar_rows`](Self::selection_bar_rows) until `pred` accepts it, returning
+    /// the accepted rows as `Ok` and the last-seen rows as `Err` so a failing caller can
+    /// report what the grid actually held.
+    pub fn wait_for_selection(
+        &self,
+        budget: Duration,
+        pred: impl Fn(&[String]) -> bool,
+    ) -> Result<Vec<String>, Vec<String>> {
+        let deadline = Instant::now() + budget;
+        loop {
+            let rows = self.selection_bar_rows();
+            if pred(&rows) {
+                return Ok(rows);
+            }
+            if Instant::now() >= deadline {
+                return Err(rows);
             }
             std::thread::sleep(Duration::from_millis(20));
         }

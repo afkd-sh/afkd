@@ -661,11 +661,15 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         .max()
         .unwrap_or(0);
 
-    // No selection while quitting: the drain frame drops the selection bar, returning the
-    // row to the plain base (the selection affordance is for an action
-    // already made inert by the input-side `!is_quitting()` gates). Render-side only —
+    // No selection while quitting *and connected*: that is a live teardown, so the drain
+    // frame drops the selection bar, returning the row to the plain base (the selection
+    // affordance is for an action already made inert by the input-side `!is_quitting()`
+    // gates). A quitting-and-disconnected board is the other situation the flag conflates:
+    // an `afkd top` client watching its daemon restart, still redrawing *last-known* state
+    // it is reading. There the overlay (ADR-0060) already carries the "not live" signal and
+    // dropping the cursor would only lose the operator's place. Render-side only —
     // `selected_index()` itself is untouched.
-    let selected = if rows.is_empty() || model.is_quitting() {
+    let selected = if rows.is_empty() || (model.is_quitting() && !model.is_disconnected()) {
         None
     } else {
         Some(model.selected_index())
@@ -5154,12 +5158,34 @@ mod tests {
     fn quitting_renders_no_selection() {
         // AC-B1: the drain frame draws no selection — `selected` is `None` even on a
         // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
+        // This is also the local `-i` quit case: only `await_reconnect` ever marks a model
+        // disconnected, so a local model quitting is always connected.
         let mut m = model();
         // Sanity: the same model shows a selection while not quitting (the boot selection is
         // the first service row, row 1, under the `afkd.conf` header).
         assert_eq!(view(&m, m.started).selected, Some(1));
         m.begin_quitting();
         assert_eq!(view(&m, m.started).selected, None);
+    }
+
+    #[test]
+    fn quitting_while_disconnected_keeps_the_selection() {
+        // An `afkd top` client folds the daemon's drain edge, then loses the socket and
+        // redraws the frozen board for the whole restart. The same board must flip from
+        // suppressed to highlighted purely on connectedness.
+        let mut m = model();
+        m.begin_quitting();
+        assert_eq!(
+            view(&m, m.started).selected,
+            None,
+            "quitting and still connected: the live drain frame drops the bar"
+        );
+        m.mark_disconnected();
+        assert_eq!(
+            view(&m, m.started).selected,
+            Some(m.selected_index()),
+            "quitting but disconnected: the frozen last-known board keeps the cursor"
+        );
     }
 
     #[test]
