@@ -1611,6 +1611,19 @@ fn row_style(selected: bool, color: bool) -> Style {
     }
 }
 
+/// The per-cell style for a **group/config-file header**'s name: **bold**, so the grouping
+/// structure reads as a section header distinct from the services beneath it (ADR-0066). It is
+/// a modifier only — no fg/bg — so it is `NO_COLOR`-safe (the weight survives without a palette)
+/// and it *cascades over* the row's own line style: on a selected group the [`SELECTION_BG`] bar
+/// (or `REVERSED` under `NO_COLOR`) still fills the row, and this bold unions on top — so a
+/// selected group reads both the bar (selected) and the bold (a group), no ambiguity. Cell-scoped
+/// (only the Service cell) so it leaves the group's `Liveness`/`Next` cells on their own
+/// `recede_style` dim path instead of colliding into a bold+dim combo. **Pure** — unit-tested
+/// without a terminal.
+fn group_name_style() -> Style {
+    Style::default().add_modifier(Modifier::BOLD)
+}
+
 /// The whole-line style for an activity-peek row: always **dim** (a peek is never selected —
 /// it owns its DIM directly now that an unselected [`row_style`] is plain), plus
 /// [`Modifier::ITALIC`] when it is the `empty` placeholder. The italic makes an expanded
@@ -1712,14 +1725,15 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
                 }
                 Cell::from(Line::from(service))
             }
-            // A group cell carries its icon-prefixed name raw (no orphan sigil). An **empty**
-            // peek carries its plain `gutter + empty` word within the Service column. A **real**
-            // peek's Service cell is emptied: its full-width line right-flushes past the Service
-            // column boundary (a `Table` cell clips to its column), so `render_peek_rails`
-            // overpaints the pre-rendered `service` line into the row's full-content-width rect.
-            RowKind::Group { .. } | RowKind::Peek { status: None } => {
-                Cell::from(row.service.as_str())
-            }
+            // A group cell carries its icon-prefixed name raw (no orphan sigil), **bold** so the
+            // header reads as a section title over the services beneath it (`group_name_style`).
+            RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
+            // An **empty** peek carries its plain `gutter + empty` word within the Service column,
+            // unweighted. A **real** peek's Service cell is emptied: its full-width line
+            // right-flushes past the Service column boundary (a `Table` cell clips to its column),
+            // so `render_peek_rails` overpaints the pre-rendered `service` line into the row's
+            // full-content-width rect.
+            RowKind::Peek { status: None } => Cell::from(row.service.as_str()),
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
@@ -3326,6 +3340,119 @@ mod tests {
             cell_fg(buf, cx, cy),
             Some(Color::Red),
             "the group's crash badge is red",
+        );
+    }
+
+    #[test]
+    fn group_name_style_is_bold_not_dim() {
+        // The group-header name style is BOLD (a section-header weight) and never DIM, and sets
+        // no fg/bg — so it composes over whatever line style the row carries (plain, selection
+        // bar, or `REVERSED`) without masking a colour.
+        let s = group_name_style();
+        assert!(
+            s.add_modifier.contains(Modifier::BOLD),
+            "the group name is bold",
+        );
+        assert!(
+            !s.add_modifier.contains(Modifier::DIM),
+            "the group name carries no dim",
+        );
+        assert_eq!(
+            s.fg, None,
+            "the group name style sets no fg (composes over the line)"
+        );
+        assert_eq!(
+            s.bg, None,
+            "the group name style sets no bg (the selection bar survives)"
+        );
+    }
+
+    #[test]
+    fn a_group_header_name_is_bold_but_a_service_name_is_not() {
+        // A group/config-file header's NAME renders bold (a section-header weight) while the
+        // services under it keep their base weight. Observed on a real `TestBackend` over a
+        // realistic config-file group, for both colour values (bold is a modifier, so
+        // `NO_COLOR`-safe). Here the selection sits on a *member*, so the group header is
+        // unselected — proving the bold is the group's own weight, not the selection's.
+        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_lunchbox", "manual", false),
+                CardModel::seed("nightly_backup", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "lunchbox.conf".to_string();
+            c.badge = Badge::Idle;
+        }
+        // Groups default to collapsed (ADR-0066); expand from the header, then step the cursor
+        // down onto the first member so the group header itself is *not* the selected row.
+        m.select_initial(); // row 0 — the lunchbox.conf header
+        m.apply_intent(UiIntent::ToggleCollapse);
+        m.apply_intent(UiIntent::SelectDown); // onto deploy_lunchbox, a member row
+        let (w, h) = (120u16, 12u16);
+        for color in [false, true] {
+            let terminal = render_list_buf(&m, w, h, color);
+            let buf = terminal.backend().buffer();
+            let gy = (0..h)
+                .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
+                .expect("the group header row renders");
+            let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
+            assert!(
+                cell_mod(buf, gx, gy).contains(Modifier::BOLD),
+                "the unselected group header name is bold (color={color})",
+            );
+            assert!(
+                !cell_mod(buf, gx, gy).contains(Modifier::DIM),
+                "the group header name is not dim (color={color})",
+            );
+            let my = (0..h)
+                .find(|&y| row_text(buf, y, w).contains("deploy_lunchbox"))
+                .expect("the member row renders");
+            let mx = text_col(buf, my, w, "deploy").expect("the member name on its row");
+            assert!(
+                !cell_mod(buf, mx, my).contains(Modifier::BOLD),
+                "the service row name keeps its base weight, not bold (color={color})",
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_group_keeps_bold_and_shows_the_bar() {
+        // Selecting a group shows the selection background bar AND keeps the bold
+        // — the two compose (bg = selected, bold = it's a group) with no ambiguity. Observed
+        // under color on a real `TestBackend`; selection sits on the group header (row 0).
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_lunchbox", "manual", false),
+                CardModel::seed("nightly_backup", "manual", false),
+            ],
+        );
+        for c in &mut m.cards {
+            c.group = "lunchbox.conf".to_string();
+            c.badge = Badge::Idle;
+        }
+        m.select_initial(); // row 0 — the lunchbox.conf header stays selected
+        let (w, h) = (120u16, 12u16);
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+        let gy = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("lunchbox.conf"))
+            .expect("the group header row renders");
+        let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
+        assert!(
+            cell_mod(buf, gx, gy).contains(Modifier::BOLD),
+            "the selected group name keeps its bold",
+        );
+        assert_eq!(
+            cell_bg(buf, gx, gy),
+            Some(SELECTION_BG),
+            "the selected group name carries the selection bar under it",
         );
     }
 
