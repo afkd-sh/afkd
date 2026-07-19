@@ -3399,6 +3399,69 @@ fn top_open_peek_renders_a_fired_nodes_activity_in_band() {
     detach_and_drain(tui, daemon);
 }
 
+/// **Observed end to end**: a **finished** run's inline peek descends past a
+/// trailing childless guard into the deepest container-with-children, so a completed nested
+/// phase keeps its leaves instead of resting one level too shallow. The service fires
+/// `outer → { inner → [tool-alpha, tool-bravo, tool-charlie], ⊘ false-guard }`; the guard is
+/// the **newest-opened** node once the run ends (a childless sibling of `inner`). The old
+/// peek anchored on that guard and rolled `outer`'s children `[inner, false]` — the tool
+/// leaves never appeared. The fix anchors on the newest node *with* children (`inner`), so
+/// the open peek paints all three tool labels. A single `interval 1h` service force-fired
+/// once with `t` gives one deterministic finished run; the model tests pin the shape and the
+/// live↔finished parity, this proves the real attach→fire→fold→peek wire path renders it.
+#[test]
+fn top_open_peek_descends_into_a_finished_containers_leaves() {
+    let dir = dir_with_config(
+        r#"
+        workflow inner {
+          run_cmd "echo tool-alpha"
+          run_cmd "echo tool-bravo"
+          run_cmd "echo tool-charlie"
+        }
+        workflow outer {
+          run_workflow inner
+          if run_cmd "false" { run_cmd "unreached" }
+        }
+        service svc {
+          trigger interval { every 1h }
+          run { run_workflow outer }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Step off the group header onto the svc row so `Space`/`t` act on a selected service.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+
+    // Open the inline peek, then force one fire (`interval 1h` never auto-fires, so this is the
+    // only run). The fire folds `outer → { inner → tools, ⊘ false }`; once it finishes the
+    // trailing guard is the newest-opened node, but the peek descends into `inner` and paints
+    // its three tool leaves — the leaves the old anchor hid behind the `inner`-beside-guard pair.
+    tui.send(b" ");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("tool-alpha")
+            && s.contains("tool-bravo")
+            && s.contains("tool-charlie")),
+        "the finished peek never descended into inner's tool leaves (rested on the \
+         inner-beside-guard pair); last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
 /// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
 /// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that

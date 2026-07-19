@@ -1109,21 +1109,23 @@ const PEEK_ANCESTOR_TAIL: usize = 2;
 /// (the `empty` placeholder); a not-yet-nested run (leaves at top level) degrades to depth-0
 /// rows, still capped at `max_leaves`. `O(depth + leaf window)` — no worse than the old
 /// `recent()`, so the heartbeat/in-band cadence is unchanged.
+///
+/// The container is anchored on the **newest node with children in the latest run**
+/// ([`TraceTree::peek_container`]), not the newest-*opened* node: on a finished run the last
+/// node to open is often a shallow childless guard beside the interesting container, so
+/// rolling its siblings would rest one level too shallow (the agent's tool leaves would
+/// vanish). Descending to the newest container keeps the live growing edge (the streaming
+/// agent is still the newest container) while giving a finished run the same nested shape.
 pub fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
-    let Some(anchor) = tree.newest() else {
-        return Vec::new();
-    };
-    let Some(anchor_node) = tree.get(anchor) else {
-        return Vec::new();
-    };
-
-    // The rolling leaf group + the innermost container. Anchor under a parent → that parent's
-    // children roll; an anchor that is itself a root → the roots roll (the flat degrade case),
-    // with no ancestor path.
-    let (container, rolling_group): (Option<u64>, &[u64]) = match anchor_node.parent {
-        Some(p) => (
-            Some(p),
-            tree.get(p).map(|n| n.children.as_slice()).unwrap_or(&[]),
+    // The rolling leaf group + the innermost container. Anchor on the newest node *with
+    // children* in the latest run ([`TraceTree::peek_container`]) so a finished run descends
+    // past a trailing childless guard to the real container (the agent) and rolls its tool
+    // leaves — reading like its live self. No container (a flat not-yet-nested run, or an
+    // empty tree) → the roots roll (the depth-0 degrade case), with no ancestor path.
+    let (container, rolling_group): (Option<u64>, &[u64]) = match tree.peek_container() {
+        Some(c) => (
+            Some(c),
+            tree.get(c).map(|n| n.children.as_slice()).unwrap_or(&[]),
         ),
         None => (None, tree.roots()),
     };
@@ -2461,6 +2463,172 @@ mod tests {
             (3..=7)
                 .map(|n| format!("{} root {n}", kind_glyph(NodeKind::Cmd)))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// A realistic finished-selfdev shape: `wf task → wf commit → { agent(builder) → six tool
+    /// leaves, then a trailing childless guard sibling of the agent }`. Returns the tree and
+    /// the agent's six tool-leaf labels (glyph-prefixed) in open order.
+    fn selfdev_commit_tree(live: bool) -> (TraceTree, Vec<String>) {
+        let g = kind_glyph;
+        let tools = [
+            ("Bash", "cat …/00-conventions.md"),
+            ("Read", "…/crates/tui/src/layout.rs"),
+            ("Edit", "…/crates/tui/src/model.rs"),
+            ("Bash", "cargo test -p tui"),
+            ("Read", "…/crates/tui/src/treeview.rs"),
+            ("Edit", "…/crates/tui/src/tracetree.rs"),
+        ];
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf selfdev_task"));
+        tree.apply(opened_kind(
+            2,
+            Some(1),
+            NodeKind::Workflow,
+            "wf selfdev_commit",
+        ));
+        tree.apply(opened_kind(
+            3,
+            Some(2),
+            NodeKind::Agent,
+            "selfdev_builder prompt_file=docs/agents/40-commit.md",
+        ));
+        let mut leaf_labels = Vec::new();
+        for (i, (tool, arg)) in tools.iter().enumerate() {
+            let id = 4 + i as u64;
+            let label = format!("{tool} {arg}");
+            tree.apply(opened(id, Some(3), &label));
+            leaf_labels.push(format!("{} {label}", g(NodeKind::Cmd)));
+        }
+        if live {
+            // Growing edge: the tools stay open (the last one is the streaming call), no guard.
+            return (tree, leaf_labels);
+        }
+        // Finished: close the tools + the agent, then the trailing guard opens and closes last.
+        for id in 4..=9 {
+            tree.apply(closed(id, EngineNodeStatus::Ok));
+        }
+        tree.apply(closed(3, EngineNodeStatus::Ok));
+        tree.apply(opened_kind(
+            10,
+            Some(2),
+            NodeKind::Guard,
+            "test -f $AFKD_SCRATCH_DIR/commit.blocked",
+        ));
+        tree.apply(closed(10, EngineNodeStatus::Ok));
+        tree.apply(closed(2, EngineNodeStatus::Ok));
+        tree.apply(closed(1, EngineNodeStatus::Ok));
+        (tree, leaf_labels)
+    }
+
+    #[test]
+    fn active_branch_peek_finished_run_descends_into_agent() {
+        // A finished multi-phase run whose deepest phase is an agent shows the agent with
+        // its newest ≤5 tool leaves indented under it — *not* the agent sitting beside the
+        // trailing guard. The old anchor (newest-opened = the guard) rolled `[agent, guard]`
+        // one level too shallow; the new anchor descends to the agent as container.
+        let (tree, leaves) = selfdev_commit_tree(false);
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        let labels: Vec<String> = peek.iter().map(|p| p.label.clone()).collect();
+        let g = kind_glyph;
+
+        // Ancestor path [wf task, wf commit, agent] then the agent's newest 5 tools (drop the
+        // oldest of 6); the guard is absent entirely.
+        assert_eq!(
+            labels,
+            vec![
+                format!("{} wf selfdev_task", g(NodeKind::Workflow)),
+                format!("{} wf selfdev_commit", g(NodeKind::Workflow)),
+                format!(
+                    "{} selfdev_builder prompt_file=docs/agents/40-commit.md",
+                    g(NodeKind::Agent)
+                ),
+                leaves[1].clone(),
+                leaves[2].clone(),
+                leaves[3].clone(),
+                leaves[4].clone(),
+                leaves[5].clone(),
+            ]
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("commit.blocked")),
+            "the trailing guard must not appear — the peek descends past it into the agent"
+        );
+        // The leaf rows nest under the agent (level 3 → two blank guide columns), newest is `└─`.
+        let leaf_rows = &peek[3..];
+        for (i, row) in leaf_rows.iter().enumerate() {
+            assert_eq!(row.guides, vec![false, false], "leaves sit two levels deep");
+            let want = if i == leaf_rows.len() - 1 {
+                Connector::Last
+            } else {
+                Connector::Mid
+            };
+            assert_eq!(row.connector, want);
+        }
+    }
+
+    #[test]
+    fn active_branch_peek_live_and_finished_agree_on_agent_leaves() {
+        // The same fixture, peeked live (agent open, tools streaming)
+        // and after it finishes (tools+agent closed, trailing guard opened+closed), must surface
+        // the *same* agent-tool leaf window — proving the finished run reads like its live self
+        // and the growing edge did not regress. One shared fixture, not two hand-written strings.
+        let (live_tree, _) = selfdev_commit_tree(true);
+        let (finished_tree, _) = selfdev_commit_tree(false);
+
+        let shapes = |t: &TraceTree| -> Vec<(String, Vec<bool>, Connector, bool)> {
+            active_branch_peek(t, PEEK_LINES)
+                .iter()
+                .map(|p| {
+                    let (l, g, c, e) = peek_shape(p);
+                    (l.to_string(), g, c, e)
+                })
+                .collect()
+        };
+        assert_eq!(
+            shapes(&live_tree),
+            shapes(&finished_tree),
+            "live and finished peeks read the same agent + rolling tool leaves"
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_finished_bare_guard_shows_container_children() {
+        // A completed run whose deepest container legitimately has no tool children (a wf
+        // whose last phase is a bare guard) still shows that container's children — no worse
+        // than today. wf(1) → guard(2), closed. Container = wf; rolling = [guard].
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf selfdev_task"));
+        tree.apply(opened_kind(
+            2,
+            Some(1),
+            NodeKind::Guard,
+            "test -f $AFKD_SCRATCH_DIR/task.blocked",
+        ));
+        tree.apply(closed(2, EngineNodeStatus::Ok));
+        tree.apply(closed(1, EngineNodeStatus::Ok));
+
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        assert_eq!(
+            peek.iter().map(peek_shape).collect::<Vec<_>>(),
+            vec![
+                (
+                    format!("{} wf selfdev_task", kind_glyph(NodeKind::Workflow)).as_str(),
+                    vec![],
+                    Connector::None,
+                    false,
+                ),
+                (
+                    format!(
+                        "{} test -f $AFKD_SCRATCH_DIR/task.blocked",
+                        kind_glyph(NodeKind::Guard)
+                    )
+                    .as_str(),
+                    vec![],
+                    Connector::Last,
+                    false,
+                ),
+            ]
         );
     }
 

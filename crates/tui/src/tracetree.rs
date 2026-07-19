@@ -155,6 +155,38 @@ impl TraceTree {
         self.nodes.keys().next_back().copied()
     }
 
+    /// The id of the newest node **that has children**, within the most-recent run — or `None`
+    /// when the newest run is a lone childless leaf (or the tree is empty). This is the
+    /// active-branch peek's anchor: the deepest container to roll leaves under.
+    ///
+    /// [`newest`](Self::newest) alone (the newest-*opened* node) is a poor anchor on a
+    /// **finished** run — the last thing to open on the winning branch is often a shallow
+    /// childless guard *beside* the interesting container, so rolling its parent's children
+    /// rests one level too shallow (the finished agent hides its tool leaves). Descending to
+    /// the newest node *with children* steps past that trailing guard to the real container.
+    /// While a tool still streams, that same node (the agent) is still the newest container, so
+    /// the growing edge is preserved — one rule covers live and finished.
+    ///
+    /// Scoped to the newest run so a stale retained run's deep agent can never win the anchor:
+    /// walk `parent` up from `newest()` to its topmost ancestor `root_id`, then take the
+    /// greatest id `≥ root_id` with non-empty children. Every id at or after the newest root
+    /// belongs to that run (no newer root exists), so any hit is in-run. `O(depth + trailing
+    /// childless nodes under the container)` — one linear pass, no full-tree walk.
+    pub fn peek_container(&self) -> Option<u64> {
+        let anchor = self.newest()?;
+        // Walk to the topmost ancestor of the newest run (orphans are re-parented to
+        // `parent = None`, so this terminates).
+        let mut root_id = anchor;
+        while let Some(parent) = self.nodes.get(&root_id).and_then(|n| n.parent) {
+            root_id = parent;
+        }
+        self.nodes
+            .range(root_id..)
+            .rev()
+            .find(|(_, n)| !n.children.is_empty())
+            .map(|(&id, _)| id)
+    }
+
     /// The newest `n` retained nodes in **chronological** order (oldest→newest). Ids are
     /// monotonic in open order
     /// (the per-service allocator, ADR-0068), so the greatest keys are the most
@@ -551,6 +583,64 @@ mod tests {
         // Closing a node does not change which id is newest.
         tree.apply(closed(3));
         assert_eq!(tree.newest(), Some(3), "a close leaves the id retained");
+    }
+
+    #[test]
+    fn peek_container_none_for_empty_and_lone_leaf() {
+        // No nodes, and a single childless root, both have no container to roll leaves under.
+        let mut tree = TraceTree::default();
+        assert_eq!(
+            tree.peek_container(),
+            None,
+            "an empty tree has no container"
+        );
+        tree.apply(opened(1, None, "lone"));
+        assert_eq!(
+            tree.peek_container(),
+            None,
+            "a lone childless leaf is not its own container"
+        );
+    }
+
+    #[test]
+    fn peek_container_descends_past_a_trailing_guard_to_the_agent() {
+        // The finished-run fix: newest-opened is a shallow childless guard beside the agent, but
+        // the container must be the deep agent (newest node *with* children), not the guard's
+        // shallow parent. wf(1) → wf(2) → { agent(3) → tools 4,5, then trailing guard 6 }.
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow));
+        tree.apply(opened_kind(3, Some(2), NodeKind::Agent));
+        tree.apply(opened(4, Some(3), "tool a"));
+        tree.apply(opened(5, Some(3), "tool b"));
+        tree.apply(opened(6, Some(2), "guard")); // newest-opened, childless, sibling of the agent
+        for id in [4, 5, 3, 6, 2, 1] {
+            tree.apply(closed(id));
+        }
+        assert_eq!(
+            tree.peek_container(),
+            Some(3),
+            "the newest node with children is the agent, not the guard's parent"
+        );
+    }
+
+    #[test]
+    fn peek_container_is_scoped_to_the_newest_run() {
+        // An older retained run's deep agent must never win the anchor of a newer lone-leaf run:
+        // run A wf(1) → agent(2) → tool(3) (closed), then run B is a single childless root(4).
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Agent));
+        tree.apply(opened(3, Some(2), "tool"));
+        for id in [3, 2, 1] {
+            tree.apply(closed(id));
+        }
+        tree.apply(opened(4, None, "later lone run"));
+        assert_eq!(
+            tree.peek_container(),
+            None,
+            "the newest run is a lone leaf; the stale run's agent must not leak in"
+        );
     }
 
     #[test]
