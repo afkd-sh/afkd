@@ -267,17 +267,18 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     );
 }
 
-/// ADR-0068: a run-tree leaf's own output shows beneath it, end-to-end over the wire.
-/// A daemon runs a short-interval service whose `on_trigger` runs two commands — a sibling
-/// that prints `SIBLINGOUT` and succeeds, then one that prints `FAILOUT` and **fails**. A
-/// client attaches, opens the run tree (`o`), and the failing `Cmd` leaf **auto-expands**
-/// with its own output (`FAILOUT`) beneath it — while the sibling's `SIBLINGOUT` is **not**
-/// shown (an `Ok` leaf keeps its body folded). This drives the full production wire path:
-/// the child firehose fanned out tagged with its node (ADR-0068 §0), the trace tree folded,
-/// and the body rendered under the leaf. The output markers use shell quote-concatenation
-/// (`FAI''LOUT`) so they appear only in the *output*, never in the node's command *label*.
+/// The combined **split run view** end-to-end (ADR-0071): `o` opens ONE view — a list-row
+/// **header**, the run **tree** in the top half, and the live **log** in the bottom half — all
+/// on screen at once, on a BUSY service. A daemon runs a short-interval service whose `run`
+/// echoes `SIBLINGOUT` then `FAILOUT` (and fails), so both a tree node label and streamed log
+/// output are present. Pressing `Tab` flips focus, so the one focus-aware footer switches from
+/// the tree-nav legend (`collapse/expand`) to the log-nav legend (`scroll`) — the load-bearing
+/// discriminator that the keys now drive the log pane. This drives the full production wire
+/// path: the child firehose fanned out tagged with its node (ADR-0068 §0), the trace tree
+/// folded, and both panes rendered together. The `FAI''LOUT` quote-concat makes the *output*
+/// (`FAILOUT`) distinct from the node's command *label* (`echo FAI''LOUT`).
 #[test]
-fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
+fn top_split_shows_header_tree_and_log_and_tab_switches_focus() {
     let dir = dir_with_config(
         r#"
         service svc {
@@ -303,20 +304,28 @@ fn top_run_tree_shows_a_failing_leafs_output_beneath_it() {
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member, then open its run-tree view (`o`).
+    // Step off the group header onto the svc member, then open the combined run view (`o`).
     tui.send(b"j");
     tui.send(b"o");
-    // A fire's trace + tagged child output cross the wire; the failing `Cmd` leaf
-    // auto-expands and shows its own output line beneath it.
+    // The split shows the header (the `svc` row), a tree node label, and a streamed log line
+    // (`FAILOUT`, the output) all at once — the tree pane top, the log pane bottom. The
+    // tree-focus footer's `collapse/expand` legend confirms the tree pane owns the keys.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("FAILOUT")),
-        "the failing leaf's own output never rendered under it; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("svc")
+            && s.contains("Tree")
+            && s.contains("Log")
+            && s.contains("FAILOUT")
+            && s.contains("collapse/expand")),
+        "the split never showed the header + tree + log together (tree focused); last screen:\n{}",
         tui.screen()
     );
-    // The sibling `Ok` leaf keeps its body folded — its output is not shown under it.
+    // `Tab` flips focus to the log pane: the one footer switches to the log-nav legend
+    // (`scroll`), and the tree-nav legend (`collapse/expand`) is gone.
+    tui.send(b"\t");
     assert!(
-        !tui.screen().contains("SIBLINGOUT"),
-        "a sibling node's output must not show under the failing leaf; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("scroll")
+            && !s.contains("collapse/expand")),
+        "Tab never switched the footer to the log-nav legend; last screen:\n{}",
         tui.screen()
     );
 
@@ -388,10 +397,10 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
     // Step off the group header onto the svc member, then open its run-tree view (`o`).
     tui.send(b"j");
     tui.send(b"o");
-    // A fire's trace crosses the wire; the tree, taller than the body, paints the `░`/`█`
-    // scrollbar gutter (the thumb `█` is always present when a scrollbar shows).
+    // A fire's trace crosses the wire; the tree pane, taller than its half of the body, paints
+    // the `░`/`█` scrollbar gutter (the thumb `█` is always present when a scrollbar shows).
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains('█')),
+        tui.wait_until(BUDGET, |s| s.contains("Tree") && s.contains('█')),
         "the overflowing run tree never painted a scrollbar thumb; last screen:\n{}",
         tui.screen()
     );
@@ -676,11 +685,12 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
 /// closed-and-reopened `afkd top` is not blank. A `none`-trigger service `svc` fires once via
 /// `t` (its `run` echoes `COLDOUT` then fails, so the run writes both `trace.jsonl` and
 /// `run.log`). The **firing client detaches**, the run is now history on disk. A **fresh**
-/// client then attaches cold — it never saw the fire live — yet `o` renders the run tree with
-/// the `echo COLD''OUT` leaf (the trace backfilled) and a second `o` drills into the log
-/// showing `COLDOUT` (the run.log backfilled). The two markers are distinct by the shell
-/// quote-concat trick (`COLD''OUT` in the command *label*, `COLDOUT` in the *output*), so the
-/// tree assertion and the log assertion cannot be satisfied by the same source.
+/// client then attaches cold — it never saw the fire live — yet `o` opens the combined run
+/// view (ADR-0071) with **both** panes seeded from disk at once: the tree pane shows the
+/// `echo COLD''OUT` leaf (the trace backfilled) and the log pane shows `COLDOUT` (the run.log
+/// backfilled). The two markers are distinct by the shell quote-concat trick (`COLD''OUT` in
+/// the command *label*, `COLDOUT` in the *output*), so the tree assertion and the log assertion
+/// cannot be satisfied by the same source.
 #[test]
 fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     let dir = dir_with_config(
@@ -764,25 +774,18 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     );
     cold.send(b"j");
     cold.send(b"o");
+    // The combined run view (ADR-0071) seeds BOTH panes from disk at once: the **tree** pane
+    // from the persisted `trace.jsonl` (the `echo COLD''OUT` leaf *label*) and the **log** pane
+    // from the persisted `run.log` (the `COLDOUT` *output*). Both must appear together — the
+    // markers are distinct by the quote-concat trick, so the tree and log assertions cannot be
+    // satisfied by the same source, and the log's presence proves the anchor skipped the
+    // abandoned empty dir for the real trace-bearing run.
     assert!(
-        cold.wait_until(BUDGET, |s| s.contains("o log") && s.contains("echo COLD")),
-        "the cold-attach run tree never seeded the persisted leaf; last screen:\n{}",
-        cold.screen()
-    );
-    // The output marker is NOT in the trace label (`COLD''OUT` ≠ `COLDOUT`), so its presence
-    // proves the run.log tail seeded, not the trace.
-    assert!(
-        !cold.screen().contains("COLDOUT"),
-        "the output marker must live only in the log, not the tree; last screen:\n{}",
-        cold.screen()
-    );
-
-    // A second `o` drills into the whole-service log — seeded from the persisted run.log.
-    cold.send(b"o");
-    assert!(
-        cold.wait_until(BUDGET, |s| s.contains("o/Esc output")
+        cold.wait_until(BUDGET, |s| s.contains("Tab switch")
+            && s.contains("echo COLD")
             && s.contains("COLDOUT")),
-        "the cold-attach log never seeded the persisted run.log output; last screen:\n{}",
+        "the cold-attach split never seeded both the persisted leaf and its run.log output; \
+         last screen:\n{}",
         cold.screen()
     );
 
@@ -876,7 +879,7 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     cold.send(b"j");
     cold.send(b"o");
     assert!(
-        cold.wait_until(BUDGET, |s| s.contains("o log")
+        cold.wait_until(BUDGET, |s| s.contains("Tab switch")
             && s.contains("not is_dir")
             && s.contains("echo FIRELEAF")),
         "the cold-attach tree must union the init guard AND the fire cmd; last screen:\n{}",
@@ -1009,7 +1012,7 @@ fn top_busy_reattach_backfills_the_in_progress_tree() {
     cold.send(b"j");
     cold.send(b"o");
     assert!(
-        cold.wait_until(BUDGET, |s| s.contains("o log")
+        cold.wait_until(BUDGET, |s| s.contains("Tab switch")
             && s.contains("echo PRE")
             && s.contains("cat wedge")),
         "the cold busy-attach tree never backfilled its in-progress PRE-attach nodes; \
@@ -1043,7 +1046,7 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     // The backfilled tree shows the still-open `cat wedge.fifo` leaf as Running (its `⋯` ST
     // glyph), alongside the closed `echo PRE''MARK` leaf.
     assert!(
-        cold.wait_until(BUDGET, |s| s.contains("o log")
+        cold.wait_until(BUDGET, |s| s.contains("Tab switch")
             && s.contains("echo PRE")
             && s.contains("cat wedge")
             && s.contains('⋯')),
@@ -1063,15 +1066,18 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
         cold.screen()
     );
 
-    // Neither node is doubled across the backfill→live seam: each renders exactly once.
+    // Neither *tree node* is doubled across the backfill→live seam: each renders exactly once
+    // in the tree pane. Count the tree-node form (the `⚙︎` kind glyph prefix), which the log
+    // pane's `run_cmd: …` completion lines lack — so the split's log pane (which now legitimately
+    // echoes the command in its own line) can't be mistaken for a duplicate tree node.
     let screen = cold.screen();
     assert_eq!(
-        screen.matches("echo PRE").count(),
+        screen.matches("⚙︎ echo PRE").count(),
         1,
         "the disk-backfilled node must appear once, not doubled across the seam; screen:\n{screen}",
     );
     assert_eq!(
-        screen.matches("cat wedge").count(),
+        screen.matches("⚙︎ cat wedge").count(),
         1,
         "the wedged leaf closed in place, not as a new sibling; screen:\n{screen}",
     );
@@ -1079,17 +1085,17 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     detach_and_drain(cold, daemon);
 }
 
-/// ADR-0068 amendment: the tree is the **default** run view and the flat log is a
-/// drill-down from it, observed over the wire. A daemon fires a short-interval service that
-/// prints `FAILOUT` and fails. A client attaches, `j`s onto the member, and `o` lands in the
-/// **tree** — proven by the tree-only footer `o log` (which no other view shows). `o` on
-/// the failing leaf drills into the flat log — proven by the log footer's `o/Esc output`
-/// back-route (naming the tree it came from) with `FAILOUT` in the body. `Esc` pops back to
-/// the tree (`o log` again). The footers are the load-bearing discriminator: they differ
-/// by construction, so the assertion cannot confuse the two surfaces even when both show the
-/// same command text.
+/// The run view's open / focus-switch / back-out cycle (ADR-0071), observed over the wire. A
+/// daemon fires a short-interval service that prints `FAILOUT` and fails. A client attaches,
+/// `j`s onto the member, and `o` opens the combined run view **tree-focused** — proven by the
+/// tree-nav footer legend (`collapse/expand`) and both `Tree`/`Log` pane titles on screen.
+/// `Tab` flips focus to the log pane — the one footer switches to the log-nav legend (`scroll`),
+/// with `FAILOUT` streaming in the log pane. `Esc` backs the whole view out to the list — the
+/// run-view footer (`Tab switch`) is gone and the plain `svc` list row is back. The footer
+/// legends are the load-bearing discriminator: they differ by construction, so the assertion
+/// cannot confuse the surfaces.
 #[test]
-fn top_drills_list_to_tree_to_log_and_back() {
+fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
     let dir = dir_with_config(
         r#"
         service svc {
@@ -1111,34 +1117,34 @@ fn top_drills_list_to_tree_to_log_and_back() {
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step onto the svc member, then `o` — the default drill lands in the run **tree**, not
-    // the flat log. The tree-only footer `o log` is the discriminator.
+    // Step onto the svc member, then `o` — the combined run view opens tree-focused (both the
+    // `Tree` and `Log` panes on screen; the tree-nav footer `collapse/expand` is the discriminator).
     tui.send(b"j");
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("o log")),
-        "`o` from the list never landed in the tree (no `o log` footer); last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("Log")
+            && s.contains("collapse/expand")),
+        "`o` never opened the tree-focused run view; last screen:\n{}",
         tui.screen()
     );
 
-    // `o` on the failing leaf drills into its flat log — the log footer's `o/Esc output`
-    // back-route names the tree it came from, and `FAILOUT` shows in the body.
-    tui.send(b"o");
+    // `Tab` flips focus to the log pane — the one footer switches to the log-nav legend
+    // (`scroll`), with `FAILOUT` streaming in the log pane.
+    tui.send(b"\t");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("o/Esc output")
+        tui.wait_until(BUDGET, |s| s.contains("scroll")
+            && !s.contains("collapse/expand")
             && s.contains("FAILOUT")),
-        "`o` on the leaf never drilled into the log (no `o/Esc output` footer + FAILOUT); \
-         last screen:\n{}",
+        "`Tab` never focused the log pane; last screen:\n{}",
         tui.screen()
     );
 
-    // `Esc` pops back to the tree it came from — the `o log` footer returns.
+    // `Esc` backs the whole run view out to the list — the run-view footer is gone.
     tui.send(b"\x1b");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
-            && s.contains("o log")
-            && !s.contains("o/Esc output")),
-        "`Esc` never popped back to the tree; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("svc") && !s.contains("Tab switch")),
+        "`Esc` never backed out to the list; last screen:\n{}",
         tui.screen()
     );
 
@@ -3021,16 +3027,15 @@ fn top_activity_column_survives_narrow() {
     );
 }
 
-/// The per-service **flat log** as a drill-down from the run tree over the wire (ADR-0068
-/// amendment). The service never fires (`interval 1h`), so its tree is **empty** — the
-/// empty-tree escape: list `o` opens the (empty) tree, and a second `o` opens the
-/// whole-service log following the tail. The log is a titled `afkd › svc` pane with the
-/// log-view legend (`f follow`) in its footer — chrome the list never shows — and its
-/// back-route names the tree it drilled from (`o/Esc output`). `o` pops back to the tree,
-/// then `Esc` to the list (whose `Service` column header the log/tree panes lack). All
-/// client-local `UiIntent`s, no daemon round-trip.
+/// The combined run view opens with **both** panes even when there is nothing to show, over
+/// the wire (ADR-0071). The service never fires (`interval 1h`), so its tree is empty and its
+/// log is empty — yet `o` still opens the run view with the `Tree` and `Log` pane titles and
+/// the focus-aware footer (`f follow`, `Tab switch`) — chrome the list never shows — so an
+/// empty run is never a blank dead-end. `Esc` backs out to the list (whose `Service` column
+/// header the panes lack, and whose footer drops the run-view legend). All client-local
+/// `UiIntent`s, no daemon round-trip.
 #[test]
-fn top_log_view_opens_and_renders_the_service_log() {
+fn top_run_view_opens_both_panes_even_when_empty() {
     let dir = dir_with_config(
         r#"
         service svc {
@@ -3057,45 +3062,26 @@ fn top_log_view_opens_and_renders_the_service_log() {
     );
     tui.send(b"j");
 
-    // `o` drills into the run tree (the default run view). It never fires, so the tree is
-    // empty — its footer names the escape to the log (`o log`).
+    // `o` opens the combined run view: even with an empty tree + empty log, both pane titles
+    // and the focus-aware footer (`f follow`, `Tab switch`) render — run-view chrome the list
+    // never shows.
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("o log")),
-        "the run tree never rendered its `afkd › svc` title + `o log` footer; \
-         last screen:\n{}",
-        tui.screen()
-    );
-
-    // A second `o` escapes the empty tree into the whole-service log: its `f follow`
-    // legend is unique to this pane, and its back-route names the tree (`o/Esc output`).
-    tui.send(b"o");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("Log")
             && s.contains("f follow")
-            && s.contains("o/Esc output")),
-        "the flat log never rendered its `f follow` + `o/Esc output` footer; \
-         last screen:\n{}",
+            && s.contains("Tab switch")),
+        "the run view never rendered both panes + the focus-aware footer; last screen:\n{}",
         tui.screen()
     );
 
-    // `o` pops back to the tree, then `Esc` returns to the list — the `Service` header
-    // returns and the run-view chrome is gone. (Both the tree and log footers carry
-    // `f follow`, so the tree-only `o log` / log-only `o/Esc output` are the
-    // discriminators.)
-    tui.send(b"o");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("o log")
-            && !s.contains("o/Esc output")),
-        "the log never popped back to the tree; last screen:\n{}",
-        tui.screen()
-    );
+    // `Esc` returns to the list — the `Service` column header returns and the run-view chrome
+    // (`Tab switch`) is gone.
     tui.send(b"\x1b");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Service")
-            && !s.contains("f follow")
-            && !s.contains("o log")),
-        "the tree never returned to the list; last screen:\n{}",
+            && !s.contains("Tab switch")),
+        "the run view never returned to the list; last screen:\n{}",
         tui.screen()
     );
 
@@ -3245,22 +3231,23 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
     );
     tui.send(b"j");
 
-    // `o` opens the run-tree view; a real fire folds `wf greet → ⚙ false(Failed)` over the
-    // wire, so the tree redraws with the connector, a chevron, and the failing `✗`.
+    // `o` opens the run view (tree pane focused); a real fire folds `wf greet → ⚙ false(Failed)`
+    // over the wire, so the tree pane redraws with the connector, a chevron, and the failing `✗`.
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
             && s.contains("└─")
             && (s.contains('⊟') || s.contains('⊞'))
             && s.contains('✗')),
-        "the run-tree view never rendered its connector + chevron + `✗`; last screen:\n{}",
+        "the run tree pane never rendered its connector + chevron + `✗`; last screen:\n{}",
         tui.screen()
     );
 
-    // `Esc` returns to the list — the `Service` column header comes back.
+    // `Esc` returns to the list — the `Service` column header comes back, the run-view chrome goes.
     tui.send(b"\x1b");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service") && !s.contains("Esc back")),
+        tui.wait_until(BUDGET, |s| s.contains("Service")
+            && !s.contains("Tab switch")),
         "the tree view never returned to the list; last screen:\n{}",
         tui.screen()
     );
@@ -3308,7 +3295,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
     // tree redraws with the silent command's `OUT` reading a real `0 ln` (never `─`).
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("0 ln")),
+        tui.wait_until(BUDGET, |s| s.contains("Tree") && s.contains("0 ln")),
         "the run tree never rendered a silent command's `0 ln` OUT cell; last screen:\n{}",
         tui.screen()
     );
@@ -4057,7 +4044,7 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
     // agent's rolled-up cost, so the tree redraws with a `$`-prefixed OUT cell.
     tui.send(b"o");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc") && s.contains("$0.")),
+        tui.wait_until(BUDGET, |s| s.contains("Tree") && s.contains("$0.")),
         "the run tree never rendered a `$`-prefixed cost on the rail; last screen:\n{}",
         tui.screen()
     );

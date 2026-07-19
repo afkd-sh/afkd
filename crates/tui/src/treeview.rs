@@ -35,7 +35,7 @@ use crate::layout::{
 };
 use crate::legend::Hint;
 use crate::logring::LogRing;
-use crate::model::DashboardModel;
+use crate::model::{DashboardModel, Pane};
 use crate::scrollbar::{scrollbar, Scrollbar};
 use crate::tracetree::{Node, NodeStatus, TraceTree};
 
@@ -163,12 +163,15 @@ pub enum TreeVisibleRow {
     Body(BodyRow),
 }
 
-/// The neutral run-tree view (ADR-0068): a title bar, the visible window of rows, and a
-/// footer of tree-view keys. The shell pins the title/footer and renders the rows
-/// between them (mirroring [`LogView`](crate::logview::LogView)).
+/// The neutral run-tree view (ADR-0068): a title bar and the visible window of rows. The
+/// shell renders it as the **tree pane** of the combined run view (ADR-0071) — a fixed
+/// `Tree` pane title over the rows + scrollbar; the split's single focus-aware footer is
+/// owned by the shell ([`split_footer`]), not this pane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeView {
-    /// The title-bar text: `afkd › service · state`.
+    /// The title-bar text: `afkd › service · state`. Retained on the neutral view (and
+    /// validated by the builder tests' scroll math), but the split pane renders a fixed
+    /// `Tree` label — the header row already names the service.
     pub title: String,
     /// The visible rows (the window `[top, top+viewport)` over the interleaved
     /// node-plus-body walk).
@@ -178,8 +181,6 @@ pub struct TreeView {
     /// `None` when the whole tree fits (no scrollbar drawn). Under follow mode `top` is the
     /// frontier anchor, so the thumb rides the growing edge.
     pub scrollbar: Option<Scrollbar>,
-    /// The footer of tree-view keybindings.
-    pub footer: Vec<Hint>,
 }
 
 /// Interleave each leaf's own output as indented body rows beneath its node row (ADR-0068).
@@ -563,7 +564,6 @@ pub fn tree_view(
         title,
         rows: visible,
         scrollbar,
-        footer: footer(model.ui.tree_scroll().is_following()),
     })
 }
 
@@ -879,28 +879,45 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
     out
 }
 
-/// The run-tree footer legend (ADR-0068): every key whitened structurally by the shell, no
-/// brackets. The `f follow ●/○` hint mirrors the log footer — only `f` whitens, the live
-/// `●`/`○` glyph stays in the label, free to change with the follow state.
-pub(crate) fn footer(following: bool) -> Vec<Hint> {
+/// The **tree pane's** own nav-key hints for the combined run-view footer (ADR-0071):
+/// cursor move, the collapse toggle, directional collapse/expand, bulk fold, top/frontier,
+/// and the `f follow ●/○` indicator (only `f` whitens; the live `●`/`○` glyph stays in the
+/// label, free to change with the follow state). The shared `Tab`/back/help/quit tail is
+/// appended by [`split_footer`] — these are only the keys that drive the *focused* tree pane.
+pub(crate) fn tree_nav_hints(following: bool) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
     } else {
         "follow ○"
     };
     vec![
-        Hint::key("Esc", "back"),
         Hint::key("j/k", "move"),
         Hint::key("Ctrl+U/D", "½page"),
         Hint::key("Enter", "toggle"),
         Hint::key("h/l", "collapse/expand"),
-        Hint::key("o", "log"),
-        Hint::key("H/L", "expand/collapse all"),
         Hint::key("g/G", "top/frontier"),
         Hint::key("f", follow),
+    ]
+}
+
+/// The combined run-view footer (ADR-0071): the **focused** pane's nav-key hints
+/// ([`Pane::Tree`] → [`tree_nav_hints`], [`Pane::Log`] → [`crate::logview::log_nav_hints`])
+/// followed by the shared `Tab switch · o/Esc back · ? help · q quit` tail. One
+/// focus-aware footer for the split (the panes render no footer of their own). `following`
+/// is the **focused** pane's own follow state. Bracket-free and `NO_COLOR`-safe — keys
+/// whiten structurally via the [`Hint`] enum.
+pub(crate) fn split_footer(focus: Pane, following: bool) -> Vec<Hint> {
+    let mut hints = match focus {
+        Pane::Tree => tree_nav_hints(following),
+        Pane::Log => crate::logview::log_nav_hints(following),
+    };
+    hints.extend([
+        Hint::key("Tab", "switch"),
+        Hint::key("o/Esc", "back"),
         Hint::key("?", "help"),
         Hint::key("q", "quit"),
-    ]
+    ]);
+    hints
 }
 
 /// The text after the kind glyph for one node: its `label`, or `label detail` when the node
@@ -1672,47 +1689,75 @@ mod tests {
     }
 
     #[test]
-    fn footer_names_the_tree_keys_unbracketed() {
-        // The footer lists each tree key as a `Hint::Key` the shell whitens
-        // structurally — no brackets survive in the rendered text.
-        let f = crate::legend::render_text(&footer(false));
+    fn split_footer_names_the_focused_panes_keys_unbracketed() {
+        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false));
         for needle in [
-            "Esc back",
             "j/k move",
             "Ctrl+U/D ½page",
             "Enter toggle",
             "h/l collapse/expand",
-            "o log",
-            "H/L expand/collapse all",
             "g/G top/frontier",
             "f follow",
+            "Tab switch",
+            "o/Esc back",
             "? help",
             "q quit",
         ] {
-            assert!(f.contains(needle), "footer names {needle:?}: {f}");
+            assert!(
+                tree.contains(needle),
+                "tree footer names {needle:?}: {tree}"
+            );
         }
-        assert!(!f.contains('['), "no bracket survives: {f}");
-        // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
-        assert!(f.contains("  "), "hints are two-space joined: {f}");
-        // Drift guard: the tree footer's named/modifier keys stay canonical Title-case
-        // (`Esc`, `Ctrl+U/D`, `Enter`) — no lowercase glyph creeps back into a `Hint::Key`.
-        crate::legend::assert_canonical_key_glyphs(&footer(false));
-        crate::legend::assert_canonical_key_glyphs(&footer(true));
+        // The log-focus footer names the log nav keys (scroll/page) + the same shared tail.
+        let log = crate::legend::render_text(&split_footer(Pane::Log, false));
+        for needle in [
+            "scroll",
+            "PgUp/PgDn page",
+            "Tab switch",
+            "o/Esc back",
+            "q quit",
+        ] {
+            assert!(log.contains(needle), "log footer names {needle:?}: {log}");
+        }
+        // Neither carries the other pane's distinctive nav vocab (focus-appropriate).
+        assert!(
+            !tree.contains("scroll"),
+            "tree footer omits log nav: {tree}"
+        );
+        assert!(
+            !log.contains("collapse/expand"),
+            "log footer omits tree nav: {log}"
+        );
+        for f in [&tree, &log] {
+            assert!(!f.contains('['), "no bracket survives: {f}");
+            // The two-space hint join is load-bearing (`legend::wrap_hints` breaks on it).
+            assert!(f.contains("  "), "hints are two-space joined: {f}");
+        }
+        // Drift guard: both focus footers' named/modifier keys stay canonical Title-case.
+        for focus in [Pane::Tree, Pane::Log] {
+            for following in [false, true] {
+                crate::legend::assert_canonical_key_glyphs(&split_footer(focus, following));
+            }
+        }
     }
 
     #[test]
-    fn footer_shows_the_follow_indicator() {
-        // The follow glyph mirrors the log footer — `●` engaged, `○` not — with only
-        // `f` whitened as the key, not the live glyph.
+    fn split_footer_shows_the_focused_panes_follow_indicator() {
         assert!(
-            footer(true).contains(&Hint::key("f", "follow ●")),
-            "engaged: {:?}",
-            footer(true)
+            split_footer(Pane::Tree, true).contains(&Hint::key("f", "follow ●")),
+            "tree engaged"
         );
         assert!(
-            footer(false).contains(&Hint::key("f", "follow ○")),
-            "disengaged: {:?}",
-            footer(false)
+            split_footer(Pane::Tree, false).contains(&Hint::key("f", "follow ○")),
+            "tree disengaged"
+        );
+        assert!(
+            split_footer(Pane::Log, true).contains(&Hint::key("f", "follow ●")),
+            "log engaged"
+        );
+        assert!(
+            split_footer(Pane::Log, false).contains(&Hint::key("f", "follow ○")),
+            "log disengaged"
         );
     }
 

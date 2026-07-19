@@ -59,8 +59,8 @@ pub use logring::{LogRing, LOG_RING_CAPACITY};
 pub use logsink::{ChannelLogSink, LogLine};
 pub use logview::{log_view, LogView, Scrollbar};
 pub use model::{
-    Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, PendingConfirm, RunState,
-    UiIntent, UiState, ViewMode,
+    Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane, PendingConfirm,
+    RunState, UiIntent, UiState, ViewMode,
 };
 pub use shell::{Control, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};

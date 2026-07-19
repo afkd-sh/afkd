@@ -543,25 +543,6 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 last,
                 top_level,
             } => {
-                // Render each card by its REAL badge, including during a drain (ADR-0026 quit
-                // frame): the engine emits `service_stopping` at the `Running → Stopping`
-                // token-flip so a drained card genuinely holds `Badge::Stopping` in the model
-                // (folded from `ServiceEvent::Draining`), then `service_paused(true)` settles
-                // it `Badge::Stopped` as its thread joins. So the row needs no `is_quitting()`
-                // remap — the model already carries the truthful drain state.
-                let badge = card.badge;
-                let next = next_cell(card, now);
-                // The elapsed rides three badges, each off its own clock — computed once here,
-                // where the card + `now` live: a live `▶ Busy` fire shows the running fire's age
-                // (`in_flight_since`), a transitional `Starting`/`Stopping` shows its dwell time
-                // in that state (`state_entered_at`), and no other badge (nor an idle card)
-                // carries one. Same `format_elapsed` and front-end clock throughout.
-                let elapsed = match badge {
-                    Badge::Busy => card.in_flight_since,
-                    Badge::Starting | Badge::Stopping => card.state_entered_at,
-                    _ => None,
-                }
-                .map(|since| format_elapsed(now.saturating_duration_since(since)));
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the flex Service
                 // cell, which grows to fill the leftover width, so it never clips. A **top-level**
@@ -575,33 +556,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 } else {
                     TREE_CONNECTOR_MID
                 };
-                let liveness = liveness_cell(
-                    card.in_flight_since,
-                    card.last_activity_at,
-                    card.trace.has_open_leaf(),
-                    now,
-                );
-                Row {
-                    service: format!("{connector}{} {}", card_icon(card), card.name),
-                    name: card.name.clone(),
-                    trigger: card.trigger_label.clone(),
-                    liveness: liveness.text,
-                    liveness_stale: liveness.stale,
-                    next: next.text,
-                    next_far: next.far,
-                    // The ADR-0028 orphan flag rides the row so the shell can render the
-                    // trailing `!` name sigil. Suppressed while quitting (the rows show
-                    // per-card `stopping`/`stopped` drain progress then — a transient drain
-                    // frame, not a config-state surface).
-                    kind: RowKind::Service {
-                        badge,
-                        orphan: !model.is_quitting() && card.orphan,
-                        // The stale sigil, like the orphan one, is suppressed while quitting
-                        // (the rows show per-card drain progress then, not a config-state).
-                        stale: !model.is_quitting() && card.stale,
-                        elapsed,
-                    },
-                }
+                service_row(model, card, connector, now)
             }
             VisibleRow::Peek {
                 line,
@@ -711,6 +666,68 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         service_content_width,
         selected,
         footer,
+    }
+}
+
+/// Render one service's [`Row`] (ADR-0071) — the **shared** service-row seam used both by
+/// [`list_view`]'s `to_row` (with the tree `connector` prefix) and the combined run view's
+/// pinned list-row header (with an empty `connector`, so its icon sits at column 0). Folding
+/// both paths through this one builder is the header↔list parity guarantee: the run view's
+/// header can never drift from the list row it mirrors (see `crate::parity`).
+///
+/// `connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""` for a
+/// top-level/header row). Everything else — the REAL badge (even during a drain, ADR-0026),
+/// the three-clock badge elapsed, the `Last Activity`/`Next` cells, and the orphan/stale
+/// sigils (suppressed while quitting) — is derived here from the card + render `now`.
+pub(crate) fn service_row(
+    model: &DashboardModel,
+    card: &CardModel,
+    connector: &str,
+    now: Instant,
+) -> Row {
+    // Render each card by its REAL badge, including during a drain (ADR-0026 quit frame): the
+    // engine emits `service_stopping` at the `Running → Stopping` token-flip so a drained card
+    // genuinely holds `Badge::Stopping` in the model (folded from `ServiceEvent::Draining`),
+    // then `service_paused(true)` settles it `Badge::Stopped` as its thread joins. So the row
+    // needs no `is_quitting()` remap — the model already carries the truthful drain state.
+    let badge = card.badge;
+    let next = next_cell(card, now);
+    // The elapsed rides three badges, each off its own clock — computed once here, where the
+    // card + `now` live: a live `▶ Busy` fire shows the running fire's age (`in_flight_since`),
+    // a transitional `Starting`/`Stopping` shows its dwell time in that state
+    // (`state_entered_at`), and no other badge (nor an idle card) carries one. Same
+    // `format_elapsed` and front-end clock throughout.
+    let elapsed = match badge {
+        Badge::Busy => card.in_flight_since,
+        Badge::Starting | Badge::Stopping => card.state_entered_at,
+        _ => None,
+    }
+    .map(|since| format_elapsed(now.saturating_duration_since(since)));
+    let liveness = liveness_cell(
+        card.in_flight_since,
+        card.last_activity_at,
+        card.trace.has_open_leaf(),
+        now,
+    );
+    Row {
+        service: format!("{connector}{} {}", card_icon(card), card.name),
+        name: card.name.clone(),
+        trigger: card.trigger_label.clone(),
+        liveness: liveness.text,
+        liveness_stale: liveness.stale,
+        next: next.text,
+        next_far: next.far,
+        // The ADR-0028 orphan flag rides the row so the shell can render the trailing `!` name
+        // sigil. Suppressed while quitting (the rows show per-card `stopping`/`stopped` drain
+        // progress then — a transient drain frame, not a config-state surface).
+        kind: RowKind::Service {
+            badge,
+            orphan: !model.is_quitting() && card.orphan,
+            // The stale sigil, like the orphan one, is suppressed while quitting (the rows show
+            // per-card drain progress then, not a config-state).
+            stale: !model.is_quitting() && card.stale,
+            elapsed,
+        },
     }
 }
 
@@ -5228,5 +5245,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn split_header_row_equals_the_list_row_for_the_same_service() {
+        // ADR-0071 header↔list **parity**: the run view's pinned header is built by the SHARED
+        // `service_row` seam, so it must equal — cell for cell — the `Row` `list_view` emits
+        // for the same top-level service. One adversarial BUSY fixture (a wide-unicode name, a
+        // running `▶ Busy` badge with a live elapsed, a real trigger, and a recent activity
+        // age), so parity holds over a *rich* row, not the empty idle case a `foo` fixture hides
+        // behind. The two paths reading one builder is the guarantee the header can't drift.
+        let now = Instant::now();
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            now,
+            // Empty group ⇒ top-level (`group none`), so the list row carries no tree connector
+            // — the same empty connector the header passes, making the two rows comparable.
+            vec![CardModel::seed("宽字符服务_afkd_selfdev", "trello", false)],
+        );
+        let card = &mut m.cards[0];
+        card.badge = Badge::Busy;
+        card.in_flight_since = Some(now - Duration::from_secs(712)); // ▶ Busy 11m 52s
+        card.last_activity_at = Some(now - Duration::from_secs(1)); // 1s ago
+
+        let list = list_view(&m, now);
+        let list_row = list
+            .rows
+            .iter()
+            .find(|r| r.name == "宽字符服务_afkd_selfdev")
+            .expect("the service's list row");
+        // The header row through the shared seam (empty connector — a header sits at column 0).
+        let header = service_row(&m, &m.cards[0], "", now);
+        assert_eq!(
+            &header, list_row,
+            "the run-view header row equals the list row (one shared `service_row` seam)"
+        );
+        // The fixture is genuinely BUSY/rich, not the empty idle case, so the parity is meaningful.
+        assert!(
+            matches!(
+                header.kind,
+                RowKind::Service {
+                    badge: Badge::Busy,
+                    elapsed: Some(_),
+                    ..
+                }
+            ),
+            "the header carries the running badge + its live elapsed: {:?}",
+            header.kind
+        );
+        assert_eq!(header.liveness, "1s ago", "a recent activity age renders");
+        assert!(
+            header.service.contains("宽字符服务_afkd_selfdev") && !header.service.starts_with('├'),
+            "the header icon+name sits at column 0 (no tree connector): {:?}",
+            header.service
+        );
     }
 }

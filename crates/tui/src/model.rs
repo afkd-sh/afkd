@@ -541,17 +541,6 @@ pub enum UiIntent {
     FilterConfirm,
     /// Clear the filter entirely back to `Off` (Esc — from either typing or active).
     FilterClear,
-    /// Leave the log view (`o` in the log view, ADR-0027): a whole-service open (from the
-    /// list) is no longer bound to `o` — since ADR-0068's amendment the list `o` opens the
-    /// run tree, and the log is a drill-down from it — so this only fires *inside* the log
-    /// view to pop back to wherever it was opened from (the tree, or the list). A no-op in
-    /// the list view.
-    LogToggle,
-    /// Leave the log view back to its origin (`Esc` in the log view): to the run **tree** the
-    /// log drilled down from, else the list (ADR-0068 amendment; the origin is tracked by
-    /// [`UiState::log_from_tree`]). A no-op in the list view (the list's own `Esc` is the
-    /// filter-clear intent).
-    LogExit,
     /// Scroll the log view up one line (`i`/`↑`), toward older lines — disengages
     /// follow. A no-op outside the log view.
     LogScrollUp,
@@ -581,10 +570,10 @@ pub enum UiIntent {
     LogFollowToggle,
     /// Toggle the info/detail view for the **selected** service (`i`, ADR-0030): enter
     /// `Info{name}` from the list, or return to the list from the info view. A no-op in
-    /// the list view when no service is selected (mirrors [`LogToggle`](UiIntent::LogToggle)).
+    /// the list view when no service is selected (mirrors [`TreeOpen`](UiIntent::TreeOpen)).
     InfoToggle,
     /// Leave the info view back to the list (`Esc` in the info view); a no-op elsewhere
-    /// (mirrors [`LogExit`](UiIntent::LogExit)).
+    /// (mirrors [`TreeExit`](UiIntent::TreeExit)).
     InfoExit,
     /// Toggle the `?` help overlay (open from any base view, or close it again). The
     /// overlay legend is keyed off the current base view.
@@ -616,15 +605,17 @@ pub enum UiIntent {
     /// hidden member falls back to its group header). Acts only on the **group** `expanded`
     /// set — never on per-service run-tree state. A no-op outside the list.
     GroupCollapseAll,
-    /// Open the run-tree view for the **selected** service (`o`, ADR-0068 amendment): enter
-    /// `Tree{name}` from the list. The tree is the **default** run view — drilling into a
-    /// service from the list lands here, and the flat log is a drill-down reached from a tree
-    /// node ([`TreeOpenLogAtNode`](UiIntent::TreeOpenLogAtNode)). A no-op when no service is
+    /// Open the combined **run view** for the **selected** service (`o`, ADR-0071): enter
+    /// `Run{name, focus: Tree}` from the list — a list-row header over a run-tree pane (top)
+    /// and a live log pane (bottom), the tree pane focused. A no-op when no service is
     /// selected.
     TreeOpen,
-    /// Leave the run-tree view back to the list (`Esc` in the tree view); a no-op
-    /// elsewhere (ADR-0068).
+    /// Leave the run view back to the list (`o`/`Esc` in the run view, ADR-0071); a no-op
+    /// elsewhere.
     TreeExit,
+    /// Toggle which [`Pane`](crate::model::Pane) owns the run view's keys (`Tab`, ADR-0071):
+    /// flip focus between the tree pane and the log pane. A no-op outside the run view.
+    RunFocusToggle,
     /// Move the run-tree cursor one visible row up (`k`/`↑`); a no-op outside the tree.
     TreeCursorUp,
     /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
@@ -648,11 +639,6 @@ pub enum UiIntent {
     /// `Cmd`/`Tool` leaf's body, else step the cursor to its first child. A no-op outside
     /// the tree.
     TreeExpand,
-    /// Drill from the run tree into the flat log (`o`, ADR-0068): with a cursor, open the log
-    /// anchored at that node's first output line (not the tail); with **no** cursor (an
-    /// empty/thin tree) open the whole-service log following the tail, so an empty tree is
-    /// never a dead-end. `o`/`Esc` in the log pops back to the tree. A no-op outside the tree.
-    TreeOpenLogAtNode,
     /// Jump the run-tree cursor to the first visible row (`g`, ADR-0068): also disengages
     /// follow (a manual move). A no-op outside the tree.
     TreeFirst,
@@ -842,52 +828,72 @@ impl Filter {
     }
 }
 
-/// Which view the dashboard is showing (ADR-0027): the service **list** (the
-/// default) or a single service's **log** with scrollback. `o` toggles between them;
-/// the held `service` name is the log being shown. Pure state — the shell reads it to
-/// pick which renderable to draw and which key table to translate.
+/// Which **pane** of the combined run view (ADR-0071) currently owns the keys: the run
+/// **tree** (top) or the flat **log** (bottom). One pane is focused at a time; `Tab`
+/// flips it. Both panes render live regardless of focus — the discriminator only steers
+/// which pane the scroll/nav keys drive and which title reads bold vs. dim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    /// The run-tree pane (top half).
+    Tree,
+    /// The flat-log pane (bottom half).
+    Log,
+}
+
+/// Which view the dashboard is showing: the service **list** (the default, ADR-0025), a
+/// single service's static **info** page (ADR-0030), or the combined **run** view
+/// (ADR-0071) — a pinned list-row header over a run-tree pane and a log pane, one
+/// [`Pane`] focused. `o` opens the run view from the list; `i` opens info. Pure state —
+/// the shell reads it to pick which renderable to draw and which key table to translate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ViewMode {
     /// The full-height service list (ADR-0025).
     #[default]
     List,
-    /// A single service's live log with scrollback (ADR-0027).
-    Log {
-        /// The service whose log is shown.
-        service: String,
-    },
     /// A single service's static info/detail page (ADR-0030).
     Info {
         /// The service whose detail is shown.
         service: String,
     },
-    /// A single service's collapsible **run tree** (ADR-0068): the folded
-    /// [`TraceTree`](crate::tracetree::TraceTree) as a navigable, collapsible row list.
-    Tree {
-        /// The service whose run tree is shown.
+    /// The combined **run** view for one service (ADR-0071): a list-row header over a
+    /// run-**tree** pane ([`TraceTree`](crate::tracetree::TraceTree), navigable/collapsible)
+    /// and a flat **log** pane, both live, with one [`Pane`] focused. Subsumes the old
+    /// standalone tree (ADR-0068) and log (ADR-0027) views into two panes of one view.
+    Run {
+        /// The service whose run tree + log are shown.
         service: String,
+        /// Which pane currently owns the scroll/nav keys (`Tab` flips it).
+        focus: Pane,
     },
 }
 
 impl ViewMode {
-    /// The service being logged, if in the log view.
+    /// The service being logged, if the run view is open (either pane focused) — the log
+    /// pane renders regardless of focus, so this resolves for either [`Pane`].
     pub fn log_service(&self) -> Option<&str> {
         match self {
-            ViewMode::Log { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Info { .. } | ViewMode::Tree { .. } => None,
+            ViewMode::Run { service, .. } => Some(service.as_str()),
+            ViewMode::List | ViewMode::Info { .. } => None,
         }
     }
 
-    /// Whether the log view is active.
+    /// Whether the **log pane** is focused in the run view — the pane-focus predicate the
+    /// `Log*` nav guards read (retargeted from the old standalone-view predicate, ADR-0071).
     pub fn is_log(&self) -> bool {
-        matches!(self, ViewMode::Log { .. })
+        matches!(
+            self,
+            ViewMode::Run {
+                focus: Pane::Log,
+                ..
+            }
+        )
     }
 
     /// The service being detailed, if in the info view (ADR-0030).
     pub fn info_service(&self) -> Option<&str> {
         match self {
             ViewMode::Info { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Log { .. } | ViewMode::Tree { .. } => None,
+            ViewMode::List | ViewMode::Run { .. } => None,
         }
     }
 
@@ -896,17 +902,40 @@ impl ViewMode {
         matches!(self, ViewMode::Info { .. })
     }
 
-    /// The service whose run tree is shown, if in the tree view (ADR-0068).
+    /// The service whose run tree is shown, if the run view is open (either pane focused) —
+    /// the tree pane renders regardless of focus, so this resolves for either [`Pane`]
+    /// (intentionally diverging from [`is_tree`](Self::is_tree), which is focus-scoped).
     pub fn tree_service(&self) -> Option<&str> {
         match self {
-            ViewMode::Tree { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Log { .. } | ViewMode::Info { .. } => None,
+            ViewMode::Run { service, .. } => Some(service.as_str()),
+            ViewMode::List | ViewMode::Info { .. } => None,
         }
     }
 
-    /// Whether the run-tree view is active (ADR-0068).
+    /// Whether the **tree pane** is focused in the run view — the pane-focus predicate the
+    /// `Tree*` nav guards read (retargeted from the old standalone-view predicate, ADR-0071).
     pub fn is_tree(&self) -> bool {
-        matches!(self, ViewMode::Tree { .. })
+        matches!(
+            self,
+            ViewMode::Run {
+                focus: Pane::Tree,
+                ..
+            }
+        )
+    }
+
+    /// Whether the combined run view is open, regardless of which [`Pane`] is focused
+    /// (ADR-0071) — the draw dispatch reads this to route to the split renderer.
+    pub fn is_run(&self) -> bool {
+        matches!(self, ViewMode::Run { .. })
+    }
+
+    /// The focused [`Pane`] when the run view is open, else `None` (ADR-0071).
+    pub fn run_focus(&self) -> Option<Pane> {
+        match self {
+            ViewMode::Run { focus, .. } => Some(*focus),
+            ViewMode::List | ViewMode::Info { .. } => None,
+        }
     }
 }
 
@@ -944,13 +973,6 @@ impl LogScroll {
     /// Whether the view is following (tailing) the live bottom.
     pub fn is_following(&self) -> bool {
         matches!(self, LogScroll::Following)
-    }
-
-    /// A view **frozen** at physical row `top` (ADR-0068): the anchor the run-tree's
-    /// jump-to-log (`o`/`enter`) lands on so the reader sees a node's own output, not the
-    /// tail. `Frozen` (not `Following`), so `top_line` renders at that row (clamped in range).
-    pub fn freeze_at(top: usize) -> Self {
-        LogScroll::Frozen { top }
     }
 
     /// The greatest valid top-line offset for `lines` total lines in a `viewport` of
@@ -1215,8 +1237,8 @@ pub struct UiState {
     /// hidden ([`treeview::is_row_collapsed`]). An entry is the user's own choice in either
     /// direction (`true` = collapsed-anyway, `false` = expanded-anyway), which wins over both
     /// the default and the failure auto-expand — so once you open an agent it stays open
-    /// across streaming frames. Per-session and client-side; cleared each time the tree view
-    /// is (re)entered ([`enter_tree_view`](DashboardModel::enter_tree_view)) so it lands at
+    /// across streaming frames. Per-session and client-side; cleared each time the run view
+    /// is (re)entered ([`enter_run_view`](DashboardModel::enter_run_view)) so it lands at
     /// the defaults and never bleeds one service's node ids onto another's (ids are
     /// per-service).
     tree_overrides: BTreeMap<u64, bool>,
@@ -1242,14 +1264,6 @@ pub struct UiState {
     /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
     /// tree view, like [`tree_overrides`](Self::tree_overrides).
     tree_body_expanded: BTreeSet<u64>,
-    /// Whether the log view was opened as a drill-down **from the run tree** (ADR-0068
-    /// amendment: the tree is the default run view, the log a drill-down from it). Set `true`
-    /// by [`open_log_at_node`](DashboardModel::open_log_at_node) (tree `o`), `false` by every
-    /// whole-service open ([`toggle_log_view`](DashboardModel::toggle_log_view)). Read by
-    /// [`exit_log_view`](DashboardModel::exit_log_view) to route `o`/`Esc` back to the tree it
-    /// came from (cursor intact) rather than the list. Per-session, client-side; reset
-    /// implicitly on every log open.
-    log_from_tree: bool,
 }
 
 impl UiState {
@@ -1277,12 +1291,6 @@ impl UiState {
     /// The run-tree view's scroll/follow state (ADR-0068).
     pub fn tree_scroll(&self) -> &TreeScroll {
         &self.tree_scroll
-    }
-
-    /// Whether the log view was opened as a drill-down from the run tree (ADR-0068
-    /// amendment): drives the log footer's back-route wording and `exit_log_view`'s target.
-    pub fn log_from_tree(&self) -> bool {
-        self.log_from_tree
     }
 
     /// The selected index clamped to a visible set of `visible` rows: the last row
@@ -2060,10 +2068,23 @@ impl DashboardModel {
         self.ui.list_civil_now
     }
 
-    /// Whether the dashboard is currently showing a service's log view (ADR-0027). The
-    /// shell reads this to choose the log renderable + key table.
+    /// Whether the run view's **log pane** is focused (ADR-0071) — the pane-focus predicate
+    /// the shell reads to route log-nav keys and style the log pane title bold. (Kept its
+    /// ADR-0027 name; its meaning narrowed from "the log view" to "the log pane is focused".)
     pub fn is_log_view(&self) -> bool {
         self.ui.view.is_log()
+    }
+
+    /// Whether the combined run view is open, regardless of focused [`Pane`] (ADR-0071).
+    /// The draw dispatch reads this to route to the split renderer, and the drive loop reads
+    /// it to know a streamed log line is on screen (the log pane renders under either focus).
+    pub fn is_run_view(&self) -> bool {
+        self.ui.view.is_run()
+    }
+
+    /// The focused [`Pane`] when the run view is open, else `None` (ADR-0071).
+    pub fn run_focus(&self) -> Option<Pane> {
+        self.ui.view.run_focus()
     }
 
     /// The card whose log is currently shown, if in the log view (ADR-0027).
@@ -2084,8 +2105,9 @@ impl DashboardModel {
         self.cards.iter().find(|c| c.name == service)
     }
 
-    /// Whether the dashboard is currently showing a service's run-tree view (ADR-0068).
-    /// The shell reads this to choose the tree renderable + key table.
+    /// Whether the run view's **tree pane** is focused (ADR-0071) — the pane-focus predicate
+    /// the shell reads to route tree-nav keys and style the tree pane title bold. (Kept its
+    /// ADR-0068 name; its meaning narrowed from "the tree view" to "the tree pane is focused".)
     pub fn is_tree_view(&self) -> bool {
         self.ui.view.is_tree()
     }
@@ -2249,8 +2271,6 @@ impl DashboardModel {
             UiIntent::FilterPop => self.ui.filter.pop(),
             UiIntent::FilterConfirm => self.ui.filter.confirm(),
             UiIntent::FilterClear => self.ui.filter.clear(),
-            UiIntent::LogToggle => self.toggle_log_view(),
-            UiIntent::LogExit => self.exit_log_view(),
             UiIntent::LogScrollUp => {
                 if self.ui.view.is_log() {
                     self.ui.log_scroll.scroll_up_by(1, lines, viewport);
@@ -2313,8 +2333,9 @@ impl DashboardModel {
             UiIntent::GroupExpand => self.expand_selected_group(),
             UiIntent::GroupExpandAll => self.expand_all_groups(),
             UiIntent::GroupCollapseAll => self.collapse_all_groups(),
-            UiIntent::TreeOpen => self.enter_tree_view(),
-            UiIntent::TreeExit => self.exit_tree_view(),
+            UiIntent::TreeOpen => self.enter_run_view(),
+            UiIntent::TreeExit => self.exit_run_view(),
+            UiIntent::RunFocusToggle => self.toggle_run_focus(),
             UiIntent::TreeCursorUp => {
                 if self.ui.view.is_tree() {
                     self.move_tree_cursor(|cur, _| cur.saturating_sub(1));
@@ -2368,11 +2389,6 @@ impl DashboardModel {
                     self.tree_expand();
                 }
             }
-            UiIntent::TreeOpenLogAtNode => {
-                if self.ui.view.is_tree() {
-                    self.open_log_at_node();
-                }
-            }
             UiIntent::TreeExpandAll => {
                 if self.ui.view.is_tree() {
                     self.tree_expand_all();
@@ -2386,38 +2402,10 @@ impl DashboardModel {
         }
     }
 
-    /// Toggle the log view for the **selected** service (`o`, ADR-0027): from the list,
-    /// enter `Log{selected}` with a fresh (following) scroll; from a log, return to the
-    /// list. A no-op in the list view when nothing is selected.
-    fn toggle_log_view(&mut self) {
-        if self.ui.view.is_log() {
-            self.exit_log_view();
-        } else if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
-            self.ui.view = ViewMode::Log { service: name };
-            self.ui.log_scroll = LogScroll::default();
-            self.ui.log_from_tree = false;
-        }
-    }
-
-    /// Leave the log view (`o`/`Esc`), routing back to where the log was opened from
-    /// (ADR-0068 amendment): to the run **tree** it drilled down from when
-    /// [`log_from_tree`](UiState::log_from_tree) is set (the tree cursor/overrides are
-    /// preserved — [`open_log_at_node`](Self::open_log_at_node) never clears them), else back
-    /// to the **list**. A no-op when already outside the log view.
-    fn exit_log_view(&mut self) {
-        if self.ui.log_from_tree {
-            if let Some(service) = self.ui.view.log_service().map(str::to_owned) {
-                self.ui.view = ViewMode::Tree { service };
-                return;
-            }
-        }
-        self.ui.view = ViewMode::List;
-    }
-
     /// Toggle the info view for the **selected** service (`i`, ADR-0030): from the list,
     /// enter `Info{selected}`; from the info view, return to the list. A no-op in the
     /// list view when nothing is selected. The info view is a static detail page, so
-    /// there is no scroll state to reset (unlike [`toggle_log_view`](Self::toggle_log_view)).
+    /// there is no scroll state to reset (unlike [`enter_run_view`](Self::enter_run_view)).
     fn toggle_info_view(&mut self) {
         if self.ui.view.is_info() {
             self.exit_info_view();
@@ -2591,28 +2579,46 @@ impl DashboardModel {
         }
     }
 
-    /// Open the run-tree view for the **selected** service (`e`, ADR-0068): enter
-    /// `Tree{selected}`, reset the collapse overrides + scroll, and land the cursor on the
-    /// first root. A no-op when nothing is selected (mirrors [`toggle_log_view`](Self::toggle_log_view)).
+    /// Open the combined **run view** for the **selected** service (`o`, ADR-0071): enter
+    /// `Run{selected, focus: Tree}` — the tree pane focused — reset the tree collapse
+    /// overrides + both panes' scroll (tree following the frontier, log following the tail),
+    /// and land the tree cursor on the first root. A no-op when nothing is selected.
     /// The overrides are cleared on every (re)enter so the tree opens at its per-kind defaults
     /// (agents collapsed, the skeleton expanded) and one service's node ids never bleed onto
-    /// another's tree (ids are per-service).
-    fn enter_tree_view(&mut self) {
+    /// another's tree (ids are per-service). The log opens fresh-following (ADR-0027) so it
+    /// tails the latest output beside the tree.
+    fn enter_run_view(&mut self) {
         if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
-            self.ui.view = ViewMode::Tree { service: name };
+            self.ui.view = ViewMode::Run {
+                service: name,
+                focus: Pane::Tree,
+            };
             self.ui.tree_overrides.clear();
             self.ui.tree_body_expanded.clear();
             self.ui.tree_scroll = TreeScroll::Following;
+            self.ui.log_scroll = LogScroll::default();
             self.ui.tree_cursor = self
                 .tree_card()
                 .and_then(|card| card.trace.roots().first().copied());
         }
     }
 
-    /// Return to the list view (`Esc` in the tree view, ADR-0068); a no-op when already in
-    /// the list.
-    fn exit_tree_view(&mut self) {
+    /// Return to the list view (`o`/`Esc` in the run view, ADR-0071); a no-op when already
+    /// in the list.
+    fn exit_run_view(&mut self) {
         self.ui.view = ViewMode::List;
+    }
+
+    /// Flip which [`Pane`] owns the run view's keys (`Tab`, ADR-0071): tree ↔ log. Both
+    /// panes stay live and keep their own scroll state; only the focus discriminator moves.
+    /// A no-op outside the run view.
+    fn toggle_run_focus(&mut self) {
+        if let ViewMode::Run { focus, .. } = &mut self.ui.view {
+            *focus = match focus {
+                Pane::Tree => Pane::Log,
+                Pane::Log => Pane::Tree,
+            };
+        }
     }
 
     /// Move the run-tree cursor to a new visible row (ADR-0068): `pick(cur, total)` chooses
@@ -2763,34 +2769,6 @@ impl DashboardModel {
         } else {
             self.resettle_tree_cursor();
         }
-    }
-
-    /// Open the log view from the run tree (`o`, ADR-0068): the tree's drill-down into the
-    /// flat log, marked [`log_from_tree`](UiState::log_from_tree) so `o`/`Esc` pop back to the
-    /// tree. With a cursor, switch to `Log{service}` frozen at the physical row of that node's
-    /// first output line, so the reader lands on the leaf's output — not at the tail (a node
-    /// with no output in the ring anchors at the top). With **no** cursor (an empty/thin tree),
-    /// open the **whole-service** log following the tail — the empty-tree escape to the flat
-    /// log. A no-op with no tree.
-    fn open_log_at_node(&mut self) {
-        let Some(card) = self.tree_card() else {
-            return;
-        };
-        let service = card.name.clone();
-        match self.ui.tree_cursor {
-            Some(id) => {
-                let top =
-                    crate::logview::first_row_of_node(&card.log, self.ui.log_content_width, id)
-                        .unwrap_or(0);
-                self.ui.view = ViewMode::Log { service };
-                self.ui.log_scroll = LogScroll::freeze_at(top);
-            }
-            None => {
-                self.ui.view = ViewMode::Log { service };
-                self.ui.log_scroll = LogScroll::default();
-            }
-        }
-        self.ui.log_from_tree = true;
     }
 
     /// Expand every run-tree node (`L`, ADR-0068): record an **expanded** override on every
@@ -3615,26 +3593,67 @@ mod tests {
     }
 
     #[test]
-    fn e_enters_and_esc_exits_the_tree_view() {
-        // `TreeOpen` enters `Tree{svc}` with the cursor on the first root; `TreeExit`
-        // returns to the list.
+    fn o_opens_the_run_view_tree_focused_and_esc_exits() {
+        // AC (ADR-0071): `TreeOpen` enters `Run{svc, focus: Tree}` — the tree pane focused,
+        // both panes live — with the tree cursor on the first root and the log fresh-following;
+        // `TreeExit` returns whole to the list.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "greet");
         m.apply_intent(UiIntent::TreeOpen);
-        assert!(m.is_tree_view());
-        assert!(matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"));
+        assert!(m.is_run_view(), "the run view is open");
+        assert!(m.is_tree_view(), "the tree pane is focused by default");
+        assert!(!m.is_log_view(), "the log pane is not focused");
+        assert_eq!(m.run_focus(), Some(Pane::Tree));
+        assert!(
+            matches!(m.ui.view(), ViewMode::Run { service, focus } if service == "svc" && *focus == Pane::Tree)
+        );
+        // Both pane builders resolve the same run service regardless of focus.
+        assert_eq!(m.ui.view().tree_service(), Some("svc"));
+        assert_eq!(m.ui.view().log_service(), Some("svc"));
         assert_eq!(m.ui.tree_cursor, Some(1), "cursor lands on the first root");
+        assert!(
+            m.ui.log_scroll().is_following(),
+            "the log pane opens fresh-following the tail"
+        );
         m.apply_intent(UiIntent::TreeExit);
-        assert!(!m.is_tree_view());
+        assert!(!m.is_run_view());
         assert!(matches!(m.ui.view(), ViewMode::List));
     }
 
     #[test]
+    fn tab_toggles_pane_focus_in_the_run_view() {
+        // AC (ADR-0071): `RunFocusToggle` flips the focused pane tree ↔ log; both `tree_service`
+        // and `log_service` keep resolving the run service, so both panes stay live. A no-op
+        // outside the run view.
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert!(!m.is_run_view(), "RunFocusToggle is a no-op in the list");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert_eq!(m.run_focus(), Some(Pane::Tree));
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert_eq!(m.run_focus(), Some(Pane::Log), "Tab focuses the log pane");
+        assert!(m.is_log_view() && !m.is_tree_view());
+        assert_eq!(
+            m.ui.view().tree_service(),
+            Some("svc"),
+            "tree still resolves"
+        );
+        assert_eq!(m.ui.view().log_service(), Some("svc"), "log still resolves");
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert_eq!(
+            m.run_focus(),
+            Some(Pane::Tree),
+            "Tab flips back to the tree"
+        );
+    }
+
+    #[test]
     fn tree_open_is_a_noop_without_a_selected_service() {
-        // Mirrors `toggle_log_view`: no service to open a tree for → no view change.
+        // No service to open a run view for → no view change.
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         m.apply_intent(UiIntent::TreeOpen);
-        assert!(!m.is_tree_view());
+        assert!(!m.is_run_view());
     }
 
     #[test]
@@ -4414,130 +4433,85 @@ mod tests {
     }
 
     #[test]
-    fn o_opens_the_log_anchored_at_the_cursor_nodes_first_line() {
-        // `o` on a node jumps to the log view frozen at that node's first output line —
-        // not at the tail. Node 2's first line sits below the head marker + node 1's line.
+    fn tree_nav_drives_the_tree_cursor_and_the_log_nav_is_inert_under_tree_focus() {
+        // AC (ADR-0071): with the tree pane focused, `TreeCursorDown` moves the tree cursor,
+        // and `LogScrollUp` is a no-op — its pane guard reads the (now pane-focus) `is_log()`,
+        // so a log key can't scroll the unfocused log pane.
         let mut m = model();
         m.set_log_content_width(80);
         topen(&mut m, "svc", 1, None, "greet");
         topen(&mut m, "svc", 2, Some(1), "tools/bcx");
-        tpush(&mut m, "svc", Some(1), "container line");
-        tpush(&mut m, "svc", Some(2), "the failing line");
-        m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::TreeCursorDown); // cursor on node 2
-        m.apply_intent(UiIntent::TreeOpenLogAtNode);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
-            "o switched to the log view"
+        for i in 0..40 {
+            tpush(&mut m, "svc", Some(1), &format!("line {i}"));
+        }
+        m.set_log_viewport(5);
+        m.apply_intent(UiIntent::TreeOpen); // tree pane focused
+        assert_eq!(m.ui.tree_cursor, Some(1));
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(
+            m.ui.tree_cursor,
+            Some(2),
+            "the tree cursor moved under tree focus"
         );
-        // Frozen (not following) at node 2's first physical row: head marker (0) +
-        // container line (1) → node 2's line at row 2.
-        assert_eq!(*m.ui.log_scroll(), LogScroll::Frozen { top: 2 });
-        assert!(!m.ui.log_scroll().is_following(), "anchored, not tailing");
-    }
-
-    #[test]
-    fn drill_from_the_list_lands_in_the_tree_not_the_log() {
-        // Opening a service's detail from the list lands in the run **tree** — the
-        // flat log is never the default landing, only reached by the explicit tree `o`.
-        let mut m = model();
-        topen(&mut m, "svc", 1, None, "greet");
-        m.apply_intent(UiIntent::TreeOpen);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
-            "the list drill lands in the tree, not the log",
-        );
-        assert!(
-            !m.ui.view().is_log(),
-            "the flat log is not the default landing"
-        );
-        // The flat log is only reached by the explicit tree `o` (a drill-down).
-        m.apply_intent(UiIntent::TreeOpenLogAtNode);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
-            "the tree `o` reaches the log",
-        );
-        assert!(
-            m.ui.log_from_tree(),
-            "the log knows it was drilled from the tree"
-        );
-    }
-
-    #[test]
-    fn log_from_a_tree_node_pops_back_to_the_tree_with_the_cursor_intact() {
-        // `o` on node 2 opens that node's log; `Esc`/`o` returns to the tree with the
-        // cursor exactly where it was (the tree cursor/overrides are never cleared by the
-        // drill).
-        let mut m = model();
-        m.set_log_content_width(80);
-        topen(&mut m, "svc", 1, None, "greet");
-        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
-        m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::TreeCursorDown); // cursor on node 2
-        assert_eq!(m.ui.tree_cursor, Some(2));
-        m.apply_intent(UiIntent::TreeOpenLogAtNode);
-        assert!(matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"));
-        assert!(m.ui.log_from_tree(), "drilled from the tree");
-        // `Esc` pops back to the tree it came from — not the list — cursor preserved.
-        m.apply_intent(UiIntent::LogExit);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
-            "Esc returns to the tree, not the list",
-        );
-        assert_eq!(m.ui.tree_cursor, Some(2), "the cursor is where it was left");
-        // `o` (the toggle) pops the same way.
-        m.apply_intent(UiIntent::TreeOpenLogAtNode);
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"));
-        assert_eq!(m.ui.tree_cursor, Some(2));
-    }
-
-    #[test]
-    fn an_empty_tree_still_reaches_the_flat_log_and_pops_back() {
-        // A service with no trace opens an empty tree (no cursor); `o` still reaches the
-        // whole-service flat log (following the tail) — no dead-end — and `Esc` pops back to
-        // the (empty) tree, never stranding the reader.
-        let mut m = model();
-        m.apply_intent(UiIntent::TreeOpen);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
-            "an empty trace still opens the tree",
-        );
-        assert_eq!(m.ui.tree_cursor, None, "an empty tree has no cursor");
-        m.apply_intent(UiIntent::TreeOpenLogAtNode);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"),
-            "the empty-tree `o` escapes to the whole-service log",
-        );
+        m.apply_intent(UiIntent::LogScrollUp);
         assert!(
             m.ui.log_scroll().is_following(),
-            "the whole-service log follows the tail",
-        );
-        assert!(m.ui.log_from_tree(), "still a tree drill-down");
-        m.apply_intent(UiIntent::LogExit);
-        assert!(
-            matches!(m.ui.view(), ViewMode::Tree { service } if service == "svc"),
-            "Esc pops back to the tree — no dead-end",
+            "a log key is inert while the tree pane is focused"
         );
     }
 
     #[test]
-    fn a_whole_service_log_exit_returns_to_the_list() {
-        // Decision 4's `false` branch is reachable, not dead: the `LogToggle` intent opens a
-        // whole-service log straight from the list (`log_from_tree` false), so `LogExit`
-        // returns to the **list**, not a tree.
+    fn log_nav_scrolls_the_log_and_the_tree_nav_is_inert_under_log_focus() {
+        // AC (ADR-0071): after `Tab` focuses the log pane, `LogScrollUp` scrolls the log
+        // (disengaging follow) and `TreeCursorDown` is a no-op — the tree cursor holds.
         let mut m = model();
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(matches!(m.ui.view(), ViewMode::Log { service } if service == "svc"));
+        m.set_log_content_width(80);
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        for i in 0..40 {
+            tpush(&mut m, "svc", Some(1), &format!("line {i}"));
+        }
+        m.set_log_viewport(5);
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle); // log pane focused
+        let cursor = m.ui.tree_cursor;
+        m.apply_intent(UiIntent::LogScrollUp);
         assert!(
-            !m.ui.log_from_tree(),
-            "a whole-service open is not from the tree"
+            !m.ui.log_scroll().is_following(),
+            "the log scrolled under log focus"
         );
-        m.apply_intent(UiIntent::LogExit);
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(
+            m.ui.tree_cursor, cursor,
+            "a tree key is inert while the log pane is focused"
+        );
+    }
+
+    #[test]
+    fn both_panes_keep_independent_scroll_across_focus_toggles() {
+        // AC (ADR-0071): freeze the log while the tree follows its frontier; toggling focus
+        // twice preserves both scroll states independently (each pane owns its own state).
+        let mut m = model();
+        m.set_log_content_width(80);
+        topen(&mut m, "svc", 1, None, "greet");
+        for i in 0..40 {
+            tpush(&mut m, "svc", Some(1), &format!("line {i}"));
+        }
+        m.set_log_viewport(5);
+        m.apply_intent(UiIntent::TreeOpen);
+        // Focus the log and freeze it, then flip back to the tree (still following its frontier).
+        m.apply_intent(UiIntent::RunFocusToggle);
+        m.apply_intent(UiIntent::LogScrollUp);
+        let frozen = m.ui.log_scroll().clone();
+        assert!(matches!(frozen, LogScroll::Frozen { .. }), "the log froze");
+        m.apply_intent(UiIntent::RunFocusToggle); // back to the tree pane
         assert!(
-            matches!(m.ui.view(), ViewMode::List),
-            "Esc returns to the list"
+            m.ui.tree_scroll().is_following(),
+            "the tree keeps following its frontier"
         );
+        assert_eq!(&frozen, m.ui.log_scroll(), "the frozen log scroll survives");
+        m.apply_intent(UiIntent::RunFocusToggle); // back to the log pane
+        assert_eq!(&frozen, m.ui.log_scroll(), "still frozen where it was left");
     }
 
     #[test]
@@ -5684,14 +5658,14 @@ mod tests {
     }
 
     #[test]
-    fn group_row_log_and_info_toggles_are_inert() {
+    fn group_row_run_and_info_toggles_are_inert() {
         // ADR-0064 (the `o`/`i` AC, reframed to the current bindings): with a group header
-        // selected `selected_card()` is `None`, so `LogToggle`/`InfoToggle` no-op — the view
-        // stays `List` rather than opening a neighbouring card's log/info.
+        // selected `selected_card()` is `None`, so `TreeOpen`/`InfoToggle` no-op — the view
+        // stays `List` rather than opening a neighbouring card's run view/info.
         let mut m = grouped();
         m.apply_intent(UiIntent::SelectFirst); // web.conf header
         assert!(m.selected_card().is_none());
-        m.apply_intent(UiIntent::LogToggle);
+        m.apply_intent(UiIntent::TreeOpen);
         assert_eq!(*m.ui.view(), ViewMode::List, "o is inert on a group");
         m.apply_intent(UiIntent::InfoToggle);
         assert_eq!(*m.ui.view(), ViewMode::List, "i is inert on a group");
@@ -6940,31 +6914,36 @@ mod tests {
         }
         m.set_log_viewport(viewport);
         m.set_log_content_width(80);
-        m.apply_intent(UiIntent::LogToggle);
+        m.apply_intent(UiIntent::TreeOpen); // open the run view (tree pane focused)
+        m.apply_intent(UiIntent::RunFocusToggle); // focus the log pane so log nav applies
         m
     }
 
     #[test]
-    fn o_toggles_into_and_out_of_the_log_view_for_the_selected_service() {
-        // ADR-0066 moved the log key off `l` onto `o`; the intent is key-agnostic, so this
-        // drives `LogToggle` directly.
+    fn o_opens_the_run_view_and_tab_focuses_the_log_pane() {
+        // ADR-0071: `o` opens the combined run view (tree pane focused first); `Tab` focuses
+        // the log pane. `is_log_view()` now means "the log pane is focused", and
+        // `log_service()` resolves the run service under either focus.
         let mut m = five(); // selection on row 0 = deploy_stage
-        assert!(!m.is_log_view());
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(m.is_log_view());
+        assert!(!m.is_run_view());
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.is_run_view());
+        assert!(!m.is_log_view(), "the tree pane is focused first");
         assert_eq!(m.ui.view().log_service(), Some("deploy_stage"));
-        // `o` again toggles back to the list.
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(!m.is_log_view());
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert!(m.is_log_view(), "Tab focuses the log pane");
+        // Leaving the run view returns whole to the list.
+        m.apply_intent(UiIntent::TreeExit);
+        assert!(!m.is_run_view());
     }
 
     #[test]
-    fn esc_exits_the_log_view() {
+    fn esc_exits_the_run_view() {
         let mut m = five();
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(m.is_log_view());
-        m.apply_intent(UiIntent::LogExit);
-        assert!(!m.is_log_view());
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.is_run_view());
+        m.apply_intent(UiIntent::TreeExit);
+        assert!(!m.is_run_view());
     }
 
     #[test]
@@ -7036,7 +7015,7 @@ mod tests {
         // A wide content width so each same-day line is one unwrapped physical row — an
         // evicting push then follows the anchor down by exactly one row (ADR-0042).
         m.set_log_content_width(80);
-        m.apply_intent(UiIntent::LogToggle); // view deploy_stage
+        m.apply_intent(UiIntent::TreeOpen); // view deploy_stage's run view
         m.ui.log_scroll = LogScroll::Frozen { top: 3 };
         // An evicting push on a *different* service must not move the anchor.
         m.apply_log(log_line("nightly_docs", "b8"));
@@ -7072,11 +7051,11 @@ mod tests {
     #[test]
     fn log_intents_are_inert_in_the_list_view() {
         let mut m = five();
-        // Not in the log view: scroll/follow intents do nothing (no panic, no state).
+        // Not in the run view: scroll/follow intents do nothing (no panic, no state) — their
+        // guards read the pane-focus `is_log()`, false in the list.
         let before = m.ui.log_scroll().clone();
         m.apply_intent(UiIntent::LogScrollUp);
         m.apply_intent(UiIntent::LogFollowToggle);
-        m.apply_intent(UiIntent::LogExit); // a no-op in the list
         assert_eq!(m.ui.log_scroll(), &before);
         assert!(!m.is_log_view());
     }
@@ -7200,13 +7179,13 @@ mod tests {
 
     #[test]
     fn quitting_returns_to_the_list_view_so_the_drain_frame_shows() {
-        // If `q` is pressed inside the log view, quitting drops back to the list so the
+        // If `q` is pressed inside the run view, quitting drops back to the list so the
         // ADR-0026 drain-progress frame is visible.
         let mut m = five();
-        m.apply_intent(UiIntent::LogToggle); // open a service's log
-        assert!(m.is_log_view());
+        m.apply_intent(UiIntent::TreeOpen); // open a service's run view
+        assert!(m.is_run_view());
         m.begin_quitting();
-        assert!(!m.is_log_view(), "quitting returns to the list view");
+        assert!(!m.is_run_view(), "quitting returns to the list view");
         assert!(m.is_quitting());
     }
 
@@ -7527,16 +7506,16 @@ mod tests {
     }
 
     #[test]
-    fn info_and_log_views_are_independent() {
-        // Opening the info view does not enter the log view, and vice-versa; the two
-        // view states are mutually exclusive (the second toggle replaces the first).
+    fn info_and_run_views_are_independent() {
+        // Opening the info view does not enter the run view, and vice-versa; the two
+        // view states are mutually exclusive (the second open replaces the first).
         let mut m = five();
         m.apply_intent(UiIntent::InfoToggle);
-        assert!(m.is_info_view() && !m.is_log_view());
-        // Exit info, then open the log: info is gone.
+        assert!(m.is_info_view() && !m.is_run_view());
+        // Exit info, then open the run view: info is gone.
         m.apply_intent(UiIntent::InfoExit);
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(m.is_log_view() && !m.is_info_view());
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.is_run_view() && !m.is_info_view());
     }
 
     #[test]

@@ -1,7 +1,8 @@
 # TUI style contract
 
 The single "one thing to read" before you touch an `afkd top` render surface
-(list / log / run-tree / info / footer / help / modal / flash). It states the
+(list / run (the combined tree+log split, [ADR-0071](adr/0071-split-run-view.md)) /
+info / footer / help / modal / flash). It states the
 rule per style dimension and points at *where it is enforced* — a colocated
 `#[cfg(test)]` drift guard, not review discipline. Add a surface, copy the
 nearest guard.
@@ -110,10 +111,12 @@ one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, and cells.
 
 ## 7. Cross-view footer / legend parity
 
-Every footer (list / log / run-tree / info) and the help overlay share one wrap
+Every footer (list / run / info) and the help overlay share one wrap
 source (`legend::wrap_hints` / the shell's `hint_line`) and the same key
 spellings, lowercase hint labels, and structural whitening — no per-surface
-re-implementation.
+re-implementation. The combined run view (ADR-0071) renders **one** focus-aware
+footer (`treeview::split_footer`) — the focused pane's nav hints plus a shared
+`Tab`/back/help/quit tail — not a footer per pane.
 
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend

@@ -28,12 +28,16 @@ use crate::model::DashboardModel;
 // `lib.rs` re-export) and this module's callers/tests resolve unchanged.
 pub use crate::scrollbar::{scrollbar, Scrollbar};
 
-/// The neutral log view: a title bar, the visible physical rows, the scrollbar
-/// geometry, the row-range label, and a footer of log-view keys (ADR-0027/0042). The
-/// shell pins the title/footer and renders the rows + scrollbar between them.
+/// The neutral log view: a title bar, the visible physical rows, and the scrollbar
+/// geometry (ADR-0027/0042). The shell renders it as the **log pane** of the combined run
+/// view (ADR-0071) — a fixed `Log` pane title over the rows + scrollbar; the split's single
+/// focus-aware footer is owned by the shell ([`crate::treeview::split_footer`]), not this pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogView {
-    /// The title-bar text: `afkd › N service · state · elapsed · start–end/total`.
+    /// The title-bar text: `afkd › N service · state · elapsed · start–end/total`. Retained
+    /// on the neutral view (and validated by the builder tests' scroll math via the
+    /// `start–end/total` range), but the split pane renders a fixed `Log` label — the header
+    /// row already names the service.
     pub title: String,
     /// The visible physical rows (the window `[top, top+viewport)` over the expanded
     /// ring: day markers + display-width-wrapped lines). Oldest → newest, one `String`
@@ -42,8 +46,6 @@ pub struct LogView {
     /// The scrollbar geometry for the body chunk (ADR-0027): the thumb's offset and
     /// length in rows. `None` when everything fits (no scrollbar drawn).
     pub scrollbar: Option<Scrollbar>,
-    /// The footer of log-view keybindings, with a follow indicator.
-    pub footer: Vec<Hint>,
 }
 
 /// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `now` measures the
@@ -98,39 +100,32 @@ pub fn log_view(
     );
 
     let scrollbar = scrollbar(total, viewport, top);
-    let footer = footer(scroll.is_following(), model.ui.log_from_tree());
 
     Some(LogView {
         title,
         lines,
         scrollbar,
-        footer,
     })
 }
 
-/// The log-view footer (ADR-0027): the keybindings with a follow indicator (`●` lit
-/// when following). The footer is purely the key legend so it stays stable across
-/// states (a fault is already hinted in the title-bar badge). `back_to_tree` names the
-/// `o`/`Esc` route: `output` when the log was drilled into from the run tree (ADR-0068
-/// amendment, the default path), else the plain `back` to the list.
-pub(crate) fn footer(following: bool, back_to_tree: bool) -> Vec<Hint> {
-    // Only `f` is the key, so only it whitens; the live `●`/`○` follow glyph stays in the
-    // label, free to change with state.
+/// The **log pane's** own nav-key hints for the combined run-view footer (ADR-0071): line
+/// scroll, half-page/page paging, top/bottom, and the `f follow ●/○` indicator (only `f`
+/// whitens; the live `●`/`○` glyph stays in the label, free to change with the follow
+/// state). The shared `Tab`/back/help/quit tail is appended by
+/// [`crate::treeview::split_footer`] — these are only the keys that drive the *focused* log
+/// pane. (`h`/`l` stay unbound: the log wraps and never truncates, so it has no horizontal axis.)
+pub(crate) fn log_nav_hints(following: bool) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
     } else {
         "follow ○"
     };
-    let back = if back_to_tree { "output" } else { "back" };
     vec![
-        Hint::key("o/Esc", back),
         Hint::key("k/j or ↑↓", "scroll"),
         Hint::key("Ctrl+U/D", "½page"),
         Hint::key("PgUp/PgDn", "page"),
         Hint::key("g/G", "top/bot"),
         Hint::key("f", follow),
-        Hint::key("?", "help"),
-        Hint::key("q", "quit"),
     ]
 }
 
@@ -243,29 +238,6 @@ pub(crate) fn physical_rows(ring: &LogRing, width: usize) -> usize {
         rows += wrap_rows_of(entry, width);
     }
     rows
-}
-
-/// The physical-row offset of the first line the ring holds for trace `node` (ADR-0068):
-/// the same leading-marker + per-rollover-marker + wrapped-span accumulation
-/// [`physical_rows`]/[`expand`] do, stopping at the first entry tagged with `node`. The row
-/// the log view's jump-to-node (`o`/`enter`) freezes at, so the reader lands on the leaf's
-/// own output rather than the tail. `None` when the ring holds no line for that node (evicted,
-/// or none captured) — the caller anchors at the top.
-pub(crate) fn first_row_of_node(ring: &LogRing, width: usize, node: u64) -> Option<usize> {
-    let mut rows = 0;
-    let mut prev_date: Option<(i32, u8, u8)> = None;
-    for entry in ring.iter() {
-        let date = civil_date(&entry.stamp);
-        if Some(date) != prev_date {
-            rows += 1;
-            prev_date = Some(date);
-        }
-        if entry.node == Some(node) {
-            return Some(rows);
-        }
-        rows += wrap_rows_of(entry, width);
-    }
-    None
 }
 
 /// Expand the whole `ring` into its physical-row sequence (ADR-0042): iterate entries
@@ -382,8 +354,12 @@ mod tests {
     fn open_log(m: &mut DashboardModel, viewport: usize) {
         m.set_log_viewport(viewport);
         m.set_log_content_width(80);
-        m.apply_intent(UiIntent::LogToggle);
-        assert!(matches!(m.ui.view(), ViewMode::Log { .. }));
+        // Open the combined run view (ADR-0071) and `Tab` to the log pane, so the log-nav
+        // intents these tests drive (`LogScrollUp`/`LogTop`/…) apply to the focused log pane.
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunFocusToggle);
+        assert!(matches!(m.ui.view(), ViewMode::Run { .. }));
+        assert!(m.is_log_view(), "the log pane is focused");
     }
 
     // ---- ADR-0042 pure render helpers ---------------------------------------
@@ -574,25 +550,6 @@ mod tests {
     /// leading marker + preceding lines, stopping at the first entry tagged with the node;
     /// `None` when the ring holds no line for it (evicted / none captured).
     #[test]
-    fn first_row_of_node_anchors_at_the_nodes_first_line() {
-        let mut ring = LogRing::new(10);
-        ring.push(LogEntry {
-            stamp: stamp(),
-            text: "container line".into(),
-            node: Some(1),
-        });
-        ring.push(LogEntry {
-            stamp: stamp(),
-            text: "the failing line".into(),
-            node: Some(2),
-        });
-        // Head marker (row 0) + node-1 line (row 1) → node 2 begins at row 2.
-        assert_eq!(first_row_of_node(&ring, 80, 2), Some(2));
-        assert_eq!(first_row_of_node(&ring, 80, 1), Some(1));
-        assert_eq!(first_row_of_node(&ring, 80, 9), None, "absent node → None");
-    }
-
-    #[test]
     fn no_log_view_yields_none() {
         let m = model_with_log("svc", 3);
         // Still in the list view → no log layout.
@@ -691,81 +648,38 @@ mod tests {
     }
 
     #[test]
-    fn footer_shows_the_keys_and_the_follow_indicator() {
-        let mut m = model_with_log("svc", 3);
-        open_log(&mut m, 10);
-        let v = log_view(&m, m.started, 10, 70).unwrap();
-        let ft = crate::legend::render_text(&v.footer);
-        // The keys whiten structurally now — no brackets anywhere, `back` joins tightly.
-        assert!(ft.contains("o/Esc back"), "got {ft:?}");
+    fn log_nav_hints_name_the_scroll_keys_and_the_follow_indicator() {
+        // ADR-0071: the log pane's nav hints (folded into the split footer by
+        // `treeview::split_footer`) name the scroll/paging keys and the live `f ●/○` follow
+        // indicator, bracket-free (keys whiten structurally).
+        let ft = crate::legend::render_text(&log_nav_hints(true));
         assert!(!ft.contains('['), "no brackets survive: {ft:?}");
-        assert!(
-            v.footer.contains(&Hint::key("o/Esc", "back")),
-            "got {:?}",
-            v.footer
-        );
         assert!(ft.contains("scroll"));
         assert!(ft.contains("g/G top/bot"), "got {ft:?}");
-        assert!(
-            v.footer.contains(&Hint::key("q", "quit")),
-            "got {:?}",
-            v.footer
-        );
-        // The scroll legend leads with `k/j` now (not the old `i/j` — the headline bug
-        // fix half), and the footer advertises `? help`.
+        // The scroll legend leads with `k/j` (not the old `i/j` — the headline bug fix half).
         assert!(ft.contains("k/j"), "got {ft:?}");
-        assert!(ft.contains("? help"), "got {ft:?}");
         assert!(!ft.contains("i/j"), "got {ft:?}");
-        // The paging keys use the canonical Title-case glyphs, matching the help legend's
-        // spelling, and the old capitalized caret form (`^U/^D`) is gone.
+        // The paging keys use the canonical Title-case glyphs; the old caret form is gone.
         assert!(ft.contains("Ctrl+U/D"), "got {ft:?}");
         assert!(ft.contains("PgUp/PgDn"), "got {ft:?}");
         assert!(!ft.contains("^U"), "got {ft:?}");
-        // Hints are separated by exactly two spaces — the `·` sub-group separator is
-        // folded away and no 3-space run survives.
+        // Hints are two-space separated — no `·` sub-group separator, no 3-space run.
         assert!(!ft.contains(" · "), "got {ft:?}");
-        assert!(!ft.contains("½page ·"), "got {ft:?}");
         assert!(!ft.contains("   "), "got {ft:?}");
-        // Only `f` is the key — it whitens, while the live `●`/`○` follow glyph
-        // stays in the label. Fresh log follows → lit.
-        assert!(ft.contains("f follow ●"), "got {ft:?}");
-        // Disengage follow → unlit.
-        m.apply_intent(UiIntent::LogFollowToggle);
-        let v = log_view(&m, m.started, 10, 70).unwrap();
+        // Only `f` is the key — it whitens, the live `●`/`○` glyph stays in the label.
+        assert!(ft.contains("f follow ●"), "following → lit: {ft:?}");
         assert!(
-            crate::legend::render_text(&v.footer).contains("f follow ○"),
-            "got {:?}",
-            v.footer
+            crate::legend::render_text(&log_nav_hints(false)).contains("f follow ○"),
+            "not following → unlit",
         );
     }
 
     #[test]
-    fn footer_names_the_back_route_by_provenance() {
-        // The back hint advertises where `o`/`Esc` returns to — the service **output** (run
-        // tree) when the log was drilled into from it, else the plain `back` to the list.
-        assert!(
-            footer(false, true).contains(&Hint::key("o/Esc", "output")),
-            "drilled from the tree names the output route",
-        );
-        assert!(
-            !footer(false, true).contains(&Hint::key("o/Esc", "back")),
-            "the tree route replaces the plain back hint",
-        );
-        assert!(
-            footer(false, false).contains(&Hint::key("o/Esc", "back")),
-            "a whole-service log keeps the plain back-to-list hint",
-        );
-    }
-
-    #[test]
-    fn footer_key_glyphs_stay_canonical() {
-        // Drift guard: the log footer's named/modifier keys stay canonical Title-case
-        // (`o/Esc`, `Ctrl+U/D`, `PgUp/PgDn`) — no lowercase glyph creeps back into a
-        // `Hint::Key`. Cover both the follow states and both back-route provenances.
+    fn log_nav_hint_key_glyphs_stay_canonical() {
+        // Drift guard: the log pane's nav-hint named/modifier keys stay canonical Title-case
+        // (`Ctrl+U/D`, `PgUp/PgDn`) across both follow states — no lowercase glyph creeps in.
         for following in [false, true] {
-            for from_tree in [false, true] {
-                crate::legend::assert_canonical_key_glyphs(&footer(following, from_tree));
-            }
+            crate::legend::assert_canonical_key_glyphs(&log_nav_hints(following));
         }
     }
 

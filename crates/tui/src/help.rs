@@ -1,5 +1,6 @@
 //! **Pure** help-overlay legend (the `?` overlay): a [`ViewMode`] → the active-key
-//! legend for the current base view (list / log / info).
+//! legend for the current base view (list / info / run — the run view scoped to its
+//! focused [`Pane`](crate::model::Pane)).
 //!
 //! No TTY and **no `ratatui` types**: the legend is a plain `Vec<Hint>` (the same
 //! structured [`Hint`] the footers use) the shell drops into a centered overlay
@@ -9,7 +10,7 @@
 //! with the per-mode key tables in [`crate::shell`] and the slim per-view footers.
 
 use crate::legend::Hint;
-use crate::model::ViewMode;
+use crate::model::{Pane, ViewMode};
 
 /// The active-key legend for the current base `view`, one [`Hint`] per binding. The `?`
 /// overlay is the *fuller* counterpart to the always-on footer hint: it lists every key
@@ -63,31 +64,41 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::note("🔷", "Executing now (init/run/cleanup)"),
             Hint::note("🔸", "Failed fires or crashed (clears on restart)"),
         ],
-        ViewMode::Log { .. } => vec![
-            Hint::key("k/↑  j/↓", "Scroll line"),
-            Hint::key("Ctrl+U/D", "Half page up / down"),
-            Hint::key("PgUp/PgDn", "Page up / down"),
-            Hint::key("g/G", "Top / bottom"),
-            Hint::key("f", "Toggle follow"),
-            Hint::key("o/Esc", "Back to output"),
-            Hint::key("q", "Quit"),
-            Hint::key("?", "Close help"),
-        ],
         ViewMode::Info { .. } => vec![
             Hint::key("i/Esc", "Back to list"),
             Hint::key("q", "Quit"),
             Hint::key("?", "Close help"),
         ],
-        ViewMode::Tree { .. } => vec![
+        // The combined run view (ADR-0071): the legend is scoped to the **focused** pane's
+        // nav keys — tree navigation under `Pane::Tree`, log scrolling under `Pane::Log` —
+        // then the shared cross-pane rows (`Tab` switches focus, `o`/`Esc` backs out). The
+        // header row already names the service, so the legend advertises keys only.
+        ViewMode::Run {
+            focus: Pane::Tree, ..
+        } => vec![
             Hint::key("k/↑  j/↓", "Move cursor"),
             Hint::key("Ctrl+U/D", "Half page up / down"),
             Hint::key("Enter/Space", "Toggle collapse / leaf output"),
             Hint::key("h/←", "Collapse / to parent"),
             Hint::key("l/→", "Expand / to child"),
-            Hint::key("o", "Open output in the log view"),
             Hint::key("H/L", "Expand all / collapse all"),
+            Hint::key("g/G", "Top / frontier"),
+            Hint::key("f", "Toggle follow"),
+            Hint::key("Tab", "Switch focus (tree / log)"),
+            Hint::key("o/Esc", "Back to list"),
+            Hint::key("q", "Quit"),
+            Hint::key("?", "Close help"),
+        ],
+        ViewMode::Run {
+            focus: Pane::Log, ..
+        } => vec![
+            Hint::key("k/↑  j/↓", "Scroll line"),
+            Hint::key("Ctrl+U/D", "Half page up / down"),
+            Hint::key("PgUp/PgDn", "Page up / down"),
             Hint::key("g/G", "Top / bottom"),
-            Hint::key("Esc", "Back to list"),
+            Hint::key("f", "Toggle follow"),
+            Hint::key("Tab", "Switch focus (tree / log)"),
+            Hint::key("o/Esc", "Back to list"),
             Hint::key("q", "Quit"),
             Hint::key("?", "Close help"),
         ],
@@ -198,8 +209,9 @@ mod tests {
         );
 
         let log = joined(
-            &ViewMode::Log {
+            &ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Log,
             },
             false,
         );
@@ -254,14 +266,16 @@ mod tests {
         assert!(log.contains("PgUp/PgDn"), "log names PgUp/PgDn: {log}");
         for view in [
             ViewMode::List,
-            ViewMode::Log {
+            ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Log,
             },
             ViewMode::Info {
                 service: "svc".into(),
             },
-            ViewMode::Tree {
+            ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Tree,
             },
         ] {
             let legend = joined(&view, false);
@@ -299,28 +313,32 @@ mod tests {
 
     #[test]
     fn help_lines_tree_mode_names_the_tree_keys() {
-        // ADR-0068: the run-tree help legend advertises the tree's own keys — cursor
-        // movement, the collapse toggle, the directional collapse/expand, expand/collapse
-        // all, top/bottom, and back — and omits the list-only affordances.
+        // AC (ADR-0071): the run view's **tree-pane** help legend advertises the tree's own
+        // keys — cursor movement, the collapse toggle, the directional collapse/expand,
+        // expand/collapse all, top/frontier — plus the cross-pane `Tab` switch and `o/Esc`
+        // back, and omits the list-only affordances (the old node→log `o`-drill is retired).
         let tree = joined(
-            &ViewMode::Tree {
+            &ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Tree,
             },
             false,
         );
         for needle in [
             "Move cursor",
-            // The tree now binds the half-page nav keys (Ctrl+U/D), so the legend names them.
+            // The tree pane binds the half-page nav keys (Ctrl+U/D), so the legend names them.
             "Ctrl+U/D",
             "Half page",
             "Toggle collapse",
             "Collapse / to parent",
             "Expand / to child",
-            "Open output in the log view",
             "Expand all / collapse all",
             // The bulk-fold key advertised as the semantic capital `H/L` (shifted twin of `h`/`l`).
             "H/L",
-            "Top / bottom",
+            "Top / frontier",
+            // The cross-pane focus switch (ADR-0071) and the whole-view back-out.
+            "Tab",
+            "Switch focus",
             "Back to list",
             "Quit",
             "?",
@@ -346,8 +364,9 @@ mod tests {
             "no bracket survives the tree legend: {tree}"
         );
         for h in help_lines(
-            &ViewMode::Tree {
+            &ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Tree,
             },
             false,
         ) {
@@ -363,8 +382,9 @@ mod tests {
         // scoped to the `Key.keys` cell, not the label.
         for view in [
             ViewMode::List,
-            ViewMode::Log {
+            ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Log,
             },
             ViewMode::Info {
                 service: "svc".into(),
@@ -382,8 +402,9 @@ mod tests {
             "action wording survives: {list}"
         );
         let log = joined(
-            &ViewMode::Log {
+            &ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Log,
             },
             false,
         );
@@ -400,14 +421,16 @@ mod tests {
         // and no `[…]` bracket in a `Hint::Key` cell.
         for view in [
             ViewMode::List,
-            ViewMode::Log {
+            ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Log,
             },
             ViewMode::Info {
                 service: "svc".into(),
             },
-            ViewMode::Tree {
+            ViewMode::Run {
                 service: "svc".into(),
+                focus: Pane::Tree,
             },
         ] {
             crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false));

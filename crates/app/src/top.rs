@@ -762,7 +762,10 @@ where
         if heartbeat {
             model.refresh_peek();
         }
-        let log_visible = got_line && model.is_log_view();
+        // The log pane renders under either focus in the combined run view (ADR-0071), so a
+        // streamed log line is on screen whenever the run view is open — not only when the
+        // log pane is focused. Redraw so the tail keeps moving beside the tree.
+        let log_visible = got_line && model.is_run_view();
         if pending_redraw || folded_frame || log_visible || heartbeat {
             let _ = shell.draw(model, render_now);
         }
