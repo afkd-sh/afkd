@@ -678,15 +678,17 @@ pub enum VisibleRow<'a> {
     },
     /// A service row. Usually nested under a group; `last` marks the final visible member
     /// of its group, so the renderer draws a `└─` connector instead of `├─`. When
-    /// `top_level` (a `group none` service, ADR-0066 amendment) it has no parent group and
-    /// is drawn at column 0 like a header — no connector, no indent; `last` is then moot.
+    /// `top_level` (a `group none` service, ADR-0066 amendment) it has no parent group, so it
+    /// carries no connector but is indented by the group header's chevron lead-in
+    /// (`layout::TREE_TOP_LEVEL_INDENT`) so its icon shares the group-icon column; `last` is
+    /// then moot.
     Service {
         /// The card this row renders.
         card: &'a CardModel,
         /// Whether this is the last visible member of its group. Ignored when `top_level`.
         last: bool,
-        /// Whether this service is in **no** bucket (`group none`): drawn at the top level
-        /// as a peer of the group headers, with no connector and no indent.
+        /// Whether this service is in **no** bucket (`group none`): drawn at the top level as a
+        /// peer of the group headers — no connector, but indented to the group-icon column.
         top_level: bool,
     },
     /// A **non-selectable** activity-peek row emitted beneath an expanded service: one line of

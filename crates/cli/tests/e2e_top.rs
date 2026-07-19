@@ -2474,8 +2474,8 @@ fn top_ctrl_r_regroups_a_running_service() {
 }
 
 /// ADR-0066 amendment over the wire: a `group none` service renders at the **top level**
-/// of the tree — no header above it, no `├─`/`└─` connector, its icon at column 0 — a peer
-/// of the group headers. Its grouped sibling still renders under its own `📦 chores`
+/// of the tree — no header above it, no `├─`/`└─` connector, its icon in the same column as
+/// a group header's folder icon — a peer of the group headers. Its grouped sibling still renders under its own `📦 chores`
 /// header. The top-level row is a real, actionable service: selecting it and sending `x`
 /// stops only it, leaving the grouped sibling `Idle` (it is its own target, not a group).
 #[test]
@@ -2513,8 +2513,9 @@ fn top_group_none_renders_a_service_at_the_top_level() {
         tui.screen()
     );
 
-    // The top-level `nightly` row leads with its icon at column 0 (no connector, no header),
-    // while the grouped `groomed` is connector-indented under `chores`. No synthetic
+    // The top-level `nightly` row leads with its icon in the *group-icon* column — aligned with
+    // the `chores` header's folder icon, since both sit at the top of the hierarchy — while the
+    // grouped `groomed` is connector-indented one step further under `chores`. No synthetic
     // `(ungrouped)` bucket survives.
     let screen = tui.screen();
     assert!(
@@ -2526,10 +2527,30 @@ fn top_group_none_renders_a_service_at_the_top_level() {
         .find(|l| l.contains("nightly"))
         .expect("a nightly row");
     assert!(
-        // Icon at column 0, then the reserved width-2 reconcile-marker slot (a blank here — no
+        // The icon, then the reserved width-2 reconcile-marker slot (a blank here — no
         // orphan/stale), then the name.
         nightly_line.trim_start().starts_with("🔹   nightly"),
-        "the top-level `nightly` row is not drawn at column 0; line: {nightly_line:?}"
+        "the top-level `nightly` row lost its icon+name shape; line: {nightly_line:?}"
+    );
+    // The ungrouped service's diamond and the group header's folder icon
+    // land in the same display column. Derived off the scraped rows, so it can never drift from
+    // the const that owns the indent.
+    let chores_line = screen
+        .lines()
+        .find(|l| l.contains("chores"))
+        .expect("a chores header row");
+    use unicode_width::UnicodeWidthStr;
+    let icon_col = |line: &str, icon: &str| -> usize {
+        let byte = line
+            .find(icon)
+            .unwrap_or_else(|| panic!("no {icon} on {line:?}"));
+        UnicodeWidthStr::width(&line[..byte])
+    };
+    assert_eq!(
+        icon_col(nightly_line, "🔹"),
+        icon_col(chores_line, "📦"),
+        "the ungrouped service's icon is not aligned with the group header's icon;\n\
+         nightly: {nightly_line:?}\nchores:  {chores_line:?}"
     );
     assert!(
         !nightly_line.contains("├─") && !nightly_line.contains("└─"),
@@ -2572,7 +2593,7 @@ fn top_group_none_renders_a_service_at_the_top_level() {
 /// the added service's real group, so an empty group (top level) only ever comes from the
 /// `group none` sentinel — never a reconcile gap. A daemon runs `alpha` under the default
 /// `afkd.conf` group; the config is rewritten to add `bravo`; `Ctrl-R` adds it, and the
-/// client renders `bravo` connector-indented under the same header — never at column 0.
+/// client renders `bravo` connector-indented under the same header — never at the top level.
 #[test]
 fn top_reload_added_service_lands_under_its_header_not_top_level() {
     let dir = dir_with_config(

@@ -1939,9 +1939,9 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 ///
 ///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (reset fg / plain)
 ///     then the content (raw, inherits the line).
-///   - a **top-level** `group none` row (connector `""`, so no prefix) ⇒ one raw span,
-///     byte-identical to today's flat cell — an emoji icon never starts with `├─`/`└─`, so
-///     there is no false split.
+///   - a **top-level** `group none` row (a blank indent, so no `├─`/`└─` to match) ⇒ one raw
+///     span carrying the indent, styled as one piece — an emoji icon never starts with
+///     `├─`/`└─`, so there is no false split.
 ///
 /// Under `!color` the guide style is plain and `row_line_style` is neutral, so the two adjacent
 /// same-style spans render byte-for-byte today's single-string cell — `NO_COLOR` is unchanged.
@@ -9093,16 +9093,21 @@ mod tests {
             "no selection marker `>` is drawn on the frame"
         );
 
-        // The selected `svc` row reaches column 0: its Service cell starts flush at the left
-        // (the icon is non-blank there, no reserved gutter) and column 0 carries the selection
-        // bar — `REVERSED` at this `color=false` render — proving the bar reaches column 0.
+        // The selected `svc` row reserves no gutter of its own: its content starts at the
+        // top-level tree indent (`svc` is a `group none` card, so its icon aligns with the group
+        // headers' — tree structure, not a selection gutter), and column 0 still carries the
+        // selection bar — `REVERSED` at this `color=false` render — proving the bar reaches
+        // column 0 regardless.
+        use crate::layout::TREE_TOP_LEVEL_INDENT;
+        use unicode_width::UnicodeWidthStr;
         let sy = (0..h)
             .find(|&y| row_text(buf, y, w).contains("svc"))
             .expect("the `svc` service row renders");
-        assert_ne!(
-            glyph(buf, 0, sy),
-            " ",
-            "the selected row's Service cell starts flush at column 0"
+        assert_eq!(
+            (0..w).find(|&x| glyph(buf, x, sy) != " "),
+            Some(UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16),
+            "the selected row's content starts at the top-level indent, with nothing extra \
+             reserved for the selection"
         );
         assert!(
             cell_mod(buf, 0, sy).contains(Modifier::REVERSED),
@@ -9166,9 +9171,12 @@ mod tests {
     #[test]
     fn selected_and_unselected_rows_share_left_origin() {
         // The selection bar is a row *style*, not a width: a selected row and an unselected row
-        // must start their Service content in the exact same column (0). `multi_service_model`
+        // must start their Service content in the exact same column. `multi_service_model`
         // selects row 0 (`alpha`); `bravo`/`charlie` are unselected. Scan each row's first
-        // non-blank column and assert they coincide at column 0 — no per-row indent for the bar.
+        // non-blank column and assert they coincide — at the top-level tree indent every one of
+        // these `group none` rows carries, with no *extra* per-row indent for the bar.
+        use crate::layout::TREE_TOP_LEVEL_INDENT;
+        use unicode_width::UnicodeWidthStr;
         let (w, h) = (100u16, 24u16);
         let terminal = render_list_buf(&multi_service_model(), w, h, false);
         let buf = terminal.backend().buffer();
@@ -9183,7 +9191,11 @@ mod tests {
         };
 
         let selected = origin("alpha");
-        assert_eq!(selected, 0, "the selected row starts flush at column 0");
+        assert_eq!(
+            selected,
+            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16,
+            "the selected row starts at the top-level tree indent, not a selection gutter"
+        );
         assert_eq!(
             origin("bravo"),
             selected,
@@ -10040,7 +10052,7 @@ mod tests {
         // AC-B1 render proof: with `selected == None` the drain frame paints no selection bar,
         // and the would-be selected row (`alpha`, row 0) carries no bright modifier / bar — it
         // renders at the plain base like every other draining row, and no stray gutter remains
-        // (the rows still start flush at column 0).
+        // (the rows still start at their tree indent, nothing further in).
         let (w, h) = (100u16, 24u16);
         let mut m = multi_service_model();
         m.begin_quitting();
@@ -10064,11 +10076,14 @@ mod tests {
         let ay = (0..h)
             .find(|&y| row_text(buf, y, w).contains("alpha"))
             .expect("the alpha row renders");
-        // The drain row starts flush at column 0 — no leftover selection gutter on the left.
-        assert_ne!(
-            glyph(buf, 0, ay),
-            " ",
-            "the drain frame's rows start flush at column 0 (no leftover gutter)"
+        // The drain row starts at the top-level tree indent its `group none` card carries — and
+        // nothing further in, so no leftover *selection* gutter survives the drain.
+        use crate::layout::TREE_TOP_LEVEL_INDENT;
+        use unicode_width::UnicodeWidthStr;
+        assert_eq!(
+            (0..w).find(|&x| glyph(buf, x, ay) != " "),
+            Some(UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16),
+            "the drain frame's rows start at the tree indent (no leftover selection gutter)"
         );
         let ax = (0..w)
             .find(|&x| glyph(buf, x, ay) == "a")
