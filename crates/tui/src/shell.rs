@@ -6308,7 +6308,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peeked_grouped_members_content_aligns_under_its_name() {
+    fn a_peeked_grouped_members_bar_aligns_under_its_icon() {
         // A whole-buffer column scan proves the alignment the gutter math promises, end to end
         // (model → row → gutter → paint).
         use crate::model::{Badge, CardModel, DashboardModel};
@@ -6360,9 +6360,9 @@ mod tests {
         m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
-        // The member's name (`nightly`) starts at some column; the peek's content begins right
-        // after the body bar (`▏ `), which is where its node glyph paints. The two must land on
-        // the same column.
+        // The member row paints the 2-cell 🔹 diamond, then the reconcile-marker slot, then the
+        // name; the peek's body bar (`▏ `) hangs off the icon's last cell. Scan for the diamond
+        // and the bar in the real buffer.
         let name_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("nightly"))
             .expect("the member row renders");
@@ -6370,20 +6370,24 @@ mod tests {
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
             .expect("the peek row renders");
         let name_x = text_col(buf, name_y, w, "nightly").expect("the member name renders");
-        // The body bar sits under the icon's second cell (`name_x − 2`), and its trailing space
-        // then lands the peek content on the name column (`bar + 2`).
+        let icon_x =
+            first_glyph_col(buf, name_y, w, crate::layout::DEFAULT_ICON).expect("the 🔹 renders");
+        // The body bar sits under the icon's **last** cell (`icon_x + 1` for a 2-cell diamond),
+        // which is `name_x − 4` — the reconcile-marker slot (2) plus the icon's second cell (1)
+        // plus the separator space (1) all sit to the bar's right, so the content no longer aligns
+        // under the name (the accepted trade).
         let bar_x = first_glyph_col(buf, peek_y, w, "▏").expect("the body bar renders");
         assert_eq!(
             bar_x,
-            name_x - 2,
-            "the body bar sits under the icon's second cell (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
+            icon_x + 1,
+            "the body bar descends from the icon's last cell (icon col {icon_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
             row_text(buf, peek_y, w)
         );
         assert_eq!(
-            bar_x + 2,
-            name_x,
-            "the peek content (after the `▏ ` bar) aligns under the member name (name col {name_x}): {:?} / {:?}",
+            bar_x,
+            name_x - 4,
+            "the bar sits marker+icon+space left of the name (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
             row_text(buf, peek_y, w)
         );

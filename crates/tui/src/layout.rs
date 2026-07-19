@@ -992,8 +992,12 @@ const NO_MARKER: &str = "  ";
 /// The display width every reconcile marker (and its reserved blank) measures — the whole
 /// alignment invariant this feature rides: [`ORPHAN_MARKER`], [`STALE_MARKER`], and [`NO_MARKER`]
 /// are all this many cells, so orphan, stale, and normal rows land their name at the same column.
-/// The peek gutter reserves it too ([`peek_gutter`]) so a peeked activity row stays aligned under
-/// the name it moved. A guard test pins the three glyphs to this width.
+/// The peek gutter ([`peek_gutter`]) does **not** reserve it — its `▏` body bar hangs off the
+/// parent icon's last cell, not the name, so the peek content sits this many cells left of the
+/// name (the accepted trade for a tree guide that descends from the node). Production glues the
+/// markers as `&str` (no numeric width needed), so this const is now the guard/peek tests' anchor
+/// for that invariant — a guard test pins the three glyphs to this width.
+#[cfg(test)]
 const RECONCILE_MARKER_WIDTH: usize = 2;
 
 /// The reconcile marker for a service row (ADR-0028): [`ORPHAN_MARKER`] when `orphan`,
@@ -1075,20 +1079,22 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
 }
 
 /// The indent gutter prefixing an activity-peek row (the service-tree third expand level),
-/// drawn so the peek content aligns under its parent service's **name**. For a **grouped**
-/// member it leads with the group guide — a `│  ` continuation while a sibling member follows
-/// below (`!last`), else three blanks — while a **top-level** (`group none`) service leads with
+/// drawn so the peek's `▏` body bar descends from the parent service's **icon** — under the
+/// icon's last cell, where every other tree guide hangs off its node. For a **grouped** member
+/// it leads with the group guide — a `│  ` continuation while a sibling member follows below
+/// (`!last`), else three blanks — while a **top-level** (`group none`) service leads with
 /// nothing (no group column exists to continue). After the guide it reserves the parent's icon
-/// width **plus the reconcile-marker slot** ([`RECONCILE_MARKER_WIDTH`]) — every service row now
-/// carries that slot between the icon and the name, so the peek's content column can only equal
-/// the name column if the gutter reserves it too. Concretely `icon_width − 1 + marker` spaces
-/// (the `▏ ` body bar already spans two cells) then the body bar, so the bar sits under the
-/// icon's **last** cell and the peek content lands on the name column:
-/// `connector(3) + icon + marker + space`. Measured, not a blind `+N`, so a 1-cell custom icon
-/// reserves only the marker and still aligns; `saturating_sub` guards the (prod-unreachable)
+/// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
+/// its `▏` lands the icon's last cell) — then the body bar, so the bar sits at
+/// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. The
+/// **accepted trade** (ADR-0028's reconcile-marker slot sits between the icon and the name, so
+/// bar-under-icon and content-under-name cannot both hold): the peek content then lands in the
+/// icon/marker region, `RECONCILE_MARKER_WIDTH` cells left of the name — the vertical tree guide
+/// descending from the node wins. Measured, not a blind `+N`, so a 1-cell custom icon reserves
+/// nothing and its bar lands right under the icon; `saturating_sub` guards the (prod-unreachable)
 /// zero-width icon. Built from the same tree glyph consts the service connectors use.
 fn peek_gutter(top_level: bool, last: bool, icon_width: usize) -> String {
-    let reserve = " ".repeat(icon_width.saturating_sub(1) + RECONCILE_MARKER_WIDTH);
+    let reserve = " ".repeat(icon_width.saturating_sub(1));
     if top_level {
         format!("{reserve}{TREE_BODY_BAR}")
     } else if last {
@@ -5349,8 +5355,10 @@ mod tests {
     #[test]
     fn peek_row_is_indented_one_level_under_its_service() {
         // The peek's Service cell leads with the gutter
-        // that reserves the service's 2-cell icon width, so its content column equals the
-        // service's **name** column above it (a top-level service, so no group guide precedes it).
+        // that reserves the service's 2-cell icon width **minus one**, so its `▏` bar descends
+        // from the icon's last cell — `RECONCILE_MARKER_WIDTH` cells left of the service's name
+        // column above it (a top-level service, so no group guide precedes it). The peek content
+        // (after the `▏ ` bar) then sits in the icon/marker region, not under the name.
         use unicode_width::UnicodeWidthStr;
         let m = peeked_service("bcx");
         let v = list_view(&m, Instant::now());
@@ -5365,7 +5373,7 @@ mod tests {
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .unwrap();
         // The name column is everything the service prefix reserves before its name — here
-        // `icon(2) + space(1)`, no connector (top-level).
+        // `icon(2) + marker(2) + space(1)`, no connector (top-level).
         let name_col = UnicodeWidthStr::width(svc.service.as_str())
             - UnicodeWidthStr::width(svc.name.as_str());
         let gutter = peek_gutter(true, true, 2);
@@ -5374,10 +5382,12 @@ mod tests {
             "the peek leads with the icon-reserving gutter: {:?}",
             peek.service
         );
+        // The gutter (up to and including the `▏ ` bar's trailing space) is the reconcile-marker
+        // slot short of the name column — the bar hangs off the icon, not the name.
         assert_eq!(
             UnicodeWidthStr::width(gutter.as_str()),
-            name_col,
-            "the peek content column equals the service name column: {:?}",
+            name_col - RECONCILE_MARKER_WIDTH,
+            "the peek bar descends from the icon, marker-width left of the name column: {:?}",
             peek.service
         );
     }
@@ -5522,61 +5532,55 @@ mod tests {
 
     #[test]
     fn peek_gutter_nests_under_grouped_and_top_level_services() {
-        // For the default 2-cell diamond the gutter reserves the icon's extra cell
-        // **plus** the width-2 reconcile-marker slot past the guide (so the `▏` bar lands under
-        // the icon's second cell and the content on the marker-shifted name column): a top-level
-        // peek reads `"   ▏ "`, a mid member `"│     ▏ "`, a last member `"      ▏ "`.
-        assert_eq!(peek_gutter(true, true, 2), format!("   {TREE_BODY_BAR}"));
+        // For the default 2-cell diamond the gutter reserves just the icon's extra cell
+        // past the guide (so the `▏` bar lands under the icon's **last** cell — the reconcile
+        // marker is no longer reserved): a top-level peek reads `" ▏ "`, a mid member `"│   ▏ "`,
+        // a last member `"    ▏ "`.
+        assert_eq!(peek_gutter(true, true, 2), format!(" {TREE_BODY_BAR}"));
         assert_eq!(
             peek_gutter(false, false, 2),
-            format!("{TREE_GUIDE_BAR}   {TREE_BODY_BAR}")
+            format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}")
         );
         assert_eq!(
             peek_gutter(false, true, 2),
-            format!("{TREE_GUIDE_BLANK}   {TREE_BODY_BAR}")
+            format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}")
         );
-        // A 1-cell custom icon reserves only the marker slot (2 cells) past the guide.
-        assert_eq!(peek_gutter(true, true, 1), format!("  {TREE_BODY_BAR}"));
+        // A 1-cell custom icon reserves nothing — the bar lands right under the 1-cell icon.
+        assert_eq!(peek_gutter(true, true, 1), TREE_BODY_BAR.to_string());
         assert_eq!(
             peek_gutter(false, false, 1),
-            format!("{TREE_GUIDE_BAR}  {TREE_BODY_BAR}")
+            format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
         );
     }
 
     #[test]
-    fn peek_gutter_content_aligns_under_service_name() {
-        // The peek content column equals the parent service's name column in all three
-        // variants at both icon widths — proven structurally (not hand-typed strings) off the
-        // same width identity the service prefix uses: name column = connector + icon + marker +
-        // space (the reconcile-marker slot rides every service row now).
+    fn peek_gutter_bar_aligns_under_service_icon() {
+        // The peek's `▏` body bar sits under the parent icon's **last** cell in all
+        // three variants at both icon widths — proven structurally (not hand-typed columns) off
+        // the same width identity the service prefix uses: the icon's last cell is at
+        // `connector + (icon_width − 1)`, with **no** reconcile-marker term (the peek gutter no
+        // longer reserves it). The bar column is the width of the gutter text before the `▏`.
         use unicode_width::UnicodeWidthStr;
-        let marker = RECONCILE_MARKER_WIDTH;
         for icon_width in [1, 2] {
-            // Top-level: no connector, so the name sits at `icon_width + marker + 1`.
+            // Top-level: no connector, so the bar sits at `icon_width − 1` (0 for a 1-cell icon).
             let top = peek_gutter(true, true, icon_width);
+            let before_bar = top.split(TREE_BODY_BAR.trim_end()).next().unwrap();
             assert_eq!(
-                UnicodeWidthStr::width(top.as_str()),
-                icon_width + marker + 1,
-                "top-level peek content aligns under the name (icon_width={icon_width})"
+                UnicodeWidthStr::width(before_bar),
+                icon_width - 1,
+                "top-level peek bar lands under the icon's last cell (icon_width={icon_width})"
             );
-            // Grouped: a 3-cell connector precedes the icon, so the name sits at
-            // `3 + icon + marker + 1`.
+            // Grouped: a 3-cell connector precedes the icon, so the bar sits at
+            // `connector + (icon_width − 1)`.
             let connector_w = UnicodeWidthStr::width(TREE_CONNECTOR_MID);
             assert_eq!(connector_w, UnicodeWidthStr::width(TREE_CONNECTOR_LAST));
             for last in [false, true] {
                 let g = peek_gutter(false, last, icon_width);
-                assert_eq!(
-                    UnicodeWidthStr::width(g.as_str()),
-                    connector_w + icon_width + marker + 1,
-                    "grouped peek content aligns under the name (last={last}, icon_width={icon_width})"
-                );
-                // The `▏` bar sits under the icon's last cell — its display
-                // column is `connector + (icon_width − 1) + marker`, one short of the name column.
                 let before_bar = g.split(TREE_BODY_BAR.trim_end()).next().unwrap();
                 assert_eq!(
                     UnicodeWidthStr::width(before_bar),
-                    connector_w + icon_width - 1 + marker,
-                    "the body bar lands under the icon's last cell (last={last}, icon_width={icon_width})"
+                    connector_w + icon_width - 1,
+                    "grouped peek bar lands under the icon's last cell (last={last}, icon_width={icon_width})"
                 );
             }
         }

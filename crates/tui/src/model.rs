@@ -714,8 +714,9 @@ pub enum VisibleRow<'a> {
         last: bool,
         /// The measured display width of the parent service's rendered icon
         /// ([`card_icon`](crate::layout::card_icon)) — carried so the layout can reserve it in
-        /// the peek gutter without re-deriving the card, aligning the peek content under the
-        /// service **name** (a 2-cell diamond reserves one extra cell, a 1-cell custom icon none).
+        /// the peek gutter without re-deriving the card, so the peek's `▏` body bar descends from
+        /// the parent **icon**'s last cell (a 2-cell diamond reserves one extra cell, a 1-cell
+        /// custom icon none).
         icon_width: usize,
     },
 }
@@ -1911,8 +1912,8 @@ impl DashboardModel {
             return;
         }
         // Measure the parent's rendered icon once so every peek line reserves the same width in
-        // its gutter (the peek content then aligns under the service name — a 2-cell diamond
-        // reserves one extra cell past the connector, a 1-cell custom icon none).
+        // its gutter (the `▏` body bar then descends from the parent icon's last cell — a 2-cell
+        // diamond reserves one extra cell past the connector, a 1-cell custom icon none).
         let icon_width = unicode_width::UnicodeWidthStr::width(crate::layout::card_icon(card));
         if card.peek.is_empty() {
             rows.push(VisibleRow::Peek {
