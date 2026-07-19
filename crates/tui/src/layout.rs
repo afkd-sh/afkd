@@ -598,32 +598,31 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                     ),
                     None => base,
                 };
-                // A `None` line is the empty placeholder; an `ellipsis` marker likewise renders
-                // through the dim-placeholder path (no rail overpaint). Only a real activity line
-                // carries an ST glyph the shell hues via the tree's shared `status_cell`.
-                let status = match line {
-                    Some(pl) if !pl.ellipsis => Some(pl.status),
-                    _ => None,
-                };
+                // A `None` line is the empty placeholder — it renders through the dim-placeholder
+                // path (no rail overpaint). Only a real activity line carries an ST glyph the
+                // shell hues via the tree's shared `status_cell`.
+                let status = line.map(|pl| pl.status);
                 let service = match line {
                     // A real activity node: full-width, right-flushed OUT/TOOK/ST rail. A
                     // running node's TOOK ticks against the shell's per-frame civil clock
                     // (`None` before the first draw → `peek_row_line` anchors it on the node's own
                     // `at`, so a still-open node reads ~0.0s, never a bogus span).
-                    Some(pl) if !pl.ellipsis => crate::treeview::peek_row_line(
+                    Some(pl) => crate::treeview::peek_row_line(
                         pl,
                         model.civil_now(),
                         model.list_content_width(),
                         &gutter,
                     ),
-                    // The empty placeholder (`None`) and the deep-ancestor `…` marker share the
-                    // plain, rail-less render: a width-budgeted word left-flushed after the gutter.
-                    _ => {
-                        let word = line.map_or(PEEK_EMPTY, |pl| pl.label.as_str());
+                    // The empty placeholder (`None`): the plain, rail-less render — a
+                    // width-budgeted word left-flushed after the gutter.
+                    None => {
                         let avail = model
                             .list_content_width()
                             .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
-                        format!("{gutter}{}", crate::treeview::truncate_width(word, avail))
+                        format!(
+                            "{gutter}{}",
+                            crate::treeview::truncate_width(PEEK_EMPTY, avail)
+                        )
                     }
                 };
                 Row {
