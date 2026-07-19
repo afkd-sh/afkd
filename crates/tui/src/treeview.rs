@@ -29,6 +29,7 @@ use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, OutSize};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::keys::{act, Keys};
 use crate::layout::{
     TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
     TREE_CONNECTOR_MID, TREE_GUIDE_BAR, TREE_GUIDE_BLANK,
@@ -884,19 +885,22 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
 /// and the `f follow ●/○` indicator (only `f` whitens; the live `●`/`○` glyph stays in the
 /// label, free to change with the follow state). The shared `Tab`/back/help/quit tail is
 /// appended by [`split_footer`] — these are only the keys that drive the *focused* tree pane.
-pub(crate) fn tree_nav_hints(following: bool) -> Vec<Hint> {
+pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
     } else {
         "follow ○"
     };
-    vec![
-        Hint::key("j/k", "move"),
-        Hint::key("Enter", "toggle"),
-        Hint::key("h/l", "collapse/expand"),
-        Hint::key("g/G", "top/frontier"),
-        Hint::key("f", follow),
+    [
+        keys.hint_pair(act::TREE_DOWN, act::TREE_UP, "move"),
+        keys.hint(act::TREE_TOGGLE, "toggle"),
+        keys.hint_pair(act::TREE_COLLAPSE, act::TREE_EXPAND, "collapse/expand"),
+        keys.hint_pair(act::TREE_FIRST, act::TREE_FRONTIER, "top/frontier"),
+        keys.hint(act::TREE_FOLLOW, follow),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The combined run-view footer (ADR-0071): the **focused** pane's nav-key hints
@@ -909,24 +913,33 @@ pub(crate) fn tree_nav_hints(following: bool) -> Vec<Hint> {
 /// `maximized` word sidesteps the glyph-family single-source rule (like the `(esc)`
 /// affordance). Bracket-free and `NO_COLOR`-safe — keys whiten structurally via the [`Hint`]
 /// enum.
-pub(crate) fn split_footer(focus: Pane, following: bool, maximized: bool) -> Vec<Hint> {
+pub(crate) fn split_footer(
+    focus: Pane,
+    following: bool,
+    maximized: bool,
+    keys: Keys<'_>,
+) -> Vec<Hint> {
     let mut hints = match focus {
-        Pane::Tree => tree_nav_hints(following),
-        Pane::Log => crate::logview::log_nav_hints(following),
+        Pane::Tree => tree_nav_hints(following, keys),
+        Pane::Log => crate::logview::log_nav_hints(following, keys),
     };
-    hints.push(Hint::key("Tab", "switch"));
+    hints.extend(keys.hint(act::RUN_FOCUS_NEXT, "switch"));
     // The zoom key's label carries the mode (mirrors `f follow ●/○`): `zoom` when split, `split`
     // when maximized (the key that undoes it).
-    hints.push(Hint::key("z", if maximized { "split" } else { "zoom" }));
+    hints.extend(keys.hint(act::RUN_ZOOM, if maximized { "split" } else { "zoom" }));
     // The cross-pane `s` scopes the log pane to the tree cursor's node / back to the whole
     // service (ADR-0071 slice C). Stateless here — the *current* scope lives in the log pane's
     // title (`Log · <node>` vs `Log · all`), like the `f`/`z` state-in-label pattern's sibling.
-    hints.push(Hint::key("s", "scope"));
-    hints.extend([
-        Hint::key("o/Esc", "back"),
-        Hint::key("?", "help"),
-        Hint::key("q", "quit"),
-    ]);
+    hints.extend(keys.hint(act::RUN_SCOPE, "scope"));
+    hints.extend(
+        [
+            keys.hint_all(act::RUN_BACK, "back"),
+            keys.hint(act::HELP, "help"),
+            keys.hint(act::QUIT, "quit"),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     // A trailing bare `· maximized` status tag when a pane is zoomed (glued to `q quit`; it
     // carries its own connector spacing, like the filter `(esc)` affordance).
     if maximized {
@@ -1218,6 +1231,7 @@ pub fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::model::PEEK_LINES;
     use afkd_engine::logclock::StampTime;
     use afkd_engine::trace::{
@@ -1651,7 +1665,7 @@ mod tests {
 
     #[test]
     fn split_footer_names_the_focused_panes_keys_unbracketed() {
-        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, false));
+        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, false, stock()));
         for needle in [
             "j/k move",
             "Enter toggle",
@@ -1679,7 +1693,7 @@ mod tests {
             "tree footer drops the half-page key: {tree}"
         );
         // The log-focus footer names the log nav keys (scroll/page) + the same shared tail.
-        let log = crate::legend::render_text(&split_footer(Pane::Log, false, false));
+        let log = crate::legend::render_text(&split_footer(Pane::Log, false, false, stock()));
         for needle in [
             "scroll",
             // Half-page paging stays on the log pane — long, scrollable output is where it pays.
@@ -1713,7 +1727,49 @@ mod tests {
             for following in [false, true] {
                 for maximized in [false, true] {
                     crate::legend::assert_canonical_key_glyphs(&split_footer(
-                        focus, following, maximized,
+                        focus,
+                        following,
+                        maximized,
+                        stock(),
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rebound_tree_key_shows_in_the_split_footer() {
+        // Rebinding the tree toggle and the cross-pane back key moves
+        // both footer glyphs — the toggle cell and the multi-spelling back cell, which
+        // teaches every bound alternative.
+        let keymap = keymap_of("keys { output { back w esc\ntree { toggle v } } }");
+        let footer = crate::legend::render_text(&split_footer(
+            Pane::Tree,
+            false,
+            false,
+            Keys::from(&keymap),
+        ));
+        assert!(
+            footer.contains("v toggle") && footer.contains("w/Esc back"),
+            "the bound keys are shown: {footer}"
+        );
+        assert!(
+            !footer.contains("Enter toggle") && !footer.contains("o/Esc back"),
+            "no stale glyph survives: {footer}"
+        );
+    }
+
+    #[test]
+    fn no_split_footer_glyph_survives_a_total_rebind() {
+        // Over the whole branch matrix — both panes × follow × zoom —
+        // no key character in the footer may still be a hardcoded default.
+        let keymap = total_rebind();
+        let keys = Keys::from(&keymap);
+        for focus in [Pane::Tree, Pane::Log] {
+            for following in [false, true] {
+                for maximized in [false, true] {
+                    assert_no_literal_key_survives(&split_footer(
+                        focus, following, maximized, keys,
                     ));
                 }
             }
@@ -1726,13 +1782,13 @@ mod tests {
         // `maximized` marker; maximized relabels the key `z split` and appends the bare
         // `maximized` indicator. Proven for both focuses (the zoom hint is focus-independent).
         for focus in [Pane::Tree, Pane::Log] {
-            let split = crate::legend::render_text(&split_footer(focus, false, false));
+            let split = crate::legend::render_text(&split_footer(focus, false, false, stock()));
             assert!(split.contains("z zoom"), "split advertises zoom: {split}");
             assert!(
                 !split.contains("maximized"),
                 "split has no maximized marker: {split}"
             );
-            let maxed = crate::legend::render_text(&split_footer(focus, false, true));
+            let maxed = crate::legend::render_text(&split_footer(focus, false, true, stock()));
             assert!(
                 maxed.contains("z split"),
                 "maximized advertises the back-to-split key: {maxed}"
@@ -1751,19 +1807,19 @@ mod tests {
     #[test]
     fn split_footer_shows_the_focused_panes_follow_indicator() {
         assert!(
-            split_footer(Pane::Tree, true, false).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Tree, true, false, stock()).contains(&Hint::key("f", "follow ●")),
             "tree engaged"
         );
         assert!(
-            split_footer(Pane::Tree, false, false).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Tree, false, false, stock()).contains(&Hint::key("f", "follow ○")),
             "tree disengaged"
         );
         assert!(
-            split_footer(Pane::Log, true, false).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Log, true, false, stock()).contains(&Hint::key("f", "follow ●")),
             "log engaged"
         );
         assert!(
-            split_footer(Pane::Log, false, false).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Log, false, false, stock()).contains(&Hint::key("f", "follow ○")),
             "log disengaged"
         );
     }

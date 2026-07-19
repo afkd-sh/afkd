@@ -9,6 +9,7 @@
 //! advertising its own keys, AC 18) is unit-tested without a terminal. Keep this in step
 //! with the per-mode key tables in [`crate::shell`] and the slim per-view footers.
 
+use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::model::{Pane, ViewMode};
 
@@ -32,90 +33,150 @@ use crate::model::{Pane, ViewMode};
 /// action labels. The list-mode 🪦 orphan marker row is NOT a key — it explains what the
 /// row glyph means — so it is a [`Hint::Note`], aligned in the key column but never
 /// whitened, and a blank [`Hint::bare`] separates the pressable rows from those markers.
-pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
+///
+/// Every key glyph comes from the effective [`Keymap`](afkd_config::Keymap) through
+/// [`Keys`] (keybindings slice 3) — including the one **inside** the 🕸️ stale note's prose
+/// ("press `r` to adopt"), which names a pressable key like any other cell. Only the
+/// composition (the `/` joiner, the two-space movement gap) and the labels stay literal, so
+/// a rebind is reflected here and in the footer at once. An unbound action drops its row.
+pub fn help_lines(view: &ViewMode, quitting: bool, keys: Keys<'_>) -> Vec<Hint> {
     if quitting {
-        return vec![Hint::key("q", "Quit"), Hint::key("?", "Close help")];
+        return [
+            keys.hint(act::QUIT, "Quit"),
+            keys.hint(act::HELP, "Close help"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
     }
     match view {
-        ViewMode::List => vec![
-            Hint::key("k/↑  j/↓", "Move selection"),
-            Hint::key("g/G", "First / last"),
-            Hint::key("Enter/Space", "Toggle group / peek service activity"),
-            Hint::key("h/←", "Collapse group"),
-            Hint::key("l/→", "Expand group"),
-            Hint::key("H/L", "Expand all / collapse all groups"),
-            Hint::key("s", "Start service"),
-            Hint::key("x", "Stop service"),
-            Hint::key("t", "Trigger an idle service"),
-            Hint::key("r", "Restart service"),
-            Hint::key("Ctrl+R", "Reload config"),
-            Hint::key("o", "Output"),
-            Hint::key("i", "Info view"),
-            Hint::key("/", "Find (filter)"),
-            Hint::key("Esc", "Clear filter"),
-            Hint::key("q", "Quit"),
-            Hint::key("?", "Close help"),
+        ViewMode::List => {
+            let mut rows: Vec<Hint> = [
+                keys.hint_move(act::LIST_UP, act::LIST_DOWN, "Move selection"),
+                keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "First / last"),
+                keys.hint_all(act::LIST_PEEK, "Toggle group / peek service activity"),
+                keys.hint_all(act::LIST_GROUP_COLLAPSE, "Collapse group"),
+                keys.hint_all(act::LIST_GROUP_EXPAND, "Expand group"),
+                keys.hint_pair(
+                    act::LIST_COLLAPSE_ALL,
+                    act::LIST_EXPAND_ALL,
+                    "Expand all / collapse all groups",
+                ),
+                keys.hint(act::LIST_START, "Start service"),
+                keys.hint(act::LIST_STOP, "Stop service"),
+                keys.hint(act::LIST_FIRE, "Trigger an idle service"),
+                keys.hint(act::LIST_RESTART, "Restart service"),
+                keys.hint(act::RELOAD, "Reload config"),
+                keys.hint(act::LIST_OUTPUT, "Output"),
+                keys.hint(act::LIST_INFO, "Info view"),
+                keys.hint(act::LIST_FILTER, "Find (filter)"),
+                keys.hint(act::LIST_FILTER_CLEAR, "Clear filter"),
+                keys.hint(act::QUIT, "Quit"),
+                keys.hint(act::HELP, "Close help"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             // A blank separator between the pressable-key rows and the sigil rows below:
             // "keys you press" and "glyphs you'll see" must not blur together.
-            Hint::bare(""),
-            Hint::note("🪦", "Orphan (removed from config)"),
-            Hint::note("🕸️", "Stale (new config; press r to adopt)"),
-            Hint::note("🔷", "Executing now (init/run/cleanup)"),
-            Hint::note("🔸", "Failed fires or crashed (clears on restart)"),
-        ],
-        ViewMode::Info { .. } => vec![
-            Hint::key("i/Esc", "Back to list"),
-            Hint::key("q", "Quit"),
-            Hint::key("?", "Close help"),
-        ],
+            rows.push(Hint::bare(""));
+            rows.push(Hint::note("🪦", "Orphan (removed from config)"));
+            rows.push(Hint::note("🕸️", stale_note(keys)));
+            rows.push(Hint::note("🔷", "Executing now (init/run/cleanup)"));
+            rows.push(Hint::note(
+                "🔸",
+                "Failed fires or crashed (clears on restart)",
+            ));
+            rows
+        }
+        ViewMode::Info { .. } => [
+            keys.hint_all(act::INFO_BACK, "Back to list"),
+            keys.hint(act::QUIT, "Quit"),
+            keys.hint(act::HELP, "Close help"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         // The combined run view (ADR-0071): the legend is scoped to the **focused** pane's
         // nav keys — tree navigation under `Pane::Tree`, log scrolling under `Pane::Log` —
         // then the shared cross-pane rows (`Tab` switches focus, `o`/`Esc` backs out). The
         // header row already names the service, so the legend advertises keys only.
         ViewMode::Run {
             focus: Pane::Tree, ..
-        } => vec![
-            Hint::key("k/↑  j/↓", "Move cursor"),
-            Hint::key("Enter/Space", "Toggle collapse / leaf output"),
-            Hint::key("h/←", "Collapse / to parent"),
-            Hint::key("l/→", "Expand / to child"),
-            Hint::key("H/L", "Expand all / collapse all"),
-            Hint::key("g/G", "Top / frontier"),
-            Hint::key("f", "Toggle follow"),
-            Hint::key("Tab", "Switch focus (tree / log)"),
-            Hint::key("z", "Zoom pane / back to split"),
-            Hint::key("s", "Scope log to node / all"),
-            Hint::key("o/Esc", "Back to list"),
-            Hint::key("q", "Quit"),
-            Hint::key("?", "Close help"),
-        ],
+        } => [
+            keys.hint_move(act::TREE_UP, act::TREE_DOWN, "Move cursor"),
+            keys.hint_all(act::TREE_TOGGLE, "Toggle collapse / leaf output"),
+            keys.hint_all(act::TREE_COLLAPSE, "Collapse / to parent"),
+            keys.hint_all(act::TREE_EXPAND, "Expand / to child"),
+            keys.hint_pair(
+                act::TREE_COLLAPSE_ALL,
+                act::TREE_EXPAND_ALL,
+                "Expand all / collapse all",
+            ),
+            keys.hint_pair(act::TREE_FIRST, act::TREE_FRONTIER, "Top / frontier"),
+            keys.hint(act::TREE_FOLLOW, "Toggle follow"),
+        ]
+        .into_iter()
+        .chain(run_shared_rows(keys))
+        .flatten()
+        .collect(),
         ViewMode::Run {
             focus: Pane::Log, ..
-        } => vec![
-            Hint::key("k/↑  j/↓", "Scroll line"),
-            Hint::key("Ctrl+U/D", "Half page up / down"),
-            Hint::key("PgUp/PgDn", "Page up / down"),
-            Hint::key("g/G", "Top / bottom"),
-            Hint::key("f", "Toggle follow"),
-            Hint::key("Tab", "Switch focus (tree / log)"),
-            Hint::key("z", "Zoom pane / back to split"),
-            Hint::key("s", "Scope log to node / all"),
-            Hint::key("o/Esc", "Back to list"),
-            Hint::key("q", "Quit"),
-            Hint::key("?", "Close help"),
-        ],
+        } => [
+            keys.hint_move(act::LOG_UP, act::LOG_DOWN, "Scroll line"),
+            keys.hint_pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN, "Half page up / down"),
+            keys.hint_pair(act::LOG_PAGE_UP, act::LOG_PAGE_DOWN, "Page up / down"),
+            keys.hint_pair(act::LOG_TOP, act::LOG_BOTTOM, "Top / bottom"),
+            keys.hint(act::LOG_FOLLOW, "Toggle follow"),
+        ]
+        .into_iter()
+        .chain(run_shared_rows(keys))
+        .flatten()
+        .collect(),
+    }
+}
+
+/// The run view's cross-pane legend tail, shared by both pane legends: the focus switch,
+/// the zoom toggle, the log-scope key, then back/quit/help. Only the *focused* pane's nav
+/// rows differ, so the tail lives in one place.
+fn run_shared_rows(keys: Keys<'_>) -> [Option<Hint>; 6] {
+    [
+        keys.hint(act::RUN_FOCUS_NEXT, "Switch focus (tree / log)"),
+        keys.hint(act::RUN_ZOOM, "Zoom pane / back to split"),
+        keys.hint(act::RUN_SCOPE, "Scope log to node / all"),
+        keys.hint_all(act::RUN_BACK, "Back to list"),
+        keys.hint(act::QUIT, "Quit"),
+        keys.hint(act::HELP, "Close help"),
+    ]
+}
+
+/// The 🕸️ stale marker's explanation, naming the **bound** adopt key ("press `r` to
+/// adopt"). A prose-embedded key is a key: it tracks a rebind like any cell. When
+/// `service_restart` is unbound the clause is dropped rather than printed blank — the
+/// note still explains the glyph, it just promises no keystroke.
+fn stale_note(keys: Keys<'_>) -> String {
+    match keys.primary(act::LIST_RESTART) {
+        Some(key) => format!("Stale (new config; press {key} to adopt)"),
+        None => "Stale (new config)".to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
 
     /// The legend rendered to plain text (the bracket-free `keys label` / `glyph label`
     /// projection the shell paints), joined one row per line — for substring scans over the
     /// content that stay indifferent to the exact column padding.
     fn joined(view: &ViewMode, quitting: bool) -> String {
-        help_lines(view, quitting)
+        joined_with(view, quitting, stock())
+    }
+
+    /// The legend rendered to plain text against an arbitrary keymap — the rebind tests'
+    /// seam.
+    fn joined_with(view: &ViewMode, quitting: bool, keys: Keys<'_>) -> String {
+        help_lines(view, quitting, keys)
             .iter()
             .map(|h| crate::legend::render_text(std::slice::from_ref(h)))
             .collect::<Vec<_>>()
@@ -184,7 +245,7 @@ mod tests {
             !list.contains("Ctrl+U/D") && !list.contains("Half page"),
             "the list legend drops the half-page key: {list}"
         );
-        for h in help_lines(&ViewMode::List, false) {
+        for h in help_lines(&ViewMode::List, false, stock()) {
             match h {
                 // ADR-0028: the two reconcile markers (🪦 orphan, 🕸️ stale) plus the two icon
                 // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
@@ -203,7 +264,7 @@ mod tests {
         }
         // The blank separator sits immediately before the first `Note` (marker) row, so the
         // pressable keys and the "glyphs you'll see" rows never blur together.
-        let rows = help_lines(&ViewMode::List, false);
+        let rows = help_lines(&ViewMode::List, false, stock());
         let first_note = rows
             .iter()
             .position(|h| matches!(h, Hint::Note { .. }))
@@ -302,7 +363,7 @@ mod tests {
             }
             // Bare single-key cells stay lowercase (case is semantic there); the semantic
             // capitals `g/G` and `H/L` are the deliberate exception.
-            for h in help_lines(&view, false) {
+            for h in help_lines(&view, false, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     if keys.chars().count() == 1 {
                         assert!(
@@ -381,6 +442,7 @@ mod tests {
                 focus: Pane::Tree,
             },
             false,
+            stock(),
         ) {
             assert!(matches!(h, Hint::Key { .. }), "key row is a Key: {h:?}");
         }
@@ -402,7 +464,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for h in help_lines(&view, false) {
+            for h in help_lines(&view, false, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     assert!(!keys.contains(" / "), "key cell joins tightly: {keys:?}");
                 }
@@ -445,9 +507,9 @@ mod tests {
                 focus: Pane::Tree,
             },
         ] {
-            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false));
+            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false, stock()));
         }
-        crate::legend::assert_canonical_key_glyphs(&help_lines(&ViewMode::List, true));
+        crate::legend::assert_canonical_key_glyphs(&help_lines(&ViewMode::List, true, stock()));
     }
 
     #[test]
@@ -478,5 +540,86 @@ mod tests {
             quitting.contains("Close help"),
             "closing the overlay stays live: {quitting}"
         );
+    }
+
+    #[test]
+    fn a_rebound_key_shows_in_the_help_overlay() {
+        // A `keys {}` block that moves `service_stop` off `x` moves the
+        // help overlay's glyph with it — and leaves no row still advertising `x`.
+        let keymap = keymap_of("keys { overview { service_stop d } }");
+        let legend = joined_with(&ViewMode::List, false, Keys::from(&keymap));
+        assert!(
+            legend.contains("d Stop service"),
+            "the overlay shows the bound key: {legend}"
+        );
+        assert!(
+            !legend.contains("x Stop service"),
+            "no stale glyph survives: {legend}"
+        );
+        for row in help_lines(&ViewMode::List, false, Keys::from(&keymap)) {
+            if let Hint::Key { keys, .. } = &row {
+                assert_ne!(keys, "x", "the old glyph is bound to nothing: {row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rebound_restart_key_shows_in_the_stale_note() {
+        // The 🕸️ note embeds a key **in prose** ("press r to adopt"). A prose-embedded key
+        // is a key: it tracks the rebind like any cell, and the structural key-cell guard
+        // cannot see it, so it gets its own assertion.
+        let keymap = keymap_of("keys { overview { service_restart w } }");
+        let legend = joined_with(&ViewMode::List, false, Keys::from(&keymap));
+        assert!(
+            legend.contains("press w to adopt"),
+            "the stale note names the bound adopt key: {legend}"
+        );
+        assert!(
+            !legend.contains("press r to adopt"),
+            "the stale note drops the stale glyph: {legend}"
+        );
+        // Unbound: the clause is dropped rather than printed blank — the note still
+        // explains the glyph, it just promises no keystroke.
+        let unbound = keymap_of("keys { overview { service_restart } }");
+        let legend = joined_with(&ViewMode::List, false, Keys::from(&unbound));
+        assert!(
+            legend.contains("🕸️ Stale (new config)"),
+            "an unbound adopt key drops the clause: {legend}"
+        );
+        assert!(
+            !legend.contains("press"),
+            "no blank keystroke is promised: {legend}"
+        );
+        // The row it advertised is gone too, rather than rendering an empty key cell.
+        assert!(
+            !legend.contains("Restart service"),
+            "an unbound action advertises no row: {legend}"
+        );
+    }
+
+    #[test]
+    fn no_help_legend_glyph_survives_a_total_rebind() {
+        // Rendered against a keymap where **every** action is rebound to a
+        // unique pool char, no key character in any legend may still be a hardcoded default
+        // — across every `ViewMode` and the quitting variant.
+        let keymap = total_rebind();
+        let keys = Keys::from(&keymap);
+        for view in [
+            ViewMode::List,
+            ViewMode::Info {
+                service: "svc".into(),
+            },
+            ViewMode::Run {
+                service: "svc".into(),
+                focus: Pane::Tree,
+            },
+            ViewMode::Run {
+                service: "svc".into(),
+                focus: Pane::Log,
+            },
+        ] {
+            assert_no_literal_key_survives(&help_lines(&view, false, keys));
+        }
+        assert_no_literal_key_survives(&help_lines(&ViewMode::List, true, keys));
     }
 }

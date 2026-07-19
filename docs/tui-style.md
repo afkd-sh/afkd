@@ -50,6 +50,15 @@ literal single letters stay lowercase (case is semantic), with `g/G` and `H/L`
 the deliberate semantic-capital exceptions. Define the glyphs once; reference
 them from every surface.
 
+Every displayed key glyph is **sourced from the effective keymap** through
+`keys.rs` (`Keys::primary`/`all`/`pair`, keyed by an `act::` action const), so a
+`keys { }` rebind moves the footer and help overlay with dispatch; the
+chord→glyph map there is the canonical vocabulary above. Only *composition*
+(the `/` joiner, the ` or ` tail, the two-space movement gap) and the labels stay
+literal — and that includes a key named inside prose (`/ filter:`, `(esc)`,
+"press `r` to adopt"), which is a key like any other. An action with no bound
+chord renders **no hint at all**: a footer never advertises an unpressable key.
+
 *Enforced by* `legend::assert_canonical_key_glyphs` — forbids the lowercase
 forms (`ctrl-`/`enter`/`esc`/`pgup`/`pgdn`) and any `[`/`]` bracket in a
 `Hint::Key` cell. Scoped to the `keys` field, so the deliberately-lowercase

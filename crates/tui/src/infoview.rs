@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::keys::{act, Keys};
 use crate::layout::{format_elapsed, format_next, format_tokens};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
@@ -90,8 +91,9 @@ impl InfoView {
 /// run time is the cumulative **completed**-fire `busy_total` *plus* the live remainder
 /// of any still-in-flight fire, so a long-running service mid-fire reads an honest
 /// running total rather than `0s`. Returns `None` when the model is not in the info view
-/// or the detailed service is unknown.
-pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
+/// or the detailed service is unknown. `keys` is the effective keymap the footer sources
+/// its glyphs from (keybindings slice 3), handed in as data like `now`.
+pub fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option<InfoView> {
     let card = model.info_card()?;
 
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
@@ -208,7 +210,7 @@ pub fn info_view(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         title,
         sections: vec![overview, trigger, activity, usage, health],
         state_badge: card.badge,
-        footer: footer(),
+        footer: footer(keys),
     })
 }
 
@@ -429,13 +431,18 @@ fn format_hm(tod: u32) -> String {
 }
 
 /// The info-view footer (ADR-0030): `i`/`Esc` back to the list, `?` help, `q` quits.
-/// Static — the info view is a detail page with no scroll/follow surface.
-fn footer() -> Vec<Hint> {
-    vec![
-        Hint::key("i/Esc", "back"),
-        Hint::key("?", "help"),
-        Hint::key("q", "quit"),
+/// Stateless — the info view is a detail page with no scroll/follow surface — but not
+/// static: each glyph comes from the effective keymap through [`Keys`], so a rebind shows
+/// here too (an unbound action drops its hint).
+fn footer(keys: Keys<'_>) -> Vec<Hint> {
+    [
+        keys.hint_all(act::INFO_BACK, "back"),
+        keys.hint(act::HELP, "help"),
+        keys.hint(act::QUIT, "quit"),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[cfg(test)]
@@ -444,7 +451,14 @@ mod tests {
 
     use super::*;
     use crate::event::ServiceEvent;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::model::{CardModel, UiIntent, ViewMode};
+
+    /// The info view laid out against the **stock** keymap — what every test that is not
+    /// about a rebind wants, so today's default glyphs are what they assert.
+    fn info_view_stock(model: &DashboardModel, now: Instant) -> Option<InfoView> {
+        info_view(model, now, stock())
+    }
 
     fn five() -> DashboardModel {
         DashboardModel::seed(
@@ -467,7 +481,7 @@ mod tests {
     fn no_info_view_yields_none() {
         let m = five();
         // Still in the list view → no info layout.
-        assert!(info_view(&m, m.started).is_none());
+        assert!(info_view_stock(&m, m.started).is_none());
     }
 
     #[test]
@@ -503,7 +517,7 @@ mod tests {
             t + Duration::from_secs(13),
         );
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         let get = |label: &str| -> String {
             v.rows()
                 .find(|(l, _)| l == label)
@@ -528,7 +542,7 @@ mod tests {
         // Activity), and a known row lands in its expected section.
         let mut m = five();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         let headers: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
         assert_eq!(
             headers,
@@ -568,7 +582,7 @@ mod tests {
             ("max_attempts".into(), "3".into()),
         ];
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         let labels_of = |header: &str| -> Vec<String> {
             v.sections
                 .iter()
@@ -623,7 +637,7 @@ mod tests {
         m.cards[0].next_fire_at = Some(t + Duration::from_secs(12 * 60));
         open_info(&mut m);
         // Rendered at launch: 12m out from 14:40 → 14:52, countdown `12m`.
-        let v = info_view(&m, t).unwrap();
+        let v = info_view_stock(&m, t).unwrap();
         assert_eq!(row_value(&v, "Next run"), "14:52 (in 12m)");
         // A never-scheduled (no deadline) service reads a calm `none`.
         let mut none = five();
@@ -634,7 +648,7 @@ mod tests {
             none.started,
         );
         open_info(&mut none);
-        let v = info_view(&none, none.started).unwrap();
+        let v = info_view_stock(&none, none.started).unwrap();
         assert_eq!(row_value(&v, "Next run"), "none");
         // Adversarial: a *busy* card with a stale deadline still reads `none` — the gate is
         // `Idle`, mirroring the list `next_cell`, so a countdown and a `▶ Busy` badge are never
@@ -649,7 +663,7 @@ mod tests {
         );
         busy.cards[0].next_fire_at = Some(bt + Duration::from_secs(90));
         open_info(&mut busy);
-        let v = info_view(&busy, bt).unwrap();
+        let v = info_view_stock(&busy, bt).unwrap();
         assert_eq!(row_value(&v, "Next run"), "none");
     }
 
@@ -687,12 +701,12 @@ mod tests {
             at += Duration::from_secs(secs + 1);
         }
         open_info(&mut m);
-        let v = info_view(&m, at).unwrap();
+        let v = info_view_stock(&m, at).unwrap();
         assert_eq!(row_value(&v, "Stats"), "75% ok · 1m avg");
         // A never-fired service reads a calm `n/a` (nothing to derive).
         let mut clean = five();
         open_info(&mut clean);
-        let v = info_view(&clean, clean.started).unwrap();
+        let v = info_view_stock(&clean, clean.started).unwrap();
         assert_eq!(row_value(&v, "Stats"), "n/a");
     }
 
@@ -704,7 +718,7 @@ mod tests {
         // legacy value row still appears (flattened across the sections).
         let mut m = five();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         let labels: Vec<&str> = v.rows().map(|(l, _)| l.as_str()).collect();
         assert_eq!(
             labels,
@@ -768,7 +782,7 @@ mod tests {
             t + Duration::from_secs(20),
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(30)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(30)).unwrap();
         let total = v.rows().find(|(l, _)| l == "Total run time").unwrap();
         assert_eq!(total.1, "15s", "completed 5s + live 10s tail");
     }
@@ -797,13 +811,13 @@ mod tests {
             t,
         );
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(row_value(&v, "Tokens"), "1.5k");
         assert_eq!(row_value(&v, "Cost"), "$0.07");
         // A never-fired service reads a calm zero on both rows.
         let mut clean = five();
         open_info(&mut clean);
-        let v = info_view(&clean, clean.started).unwrap();
+        let v = info_view_stock(&clean, clean.started).unwrap();
         assert_eq!(row_value(&v, "Tokens"), "0");
         assert_eq!(row_value(&v, "Cost"), "$0.00");
     }
@@ -812,7 +826,7 @@ mod tests {
     fn last_error_reads_none_when_clean() {
         let mut m = five();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         let last = v.rows().find(|(l, _)| l == "Last error").unwrap();
         assert_eq!(last.1, "none", "a clean service shows an explicit none");
     }
@@ -821,7 +835,7 @@ mod tests {
     fn title_carries_service_and_state() {
         let mut m = five();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         assert!(v.title.contains("afkd › deploy_stage"), "got {:?}", v.title);
         assert!(
             v.title.contains("Starting"),
@@ -834,7 +848,7 @@ mod tests {
     fn footer_advertises_back_and_quit() {
         let mut m = five();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         // The keys whiten structurally now — no brackets. The rendered text pins the
         // bracket-free keys, the tight `i/Esc` join, and the two-space separators; the
         // structural check proves each entry is a `Hint::Key` (never a bracketed string).
@@ -856,7 +870,31 @@ mod tests {
     fn footer_key_glyphs_stay_canonical() {
         // Drift guard: the info footer's named/modifier keys stay in the canonical
         // Title-case form (`i/Esc`) — no lowercase glyph creeps back into a `Hint::Key`.
-        crate::legend::assert_canonical_key_glyphs(&footer());
+        crate::legend::assert_canonical_key_glyphs(&footer(stock()));
+    }
+
+    #[test]
+    fn a_rebound_back_key_shows_in_the_info_footer() {
+        // The back cell teaches *every* bound spelling, so a
+        // `keys {}` block that moves `info.back` to `b`/`backspace` renders `b/Backspace`
+        // — and nothing still advertises the default `i`. An unbound action drops its hint
+        // entirely rather than painting a blank key cell.
+        let keymap = keymap_of("keys { info { back b backspace } }");
+        let rebound = footer(Keys::from(&keymap));
+        assert_eq!(rebound[0], Hint::key("b/Backspace", "back"));
+        assert!(
+            !crate::legend::render_text(&rebound).contains("i/Esc"),
+            "no stale glyph survives: {rebound:?}"
+        );
+        let unbound = keymap_of("keys { info { back } }");
+        assert_eq!(
+            footer(Keys::from(&unbound)),
+            vec![Hint::key("?", "help"), Hint::key("q", "quit")],
+            "an unbound action advertises no key"
+        );
+        // Against a total rebind no default glyph survives anywhere in the footer.
+        let total = total_rebind();
+        assert_no_literal_key_survives(&footer(Keys::from(&total)));
     }
 
     // ---- ADR-0034 timing rows: State / Started / Last run ---------------------
@@ -882,7 +920,7 @@ mod tests {
             t,
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(192)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(192)).unwrap();
         assert_eq!(row_value(&v, "State"), "Idle for 3m 12s");
         // The "for" family carries no separator between the word and the phrase.
         assert!(!row_value(&v, "State").contains('·'));
@@ -899,7 +937,7 @@ mod tests {
             t,
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(8)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(8)).unwrap();
         assert_eq!(row_value(&v, "State"), "Busy 8s (running)");
         assert!(!row_value(&v, "State").contains('·'));
     }
@@ -919,7 +957,7 @@ mod tests {
         );
         m.set_started_tod(14 * 3600 + 40 * 60);
         open_info(&mut m);
-        let v = info_view(&m, stop + Duration::from_secs(300)).unwrap();
+        let v = info_view_stock(&m, stop + Duration::from_secs(300)).unwrap();
         assert_eq!(row_value(&v, "State"), "Stopped since 14:40 (5m ago)");
         assert!(!row_value(&v, "State").contains('·'));
     }
@@ -952,7 +990,7 @@ mod tests {
                 m.apply(ev, t);
             }
             open_info(&mut m);
-            let v = info_view(&m, t + Duration::from_secs(5)).unwrap();
+            let v = info_view_stock(&m, t + Duration::from_secs(5)).unwrap();
             let state = row_value(&v, "State");
             assert!(
                 state.starts_with(word) && state.len() > word.len(),
@@ -969,10 +1007,10 @@ mod tests {
         m.set_started_tod(14 * 3600 + 2 * 60 + 11);
         open_info(&mut m);
         let now = t + Duration::from_secs(2280); // 38m
-        let v = info_view(&m, now).unwrap();
+        let v = info_view_stock(&m, now).unwrap();
         assert_eq!(row_value(&v, "Started"), "14:02:11 (38m ago)");
         // The wall-clock time is fixed; only the `ago` advances as `now` advances.
-        let later = info_view(&m, now + Duration::from_secs(60)).unwrap();
+        let later = info_view_stock(&m, now + Duration::from_secs(60)).unwrap();
         assert_eq!(row_value(&later, "Started"), "14:02:11 (39m ago)");
     }
 
@@ -996,7 +1034,7 @@ mod tests {
             t + Duration::from_secs(4),
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(10)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(10)).unwrap();
         assert_eq!(row_value(&v, "Last run"), "14:37:48 (ok, 4s)");
     }
 
@@ -1005,7 +1043,7 @@ mod tests {
         // A never-run idle service reads `none`.
         let mut none = five();
         open_info(&mut none);
-        let v = info_view(&none, none.started).unwrap();
+        let v = info_view_stock(&none, none.started).unwrap();
         assert_eq!(row_value(&v, "Last run"), "none");
         // A failed run reads `(failed, …)`.
         let mut m = five();
@@ -1025,7 +1063,7 @@ mod tests {
             t + Duration::from_secs(3),
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(10)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(10)).unwrap();
         assert!(
             row_value(&v, "Last run").ends_with("(failed, 3s)"),
             "got {:?}",
@@ -1050,10 +1088,10 @@ mod tests {
             t,
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(6 * 60 + 14)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(6 * 60 + 14)).unwrap();
         assert_eq!(row_value(&v, "Last run"), "09:15:03 (running, 6m 14s)");
         // The start wall-clock is fixed; only the live elapsed advances with `now`.
-        let later = info_view(&m, t + Duration::from_secs(6 * 60 + 44)).unwrap();
+        let later = info_view_stock(&m, t + Duration::from_secs(6 * 60 + 44)).unwrap();
         assert_eq!(row_value(&later, "Last run"), "09:15:03 (running, 6m 44s)");
     }
 
@@ -1085,7 +1123,7 @@ mod tests {
             t + Duration::from_secs(20),
         );
         open_info(&mut m);
-        let v = info_view(&m, t + Duration::from_secs(30)).unwrap();
+        let v = info_view_stock(&m, t + Duration::from_secs(30)).unwrap();
         assert_eq!(
             row_value(&v, "Last run"),
             "14:37:48 (ok, 4s)",
@@ -1104,7 +1142,7 @@ mod tests {
             orphan.started,
         );
         open_info(&mut orphan);
-        let v = info_view(&orphan, orphan.started).unwrap();
+        let v = info_view_stock(&orphan, orphan.started).unwrap();
         assert_eq!(
             row_value(&v, "Config"),
             "orphan - removed from config; restart to stop, or re-add it"
@@ -1113,7 +1151,7 @@ mod tests {
         // A healthy service has no Config row at all.
         let mut healthy = five();
         open_info(&mut healthy);
-        let v = info_view(&healthy, healthy.started).unwrap();
+        let v = info_view_stock(&healthy, healthy.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Config"),
             "a healthy service has no Config row: {:?}",
@@ -1137,7 +1175,7 @@ mod tests {
             poisoned.started,
         );
         open_info(&mut poisoned);
-        let v = info_view(&poisoned, poisoned.started).unwrap();
+        let v = info_view_stock(&poisoned, poisoned.started).unwrap();
         assert_eq!(row_value(&v, "Recovery"), POISON_RECOVERY);
 
         // A plain init-fault crash stays re-armable → no Recovery row.
@@ -1151,7 +1189,7 @@ mod tests {
             plain.started,
         );
         open_info(&mut plain);
-        let v = info_view(&plain, plain.started).unwrap();
+        let v = info_view_stock(&plain, plain.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Recovery"),
             "a plain crash has no Recovery row: {:?}",
@@ -1170,7 +1208,7 @@ mod tests {
         m.cards[0].trigger_detail =
             "fswatch · paths docs/ · events modify · glob **/*.md".to_string();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         assert_eq!(
             row_value(&v, "Kind"),
             "fswatch · paths docs/ · events modify · glob **/*.md"
@@ -1201,7 +1239,7 @@ mod tests {
             ("max_attempts".into(), "3".into()),
         ];
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         // The `Kind` row is the bare kind — no separator, no key soup.
         assert_eq!(row_value(&v, "Kind"), "trello");
         // Each config key is its own Title-cased row; the board URL is trimmed to its tail
@@ -1255,7 +1293,7 @@ mod tests {
         let mut m = five();
         m.cards[0].icon = "🚀".to_string();
         open_info(&mut m);
-        let v = info_view(&m, m.started).unwrap();
+        let v = info_view_stock(&m, m.started).unwrap();
         assert!(
             v.rows().all(|(l, _)| l != "Icon"),
             "no Icon row: {:?}",

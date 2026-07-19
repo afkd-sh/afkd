@@ -460,7 +460,8 @@ mod tests {
         // guards, per the CLOCK_MONOTONIC hazard: (b) assert directly on the computed `age`
         // Duration (independent of the monotonic clock's boot slack), and (a) assert the
         // rendered cell reads a coarse minute-band token, not `0s`.
-        use afkd_tui::list_view;
+        use afkd_config::Keymap;
+        use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = write_run(home.path(), "web", "260714-093015");
@@ -493,7 +494,8 @@ mod tests {
         // bare `… ago` age), not "0s" — observed through the real list render. The two-unit
         // `format_elapsed` shows a seconds field (`1m 30s ago`), so match the band + suffix, not
         // an exact string. A one-card top-level model puts the service at row 0.
-        let v = list_view(&model, Instant::now());
+        let keymap = Keymap::default();
+        let v = list_view(&model, Instant::now(), Keys::from(&keymap));
         let cell = &v.rows[0].liveness;
         assert!(
             cell.starts_with("1m") && cell.ends_with("ago"),
@@ -509,7 +511,8 @@ mod tests {
         // regression. The mtime is set to ~90s but the wire says ~10s, so the two are
         // distinguishable *and* the wire value is comfortably under any runner's host uptime (no
         // monotonic underflow, unlike a large idle-since near boot).
-        use afkd_tui::list_view;
+        use afkd_config::Keymap;
+        use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = write_run(home.path(), "web", "260714-093015");
@@ -528,7 +531,8 @@ mod tests {
             ..service_state("web", 0)
         };
         backfill_latest_runs(&mut model, &[svc], Some(home.path()));
-        let cell = &list_view(&model, Instant::now()).rows[0].liveness;
+        let keymap = Keymap::default();
+        let cell = &list_view(&model, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
         assert!(
             cell.ends_with("ago") && !cell.starts_with("1m"),
             "the wire's ~10s idle-since wins over the mtime's ~90s minute band: {cell:?}",
@@ -538,7 +542,7 @@ mod tests {
         // the older-daemon fallback.
         let mut older = model_with_card("web");
         backfill_latest_runs(&mut older, &[service_state("web", 0)], Some(home.path()));
-        let cell = &list_view(&older, Instant::now()).rows[0].liveness;
+        let cell = &list_view(&older, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
         assert!(
             cell.starts_with("1m") && cell.ends_with("ago"),
             "with no wire value, the mtime fallback (~90s) still seeds: {cell:?}",
@@ -551,7 +555,8 @@ mod tests {
         // `None` → the layout renders a blank `Liveness` cell (idle + no fire). A **busy**
         // service with no trace on disk (fired but nothing persisted yet) likewise degrades
         // to empty without faulting.
-        use afkd_tui::list_view;
+        use afkd_config::Keymap;
+        use afkd_tui::{list_view, Keys};
 
         let home = tempfile::tempdir().expect("tempdir");
         // No runs written for "web" at all.
@@ -561,7 +566,8 @@ mod tests {
             model.cards[0].last_activity_at.is_none(),
             "a never-run service is never seeded"
         );
-        let v = list_view(&model, Instant::now());
+        let keymap = Keymap::default();
+        let v = list_view(&model, Instant::now(), Keys::from(&keymap));
         assert_eq!(
             v.rows[0].liveness, "",
             "a never-active service renders blank"

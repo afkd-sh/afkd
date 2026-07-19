@@ -13,6 +13,7 @@
 
 use std::time::Instant;
 
+use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
 use crate::tracetree::NodeStatus;
@@ -423,8 +424,10 @@ pub struct ListView {
 /// `ratatui` `Table`, planning the split title bar via [`plan_header`].
 ///
 /// `now` is the instant to measure uptime/elapsed against (the shell's tick clock);
-/// the model itself holds no clock. The shell owns the flex/pin and scrolling.
-pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
+/// the model itself holds no clock. `keys` is the effective keymap the footer sources every
+/// key glyph from (keybindings slice 3), handed in as data the same way. The shell owns the
+/// flex/pin and scrolling.
+pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListView {
     let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
     // its in-flight count (ADR-0026 frame); running/stopped lead with the dot + up/down health.
@@ -668,7 +671,7 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
         Some(model.selected_index())
     };
 
-    let footer = footer(model, &rows, selected, now);
+    let footer = footer(model, &rows, selected, now, keys);
 
     ListView {
         header,
@@ -1176,6 +1179,12 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
 /// help, `q` quits.
 ///
+/// Those glyphs are the **stock** spellings: every one is looked up in `keys` (the
+/// effective keymap) by action, so a `keys { }` rebind moves the advertised key with
+/// dispatch, and an unbound action drops its hint rather than advertising a key that does
+/// nothing. That holds for the two prose sites too — the filter prompt's leading glyph and
+/// the `(esc)` clear affordance.
+///
 /// Returns the footer as a flat `Vec<Hint>`. The drain prompt (precedence 1), the
 /// filter-typing prompt and a live flash (precedences 2–3) are each a single
 /// [`Hint::Bare`] — dynamic prose that never whitens; the contextual / no-selection
@@ -1186,6 +1195,7 @@ fn footer(
     rows: &[Row],
     selected: Option<usize>,
     now: Instant,
+    keys: Keys<'_>,
 ) -> Vec<Hint> {
     // Precedence 1 — quitting owns the footer: the drain prompt reporting how many
     // services are still in flight (the same `in_flight_count()` aggregate the header
@@ -1199,9 +1209,13 @@ fn footer(
         };
         return vec![Hint::bare(format!("Quitting…  {target}"))];
     }
-    // Precedence 2 — while typing, the prompt owns the footer.
+    // Precedence 2 — while typing, the prompt owns the footer. Its leading glyph is the
+    // `filter` key itself (a prose-embedded key is still a key, so it tracks a rebind);
+    // an unbound `filter` interpolates empty, which is unreachable anyway — this state is
+    // entered only *by pressing* that key.
     if let Filter::Typing(needle) = model.ui.filter() {
-        return vec![Hint::bare(format!("/ filter: {needle}_"))];
+        let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
+        return vec![Hint::bare(format!("{slash} filter: {needle}_"))];
     }
     // Precedence 3 — a live transient flash replaces the contextual footer. Placed before
     // the contextual build so expiry reverts to the byte-for-byte same contextual footer.
@@ -1212,8 +1226,21 @@ fn footer(
     // Active (kept short to stay near the 74-col target frame). The affordance is a glued
     // `Bare` — its leading ` · ` connector lives in the string, so wrap keeps it welded to
     // the last key.
+    // Both glyphs in the affordance are keymap-sourced like every other key: the leading
+    // one is `filter`, the parenthesised one `filter_clear` — lowercased, keeping the
+    // affordance's deliberately-lowercase prose convention (it is a `Bare`, so the
+    // Title-case key-cell guard does not apply).
     let affordance = match model.ui.filter() {
-        Filter::Active(needle) => Some(Hint::bare(format!(" · /{needle} (esc)"))),
+        Filter::Active(needle) => {
+            let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
+            // An unbound clear key drops its whole parenthetical rather than printing an
+            // empty `()` — a footer never advertises an unpressable key.
+            let clear = match keys.primary(act::LIST_FILTER_CLEAR) {
+                Some(key) => format!(" ({})", key.to_lowercase()),
+                None => String::new(),
+            };
+            Some(Hint::bare(format!(" · {slash}{needle}{clear}")))
+        }
         _ => None,
     };
     match selected.and_then(|i| rows.get(i)) {
@@ -1238,9 +1265,9 @@ fn footer(
             // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
             // verb flips with state exactly as `s`/`x` do. Arrows stay in the help overlay.
             let collapse = if *collapsed {
-                Hint::key("Enter/l", "expand")
+                keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_EXPAND, "expand")
             } else {
-                Hint::key("Enter/h", "collapse")
+                keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
             };
             // The prefix names the group + its worded member count, ending in a ` · ` connector
             // (matching the service row) baked into a glued `Bare`. The count is recomputed from
@@ -1252,16 +1279,20 @@ fn footer(
             let n = targets.len();
             let svc_word = if n == 1 { "service" } else { "services" };
             let mut hints = vec![Hint::bare(format!("{} · {n} {svc_word} · ", row.service))];
-            hints.extend(group_control_hints(&targets));
-            hints.push(collapse);
-            hints.extend([
-                Hint::key("H/L", "fold all"),
-                Hint::key("Ctrl+R", "reload"),
-                Hint::key("g/G", "first/last"),
-                Hint::key("/", "find"),
-                Hint::key("?", "help"),
-                Hint::key("q", "quit"),
-            ]);
+            hints.extend(group_control_hints(&targets, keys));
+            hints.extend(collapse);
+            hints.extend(
+                [
+                    keys.hint_pair(act::LIST_COLLAPSE_ALL, act::LIST_EXPAND_ALL, "fold all"),
+                    keys.hint(act::RELOAD, "reload"),
+                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    keys.hint(act::LIST_FILTER, "find"),
+                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::QUIT, "quit"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
             hints.extend(affordance);
             hints
         }
@@ -1296,7 +1327,7 @@ fn footer(
                 row.name.clone()
             };
             let mut hints = vec![Hint::bare(format!("▸ {} · {} · ", name, badge.label()))];
-            hints.extend(control_hints(badge, poisoned));
+            hints.extend(control_hints(badge, poisoned, keys));
             // A poisoned `Crashed` card has no `[s]` (control_hints suppressed it); rather
             // than leave the operator guessing at the empty slot, an inert note states why it
             // can't be started and that a daemon restart recovers it — the ✕ Crashed glyph in
@@ -1309,35 +1340,39 @@ fn footer(
             // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
             // `x` there opens the confirm modal rather than sending another `Stop`.
             if matches!(badge, Badge::Stopping) {
-                hints.push(Hint::key("x", "force-stop"));
+                hints.extend(keys.hint(act::LIST_STOP, "force-stop"));
             }
             // Any idle service advertises its force-fire key (`t`), state-gated exactly
             // like `s`/`x`: only when a fire is live (`can_fire`, i.e. Idle), matching
             // the `fire_selected` dispatch so the key is never inert when shown.
             if badge.can_fire() {
-                hints.push(Hint::key("t", "trigger"));
+                hints.extend(keys.hint(act::LIST_FIRE, "trigger"));
             }
             // Omit `r restart` while the card is mid-transition (Starting/Stopping), so
             // the advertised hint matches the now-inert restart routing — mirrors how
             // `control_hints` omits `s`/`x`. A settled orphan still shows it (drop).
             if !matches!(badge, Badge::Starting | Badge::Stopping) {
-                hints.push(Hint::key("r", "restart"));
+                hints.extend(keys.hint(act::LIST_RESTART, "restart"));
             }
-            hints.extend([
-                Hint::key("Ctrl+R", "reload"),
-                Hint::key("o", "output"),
-                Hint::key("i", "info"),
-                // `Enter` (also `Space`) opens this service's activity peek (the third expand
-                // level) — a service-inspection gesture alongside `o output`/`i info`. Named only
-                // on a service row; a group header's footer advertises its own collapse verb
-                // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
-                // Enter/Space only — the hint teaches it.
-                Hint::key("Enter", "peek"),
-                Hint::key("g/G", "first/last"),
-                Hint::key("/", "find"),
-                Hint::key("?", "help"),
-                Hint::key("q", "quit"),
-            ]);
+            hints.extend(
+                [
+                    keys.hint(act::RELOAD, "reload"),
+                    keys.hint(act::LIST_OUTPUT, "output"),
+                    keys.hint(act::LIST_INFO, "info"),
+                    // `Enter` (also `Space`) opens this service's activity peek (the third expand
+                    // level) — a service-inspection gesture alongside `o output`/`i info`. Named only
+                    // on a service row; a group header's footer advertises its own collapse verb
+                    // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
+                    // Enter/Space only — the hint teaches it.
+                    keys.hint(act::LIST_PEEK, "peek"),
+                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    keys.hint(act::LIST_FILTER, "find"),
+                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::QUIT, "quit"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
             hints.extend(affordance);
             hints
         }
@@ -1349,15 +1384,18 @@ fn footer(
             kind: RowKind::Peek { .. },
             ..
         }) => {
-            let mut hints = vec![
-                Hint::key("Ctrl+R", "reload"),
-                Hint::key("o", "output"),
-                Hint::key("i", "info"),
-                Hint::key("g/G", "first/last"),
-                Hint::key("/", "find"),
-                Hint::key("?", "help"),
-                Hint::key("q", "quit"),
-            ];
+            let mut hints: Vec<Hint> = [
+                keys.hint(act::RELOAD, "reload"),
+                keys.hint(act::LIST_OUTPUT, "output"),
+                keys.hint(act::LIST_INFO, "info"),
+                keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                keys.hint(act::LIST_FILTER, "find"),
+                keys.hint(act::HELP, "help"),
+                keys.hint(act::QUIT, "quit"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             hints.extend(affordance);
             hints
         }
@@ -1370,13 +1408,13 @@ fn footer(
 /// service is stopped/ERR **and not poisoned** — a force-abandoned (poisoned) `Crashed`
 /// card refuses a re-arm (Decision 2), so its `[s]` is suppressed to match the dispatch
 /// gate; `x stop` only when idle/busy. Returns 0, 1, or 2 hints.
-fn control_hints(badge: Badge, poisoned: bool) -> Vec<Hint> {
+fn control_hints(badge: Badge, poisoned: bool, keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
     if badge.can_start() && !poisoned {
-        hints.push(Hint::key("s", "start"));
+        hints.extend(keys.hint(act::LIST_START, "start"));
     }
     if badge.can_stop() {
-        hints.push(Hint::key("x", "stop"));
+        hints.extend(keys.hint(act::LIST_STOP, "stop"));
     }
     hints
 }
@@ -1389,27 +1427,27 @@ fn control_hints(badge: Badge, poisoned: bool) -> Vec<Hint> {
 /// over `members`, so the advertised group key and the fanned-out dispatch
 /// ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
 /// `s x t r`.
-fn group_control_hints(members: &[&CardModel]) -> Vec<Hint> {
+fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
     if members.iter().any(|c| c.badge.can_start()) {
-        hints.push(Hint::key("s", "start"));
+        hints.extend(keys.hint(act::LIST_START, "start"));
     }
     if members.iter().any(|c| c.badge.can_stop()) {
-        hints.push(Hint::key("x", "stop"));
+        hints.extend(keys.hint(act::LIST_STOP, "stop"));
     }
     // A group with ≥1 member wedged in `Stopping` advertises the fan-out force-stop (the
     // second `x`, Decision 5): the confirm modal names the blast radius before `y`.
     if members.iter().any(|c| matches!(c.badge, Badge::Stopping)) {
-        hints.push(Hint::key("x", "force-stop"));
+        hints.extend(keys.hint(act::LIST_STOP, "force-stop"));
     }
     if members.iter().any(|c| c.badge.can_fire()) {
-        hints.push(Hint::key("t", "trigger"));
+        hints.extend(keys.hint(act::LIST_FIRE, "trigger"));
     }
     if members
         .iter()
         .any(|c| !matches!(c.badge, Badge::Starting | Badge::Stopping))
     {
-        hints.push(Hint::key("r", "restart"));
+        hints.extend(keys.hint(act::LIST_RESTART, "restart"));
     }
     hints
 }
@@ -1443,8 +1481,15 @@ impl ListView {
 mod tests {
     use super::*;
     use crate::event::ServiceEvent;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::model::CardModel;
     use std::time::Duration;
+
+    /// The list laid out against the **stock** keymap — what every test that is not about a
+    /// rebind wants, so today's default glyphs are what they assert.
+    fn list_view_stock(m: &DashboardModel, now: Instant) -> ListView {
+        list_view(m, now, stock())
+    }
 
     fn model() -> DashboardModel {
         let mut m = DashboardModel::seed(
@@ -1472,7 +1517,7 @@ mod tests {
     }
 
     fn view(m: &DashboardModel, now: Instant) -> ListView {
-        list_view(m, now)
+        list_view_stock(m, now)
     }
 
     /// The whole title bar rendered to plain text at a **wide** width (no shed), for
@@ -2789,7 +2834,7 @@ mod tests {
         assert_eq!(list_next, "12m");
         // The info row for the same card + `now`.
         m.apply_intent(crate::model::UiIntent::InfoToggle);
-        let info = crate::infoview::info_view(&m, now).unwrap();
+        let info = crate::infoview::info_view(&m, now, stock()).unwrap();
         let next_run = info
             .rows()
             .find(|(l, _)| l == "Next run")
@@ -3593,6 +3638,145 @@ mod tests {
     }
 
     #[test]
+    fn a_rebound_stop_key_shows_in_the_list_footer() {
+        // A `keys {}` block that moves `service_stop` off `x` moves the
+        // footer glyph with it — on the plain stop, on the wedged force-stop, and on the
+        // group fan-out — with no stale `x` left anywhere.
+        let keymap = keymap_of("keys { overview { service_stop d } }");
+        let keys = Keys::from(&keymap);
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let idle = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
+        assert!(idle.contains("d stop"), "the bound key is shown: {idle}");
+        assert!(!idle.contains("x stop"), "no stale glyph: {idle}");
+        // The wedged `Stopping` slot advertises the same (rebound) key.
+        let mut wedged = model();
+        wedged.apply(
+            ServiceEvent::Stopping {
+                service: "deploy_stage".into(),
+            },
+            wedged.started,
+        );
+        let wedged = crate::legend::render_text(&list_view(&wedged, wedged.started, keys).footer);
+        assert!(
+            wedged.contains("d force-stop") && !wedged.contains("x force-stop"),
+            "the force-stop slot tracks the rebind: {wedged}"
+        );
+        // And so does the group row's fan-out hint.
+        let mut g = grouped();
+        g.cards[0].badge = Badge::Idle; // an eligible member, so the group advertises stop
+        g.apply_intent(crate::model::UiIntent::SelectFirst);
+        let group = crate::legend::render_text(&list_view(&g, g.started, keys).footer);
+        assert!(
+            group.contains("d stop") && !group.contains("x stop"),
+            "the group fan-out tracks the rebind: {group}"
+        );
+    }
+
+    #[test]
+    fn a_rebound_filter_key_shows_in_the_prompt_and_affordance() {
+        // The two prose sites (`Bare` hints, not key cells): the typing prompt's leading
+        // glyph is `overview.filter` and the active affordance carries both `filter` and
+        // `filter_clear`. A prose-embedded key is a key — it tracks a rebind like any cell.
+        // The needle is a realistic unicode one, so the prose is exercised with content that
+        // is not plain ASCII.
+        let keymap = keymap_of("keys { overview { filter w\nfilter_clear z } }");
+        let keys = Keys::from(&keymap);
+        let mut m = model();
+        m.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dép".chars() {
+            m.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        let typing = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
+        assert_eq!(typing, "w filter: dép_");
+        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        let active = crate::legend::render_text(&list_view(&m, m.started, keys).footer);
+        assert!(
+            active.ends_with(" · wdép (z)"),
+            "the affordance names both bound keys, lowercased: {active}"
+        );
+        assert!(
+            !active.contains("(esc)") && !active.contains(" · /"),
+            "no stale prose glyph survives: {active}"
+        );
+    }
+
+    #[test]
+    fn no_list_footer_glyph_survives_a_total_rebind() {
+        // Rendered against a keymap where **every** action is rebound to a
+        // unique pool char, no key character in the footer may still be a default literal —
+        // across the whole branch matrix: the group row, a service row under each `Badge`,
+        // the poisoned note, no selection, and both filter states (the two prose branches).
+        let keymap = total_rebind();
+        let keys = Keys::from(&keymap);
+        let check = |m: &DashboardModel| {
+            assert_no_literal_key_survives(&list_view(m, m.started, keys).footer);
+        };
+        let mut g = grouped();
+        g.cards[0].badge = Badge::Idle; // an eligible member lights every group operator key
+        g.cards[2].badge = Badge::Stopping;
+        g.apply_intent(crate::model::UiIntent::SelectFirst);
+        check(&g);
+        g.apply_intent(crate::model::UiIntent::ToggleCollapse); // the collapsed group verb
+        check(&g);
+        // Every badge a service row can wear, folded from the event that produces it.
+        for event in [
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Stopping {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Starting {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Paused {
+                service: "deploy_stage".into(),
+                paused: true,
+            },
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "init faulted".into(),
+                poisoned: false,
+            },
+            ServiceEvent::Crashed {
+                service: "deploy_stage".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+        ] {
+            let mut m = model();
+            m.apply(event, m.started);
+            check(&m);
+        }
+        // No selection (an empty visible set), plus the two filter prose branches.
+        let mut empty = model();
+        empty.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            empty.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        check(&empty);
+        empty.apply_intent(crate::model::UiIntent::FilterConfirm);
+        check(&empty);
+        let mut filtered = model();
+        filtered.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "dep".chars() {
+            filtered.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        check(&filtered);
+        filtered.apply_intent(crate::model::UiIntent::FilterConfirm);
+        check(&filtered);
+    }
+
+    #[test]
     fn footer_advertises_reload_and_restart() {
         // The overhaul re-labels reload to `Ctrl+R` and keeps restart (`r`); the
         // footer also advertises `? help` now. Arm the selected card to a settled
@@ -3978,7 +4162,7 @@ mod tests {
             .expect("poisoned footer carries a ✕ recovery note");
         // The info view's `Recovery` row value for the same card.
         m.apply_intent(crate::model::UiIntent::InfoToggle);
-        let info = crate::infoview::info_view(&m, m.started).unwrap();
+        let info = crate::infoview::info_view(&m, m.started, stock()).unwrap();
         let info_row = info
             .rows()
             .find(|(l, _)| l == "Recovery")
@@ -5160,7 +5344,7 @@ mod tests {
 
     /// The Service-cell text of `m`'s (sole) rendered peek row.
     fn peek_service(m: &DashboardModel) -> String {
-        list_view(m, Instant::now())
+        list_view_stock(m, Instant::now())
             .rows
             .into_iter()
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
@@ -5286,7 +5470,7 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service("a-very-long-command-line-that-overruns-the-narrow-column");
         m.set_list_content_width(14); // a tight budget forces truncation
-        let v = list_view(&m, Instant::now());
+        let v = list_view_stock(&m, Instant::now());
         let peek = v
             .rows
             .iter()
@@ -5325,7 +5509,7 @@ mod tests {
         use unicode_width::UnicodeWidthStr;
         let mut m = peeked_service_detail("Bash", "cargo test -p afkd-config --all-features");
         m.set_list_content_width(14); // a tight budget forces truncation
-        let v = list_view(&m, Instant::now());
+        let v = list_view_stock(&m, Instant::now());
         let peeks: Vec<_> = v
             .rows
             .iter()
@@ -5361,7 +5545,7 @@ mod tests {
         // (after the `▏ ` bar) then sits in the icon/marker region, not under the name.
         use unicode_width::UnicodeWidthStr;
         let m = peeked_service("bcx");
-        let v = list_view(&m, Instant::now());
+        let v = list_view_stock(&m, Instant::now());
         let svc = v
             .rows
             .iter()
@@ -5455,7 +5639,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek svc
         m.set_list_content_width(120);
 
-        let peeks: Vec<String> = list_view(&m, Instant::now())
+        let peeks: Vec<String> = list_view_stock(&m, Instant::now())
             .rows
             .into_iter()
             .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
@@ -5607,7 +5791,7 @@ mod tests {
         card.in_flight_since = Some(now - Duration::from_secs(712)); // ▶ Busy 11m 52s
         card.last_activity_at = Some(now - Duration::from_secs(1)); // 1s ago
 
-        let list = list_view(&m, now);
+        let list = list_view_stock(&m, now);
         let list_row = list
             .rows
             .iter()

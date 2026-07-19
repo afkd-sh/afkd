@@ -35,6 +35,7 @@
 pub mod event;
 pub mod help;
 pub mod infoview;
+pub mod keys;
 pub mod layout;
 pub mod legend;
 pub mod logring;
@@ -54,6 +55,7 @@ use afkd_engine::report::Reporter;
 
 pub use event::{ChannelReporter, ServiceEvent};
 pub use infoview::{info_view, InfoView};
+pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};
 pub use logring::{LogRing, LOG_RING_CAPACITY};
 pub use logsink::{ChannelLogSink, LogLine};

@@ -20,6 +20,7 @@ use std::time::Instant;
 use afkd_engine::logclock::StampTime;
 use unicode_width::UnicodeWidthChar;
 
+use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::logring::{LogEntry, LogRing};
 use crate::model::DashboardModel;
@@ -124,19 +125,37 @@ pub fn log_view(
 /// state). The shared `Tab`/back/help/quit tail is appended by
 /// [`crate::treeview::split_footer`] — these are only the keys that drive the *focused* log
 /// pane. (`h`/`l` stay unbound: the log wraps and never truncates, so it has no horizontal axis.)
-pub(crate) fn log_nav_hints(following: bool) -> Vec<Hint> {
+pub(crate) fn log_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
     } else {
         "follow ○"
     };
-    vec![
-        Hint::key("k/j or ↑↓", "scroll"),
-        Hint::key("Ctrl+U/D", "½page"),
-        Hint::key("PgUp/PgDn", "page"),
-        Hint::key("g/G", "top/bot"),
-        Hint::key("f", follow),
+    [
+        scroll_hint(keys),
+        keys.hint_pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN, "½page"),
+        keys.hint_pair(act::LOG_PAGE_UP, act::LOG_PAGE_DOWN, "page"),
+        keys.hint_pair(act::LOG_TOP, act::LOG_BOTTOM, "top/bot"),
+        keys.hint(act::LOG_FOLLOW, follow),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The line-scroll cell: the two primary keys paired (`k/j`), then — only when **both**
+/// carry an alternative spelling — an ` or ` tail naming those alternatives (`k/j or ↑↓`).
+/// The composition (the pairing, the ` or `) is presentation; every key character in it
+/// comes from the keymap, so a rebind that drops the arrow aliases drops the tail with them.
+fn scroll_hint(keys: Keys<'_>) -> Option<Hint> {
+    let cell = keys.pair(act::LOG_UP, act::LOG_DOWN)?;
+    let (up_alts, down_alts) = (keys.alts(act::LOG_UP), keys.alts(act::LOG_DOWN));
+    let cell = if up_alts.is_empty() || down_alts.is_empty() {
+        cell
+    } else {
+        format!("{cell} or {up_alts}{down_alts}")
+    };
+    Some(Hint::key(cell, "scroll"))
 }
 
 /// The fixed continuation hang (ADR-0042): 13 spaces, no marker — an aligned hang. So a
@@ -303,6 +322,7 @@ fn format_elapsed(d: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::logring::LogRing;
     use crate::logsink::LogLine;
     use crate::model::{CardModel, UiIntent, ViewMode};
@@ -816,7 +836,7 @@ mod tests {
         // ADR-0071: the log pane's nav hints (folded into the split footer by
         // `treeview::split_footer`) name the scroll/paging keys and the live `f ●/○` follow
         // indicator, bracket-free (keys whiten structurally).
-        let ft = crate::legend::render_text(&log_nav_hints(true));
+        let ft = crate::legend::render_text(&log_nav_hints(true, stock()));
         assert!(!ft.contains('['), "no brackets survive: {ft:?}");
         assert!(ft.contains("scroll"));
         assert!(ft.contains("g/G top/bot"), "got {ft:?}");
@@ -833,9 +853,48 @@ mod tests {
         // Only `f` is the key — it whitens, the live `●`/`○` glyph stays in the label.
         assert!(ft.contains("f follow ●"), "following → lit: {ft:?}");
         assert!(
-            crate::legend::render_text(&log_nav_hints(false)).contains("f follow ○"),
+            crate::legend::render_text(&log_nav_hints(false, stock())).contains("f follow ○"),
             "not following → unlit",
         );
+    }
+
+    #[test]
+    fn a_rebound_log_key_shows_in_the_nav_hints() {
+        // The paired cells track a rebind — including the composed
+        // scroll cell, whose ` or ` tail names the *alternative* spellings. Dropping the
+        // arrow aliases (binding `up`/`down` to one chord each) drops the tail with them,
+        // rather than leaving a bare ` or `.
+        let keymap = keymap_of("keys { output { log { half_up v\nup e up\ndown n down } } }");
+        let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&keymap)));
+        assert!(
+            hints.starts_with("e/n or ↑↓ scroll"),
+            "the scroll cell is composed from the bound keys: {hints}"
+        );
+        assert!(
+            hints.contains("v/Ctrl+D ½page"),
+            "a pair whose halves differ in modifier keeps both spellings: {hints}"
+        );
+        assert!(
+            !hints.contains("k/j") && !hints.contains("Ctrl+U/D"),
+            "no stale glyph survives: {hints}"
+        );
+        // Both alternatives gone ⇒ no ` or ` tail at all.
+        let bare = keymap_of("keys { output { log { up e\ndown n } } }");
+        let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&bare)));
+        assert!(
+            hints.starts_with("e/n scroll"),
+            "an alias-free rebind drops the ` or ` tail: {hints}"
+        );
+    }
+
+    #[test]
+    fn no_log_nav_hint_glyph_survives_a_total_rebind() {
+        // Under a total rebind no key character in the nav hints may
+        // still be a hardcoded default, in either follow state.
+        let keymap = total_rebind();
+        for following in [false, true] {
+            assert_no_literal_key_survives(&log_nav_hints(following, Keys::from(&keymap)));
+        }
     }
 
     #[test]
@@ -843,7 +902,7 @@ mod tests {
         // Drift guard: the log pane's nav-hint named/modifier keys stay canonical Title-case
         // (`Ctrl+U/D`, `PgUp/PgDn`) across both follow states — no lowercase glyph creeps in.
         for following in [false, true] {
-            crate::legend::assert_canonical_key_glyphs(&log_nav_hints(following));
+            crate::legend::assert_canonical_key_glyphs(&log_nav_hints(following, stock()));
         }
     }
 

@@ -35,6 +35,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
+use crate::keys::{act, Keys};
 use crate::layout::{
     self, card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
     TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
@@ -254,12 +255,15 @@ pub struct Shell {
     /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
     /// same seam the log-line stamping reads.
     clock: Arc<dyn LogClock>,
-    /// The lowered keymap that drives dispatch (keybindings slice 2): every keypress is
-    /// looked up here for the active scope instead of matching a literal `KeyCode`. Set once
-    /// at [`enter`](Shell::enter) from the loaded [`Config`](afkd_config::Config); a config
-    /// with no `keys { }` block yields [`Keymap::default`], so dispatch stays byte-identical
-    /// to the hardcoded tables. Held on `Shell` (like `color`/`clock`) so every
-    /// [`poll_control`](Shell::poll_control) call site stays unchanged.
+    /// The lowered keymap that drives dispatch (keybindings slice 2) **and display**
+    /// (slice 3): every keypress is looked up here for the active scope instead of matching
+    /// a literal `KeyCode`, and every key glyph a footer/help overlay shows is derived from
+    /// this same table through [`Keys`] — so what is advertised and what is obeyed can never
+    /// disagree. Set once at [`enter`](Shell::enter) from the loaded
+    /// [`Config`](afkd_config::Config); a config with no `keys { }` block yields
+    /// [`Keymap::default`], so both stay byte-identical to the hardcoded tables. Held on
+    /// `Shell` (like `color`/`clock`) so every [`poll_control`](Shell::poll_control) call
+    /// site stays unchanged.
     keymap: Keymap,
 }
 
@@ -549,7 +553,8 @@ impl Shell {
         // ticking TOOK against a fresh `now` (mirrors `draw_tree`'s `tree_now` hand-off). Read
         // once per frame and threaded as data — the pure core stays clock-free.
         model.set_civil_now(self.clock.now_local());
-        let view = list_view(model, now);
+        let keys = Keys::from(&self.keymap);
+        let view = list_view(model, now, keys);
         // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
         let color = self.color;
@@ -560,7 +565,7 @@ impl Shell {
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
             render_list(frame, &view, table_state, run_state, color);
-            render_overlays(frame, overlay, color);
+            render_overlays(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -585,7 +590,8 @@ impl Shell {
             Pane::Log => model.ui.log_scroll().is_following(),
         };
         let maximized = model.run_maximized();
-        let footer = treeview::split_footer(focus, following, maximized);
+        let keys = Keys::from(&self.keymap);
+        let footer = treeview::split_footer(focus, following, maximized, keys);
         let footer_h = footer_rows(&footer, size.width, size.height).len() as u16;
 
         // The four bands' geometry, computed once from the terminal size (which equals
@@ -639,7 +645,7 @@ impl Shell {
                 maximized,
                 color,
             );
-            render_overlays(frame, overlay, color);
+            render_overlays(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -649,14 +655,15 @@ impl Shell {
     /// If the detailed service vanished (cannot happen with a stable seed) it falls back
     /// to the list rather than drawing nothing, exactly as `draw_split` does.
     fn draw_info(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
-        let Some(view) = info_view(model, now) else {
+        let keys = Keys::from(&self.keymap);
+        let Some(view) = info_view(model, now, keys) else {
             return self.draw_list(model, now);
         };
         let color = self.color;
         let overlay: &DashboardModel = model;
         self.terminal.draw(|frame| {
             render_info(frame, &view, color);
-            render_overlays(frame, overlay, color);
+            render_overlays(frame, overlay, color, keys);
         })?;
         Ok(())
     }
@@ -1604,7 +1611,12 @@ fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
 /// makes `?` work in the log/info views, not only the list).
 ///
 /// Each overlay is `Clear` + a bordered `Block` + a `Paragraph`, centered on the frame.
-fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bool) {
+fn render_overlays(
+    frame: &mut ratatui::Frame,
+    model: &DashboardModel,
+    color: bool,
+    keys: Keys<'_>,
+) {
     // The disconnected overlay outranks help: while detached help cannot be toggled (keys
     // are swallowed), but if it was already open when the daemon died, the lost-connection
     // notice is what the operator must see.
@@ -1645,7 +1657,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 lines.push(Line::from("Restart the daemon to reclaim the thread"));
                 lines.push(Line::from(""));
                 lines.push(hint_line(
-                    &[Hint::key("y", "force"), Hint::key("n", "cancel")],
+                    &confirm_hints(keys, "force"),
                     Style::default(),
                     color,
                 ));
@@ -1673,7 +1685,7 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
                 }
                 lines.push(Line::from(""));
                 lines.push(hint_line(
-                    &[Hint::key("y", "fire all"), Hint::key("n", "cancel")],
+                    &confirm_hints(keys, "fire all"),
                     Style::default(),
                     color,
                 ));
@@ -1682,10 +1694,26 @@ fn render_overlays(frame: &mut ratatui::Frame, model: &DashboardModel, color: bo
         };
         render_popup(frame, &title, lines, color);
     } else if model.is_help_open() {
-        let hints = help_lines(model.ui.view(), model.is_quitting());
+        let hints = help_lines(model.ui.view(), model.is_quitting(), keys);
         let lines = help_overlay_lines(&hints, color);
         render_popup(frame, "Help", lines, color);
     }
+}
+
+/// The confirm modal's accept/cancel key hints, `accept_label` naming what `y` does in
+/// this modal (`force` / `fire all`). Both glyphs come from the effective keymap's
+/// `confirm` scope — the same table [`translate_confirm_key`] dispatches on, so the modal
+/// can never advertise a key it would ignore. The cancel key's `Esc` alias stays
+/// unadvertised (one glyph per action, as everywhere else); an unbound action drops its
+/// hint.
+fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
+    [
+        keys.hint(act::CONFIRM_ACCEPT, accept_label),
+        keys.hint(act::CONFIRM_CANCEL, "cancel"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
@@ -2519,6 +2547,7 @@ fn translate_filter_key(key: KeyEvent) -> Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -2530,19 +2559,6 @@ mod tests {
 
     fn code(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    /// Build a lowered keymap from a `keys`-only config source — the seam the rebind tests
-    /// drive dispatch through (mirrors `validate.rs`'s `keymap_of`). A config with no
-    /// `keys { }` block yields [`Keymap::default`], so the plain per-surface helpers below
-    /// press against the default table.
-    fn keymap_of(src: &str) -> Keymap {
-        afkd_config::ConfigLoader::builder()
-            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .unwrap_or_else(|e| panic!("`{src}` should validate: {e:?}"))
-            .keymap
     }
 
     /// Translate in list mode (the common case): no overlay, not typing, not in the
@@ -3495,7 +3511,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let hints = help_lines(&view, false);
+            let hints = help_lines(&view, false, stock());
             let lines = help_overlay_lines(&hints, true);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
@@ -3542,7 +3558,7 @@ mod tests {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         m.apply_intent(UiIntent::FilterConfirm);
-        let v = list_view(&m, m.started);
+        let v = list_view(&m, m.started, stock());
         assert!(
             crate::legend::render_text(&v.footer).contains("(esc)"),
             "the affordance is present: {:?}",
@@ -3651,7 +3667,7 @@ mod tests {
     fn contextual_footer() -> Vec<Hint> {
         use crate::layout::list_view;
         let m = idle_service_model();
-        list_view(&m, m.started).footer
+        list_view(&m, m.started, stock()).footer
     }
 
     #[test]
@@ -3944,7 +3960,7 @@ mod tests {
 
         // The header cell reads `⊟ 📜 <long>.conf (2)`; the content-fit width folds it (the
         // suffix included), so the measured width reserves the whole suffixed cell.
-        let view = list_view(&m, now);
+        let view = list_view(&m, now, stock());
         let header = &view.rows[0];
         assert_eq!(header.service, format!("⊟ 📜 {long} (2)"));
         assert!(
@@ -4248,7 +4264,7 @@ mod tests {
         use crate::layout::list_view;
         let (w, h) = (20u16, 8u16);
         let m = idle_service_model();
-        let view = list_view(&m, m.started);
+        let view = list_view(&m, m.started, stock());
         assert!(
             legend::wrap_hints(&view.footer, w as usize).len()
                 > (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
@@ -4272,7 +4288,7 @@ mod tests {
         // AC "applies to the run view": the log-focus split footer wraps at 80 cols with
         // `q quit` still visible on some row (the wrap keeps every `keys label` hint intact).
         let (w, h) = (80u16, 24u16);
-        let footer = treeview::split_footer(Pane::Log, true, false);
+        let footer = treeview::split_footer(Pane::Log, true, false, stock());
         let rows = footer_rows(&footer, w, h);
         assert!(
             rows.len() >= 2,
@@ -5451,7 +5467,7 @@ mod tests {
         let (iw, ih) = (160u16, 24u16);
         let mut mi = m.clone();
         mi.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&mi, mi.started).expect("the info view is open");
+        let view = info_view(&mi, mi.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(iw, ih)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
@@ -5480,7 +5496,7 @@ mod tests {
         const NARROW: u16 = 86;
         let mut m = one_service_model();
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started).expect("the info view is open");
+        let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(NARROW, 24)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
@@ -5504,7 +5520,7 @@ mod tests {
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started).expect("the info view is open");
+        let view = info_view(&m, m.started, stock()).expect("the info view is open");
 
         // The (x, y) of the `O` of `Overview` inside its top-border line, and the x of a border
         // glyph (`─`) on the same line (there is always dash fill after the title).
@@ -5558,7 +5574,7 @@ mod tests {
         let svc = m.cards[0].name.clone();
         m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(8))
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
             .expect("the info view is open");
 
         let busy_cell = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
@@ -5645,7 +5661,7 @@ mod tests {
             m.started + std::time::Duration::from_secs(4),
         );
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(4))
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(4), stock())
             .expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
@@ -5743,7 +5759,7 @@ mod tests {
         m.cards[0].trigger_detail = format!("fswatch · glob {long}");
         m.cards[0].trigger_fields = vec![("glob".into(), long.clone())];
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started).expect("the info view is open");
+        let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| render_info(frame, &view, false))
@@ -5800,7 +5816,7 @@ mod tests {
         let svc = m.cards[0].name.clone();
         m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(8))
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
             .expect("the info view is open");
 
         // The (x, y) of the `▶` badge glyph on the State line — the cell right before `Busy`.
@@ -6212,7 +6228,7 @@ mod tests {
         assert!(m.is_confirming());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
@@ -6260,6 +6276,50 @@ mod tests {
     }
 
     #[test]
+    fn a_rebound_confirm_key_shows_in_the_modal() {
+        // The confirm modal's accept/cancel glyphs come from the same
+        // `confirm` scope `translate_confirm_key` dispatches on (slice 2 already proves the
+        // dispatch half), so a rebind is advertised, not just obeyed. Driven through the real
+        // render, and asserted for both verbs — force (`y force`) and fire (`y fire all`).
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let keymap = keymap_of("keys { confirm { accept a\ncancel v } }");
+        let (w, h) = (78u16, 24u16);
+        let modal = |verb: ConfirmVerb| {
+            let mut m = DashboardModel::seed(
+                "afkd.conf",
+                Instant::now(),
+                vec![CardModel::seed("noodles_dev", "trello", false)],
+            );
+            m.request_confirm(verb, vec!["noodles_dev".into()]);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, false, Keys::from(&keymap)))
+                .unwrap();
+            whole_buf(terminal.backend().buffer(), w, h)
+        };
+        let force = modal(ConfirmVerb::Force);
+        assert!(
+            force.contains("a force") && force.contains("v cancel"),
+            "the force modal advertises the bound keys: {force}"
+        );
+        assert!(
+            !force.contains("y force") && !force.contains("n cancel"),
+            "no stale glyph survives: {force}"
+        );
+        let fire = modal(ConfirmVerb::Fire { skipped: 0 });
+        assert!(
+            fire.contains("a fire all") && fire.contains("v cancel"),
+            "the fire modal advertises the bound keys: {fire}"
+        );
+        // Under a total rebind neither hint set keeps a default glyph.
+        let total = total_rebind();
+        let keys = Keys::from(&total);
+        assert_no_literal_key_survives(&confirm_hints(keys, "force"));
+        assert_no_literal_key_survives(&confirm_hints(keys, "fire all"));
+    }
+
+    #[test]
     fn confirm_modal_whitens_keys_structurally_without_brackets() {
         // The last `[y]`-bracket holdout: the confirm modal now renders its accept/cancel
         // keys the same way the footers do — the `y`/`n` glyph whitens *structurally* (no
@@ -6283,7 +6343,7 @@ mod tests {
         let m = seed();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, true))
+            .draw(|frame| render_overlays(frame, &m, true, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let mut y_cell: Option<(u16, u16)> = None;
@@ -6311,7 +6371,7 @@ mod tests {
         let m = seed();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let (yx, yy) = (0..h)
@@ -6347,7 +6407,7 @@ mod tests {
         assert!(m.is_confirming());
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
@@ -6409,7 +6469,7 @@ mod tests {
         m.request_confirm(ConfirmVerb::Fire { skipped: 0 }, names);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
@@ -6453,7 +6513,7 @@ mod tests {
             m.request_confirm(verb, targets);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
-                .draw(|frame| render_overlays(frame, &m, false))
+                .draw(|frame| render_overlays(frame, &m, false, stock()))
                 .unwrap();
             whole_buf(terminal.backend().buffer(), w, h)
         };
@@ -6510,7 +6570,7 @@ mod tests {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
         let now = m.started;
-        let view = list_view(m, now);
+        let view = list_view(m, now, stock());
         // Mirror the model's selection into ratatui's state each frame, as `draw_list`
         // does, so the `> ` selection marker renders (it rides the reserved column-0
         // gutter). Only the scroll offset persists across frames; the model stays the
@@ -7594,6 +7654,7 @@ mod tests {
                 Pane::Tree,
                 m.ui.tree_scroll().is_following(),
                 m.run_maximized(),
+                stock(),
             ))
         };
         assert!(
@@ -8286,7 +8347,7 @@ mod tests {
     ) -> Terminal<ratatui::backend::TestBackend> {
         use crate::layout::list_view;
         use ratatui::backend::TestBackend;
-        let view = list_view(m, now);
+        let view = list_view(m, now, stock());
         let mut state = TableState::default();
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -9233,13 +9294,13 @@ mod tests {
         assert!(m.is_help_open(), "the help overlay is open");
 
         let now = m.started;
-        let view = list_view(&m, now);
+        let view = list_view(&m, now, stock());
         let mut state = TableState::default();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {
                 render_list(frame, &view, &mut state, RunState::Running, false);
-                render_overlays(frame, &m, false);
+                render_overlays(frame, &m, false, stock());
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -9463,7 +9524,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
         let text = whole_buf(buf, w, h).to_lowercase();
@@ -9541,7 +9602,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_overlays(frame, &m, false))
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
             .unwrap();
         let text = whole_buf(terminal.backend().buffer(), w, h).to_lowercase();
         assert!(
@@ -9656,7 +9717,7 @@ mod tests {
             Pane::Log => m.ui.log_scroll().is_following(),
         };
         let maximized = m.run_maximized();
-        let footer = treeview::split_footer(focus, following, maximized);
+        let footer = treeview::split_footer(focus, following, maximized, stock());
         let footer_h = footer_rows(&footer, w, h).len() as u16;
         let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, maximized, focus);
         m.set_tree_viewport(geom.tree_body_h);
@@ -9700,8 +9761,12 @@ mod tests {
         );
         // Compute the two panes' vertical extents so we can prove each pane's content lands in
         // its own half (the tree above, the log below).
-        let footer_h =
-            footer_rows(&treeview::split_footer(Pane::Tree, true, false), w, h).len() as u16;
+        let footer_h = footer_rows(
+            &treeview::split_footer(Pane::Tree, true, false, stock()),
+            w,
+            h,
+        )
+        .len() as u16;
         let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
         let band = |rect: Rect| -> String {
             (rect.y..rect.y + rect.height)
@@ -9763,8 +9828,12 @@ mod tests {
         let bands = |m: &crate::model::DashboardModel| {
             let term = render_split_buf(m, w, h, true);
             let buf = term.backend().buffer().clone();
-            let footer_h =
-                footer_rows(&treeview::split_footer(Pane::Tree, true, false), w, h).len() as u16;
+            let footer_h = footer_rows(
+                &treeview::split_footer(Pane::Tree, true, false, stock()),
+                w,
+                h,
+            )
+            .len() as u16;
             let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
             let band = |rect: Rect| -> String {
                 (rect.y..rect.y + rect.height)
@@ -9884,8 +9953,12 @@ mod tests {
             "the hidden log's lines are gone: {whole:?}"
         );
         // Geometry: the tree band spans the whole body, the log band is zero-height.
-        let footer_h =
-            footer_rows(&treeview::split_footer(Pane::Tree, true, true), w, h).len() as u16;
+        let footer_h = footer_rows(
+            &treeview::split_footer(Pane::Tree, true, true, stock()),
+            w,
+            h,
+        )
+        .len() as u16;
         let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Tree);
         assert_eq!(geom.log.height, 0, "the hidden log band is zero-height");
         assert_eq!(
@@ -9923,8 +9996,12 @@ mod tests {
             !whole.contains("afkd_selfdev run"),
             "the hidden tree's node rows are gone: {whole:?}"
         );
-        let footer_h =
-            footer_rows(&treeview::split_footer(Pane::Log, true, true), w, h).len() as u16;
+        let footer_h = footer_rows(
+            &treeview::split_footer(Pane::Log, true, true, stock()),
+            w,
+            h,
+        )
+        .len() as u16;
         let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Log);
         assert_eq!(geom.tree.height, 0, "the hidden tree band is zero-height");
         assert_eq!(

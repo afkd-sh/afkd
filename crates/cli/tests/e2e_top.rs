@@ -242,6 +242,86 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
     );
 }
 
+/// Keybindings slice 3, end-to-end: the same `keys { }` rebind that drives dispatch is what
+/// the **footer and the `?` help overlay display**. The config moves
+/// `overview.service_stop` off `x` to `d`; the client renders `d stop` in its footer and
+/// `d  Stop service` in the overlay, with the stock `x` gone from both. This is the whole
+/// slice-3 chain on a real terminal: config → lowered `Keymap` → `Keys` → rendered glyph.
+///
+/// The overlay needle is **line-shaped**, not a substring: `help_overlay_lines` pads the key
+/// cell to the widest glyph in the legend, so `d Stop service` never appears contiguously.
+#[test]
+fn top_footer_and_help_show_the_rebound_key() {
+    let dir = dir_with_config(
+        r#"
+        keys { overview { service_stop d } }
+        service svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // The contextual footer for the selected `Idle` service names the *bound* stop key.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("d stop")),
+        "the footer never showed the rebound stop key; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("x stop"),
+        "the footer still shows the stale default glyph; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The `?` overlay pads its key column to the widest glyph in the legend and frames each
+    // row in the popup border, so `d Stop service` never appears contiguously. Read the key
+    // cell out of the row instead: strip the border, take the leading word.
+    tui.send(b"?");
+    let stop_key = |s: &str| -> Option<String> {
+        s.lines()
+            .find(|line| line.contains("Stop service"))
+            .map(|line| {
+                line.trim()
+                    .trim_matches('\u{2502}')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+    };
+    assert!(
+        tui.wait_until(BUDGET, |s| stop_key(s).as_deref() == Some("d")),
+        "the help overlay never showed the rebound stop key; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"?");
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// ADR-0070 Proof-3: the `Next` countdown, end-to-end over the wire, **re-arming live after a
 /// fire**. A daemon runs one autostart `interval { every 5s }` scheduler `svc`; the client
 /// attaches and the snapshot seeds a **bare** next-fire countdown (`\d+s`, no leading `~` —

@@ -2522,7 +2522,8 @@ mod tests {
         // Render both through the pure layout: the poller's `Next` is the bare countdown
         // (same form as a scheduler), the scheduler's is blank — the whole chain
         // (wire → seed → render).
-        let view = afkd_tui::list_view(&model, model.started);
+        let keymap = afkd_config::Keymap::default();
+        let view = afkd_tui::list_view(&model, model.started, afkd_tui::Keys::from(&keymap));
         let cell = |name: &str| {
             view.rows
                 .iter()
