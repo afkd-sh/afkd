@@ -116,7 +116,9 @@ source (`legend::wrap_hints` / the shell's `hint_line`) and the same key
 spellings, lowercase hint labels, and structural whitening — no per-surface
 re-implementation. The combined run view (ADR-0071) renders **one** focus-aware
 footer (`treeview::split_footer`) — the focused pane's nav hints plus a shared
-`Tab`/back/help/quit tail — not a footer per pane.
+`Tab`/`z`/back/help/quit tail — not a footer per pane. The `z` zoom key encodes its
+mode in the label (`zoom` split / `split` maximized, like `f follow ●/○`) with a
+trailing bare `· maximized` tag when a pane is zoomed (slice B).
 
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend

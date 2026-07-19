@@ -574,12 +574,19 @@ impl Shell {
             Pane::Tree => model.ui.tree_scroll().is_following(),
             Pane::Log => model.ui.log_scroll().is_following(),
         };
-        let footer = treeview::split_footer(focus, following);
+        let maximized = model.run_maximized();
+        let footer = treeview::split_footer(focus, following, maximized);
         let footer_h = footer_rows(&footer, size.width, size.height).len() as u16;
 
         // The four bands' geometry, computed once from the terminal size (which equals
-        // `frame.area()`, so the viewport stamps here match what `render_split` draws).
-        let geom = split_geometry(Rect::new(0, 0, size.width, size.height), footer_h);
+        // `frame.area()`, so the viewport stamps here match what `render_split` draws). A
+        // maximized pane owns the whole body; the hidden pane's viewport naturally stamps 0.
+        let geom = split_geometry(
+            Rect::new(0, 0, size.width, size.height),
+            footer_h,
+            maximized,
+            focus,
+        );
         model.set_tree_viewport(geom.tree_body_h);
         model.set_log_viewport(geom.log_body_h);
         // The physical-row eviction math in `apply_log` needs the log content width (ADR-0042).
@@ -619,6 +626,7 @@ impl Shell {
                 &log,
                 &footer,
                 focus,
+                maximized,
                 color,
             );
             render_overlays(frame, overlay, color);
@@ -1018,17 +1026,32 @@ struct SplitGeometry {
 /// pane · footer, the two panes an even 50/50 split of the body. **Pure** — a `ratatui`
 /// `Layout` over the given `area`, unit-tested without a terminal (the split's geometry twin
 /// of [`log_body_height`]/[`tree_content_width`]).
-fn split_geometry(area: Rect, footer_h: u16) -> SplitGeometry {
+///
+/// When `maximized` (slice B, `z`), the whole body band goes to the **focused** pane and the
+/// other pane gets a zero-**height** rect that keeps the full **width** — so the hidden pane's
+/// stamped `content_w` stays real (its builder can't hit a width-0 wrap edge) while its
+/// `*_body_h` falls to 0 through the existing `saturating_sub`. The header/footer bands and
+/// the split-mode 50/50 layout are unchanged.
+fn split_geometry(area: Rect, footer_h: u16, maximized: bool, focus: Pane) -> SplitGeometry {
     let bands = Layout::vertical([
         Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
         Constraint::Length(footer_h),
     ])
     .split(area);
-    let panes =
-        Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(bands[1]);
-    let tree = panes[0];
-    let log = panes[1];
+    let body = bands[1];
+    let (tree, log) = if maximized {
+        // The focused pane owns the whole body; the other collapses to zero height (full width).
+        let empty = Rect::new(body.x, body.y, body.width, 0);
+        match focus {
+            Pane::Tree => (body, empty),
+            Pane::Log => (empty, body),
+        }
+    } else {
+        let panes =
+            Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(body);
+        (panes[0], panes[1])
+    };
     SplitGeometry {
         header: bands[0],
         tree,
@@ -1380,15 +1403,23 @@ fn render_split(
     log: &LogView,
     footer: &[Hint],
     focus: Pane,
+    maximized: bool,
     color: bool,
 ) {
     let area = frame.area();
     let footer_lines = footer_rows(footer, area.width, area.height);
-    let geom = split_geometry(area, footer_lines.len() as u16);
+    let geom = split_geometry(area, footer_lines.len() as u16, maximized, focus);
 
     render_split_header(frame, header_row, cols, geom.header, color);
-    render_tree_pane(frame, tree, geom.tree, color, focus == Pane::Tree);
-    render_log_pane(frame, log, geom.log, focus == Pane::Log);
+    // When maximized, only the focused pane is drawn (the other's rect is zero-height); split
+    // mode draws both. The unfocused pane's zero-height rect would render nothing anyway, but
+    // skipping it keeps the intent explicit.
+    if !maximized || focus == Pane::Tree {
+        render_tree_pane(frame, tree, geom.tree, color, focus == Pane::Tree);
+    }
+    if !maximized || focus == Pane::Log {
+        render_log_pane(frame, log, geom.log, focus == Pane::Log);
+    }
 
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_lines
@@ -2145,7 +2176,8 @@ fn translate_info_key(key: KeyEvent) -> Control {
 }
 
 /// Combined run-view keys (ADR-0071): the surface-wide keys first — `q`/Ctrl-C quit, `Ctrl-R`
-/// reload, `Tab` switch focus, `o`/`Esc` back to the list, `?` help — then the nav keys route
+/// reload, `Tab` switch focus, `z` zoom/maximize the focused pane, `o`/`Esc` back to the list,
+/// `?` help — then the nav keys route
 /// to the **focused** pane ([`translate_tree_nav`] when `tree_focused`, else
 /// [`translate_log_nav`]). Splitting the shared keys out here (rather than duplicating them in
 /// each pane map) is what lets the nav maps be pure per-pane vocab. Emits pure [`UiIntent`]s
@@ -2157,6 +2189,9 @@ fn translate_split_key(tree_focused: bool, key: KeyEvent) -> Control {
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
         // `Tab` flips which pane the nav keys drive (ADR-0071).
         KeyCode::Tab => Control::Intent(UiIntent::RunFocusToggle),
+        // `z` (tmux-style) maximizes the focused pane to full height / returns to the split
+        // (ADR-0071 slice B), under either focus.
+        KeyCode::Char('z') => Control::Intent(UiIntent::RunZoomToggle),
         KeyCode::Char('q') => Control::Quit,
         // `o` (the open key) and `Esc` both back out to the list — the run view is one view,
         // so leaving it returns whole (the old node→log `o`-drill is retired).
@@ -2820,8 +2855,10 @@ mod tests {
         assert_eq!(treeview(key('q')), Control::Quit);
         assert_eq!(treeview(ctrl('c')), Control::Quit);
         assert_eq!(treeview(ctrl('r')), Control::Reload);
+        // `z` maximizes/zooms the focused pane (ADR-0071 slice B).
+        assert_eq!(treeview(key('z')), Control::Intent(UiIntent::RunZoomToggle));
         // An unbound key is inert (never falls through to the list).
-        assert_eq!(treeview(key('z')), Control::Continue);
+        assert_eq!(treeview(key('x')), Control::Continue);
     }
 
     #[test]
@@ -3706,7 +3743,7 @@ mod tests {
         // AC "applies to the run view": the log-focus split footer wraps at 80 cols with
         // `q quit` still visible on some row (the wrap keeps every `keys label` hint intact).
         let (w, h) = (80u16, 24u16);
-        let footer = treeview::split_footer(Pane::Log, true);
+        let footer = treeview::split_footer(Pane::Log, true, false);
         let rows = footer_rows(&footer, w, h);
         assert!(
             rows.len() >= 2,
@@ -6614,6 +6651,7 @@ mod tests {
             crate::legend::render_text(&treeview::split_footer(
                 Pane::Tree,
                 m.ui.tree_scroll().is_following(),
+                m.run_maximized(),
             ))
         };
         assert!(
@@ -8627,9 +8665,10 @@ mod tests {
             Pane::Tree => m.ui.tree_scroll().is_following(),
             Pane::Log => m.ui.log_scroll().is_following(),
         };
-        let footer = treeview::split_footer(focus, following);
+        let maximized = m.run_maximized();
+        let footer = treeview::split_footer(focus, following, maximized);
         let footer_h = footer_rows(&footer, w, h).len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h);
+        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, maximized, focus);
         m.set_tree_viewport(geom.tree_body_h);
         m.set_log_viewport(geom.log_body_h);
         m.set_log_content_width(geom.log_content_w);
@@ -8642,7 +8681,11 @@ mod tests {
         let cols: Vec<Column> = visible_columns().collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, color))
+            .draw(|frame| {
+                render_split(
+                    frame, &header, &cols, &tree, &log, &footer, focus, maximized, color,
+                )
+            })
             .unwrap();
         terminal
     }
@@ -8667,8 +8710,9 @@ mod tests {
         );
         // Compute the two panes' vertical extents so we can prove each pane's content lands in
         // its own half (the tree above, the log below).
-        let footer_h = footer_rows(&treeview::split_footer(Pane::Tree, true), w, h).len() as u16;
-        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h);
+        let footer_h =
+            footer_rows(&treeview::split_footer(Pane::Tree, true, false), w, h).len() as u16;
+        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
         let band = |rect: Rect| -> String {
             (rect.y..rect.y + rect.height)
                 .map(|y| row_text(buf, y, w))
@@ -8743,5 +8787,120 @@ mod tests {
             title_modifier(&log_focused, "Tree").contains(Modifier::DIM),
             "the unfocused tree pane title is dim"
         );
+    }
+
+    #[test]
+    fn zoom_expands_the_focused_tree_to_full_body_and_hides_the_log() {
+        // AC (ADR-0071 slice B): with the tree focused, `z` maximizes it to the full body
+        // height and hides the log. Header + footer stay pinned; only the body split collapses.
+        let (w, h) = (120u16, 40u16);
+        let mut m = split_fixture(Pane::Tree);
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(m.run_maximized(), "z maximized the tree pane");
+        let term = render_split_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        // The header (row 0) and footer stay pinned.
+        assert!(
+            row_text(buf, 0, w).contains("svc"),
+            "the header row stays pinned when maximized: {:?}",
+            row_text(buf, 0, w)
+        );
+        let whole = whole_buf(buf, w, h);
+        assert!(
+            whole.contains("z split") && whole.contains("maximized"),
+            "the footer reflects the maximized mode: {whole:?}"
+        );
+        // The tree owns the whole body; the log pane's title + its lines are gone.
+        assert!(whole.contains("Tree"), "the tree pane title renders");
+        assert!(
+            whole.contains("afkd_selfdev run"),
+            "a tree node row renders full-height: {whole:?}"
+        );
+        assert!(
+            !whole.contains("compiling crate"),
+            "the hidden log's lines are gone: {whole:?}"
+        );
+        // Geometry: the tree band spans the whole body, the log band is zero-height.
+        let footer_h =
+            footer_rows(&treeview::split_footer(Pane::Tree, true, true), w, h).len() as u16;
+        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Tree);
+        assert_eq!(geom.log.height, 0, "the hidden log band is zero-height");
+        assert_eq!(
+            geom.tree.height,
+            h - TITLE_ROWS - footer_h,
+            "the tree pane fills the whole body band"
+        );
+        assert_eq!(
+            geom.log.width, geom.tree.width,
+            "the hidden pane keeps width"
+        );
+    }
+
+    #[test]
+    fn zoom_expands_the_focused_log_to_full_body_and_hides_the_tree() {
+        // AC (ADR-0071 slice B): the symmetric case — log focused, `z` maximizes the log and
+        // hides the tree.
+        let (w, h) = (120u16, 40u16);
+        let mut m = split_fixture(Pane::Log);
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(m.run_maximized(), "z maximized the log pane");
+        let term = render_split_buf(&m, w, h, true);
+        let buf = term.backend().buffer();
+        assert!(
+            row_text(buf, 0, w).contains("svc"),
+            "the header row stays pinned when maximized"
+        );
+        let whole = whole_buf(buf, w, h);
+        assert!(whole.contains("Log"), "the log pane title renders");
+        assert!(
+            whole.contains("compiling crate"),
+            "the log lines render full-height: {whole:?}"
+        );
+        assert!(
+            !whole.contains("afkd_selfdev run"),
+            "the hidden tree's node rows are gone: {whole:?}"
+        );
+        let footer_h =
+            footer_rows(&treeview::split_footer(Pane::Log, true, true), w, h).len() as u16;
+        let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, true, Pane::Log);
+        assert_eq!(geom.tree.height, 0, "the hidden tree band is zero-height");
+        assert_eq!(
+            geom.log.height,
+            h - TITLE_ROWS - footer_h,
+            "the log pane fills the whole body band"
+        );
+    }
+
+    #[test]
+    fn un_zoom_restores_the_even_split() {
+        // AC (ADR-0071 slice B): toggling zoom off returns to the 50/50 split — both pane
+        // titles and both panes' content show again, guarding the round trip.
+        let (w, h) = (120u16, 40u16);
+        let mut m = split_fixture(Pane::Tree);
+        m.apply_intent(UiIntent::RunZoomToggle);
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(!m.run_maximized(), "z again returned to the split");
+        let whole = whole_buf(render_split_buf(&m, w, h, true).backend().buffer(), w, h);
+        assert!(whole.contains("Tree"), "the tree pane returns: {whole:?}");
+        assert!(whole.contains("Log"), "the log pane returns: {whole:?}");
+        assert!(
+            whole.contains("afkd_selfdev run") && whole.contains("compiling crate"),
+            "both panes' content shows again: {whole:?}"
+        );
+        assert!(whole.contains("z zoom"), "the footer advertises zoom again");
+    }
+
+    #[test]
+    fn z_in_the_split_view_toggles_zoom_under_either_focus() {
+        // AC (ADR-0071 slice B): `z` maps to `RunZoomToggle` in the run view under either
+        // focus, and is inert in the list / info views (which never bind it).
+        for tree_focused in [true, false] {
+            assert!(matches!(
+                translate_split_key(tree_focused, key('z')),
+                Control::Intent(UiIntent::RunZoomToggle)
+            ));
+        }
+        assert!(matches!(translate_list_key(key('z')), Control::Continue));
+        assert!(matches!(translate_info_key(key('z')), Control::Continue));
     }
 }

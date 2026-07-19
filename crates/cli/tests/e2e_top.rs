@@ -347,6 +347,110 @@ fn top_split_shows_header_tree_and_log_and_tab_switches_focus() {
     );
 }
 
+/// The run-view **zoom/maximize** toggle end-to-end (ADR-0071 slice B): `z` in the combined
+/// run view maximizes the FOCUSED pane to full body height (hiding the other), `Tab` swaps
+/// which pane is shown full-height, and `z` again returns to the 50/50 split. The
+/// discriminators are the pane titles + the footer mode word: split shows both `Tree`+`Log`
+/// and advertises `z zoom` (no `maximized`); tree-max shows `Tree` but not `Log` and names
+/// `maximized`; log-max the mirror. Drives the real attach → fire → split render → key path,
+/// so the geometry collapse is *observed* over the wire, not asserted on a fixture. The
+/// config gives the tree distinct labels (the `run_cmd` text) and the log a distinct line
+/// (`FAILOUT`, a fire's stdout) so each maximized pane is identifiable by its own content.
+#[test]
+fn top_zoom_maximizes_the_focused_pane_and_toggles_back() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 200ms }
+          run {
+            run_cmd "echo SIB''LINGOUT"
+            run_cmd "echo FAI''LOUT; false"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the client never rendered the svc row; last screen:\n{}",
+        tui.screen()
+    );
+    // Step off the group header onto the svc member, then open the combined run view (`o`).
+    tui.send(b"j");
+    tui.send(b"o");
+    // (1) split: both panes + the log line show, and the footer advertises `z zoom` — no pane
+    // is maximized yet.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("Log")
+            && s.contains("FAILOUT")
+            && s.contains("z zoom")
+            && !s.contains("maximized")),
+        "the run view never opened as a split advertising zoom; last screen:\n{}",
+        tui.screen()
+    );
+    // (2) tree-max: `z` maximizes the focused (tree) pane to full height — the `Tree` title and
+    // its node rows stay while the `Log` pane title is gone, and the footer names `maximized`.
+    // (The failed leaf's own output is auto-expanded inline in the tree, so a log *line* is not
+    // a discriminator here — the pane titles are.)
+    tui.send(b"z");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("echo SIB")
+            && s.contains("maximized")
+            && !s.contains("Log")),
+        "`z` never maximized the tree pane (log pane still visible); last screen:\n{}",
+        tui.screen()
+    );
+    // (3) log-max: `Tab` (still maximized) swaps the shown pane to the log — full height with
+    // its `Log` title and `FAILOUT` line, the `Tree` title gone, still `maximized`.
+    tui.send(b"\t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log")
+            && s.contains("FAILOUT")
+            && s.contains("maximized")
+            && !s.contains("Tree")),
+        "`Tab` never swapped the maximized pane to the log; last screen:\n{}",
+        tui.screen()
+    );
+    // (4) back to split: `z` returns to the 50/50 split — both titles + the log line again, the
+    // footer back to `z zoom` with no `maximized`.
+    tui.send(b"z");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("Log")
+            && s.contains("FAILOUT")
+            && s.contains("z zoom")
+            && !s.contains("maximized")),
+        "`z` never returned to the even split; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The run-tree **scrollbar**: a run tree taller than the pane shows the
 /// `░`/`█` gutter in its last column — the same 1-column scrollbar the log view carries
 /// (ADR-0027), driven by the *shared* `scrollbar` thumb helper. A short PTY (14 rows → a

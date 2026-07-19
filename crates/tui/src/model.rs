@@ -616,6 +616,11 @@ pub enum UiIntent {
     /// Toggle which [`Pane`](crate::model::Pane) owns the run view's keys (`Tab`, ADR-0071):
     /// flip focus between the tree pane and the log pane. A no-op outside the run view.
     RunFocusToggle,
+    /// Toggle **zoom** in the run view (`z`, ADR-0071 slice B): maximize the focused
+    /// [`Pane`](crate::model::Pane) to the full body height (hiding the other pane), or return
+    /// to the even 50/50 split. The maximized pane follows focus, so `Tab` while zoomed swaps
+    /// which pane is shown full-height. A no-op outside the run view.
+    RunZoomToggle,
     /// Move the run-tree cursor one visible row up (`k`/`↑`); a no-op outside the tree.
     TreeCursorUp,
     /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
@@ -1264,6 +1269,17 @@ pub struct UiState {
     /// and is not tracked here. Per-session, client-side; cleared on every (re)enter of the
     /// tree view, like [`tree_overrides`](Self::tree_overrides).
     tree_body_expanded: BTreeSet<u64>,
+    /// Whether the run view's **focused** pane is maximized/zoomed to the full body height,
+    /// hiding the other pane (ADR-0071 slice B, `z`). A run-view layout field beside its
+    /// scroll siblings ([`tree_scroll`](Self::tree_scroll)/[`log_scroll`](Self::log_scroll))
+    /// — not enum payload, so the enum keeps carrying only `service`+`focus`. The maximized
+    /// pane is always the focused one, so this is a single bool (not "which pane"): `Tab`
+    /// keeps it set and swaps `focus`, so the shown pane swaps. Reset to split (`false`) on
+    /// every (re)enter of the run view ([`enter_run_view`](DashboardModel::enter_run_view)).
+    /// The stamped viewports are pure assignments and the scroll offset lives in the
+    /// `TreeScroll`/`LogScroll` value, so zoom/un-zoom only grows/shrinks a pane's viewport —
+    /// each pane keeps its own scroll position across the toggle with no save/restore.
+    run_maximized: bool,
 }
 
 impl UiState {
@@ -2087,6 +2103,13 @@ impl DashboardModel {
         self.ui.view.run_focus()
     }
 
+    /// Whether the run view's focused pane is maximized/zoomed to full body height (ADR-0071
+    /// slice B). The shell reads this to route the split geometry + footer + render to full-vs-
+    /// half. Always `false` outside the run view (the flag is reset on every (re)enter).
+    pub fn run_maximized(&self) -> bool {
+        self.ui.view.is_run() && self.ui.run_maximized
+    }
+
     /// The card whose log is currently shown, if in the log view (ADR-0027).
     pub fn log_card(&self) -> Option<&CardModel> {
         let service = self.ui.view.log_service()?;
@@ -2336,6 +2359,7 @@ impl DashboardModel {
             UiIntent::TreeOpen => self.enter_run_view(),
             UiIntent::TreeExit => self.exit_run_view(),
             UiIntent::RunFocusToggle => self.toggle_run_focus(),
+            UiIntent::RunZoomToggle => self.toggle_run_zoom(),
             UiIntent::TreeCursorUp => {
                 if self.ui.view.is_tree() {
                     self.move_tree_cursor(|cur, _| cur.saturating_sub(1));
@@ -2597,6 +2621,7 @@ impl DashboardModel {
             self.ui.tree_body_expanded.clear();
             self.ui.tree_scroll = TreeScroll::Following;
             self.ui.log_scroll = LogScroll::default();
+            self.ui.run_maximized = false;
             self.ui.tree_cursor = self
                 .tree_card()
                 .and_then(|card| card.trace.roots().first().copied());
@@ -2618,6 +2643,18 @@ impl DashboardModel {
                 Pane::Tree => Pane::Log,
                 Pane::Log => Pane::Tree,
             };
+        }
+    }
+
+    /// Toggle run-view **zoom** (`z`, ADR-0071 slice B): maximize the focused pane to the full
+    /// body height (hiding the other) or return to the even split. The maximized pane follows
+    /// [`focus`](Pane), so this is a single bool; a stray `z` outside the run view is inert
+    /// (mirrors [`toggle_run_focus`](Self::toggle_run_focus)). Touches no scroll state — the
+    /// hidden pane's offset is frozen and the shown pane's viewport re-clamps only on the next
+    /// nav op — so each pane keeps its own scroll position across the toggle.
+    fn toggle_run_zoom(&mut self) {
+        if self.ui.view.is_run() {
+            self.ui.run_maximized = !self.ui.run_maximized;
         }
     }
 
@@ -3654,6 +3691,75 @@ mod tests {
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         m.apply_intent(UiIntent::TreeOpen);
         assert!(!m.is_run_view());
+    }
+
+    #[test]
+    fn zoom_toggles_maximized_gated_to_the_run_view_and_reset_on_reentry() {
+        // AC (ADR-0071 slice B): `RunZoomToggle` flips maximized on/off inside the run view,
+        // is inert in the list, and every (re)entry opens un-maximized (split).
+        let mut m = model();
+        topen(&mut m, "svc", 1, None, "greet");
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(!m.run_maximized(), "zoom is a no-op in the list");
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(
+            !m.run_maximized(),
+            "the run view opens split (un-maximized)"
+        );
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(m.run_maximized(), "z maximizes the focused pane");
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(!m.run_maximized(), "z again returns to the split");
+        // Re-enter: a maximized run view resets to split on the next open.
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(m.run_maximized());
+        m.apply_intent(UiIntent::TreeExit);
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(!m.run_maximized(), "re-entry resets to split");
+    }
+
+    #[test]
+    fn zoom_toggle_preserves_each_panes_scroll_position() {
+        // AC (ADR-0071 slice B): the maximized pane keeps its own scroll position across the
+        // toggle.
+        let mut m = model();
+        m.set_log_content_width(80);
+        topen(&mut m, "svc", 1, None, "greet");
+        topen(&mut m, "svc", 2, Some(1), "tools/bcx");
+        topen(&mut m, "svc", 3, Some(2), "grandchild");
+        for i in 0..40 {
+            tpush(&mut m, "svc", Some(1), &format!("line {i}"));
+        }
+        m.set_log_viewport(5);
+        m.set_tree_viewport(3);
+        m.apply_intent(UiIntent::TreeOpen);
+        // Move the tree cursor off the first root (freezes tree follow), then flip to the log
+        // pane and scroll it (freezes log follow) so both panes hold a non-default scroll.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::RunFocusToggle);
+        m.apply_intent(UiIntent::LogScrollUp);
+        let (tree_scroll, tree_cursor, log_scroll) = (
+            m.ui.tree_scroll().clone(),
+            m.ui.tree_cursor,
+            m.ui.log_scroll().clone(),
+        );
+        assert!(!log_scroll.is_following(), "the log is frozen mid-scroll");
+        assert!(
+            !tree_scroll.is_following(),
+            "the tree is frozen off-frontier"
+        );
+        // Zoom the (log-focused) pane full-height, then back to split.
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(m.run_maximized());
+        m.apply_intent(UiIntent::RunZoomToggle);
+        assert!(!m.run_maximized());
+        assert_eq!(
+            m.ui.tree_scroll(),
+            &tree_scroll,
+            "tree scroll survives zoom"
+        );
+        assert_eq!(m.ui.tree_cursor, tree_cursor, "tree cursor survives zoom");
+        assert_eq!(m.ui.log_scroll(), &log_scroll, "log scroll survives zoom");
     }
 
     #[test]
