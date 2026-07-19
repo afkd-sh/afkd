@@ -268,7 +268,8 @@ pub enum HeaderStatus {
         /// All configured services — the `/total` denominator (and `total − alive` = `down`).
         total: usize,
     },
-    /// Quitting: `draining <n> in-flight`, in the same left-cluster slot (never collapses).
+    /// Quitting: `Quitting <uptime>` with an optional ` (<n> busy)` suffix riding the label,
+    /// suppressed at `n == 0` (mirroring the `M down`-nonzero rule) — no health tally, no `·`.
     Draining(usize),
 }
 
@@ -351,7 +352,16 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
                 format!("{alive} up")
             }
         }
-        HeaderStatus::Draining(n) => format!("draining {n} in-flight"),
+        // The drain count rides the `Quitting <uptime>` label as a compact suffix (no ` · `
+        // health cluster), suppressed at zero like the `M down` slot.
+        HeaderStatus::Draining(n) => {
+            let suffix = if n > 0 {
+                format!(" ({n} busy)")
+            } else {
+                String::new()
+            };
+            return format!(" {} {}{suffix}", h.state_word, h.uptime);
+        }
     };
     format!(" {} {} · {health}", h.state_word, h.uptime)
 }
@@ -4384,9 +4394,9 @@ mod tests {
             elapsed_of(settled),
         );
 
-        // The header still announces quitting + the one in-flight service. The run-state
-        // word is capitalized (ADR-0032); the `draining 1 in-flight` connector clause is
-        // deliberately still lowercase (a pin that the recase did not bleed into prose).
+        // The header still announces quitting + the one in-flight service. The run-state word
+        // is capitalized (ADR-0032); the drain count rides the label as a compact `(1 busy)`
+        // suffix, not the old lowercase `draining 1 in-flight` clause.
         assert_eq!(v.header.dot, "◓");
         assert_eq!(v.header.state_word, "Quitting");
         assert_eq!(v.header.status, HeaderStatus::Draining(1));
@@ -4396,7 +4406,12 @@ mod tests {
             header_text(&v),
         );
         assert!(
-            header_text(&v).contains("draining 1 in-flight"),
+            header_text(&v).contains("(1 busy)"),
+            "got {:?}",
+            header_text(&v),
+        );
+        assert!(
+            !header_text(&v).contains("in-flight"),
             "got {:?}",
             header_text(&v),
         );
@@ -4671,15 +4686,48 @@ mod tests {
     #[test]
     fn quitting_header_counts_a_stopping_in_flight_service() {
         // AC-A2: a still-`Stopping` service with a live fire is one a forced shutdown would
-        // interrupt, so the header counts it — `draining 1 in-flight`, not `0`.
+        // interrupt, so the header counts it — the `(1 busy)` suffix, not `(0 busy)`/nothing.
         let m = quitting_with_a_stopping_in_flight_service();
         let v = view(&m, m.started);
         assert_eq!(v.header.status, HeaderStatus::Draining(1));
         assert!(
-            header_text(&v).contains("draining 1 in-flight"),
+            header_text(&v).contains("◓ Quitting"),
             "got {:?}",
             header_text(&v),
         );
+        assert!(
+            header_text(&v).contains("(1 busy)"),
+            "got {:?}",
+            header_text(&v),
+        );
+        assert!(
+            !header_text(&v).contains("in-flight"),
+            "got {:?}",
+            header_text(&v),
+        );
+    }
+
+    #[test]
+    fn quitting_header_omits_the_busy_suffix_when_nothing_in_flight() {
+        // AC: a quit with 0 in-flight reads a calm `◓ Quitting <elapsed>` — no `(0 busy)`, no
+        // parens, no `·` health cluster, no leftover `in-flight` jargon. Mirrors the
+        // `M down`-only-when-nonzero suppression on the running health slot.
+        let mut m = model();
+        m.begin_quitting();
+        let v = view(&m, m.started);
+        assert_eq!(v.header.status, HeaderStatus::Draining(0));
+        assert!(
+            header_text(&v).contains("◓ Quitting"),
+            "got {:?}",
+            header_text(&v),
+        );
+        for needle in ["(", "busy", "in-flight"] {
+            assert!(
+                !header_text(&v).contains(needle),
+                "expected no {needle:?}, got {:?}",
+                header_text(&v),
+            );
+        }
     }
 
     #[test]

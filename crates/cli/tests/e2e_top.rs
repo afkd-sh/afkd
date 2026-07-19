@@ -51,7 +51,7 @@
 //!   half is `-i`-only; the clean-exit tail is the `detach_and_drain` assertion every `top_…`
 //!   test already carries.
 //! - `interactive_quit_drain_counts_and_styles_a_stopping_service` — asserts the **drain
-//!   frame** (`draining N in-flight`, forced exit 130). The client `q` detaches, so there is
+//!   frame** (`Quitting <elapsed> (N busy)`, forced exit 130). The client `q` detaches, so there is
 //!   no drain path. The force-confirm modal and the `a` abort escape hatch have been
 //!   **removed** end to end (there is no TUI force/abort surface and no wire verb for it).
 //! - `interactive_abort_key_returns_to_dashboard_without_restarting`,
@@ -3543,11 +3543,12 @@ fn top_reattach_mid_drain_still_reads_quitting() {
     // A single SIGTERM drains the daemon — the case that produced no wire signal today.
     signal_child(&daemon, libc::SIGTERM);
 
-    // First attach, mid-drain: the header reads `Quitting`, not `Running`.
+    // First attach, mid-drain: the header reads `Quitting`, not `Running`, and the one
+    // blocking fire rides the label as a compact `(1 busy)` suffix (not `draining 1 in-flight`).
     let first = spawn_captured(dir.path(), &["top"]);
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("Quitting")),
-        "an attach mid-drain never rendered Quitting; last screen:\n{}",
+        first.wait_until(BUDGET, |s| s.contains("Quitting") && s.contains("(1 busy)")),
+        "an attach mid-drain never rendered `Quitting … (1 busy)`; last screen:\n{}",
         first.screen()
     );
     // Detach the first client (exit 0); the daemon keeps draining.
