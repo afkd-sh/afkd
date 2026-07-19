@@ -46,6 +46,10 @@ pub struct LogView {
     /// The scrollbar geometry for the body chunk (ADR-0027): the thumb's offset and
     /// length in rows. `None` when everything fits (no scrollbar drawn).
     pub scrollbar: Option<Scrollbar>,
+    /// The current **node scope** the log pane is filtered to (ADR-0071 slice C): the tree
+    /// cursor node's [`node_line`](crate::treeview::node_line) label when scoping is on, or
+    /// `None` for the whole-service log.
+    pub scope: Option<String>,
 }
 
 /// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `now` measures the
@@ -67,9 +71,14 @@ pub fn log_view(
     let card = model.log_card()?;
     let scroll = model.ui.log_scroll();
 
-    // Expand the whole ring into physical rows (markers + wrapped lines); all the
-    // scroll math below is over this width-coupled physical sequence.
-    let rows = expand(&card.log, content_width);
+    // The live node scope (ADR-0071 slice C): `Some(id)` filters the ring to the tree
+    // cursor's own output, `None` renders the whole service. Resolved off the cursor each
+    // frame, so moving the tree cursor makes the log pane follow with no extra wiring.
+    let scope_node = model.log_scope_node();
+
+    // Expand the (optionally scoped) ring into physical rows (markers + wrapped lines); all
+    // the scroll math below is over this width-coupled physical sequence.
+    let rows = expand(&card.log, content_width, scope_node);
     let total = rows.len();
     let viewport = viewport.max(1);
     let top = scroll.top_line(total, viewport);
@@ -105,6 +114,7 @@ pub fn log_view(
         title,
         lines,
         scrollbar,
+        scope: model.log_scope_label(),
     })
 }
 
@@ -221,15 +231,28 @@ pub(crate) fn wrap_rows_of(entry: &LogEntry, width: usize) -> usize {
     wrap_rows(&render_line(entry), width)
 }
 
-/// The number of physical rows the whole `ring` occupies at `width` — the leading
-/// marker, one marker per civil-day rollover, plus each entry's wrapped row span
-/// (ADR-0042). The same count [`expand`] produces, computed **without** building the
-/// row strings, so the model's scroll math ([`apply_intent`](DashboardModel::apply_intent))
-/// clamps against the physical total that `log_view` renders. `0` for an empty ring.
-pub(crate) fn physical_rows(ring: &LogRing, width: usize) -> usize {
+/// The ring entries the log pane renders, oldest → newest: the whole ring when `scope` is
+/// `None`, or just the entries the tree cursor node emitted when `scope` is `Some(id)`
+/// (ADR-0071 slice C) — the shared [`node_entries`](LogRing::node_entries) filter the
+/// run-tree body rows also fold. A scope with no own output yields an empty slice (an honest
+/// `0–0/0` scoped view).
+fn scoped_entries(ring: &LogRing, scope: Option<u64>) -> Vec<&LogEntry> {
+    match scope {
+        None => ring.iter().collect(),
+        Some(node) => ring.node_entries(node).collect(),
+    }
+}
+
+/// The number of physical rows the `ring` occupies at `width` under the current `scope` — the
+/// leading marker, one marker per civil-day rollover, plus each entry's wrapped row span
+/// (ADR-0042), computed over the scope-filtered sequence. The same count [`expand`] produces,
+/// computed **without** building the row strings, so the model's scroll math
+/// ([`apply_intent`](DashboardModel::apply_intent)) clamps against the physical total that
+/// `log_view` renders. `0` for an empty (or empty-scoped) ring.
+pub(crate) fn physical_rows(ring: &LogRing, width: usize, scope: Option<u64>) -> usize {
     let mut rows = 0;
     let mut prev_date: Option<(i32, u8, u8)> = None;
-    for entry in ring.iter() {
+    for entry in scoped_entries(ring, scope) {
         let date = civil_date(&entry.stamp);
         if Some(date) != prev_date {
             rows += 1;
@@ -240,16 +263,18 @@ pub(crate) fn physical_rows(ring: &LogRing, width: usize) -> usize {
     rows
 }
 
-/// Expand the whole `ring` into its physical-row sequence (ADR-0042): iterate entries
-/// oldest → newest, and before an entry whose civil date differs from the previous one
-/// push a `-- YYYY-MM-DD --` marker — which yields a **leading** marker before the first
-/// entry and one at every day rollover — then push the entry's display-width-wrapped
-/// rows. Markers are single physical rows (never wrapped). The result is the exact row
-/// sequence the scroll math (window, range, scrollbar) counts over.
-fn expand(ring: &LogRing, width: usize) -> Vec<String> {
+/// Expand the `ring` into its physical-row sequence under the current `scope` (ADR-0042):
+/// iterate the scope-filtered entries oldest → newest, and before an entry whose civil date
+/// differs from the previous one push a `-- YYYY-MM-DD --` marker — which yields a **leading**
+/// marker before the first entry and one at every day rollover — then push the entry's
+/// display-width-wrapped rows. Markers are single physical rows (never wrapped). The markers
+/// are computed over the **scoped** subsequence, so a scoped view's day markers head only the
+/// dates that node's lines span. The result is the exact row sequence the scroll math (window,
+/// range, scrollbar) counts over.
+fn expand(ring: &LogRing, width: usize, scope: Option<u64>) -> Vec<String> {
     let mut rows = Vec::new();
     let mut prev_date: Option<(i32, u8, u8)> = None;
-    for entry in ring.iter() {
+    for entry in scoped_entries(ring, scope) {
         let date = civil_date(&entry.stamp);
         if Some(date) != prev_date {
             rows.push(day_marker(&entry.stamp));
@@ -389,7 +414,7 @@ mod tests {
             text: "b".into(),
             node: None,
         });
-        let rows = expand(&ring, 80);
+        let rows = expand(&ring, 80, None);
         assert_eq!(rows[0], MARK_26);
         assert_eq!(rows[1], r("a"));
         assert_eq!(rows[2], "-- 2026-06-27 --");
@@ -407,7 +432,7 @@ mod tests {
             text: "b".into(),
             node: None,
         });
-        let rows = expand(&same, 80);
+        let rows = expand(&same, 80, None);
         assert_eq!(rows, vec![MARK_26.to_string(), r("a"), r("b")]);
     }
 
@@ -428,7 +453,7 @@ mod tests {
             text: "b".into(),
             node: None,
         });
-        let rows = expand(&ring, 80);
+        let rows = expand(&ring, 80, None);
         assert_eq!(rows[0], "-- 2026-06-27 --");
         assert_eq!(rows[1], r("b"));
         // No stored entry is ever a marker string.
@@ -521,7 +546,7 @@ mod tests {
             text: "a long same-day line that surely wraps past twenty display columns".into(),
             node: None,
         });
-        let rows = expand(&ring, 20);
+        let rows = expand(&ring, 20, None);
         assert!(rows.len() > 2, "the long line wraps: {rows:?}");
         // Row 0 is the day marker, row 1 the timestamp-led first row of the wrapped line.
         assert!(rows[0].starts_with("-- "), "day marker: {:?}", rows[0]);
@@ -546,14 +571,153 @@ mod tests {
 
     // ---- ADR-0027/0042 layout + physical-row scroll -------------------------
 
-    /// `first_row_of_node` returns the physical-row offset of a node's first line — the
-    /// leading marker + preceding lines, stopping at the first entry tagged with the node;
-    /// `None` when the ring holds no line for it (evicted / none captured).
+    /// Outside the run view there is no logged service, so `log_view` lays nothing out.
     #[test]
     fn no_log_view_yields_none() {
         let m = model_with_log("svc", 3);
         // Still in the list view → no log layout.
         assert!(log_view(&m, m.started, 10, 70).is_none());
+    }
+
+    /// ADR-0071 slice C: the neutral [`LogView`] carries the current scope label — the
+    /// shell paints it as the pane title (`Log · <node>` vs `Log · all`). `None` unscoped,
+    /// `Some(node_line)` when scoped to the tree cursor's node.
+    #[test]
+    fn scope_field_carries_the_cursor_node_label() {
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = model_with_log("svc", 0);
+        // Fold a one-node tree so the run-view cursor has a node to scope to.
+        m.apply_trace(
+            "svc",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "cargo build --workspace".into(),
+                    detail: String::new(),
+                },
+                at: stamp(),
+            },
+        );
+        m.set_log_viewport(10);
+        m.set_log_content_width(80);
+        m.apply_intent(UiIntent::TreeOpen); // run view, cursor on node 1
+        assert_eq!(
+            log_view(&m, m.started, 10, 80).unwrap().scope,
+            None,
+            "unscoped → no scope label"
+        );
+        m.apply_intent(UiIntent::RunScopeToggle); // scope to the cursor node
+        assert_eq!(
+            log_view(&m, m.started, 10, 80).unwrap().scope.as_deref(),
+            Some("cargo build --workspace"),
+            "scoped → the cursor node's node_line",
+        );
+    }
+
+    /// Parity (duplicated surface): the scoped log pane and the run-tree's inline body rows both
+    /// fold a node's own output through the **same** [`node_entries`](LogRing::node_entries)
+    /// filter, so they can't drift. Over one adversarial ring (long/wide/unicode lines on node 2,
+    /// plus other-node and un-noded lines), assert `expand` scoped to node 2 folds exactly the
+    /// entries `with_bodies` gathers for node 2 — one filter, two surfaces, asserted equal.
+    #[test]
+    fn scoped_expand_and_tree_body_fold_the_same_node_entries() {
+        use crate::treeview::{with_bodies, BodyKind, TreeVisibleRow};
+        use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceNode};
+
+        // A tree: a workflow root over a `Cmd` leaf (node 2) whose body we expand.
+        let mut tree = crate::tracetree::TraceTree::default();
+        for (id, parent, kind, label) in [
+            (1u64, None, NodeKind::Workflow, "deploy"),
+            (2u64, Some(1u64), NodeKind::Cmd, "cargo build"),
+        ] {
+            tree.apply(TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: String::new(),
+                },
+                at: stamp(),
+            });
+        }
+        tree.apply(TraceEvent::Closed {
+            id: 2,
+            status: NodeStatus::Ok,
+            elapsed_ms: 1,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+
+        // An adversarial ring: node 2's own lines (≤ BODY_ELIDE so the tree elides nothing),
+        // interleaved with a node-1 line and an un-noded line neither surface must fold in.
+        let node2 = [
+            "compiling — 宽字符 wide output that runs well past the pane",
+            "warning: unused import at a/very/long/module/path/that/keeps/going",
+            "Finished dev profile",
+        ];
+        let mut ring = LogRing::new(50);
+        ring.push(LogEntry {
+            stamp: stamp(),
+            text: "container narration".into(),
+            node: Some(1),
+        });
+        for text in node2 {
+            ring.push(LogEntry {
+                stamp: stamp(),
+                text: text.into(),
+                node: Some(2),
+            });
+        }
+        ring.push(LogEntry {
+            stamp: stamp(),
+            text: "service narration".into(),
+            node: None,
+        });
+
+        // Surface 1: the tree's inline body rows for node 2 (leaf body expanded).
+        let expanded: std::collections::BTreeSet<u64> = [2].into_iter().collect();
+        let node_rows = crate::treeview::flatten(&tree, &Default::default(), None);
+        let body: Vec<String> = with_bodies(node_rows, &ring, &expanded)
+            .into_iter()
+            .filter_map(|row| match row {
+                TreeVisibleRow::Body(b) if b.node == 2 => match b.kind {
+                    BodyKind::Line(t) => Some(t),
+                    BodyKind::More(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+
+        // Surface 2: the scoped log's node entries — the exact filter `expand` folds when scoped.
+        let scoped: Vec<String> = scoped_entries(&ring, Some(2))
+            .into_iter()
+            .map(|e| e.text.clone())
+            .collect();
+
+        assert_eq!(
+            body, scoped,
+            "the tree body and the scoped log fold the identical node entries"
+        );
+        assert_eq!(
+            body,
+            node2.map(String::from).to_vec(),
+            "and they are exactly node 2's own lines — no cross-node or un-noded bleed"
+        );
+        // The scoped physical-row render carries every one of those lines (stamped) and none of
+        // the other-node / un-noded ones.
+        let rows = expand(&ring, 200, Some(2)).join("\n");
+        for text in node2 {
+            assert!(rows.contains(text), "scoped render carries {text:?}");
+        }
+        assert!(
+            !rows.contains("container narration") && !rows.contains("service narration"),
+            "scoped render excludes other-node and un-noded lines: {rows}"
+        );
     }
 
     #[test]

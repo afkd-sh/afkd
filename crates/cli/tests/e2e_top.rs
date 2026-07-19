@@ -451,6 +451,108 @@ fn top_zoom_maximizes_the_focused_pane_and_toggles_back() {
     );
 }
 
+/// The run-view **cross-pane node→log scoping** end to end (ADR-0071 slice C): with the split
+/// open, `s` scopes the log pane to the tree cursor node's own output while BOTH panes stay
+/// visible, moving the tree cursor makes the log pane FOLLOW, and `s` again un-scopes back to the
+/// whole service. Two leaves emit distinct output — `echo A''OUT` and `echo B''OUT` — where the
+/// `''` keeps the tree *labels* (`echo A''OUT`) from matching the output *needles* (`AOUT`), so
+/// the log-pane content is the sole discriminator. `B` then wedges on a `RELEASE` sentinel so the
+/// service stays Busy and the node ids/cursor are stable across the key sequence; the teardown
+/// releases it mid-drain so the daemon exits 0. Drives the real attach → fire → split render →
+/// key path, so the follow is *observed* over the wire, not asserted on a fixture.
+#[test]
+fn top_scope_follows_the_tree_cursor_across_nodes() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 200ms }
+          run {
+            run_cmd "echo A''OUT"
+            run_cmd "echo B''OUT; until [ -f RELEASE ]; do sleep 0.05; done"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the client never rendered the svc row; last screen:\n{}",
+        tui.screen()
+    );
+    // Step onto the svc member and open the combined run view (`o`, tree pane focused).
+    tui.send(b"j");
+    tui.send(b"o");
+    // Unscoped: the log pane shows the WHOLE service — both leaves' output — and titles `Log ·
+    // all`. This also proves both leaves have fired (A closed, B echoed then wedged).
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log · all")
+            && s.contains("AOUT")
+            && s.contains("BOUT")),
+        "the run view never opened showing the whole service log; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `G` jumps the tree cursor to the frontier (the newest-opened node — the running `B` leaf);
+    // `s` scopes the log pane to it. The log now shows only `BOUT`, its title names the node, and
+    // `AOUT` is gone (node A's output is filtered out) — while the tree pane stays on screen.
+    tui.send(b"G");
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log · echo B")
+            && s.contains("BOUT")
+            && !s.contains("AOUT")
+            && s.contains("Tree")),
+        "scoping to node B never filtered the log to B's output; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Move the tree cursor UP one node onto the sibling `A` leaf: the log pane FOLLOWS with no
+    // extra key — it flips to `AOUT` only, and its title renames to node A.
+    tui.send(b"k");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log · echo A")
+            && s.contains("AOUT")
+            && !s.contains("BOUT")),
+        "moving the cursor never made the scoped log follow to node A; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `s` again un-scopes back to the whole service — both outputs return under `Log · all`.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log · all")
+            && s.contains("AOUT")
+            && s.contains("BOUT")),
+        "un-scoping never returned the whole service log; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Detach, then drain: SIGINT begins the drain (no new fires), and releasing the wedged `B`
+    // lets the in-flight fire finish so the daemon exits 0 rather than lingering on the sleep.
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create RELEASE sentinel");
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly once the wedged fire is released; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The run-tree **scrollbar**: a run tree taller than the pane shows the
 /// `░`/`█` gutter in its last column — the same 1-column scrollbar the log view carries
 /// (ADR-0027), driven by the *shared* `scrollbar` thumb helper. A short PTY (14 rows → a

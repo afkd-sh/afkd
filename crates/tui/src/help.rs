@@ -86,6 +86,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("f", "Toggle follow"),
             Hint::key("Tab", "Switch focus (tree / log)"),
             Hint::key("z", "Zoom pane / back to split"),
+            Hint::key("s", "Scope log to node / all"),
             Hint::key("o/Esc", "Back to list"),
             Hint::key("q", "Quit"),
             Hint::key("?", "Close help"),
@@ -100,6 +101,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("f", "Toggle follow"),
             Hint::key("Tab", "Switch focus (tree / log)"),
             Hint::key("z", "Zoom pane / back to split"),
+            Hint::key("s", "Scope log to node / all"),
             Hint::key("o/Esc", "Back to list"),
             Hint::key("q", "Quit"),
             Hint::key("?", "Close help"),
@@ -225,6 +227,8 @@ mod tests {
             "Page up",
             "Top / bottom",
             "follow",
+            // ADR-0071 slice C: the log-pane scope key is advertised in the log legend too.
+            "Scope log to node / all",
             "Esc",
             "?",
         ] {
@@ -341,6 +345,8 @@ mod tests {
             // The cross-pane focus switch (ADR-0071) and the whole-view back-out.
             "Tab",
             "Switch focus",
+            // ADR-0071 slice C: the cross-pane log-scope key.
+            "Scope log to node / all",
             "Back to list",
             "Quit",
             "?",

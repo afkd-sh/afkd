@@ -207,13 +207,11 @@ pub fn with_bodies(
         if !shown {
             continue;
         }
-        // A node's own body lines: the ring entries tagged with its id. Drop-oldest eviction
-        // means an aged-out node's lines are gone from the walk — no side index to desync.
-        let lines: Vec<&str> = log
-            .iter()
-            .filter(|e| e.node == Some(node))
-            .map(|e| e.text.as_str())
-            .collect();
+        // A node's own body lines: the ring entries tagged with its id, via the shared
+        // [`node_entries`](LogRing::node_entries) filter the scoped log pane also folds
+        // (ADR-0071). Drop-oldest eviction means an aged-out node's lines are gone from the
+        // walk — no side index to desync.
+        let lines: Vec<&str> = log.node_entries(node).map(|e| e.text.as_str()).collect();
         for text in lines.iter().take(BODY_ELIDE) {
             out.push(TreeVisibleRow::Body(BodyRow {
                 node,
@@ -919,6 +917,10 @@ pub(crate) fn split_footer(focus: Pane, following: bool, maximized: bool) -> Vec
     // The zoom key's label carries the mode (mirrors `f follow ●/○`): `zoom` when split, `split`
     // when maximized (the key that undoes it).
     hints.push(Hint::key("z", if maximized { "split" } else { "zoom" }));
+    // The cross-pane `s` scopes the log pane to the tree cursor's node / back to the whole
+    // service (ADR-0071 slice C). Stateless here — the *current* scope lives in the log pane's
+    // title (`Log · <node>` vs `Log · all`), like the `f`/`z` state-in-label pattern's sibling.
+    hints.push(Hint::key("s", "scope"));
     hints.extend([
         Hint::key("o/Esc", "back"),
         Hint::key("?", "help"),
@@ -1712,6 +1714,9 @@ mod tests {
             "f follow",
             "Tab switch",
             "z zoom",
+            // ADR-0071 slice C: the cross-pane log-scope key, stateless in the footer (the live
+            // scope lives in the log pane's title).
+            "s scope",
             "o/Esc back",
             "? help",
             "q quit",
@@ -1728,6 +1733,7 @@ mod tests {
             "PgUp/PgDn page",
             "Tab switch",
             "z zoom",
+            "s scope",
             "o/Esc back",
             "q quit",
         ] {

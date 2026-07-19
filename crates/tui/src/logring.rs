@@ -57,6 +57,15 @@ impl LogRing {
         self.0.iter()
     }
 
+    /// The entries emitted by `node` — the ring filtered by `entry.node == Some(node)`
+    /// (ADR-0068 leaf body / ADR-0071 scoped log pane). The **single** predicate both the
+    /// run-tree body rows ([`with_bodies`](crate::treeview::with_bodies)) and the scoped
+    /// log pane ([`expand`](crate::logview)) fold, so a node's own output can never diverge
+    /// between the two surfaces (asserted by the `parity` test).
+    pub fn node_entries(&self, node: u64) -> impl Iterator<Item = &LogEntry> + '_ {
+        self.iter().filter(move |e| e.node == Some(node))
+    }
+
     /// How many lines are currently retained.
     pub fn len(&self) -> usize {
         self.0.len()

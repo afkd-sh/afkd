@@ -621,6 +621,13 @@ pub enum UiIntent {
     /// to the even 50/50 split. The maximized pane follows focus, so `Tab` while zoomed swaps
     /// which pane is shown full-height. A no-op outside the run view.
     RunZoomToggle,
+    /// Toggle the run view's **log-pane scope** (`s`, ADR-0071 slice C): scope the log pane to
+    /// the tree cursor's own node output (both panes stay visible), or un-scope back to the
+    /// whole-service log. Scoping is live off the cursor — moving the tree cursor while scoped
+    /// makes the log pane follow. A shared cross-pane key (works under either focus); a no-op
+    /// outside the run view. Toggling either direction re-follows the log (`f`), so the new
+    /// scope tails its latest output.
+    RunScopeToggle,
     /// Move the run-tree cursor one visible row up (`k`/`↑`); a no-op outside the tree.
     TreeCursorUp,
     /// Move the run-tree cursor one visible row down (`j`/`↓`); a no-op outside the tree.
@@ -1112,6 +1119,46 @@ fn half_page(viewport: usize) -> usize {
     (viewport / 2).max(1)
 }
 
+/// How many **physical rows** an evicting push drops from the *front* of the (optionally
+/// scoped) log view (ADR-0042 physical-row accounting; ADR-0071 slice C scope). The ring is
+/// at capacity, so the front line `L0` is about to drop.
+///
+/// - **Unscoped** (`scope == None`): `L0`'s `wrap_rows`, plus `1` when the surviving front
+///   (`L1`, or the incoming line for a capacity-1 ring) begins a new civil day — the
+///   between-marker before it collapses into the persistent leading marker (which itself
+///   cancels, re-synthesized at the new head). Same-day unwrapped lines give `1`, the
+///   pre-scope behaviour.
+/// - **Scoped** to `s`: if `L0` is *not* that node's line it is invisible to the scoped view,
+///   so the scoped front is unchanged → `0`. Otherwise the same formula over the **scoped**
+///   subsequence: `L0`'s rows plus the marker delta against the next *in-scope* survivor (the
+///   next in-scope ring entry, else the incoming line when it is in scope, else `L0`'s own
+///   date so the delta cancels).
+fn front_evicted_rows(
+    ring: &LogRing,
+    incoming: &LogEntry,
+    width: usize,
+    scope: Option<u64>,
+) -> usize {
+    // A capacity ring is non-empty, but stay total if it somehow isn't.
+    let Some(l0) = ring.iter().next() else {
+        return 1;
+    };
+    let in_scope = |e: &LogEntry| scope.is_none_or(|s| e.node == Some(s));
+    // The evicted front line isn't in the scoped view → it drops no scoped rows.
+    if !in_scope(l0) {
+        return 0;
+    }
+    // The date that heads the scoped view after `L0` evicts: the next in-scope survivor's,
+    // else the incoming line's when it is in scope, else `L0`'s own (delta cancels).
+    let next_date = ring
+        .iter()
+        .skip(1)
+        .find(|e| in_scope(e))
+        .or_else(|| in_scope(incoming).then_some(incoming))
+        .map_or_else(|| civil_date(&l0.stamp), |e| civil_date(&e.stamp));
+    wrap_rows_of(l0, width) + (next_date != civil_date(&l0.stamp)) as usize
+}
+
 /// The full-page scroll step (`PageUp`/`PageDown`) for a `viewport` of rows: a whole
 /// viewport, at least one line.
 fn full_page(viewport: usize) -> usize {
@@ -1280,6 +1327,15 @@ pub struct UiState {
     /// `TreeScroll`/`LogScroll` value, so zoom/un-zoom only grows/shrinks a pane's viewport —
     /// each pane keeps its own scroll position across the toggle with no save/restore.
     run_maximized: bool,
+    /// Whether the run view's **log pane** is scoped to the tree cursor's node (ADR-0071 slice
+    /// C, `s`). When set, the log pane renders only the [`tree_cursor`](Self::tree_cursor)
+    /// node's own output (the [`node_entries`](crate::logring::LogRing::node_entries) filter the
+    /// tree body rows fold) instead of the whole service, and its title reads `Log · <node>`
+    /// rather than `Log · all`. The scope is resolved **live off the cursor**, so moving the
+    /// tree cursor makes the log pane follow with no extra state. Reset to `false` (show-all) on
+    /// every (re)enter of the run view ([`enter_run_view`](DashboardModel::enter_run_view)), so
+    /// the log opens showing everything.
+    log_scoped: bool,
 }
 
 impl UiState {
@@ -2246,8 +2302,9 @@ impl DashboardModel {
         // renderer (`log_view`) windows over, so a wrapped line / day marker counts as
         // its full span. Uses the last render width the shell stamped.
         let width = self.ui.log_content_width;
+        let scope = self.log_scope_node();
         self.log_card()
-            .map_or(0, |c| crate::logview::physical_rows(&c.log, width))
+            .map_or(0, |c| crate::logview::physical_rows(&c.log, width, scope))
     }
 
     /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state,
@@ -2360,6 +2417,7 @@ impl DashboardModel {
             UiIntent::TreeExit => self.exit_run_view(),
             UiIntent::RunFocusToggle => self.toggle_run_focus(),
             UiIntent::RunZoomToggle => self.toggle_run_zoom(),
+            UiIntent::RunScopeToggle => self.toggle_run_scope(),
             UiIntent::TreeCursorUp => {
                 if self.ui.view.is_tree() {
                     self.move_tree_cursor(|cur, _| cur.saturating_sub(1));
@@ -2622,6 +2680,7 @@ impl DashboardModel {
             self.ui.tree_scroll = TreeScroll::Following;
             self.ui.log_scroll = LogScroll::default();
             self.ui.run_maximized = false;
+            self.ui.log_scoped = false;
             self.ui.tree_cursor = self
                 .tree_card()
                 .and_then(|card| card.trace.roots().first().copied());
@@ -2656,6 +2715,42 @@ impl DashboardModel {
         if self.ui.view.is_run() {
             self.ui.run_maximized = !self.ui.run_maximized;
         }
+    }
+
+    /// Toggle the run view's **log-pane scope** (`s`, ADR-0071 slice C): scope the log pane to
+    /// the tree cursor's node output, or un-scope back to the whole service. Mirrors
+    /// [`toggle_run_zoom`](Self::toggle_run_zoom)'s is-run guard (a stray `s` outside the run
+    /// view is inert). Re-follows the log either direction (resets [`log_scroll`](UiState) to
+    /// `Following`) so the new scope tails its latest output rather than a stale frozen offset
+    /// into a different physical-row space.
+    fn toggle_run_scope(&mut self) {
+        if self.ui.view.is_run() {
+            self.ui.log_scoped = !self.ui.log_scoped;
+            self.ui.log_scroll = LogScroll::Following;
+        }
+    }
+
+    /// The node id the log pane is currently scoped to (ADR-0071 slice C), or `None` for the
+    /// whole-service log. `Some(id)` only when the run view is open **and** scoping is on
+    /// **and** the tree cursor sits on a node — the single resolver both the render
+    /// ([`log_view`](crate::logview::log_view)) and the scroll clamp
+    /// ([`log_line_count`](Self::log_line_count)) read, so they can never count different
+    /// physical-row spaces. Live off the cursor, so a cursor move re-scopes with no extra state.
+    pub fn log_scope_node(&self) -> Option<u64> {
+        (self.ui.view.is_run() && self.ui.log_scoped)
+            .then_some(self.ui.tree_cursor)
+            .flatten()
+    }
+
+    /// The display label for the log pane's current scope (ADR-0071 slice C): the scoped node's
+    /// [`node_line`](crate::treeview::node_line) — the same single-line label the tree row and
+    /// the peek render — or `None` when unscoped / the cursor node is gone from the trace. Feeds
+    /// [`LogView::scope`](crate::logview::LogView), which the shell composes into the `Log ·
+    /// <node>` pane title.
+    pub fn log_scope_label(&self) -> Option<String> {
+        let id = self.log_scope_node()?;
+        let node = self.log_card()?.trace.get(id)?;
+        Some(treeview::node_line(node))
     }
 
     /// Move the run-tree cursor to a new visible row (ADR-0068): `pick(cur, total)` chooses
@@ -2999,31 +3094,20 @@ impl DashboardModel {
             // can filter a leaf's own body lines out of the shared ring.
             node: line.node,
         };
-        // How many **physical rows** this push evicts, if the ring is already at
-        // capacity (a drop-oldest ring evicts exactly then). Evicting the front line
-        // `L0` removes its `wrap_rows` physical rows, and — when the surviving front
-        // `L1` (or, for a capacity-1 ring, the incoming line) begins a new civil day —
-        // collapses the between-marker before it into the persistent leading marker, so
-        // the count is `wrap_rows(L0) + (date(next) != date(L0))`. The leading marker
-        // itself cancels (it is re-synthesized at the new head). With unwrapped same-day
-        // lines this is `1`, matching the pre-ADR behaviour.
-        let evicted_rows = if let Some(card) = self.cards.iter().find(|c| c.name == line.service) {
-            let ring = &card.log;
-            if ring.len() == ring.capacity() {
-                let mut it = ring.iter();
-                let l0 = it.next();
-                let next_date = it
-                    .next()
-                    .map_or_else(|| civil_date(&incoming.stamp), |e| civil_date(&e.stamp));
-                Some(l0.map_or(1, |e0| {
-                    wrap_rows_of(e0, width) + (next_date != civil_date(&e0.stamp)) as usize
-                }))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // The log pane's live node scope (ADR-0071 slice C): eviction is measured in the
+        // *scoped* physical-row space when the log pane is scoped, so a frozen scoped view on a
+        // busy service doesn't jitter when a line for a *different* node evicts (see
+        // [`front_evicted_rows`]). `None` (unscoped) reproduces the whole-service accounting.
+        let scope = self.log_scope_node();
+        // How many **physical rows** this push evicts from the (optionally scoped) view, if the
+        // ring is already at capacity (a drop-oldest ring evicts exactly then) — see
+        // [`front_evicted_rows`] for the marker-cancellation reasoning.
+        let evicted_rows = self
+            .cards
+            .iter()
+            .find(|c| c.name == line.service)
+            .filter(|c| c.log.len() == c.log.capacity())
+            .map(|c| front_evicted_rows(&c.log, &incoming, width, scope));
         // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
         if let Some(card) = self.card_mut(&line.service) {
             card.log.push(incoming);
@@ -3760,6 +3844,317 @@ mod tests {
         );
         assert_eq!(m.ui.tree_cursor, tree_cursor, "tree cursor survives zoom");
         assert_eq!(m.ui.log_scroll(), &log_scroll, "log scroll survives zoom");
+    }
+
+    // ---- ADR-0071 slice C: cross-pane node→log scoping --------------------------
+
+    /// Build a two-leaf run view (root `1` over leaves `2` and `3`) whose log ring carries
+    /// distinct, adversarial lines per leaf — the fixture the scope tests drive. Node `2` gets
+    /// long/wide/unicode lines, node `3` its own; a container line for `1` and a `None`-node
+    /// line prove the exact-node filter (not a subtree union). Returns the model with the run
+    /// view open (tree pane focused, cursor on the root) and a wide viewport/width stamped.
+    fn scope_fixture() -> DashboardModel {
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "deploy web",
+        );
+        topen(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            "cargo build --workspace --locked",
+        );
+        topen(&mut m, "svc", 3, Some(1), "cargo test");
+        // Node 2's own output: long + wide/unicode, the inputs a naive filter/render breaks on.
+        tpush(
+            &mut m,
+            "svc",
+            Some(2),
+            "[svc] compiling afkd-tui — 宽字符 output that runs wide",
+        );
+        tpush(
+            &mut m,
+            "svc",
+            Some(2),
+            "[svc] warning: unused import in a very long module path",
+        );
+        tpush(
+            &mut m,
+            "svc",
+            Some(2),
+            "[svc] Finished dev profile in 2.98s",
+        );
+        // Node 3's own output — distinct needles.
+        tpush(
+            &mut m,
+            "svc",
+            Some(3),
+            "[svc] running 42 tests across the workspace",
+        );
+        tpush(&mut m, "svc", Some(3), "[svc] test result: ok. 42 passed");
+        // A line owned by no node, and one on the container root — neither is a leaf's output.
+        tpush(&mut m, "svc", None, "[svc] --- service-level narration ---");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.set_log_viewport(20);
+        m.set_log_content_width(120);
+        m
+    }
+
+    /// The joined rendered log-pane lines for `m` at its stamped viewport/width — the exact
+    /// text the shell paints, so the scope assertions read what an operator would see.
+    fn log_lines(m: &DashboardModel) -> String {
+        crate::logview::log_view(m, m.started, 20, 120)
+            .expect("a log view in the run view")
+            .lines
+            .join("\n")
+    }
+
+    #[test]
+    fn scoped_log_follows_the_tree_cursor_across_nodes() {
+        // With scoping on, the log pane renders only the tree cursor node's own output,
+        // and moving the cursor makes it follow — cursor on node 2 shows node 2's lines and not
+        // node 3's; moving to node 3 flips them. Both panes stay live (this asserts the log
+        // pane's content; the render test proves the tree pane stays visible beside it).
+        let mut m = scope_fixture();
+        // Unscoped: the whole service log — every node's lines plus the un-noded narration.
+        assert!(m.log_scope_node().is_none(), "opens unscoped (show-all)");
+        let all = log_lines(&m);
+        assert!(all.contains("compiling afkd-tui") && all.contains("running 42 tests"));
+        assert!(
+            all.contains("service-level narration"),
+            "and the un-noded line"
+        );
+
+        // Scope on. The cursor is on the root (node 1, a container with no own output) → an
+        // honest empty scoped view (`0–0/0`), not a subtree union of its children's lines.
+        m.apply_intent(UiIntent::RunScopeToggle);
+        assert_eq!(m.log_scope_node(), Some(1), "scoped live off the cursor");
+        let root = crate::logview::log_view(&m, m.started, 20, 120).unwrap();
+        assert!(root.lines.is_empty(), "a container node scopes to no lines");
+        assert!(
+            root.title.contains("0–0/0"),
+            "empty scoped range: {}",
+            root.title
+        );
+
+        // Move the cursor onto node 2 → the log pane follows to node 2's own lines only.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.log_scope_node(), Some(2));
+        let n2 = log_lines(&m);
+        assert!(n2.contains("compiling afkd-tui") && n2.contains("宽字符"));
+        assert!(n2.contains("Finished dev profile"));
+        assert!(
+            !n2.contains("running 42 tests"),
+            "node 3's lines are excluded: {n2}"
+        );
+        assert!(
+            !n2.contains("service-level narration"),
+            "the un-noded line is excluded"
+        );
+
+        // Move onto node 3 → the log pane flips to node 3's lines.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        assert_eq!(m.log_scope_node(), Some(3));
+        let n3 = log_lines(&m);
+        assert!(n3.contains("running 42 tests") && n3.contains("42 passed"));
+        assert!(
+            !n3.contains("compiling afkd-tui"),
+            "node 2's lines are excluded: {n3}"
+        );
+    }
+
+    #[test]
+    fn scope_label_names_the_cursor_node_and_clears_when_unscoped() {
+        // The log pane's scope affordance (its title label) names the scoped node via the
+        // shared `node_line`, and is `None` (whole service) when unscoped.
+        let mut m = scope_fixture();
+        assert_eq!(m.log_scope_label(), None, "unscoped → no scope label");
+        m.apply_intent(UiIntent::RunScopeToggle);
+        m.apply_intent(UiIntent::TreeCursorDown); // onto node 2
+        assert_eq!(
+            m.log_scope_label().as_deref(),
+            Some("cargo build --workspace --locked"),
+            "the scope label is the cursor node's node_line",
+        );
+        // Un-scope clears the label even though the cursor stays on node 2.
+        m.apply_intent(UiIntent::RunScopeToggle);
+        assert_eq!(m.log_scope_node(), None);
+        assert_eq!(m.log_scope_label(), None, "un-scope drops the label");
+    }
+
+    #[test]
+    fn s_toggles_scope_off_back_to_the_whole_service_and_re_follows() {
+        // `s` on then `s` off returns the log pane to the full service log, and each toggle
+        // re-follows (resets `log_scroll` to Following) so the new scope tails its latest output.
+        let mut m = scope_fixture();
+        m.apply_intent(UiIntent::TreeCursorDown); // cursor onto node 2 (still unscoped)
+
+        m.apply_intent(UiIntent::RunScopeToggle); // scope on
+        assert_eq!(m.log_scope_node(), Some(2));
+        assert!(m.ui.log_scroll().is_following(), "scoping re-follows");
+        let scoped = log_lines(&m);
+        assert!(
+            !scoped.contains("running 42 tests"),
+            "scoped to node 2 only"
+        );
+
+        m.apply_intent(UiIntent::RunScopeToggle); // scope off
+        assert_eq!(m.log_scope_node(), None);
+        assert!(
+            m.ui.log_scroll().is_following(),
+            "un-scoping re-follows too"
+        );
+        let all = log_lines(&m);
+        assert!(
+            all.contains("compiling afkd-tui")
+                && all.contains("running 42 tests")
+                && all.contains("service-level narration"),
+            "the whole service log is back: {all}"
+        );
+    }
+
+    #[test]
+    fn scope_is_inert_outside_the_run_view_and_resets_on_reentry() {
+        // The `s` scope toggle mirrors `z` zoom: a no-op in the list, and every (re)enter of the
+        // run view opens unscoped (show-all).
+        let mut m = scope_fixture();
+        m.apply_intent(UiIntent::TreeExit); // back to the list
+        m.apply_intent(UiIntent::RunScopeToggle);
+        assert!(m.log_scope_node().is_none(), "scope is inert in the list");
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::RunScopeToggle);
+        m.apply_intent(UiIntent::TreeCursorDown); // scope node 2
+        assert_eq!(m.log_scope_node(), Some(2));
+        // Re-enter: the run view opens unscoped again.
+        m.apply_intent(UiIntent::TreeExit);
+        m.apply_intent(UiIntent::TreeOpen);
+        assert!(m.log_scope_node().is_none(), "re-entry resets to show-all");
+    }
+
+    #[test]
+    fn scoped_frozen_view_holds_across_a_non_scoped_eviction() {
+        // Eviction soundness: a frozen scoped view on a busy multi-node service keeps the same
+        // rows under the anchor as the ring drops its oldest line — whether the evicted front
+        // belongs to the scoped node or another. `apply_log`'s eviction count is measured in the
+        // *scoped* physical-row space, so a non-scoped eviction shifts the anchor by 0 and a
+        // scoped eviction by exactly that entry's rows; both keep the same content visible.
+        let mut m = model();
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "root",
+        );
+        topen(&mut m, "svc", 2, Some(1), "leaf-two");
+        topen(&mut m, "svc", 3, Some(1), "leaf-three");
+        // A small ring so eviction is cheap: front is a node-3 line, then four node-2 lines.
+        m.cards[0].log = LogRing::new(5);
+        tpush(&mut m, "svc", Some(3), "[svc] n3 head");
+        for i in 0..4 {
+            tpush(&mut m, "svc", Some(2), &format!("[svc] n2 line {i}"));
+        }
+        // Open, cursor onto node 2, scope on, then freeze the scoped view mid-buffer.
+        m.apply_intent(UiIntent::TreeOpen);
+        m.apply_intent(UiIntent::TreeCursorDown); // cursor node 2
+        assert_eq!(m.ui.tree_cursor, Some(2));
+        m.apply_intent(UiIntent::RunScopeToggle);
+        m.set_log_viewport(2);
+        m.set_log_content_width(80);
+        m.apply_intent(UiIntent::RunFocusToggle); // focus the log pane so scroll applies
+        m.apply_intent(UiIntent::LogScrollUp); // freeze off the bottom
+        assert!(
+            !m.ui.log_scroll().is_following(),
+            "the scoped view is frozen"
+        );
+        // Render at the *same* viewport/width the scroll math was stamped with (2×80).
+        let window =
+            |m: &DashboardModel| crate::logview::log_view(m, m.started, 2, 80).unwrap().lines;
+        let frozen = window(&m);
+        assert_eq!(frozen.len(), 2, "the frozen window is one viewport");
+
+        // Push a NON-scoped line (node 3): it evicts the node-3 front, invisible to the scoped
+        // view, so the anchored content is untouched (the eviction count in scoped space is 0).
+        tpush(&mut m, "svc", Some(3), "[svc] n3 tail");
+        assert_eq!(
+            window(&m),
+            frozen,
+            "a non-scoped eviction leaves the scoped window put"
+        );
+
+        // Push a SCOPED line (node 2): it evicts the node-2 front, shifting the scoped anchor by
+        // exactly that entry's one row — the same content stays under the operator's eyes.
+        tpush(&mut m, "svc", Some(2), "[svc] n2 line 4");
+        assert_eq!(
+            window(&m),
+            frozen,
+            "a scoped eviction shifts the anchor in lockstep"
+        );
+    }
+
+    #[test]
+    fn front_evicted_rows_counts_the_scoped_physical_rows() {
+        // The eviction accounting `apply_log` reads, unit-tested over adversarial fronts. The
+        // ring is at capacity; `front_evicted_rows` returns the physical rows the push drops
+        // from the (optionally scoped) view.
+        let day = |d: u8| StampTime {
+            year: 2026,
+            month: 7,
+            day: d,
+            hour: 9,
+            minute: 30,
+            second: 0,
+            millis: 0,
+        };
+        let entry = |node: Option<u64>, d: u8, text: &str| LogEntry {
+            stamp: day(d),
+            text: text.into(),
+            node,
+        };
+        // A same-day ring: a node-3 front, then three node-2 lines (one very long).
+        let mut ring = LogRing::new(4);
+        ring.push(entry(Some(3), 14, "n3 head"));
+        ring.push(entry(Some(2), 14, "n2 short"));
+        ring.push(entry(Some(2), 14, &"w".repeat(200))); // wraps into several physical rows
+        ring.push(entry(Some(2), 14, "n2 tail"));
+        let incoming = entry(Some(2), 14, "n2 next");
+
+        // Unscoped: the front (n3 head) is one same-day unwrapped row → 1 (the pre-scope value).
+        assert_eq!(front_evicted_rows(&ring, &incoming, 20, None), 1);
+        // Scoped to node 2: the front (n3 head) is NOT node 2's line → it drops no scoped rows.
+        assert_eq!(front_evicted_rows(&ring, &incoming, 20, Some(2)), 0);
+
+        // Now a ring whose front IS the scoped node's line, wide enough to wrap.
+        let mut ring2 = LogRing::new(3);
+        ring2.push(entry(Some(2), 14, &"w".repeat(200)));
+        ring2.push(entry(Some(2), 14, "n2 mid"));
+        ring2.push(entry(Some(3), 14, "n3 line"));
+        let wrap = wrap_rows_of(ring2.iter().next().unwrap(), 20);
+        assert!(wrap > 1, "the long front line wraps into several rows");
+        // Scoped to node 2, same-day next scoped survivor → the front's wrapped rows only.
+        assert_eq!(
+            front_evicted_rows(&ring2, &entry(Some(2), 14, "x"), 20, Some(2)),
+            wrap
+        );
+
+        // A cross-day scoped front: the next in-scope survivor is a new civil day, so the
+        // between-marker collapses into the head → wrapped rows + 1.
+        let mut ring3 = LogRing::new(3);
+        ring3.push(entry(Some(2), 14, "n2 day14"));
+        ring3.push(entry(Some(3), 14, "n3 filler"));
+        ring3.push(entry(Some(2), 15, "n2 day15"));
+        assert_eq!(
+            front_evicted_rows(&ring3, &entry(Some(2), 15, "x"), 80, Some(2)),
+            1 + 1,
+            "the front's one row plus the collapsed day-marker",
+        );
     }
 
     #[test]
@@ -4649,7 +5044,14 @@ mod tests {
         // no tool rows — and expanding the agent reveals them.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         topen_kind(&mut m, "svc", 4, Some(2), NodeKind::Tool, "Edit");
@@ -4672,7 +5074,14 @@ mod tests {
         // per-frame seeding, the default falls out of the kind.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "agent-1");
         m.apply_intent(UiIntent::TreeOpen);
         assert_eq!(node_ids(&m), vec![1, 2]);
@@ -4696,7 +5105,14 @@ mod tests {
         // a workflow the user collapsed stays collapsed across a frame too.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
@@ -4736,7 +5152,14 @@ mod tests {
         // folds every parent to the root row.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
@@ -4761,7 +5184,14 @@ mod tests {
         // (`tree_rows().len()`) is the very walk the renderer draws — the single walk holds.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
@@ -5872,7 +6302,14 @@ mod tests {
         // The ancestor row is always shown; the 5-cap is the leaf level only.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Cmd, "tools/bcx");
         topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Fs, "Cargo.toml");
         topen_kind(&mut m, "svc", 4, Some(1), NodeKind::Tool, "Bash: cat");
@@ -6009,7 +6446,14 @@ mod tests {
         // the assertion.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
-        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
+        topen_kind(
+            &mut m,
+            "svc",
+            1,
+            None,
+            afkd_engine::trace::NodeKind::Workflow,
+            "wf",
+        );
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Tool, "Bash: seeded");
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse); // open the peek

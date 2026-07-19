@@ -1103,17 +1103,19 @@ fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, ba
     );
 }
 
-/// Render the **log pane** of the combined run view (ADR-0071) into `area`: a fixed `Log`
-/// pane title ([`pane_title`], bold when `focused`), then the visible log lines with the
-/// `░`/`█` scrollbar pinned to the right column. The body+scrollbar logic is byte-identical
-/// to the retired standalone `render_log`; only the footer is gone (the split renders one)
-/// and the title is a fixed focus-styled label rather than the `afkd › svc` line (the header
-/// row already names the service). The log lines are neutral text (no per-line hue), so —
-/// unlike the tree pane — this pane needs no `color`.
+/// The body+scrollbar logic is byte-identical to the retired standalone `render_log`; only
+/// the footer is gone (the split renders one) and the title is a fixed focus-styled label
+/// rather than the `afkd › svc` line (the header row already names the service). The log
+/// lines are neutral text (no per-line hue), so — unlike the tree pane — this pane needs no
+/// `color`.
 fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect, focused: bool) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
-    frame.render_widget(pane_title("Log", focused), chunks[0]);
+    let label = match &view.scope {
+        Some(node) => format!("Log · {node}"),
+        None => "Log · all".to_string(),
+    };
+    frame.render_widget(pane_title(&label, focused), chunks[0]);
     let body = chunks[1];
 
     // Split the body into the line content and a 1-col scrollbar gutter on the right.
@@ -2192,6 +2194,10 @@ fn translate_split_key(tree_focused: bool, key: KeyEvent) -> Control {
         // `z` (tmux-style) maximizes the focused pane to full height / returns to the split
         // (ADR-0071 slice B), under either focus.
         KeyCode::Char('z') => Control::Intent(UiIntent::RunZoomToggle),
+        // `s` scopes the log pane to the tree cursor's node / un-scopes to the whole service
+        // (ADR-0071 slice C), a shared cross-pane key reachable under either focus — so
+        // un-scope is always available without Tabbing.
+        KeyCode::Char('s') => Control::Intent(UiIntent::RunScopeToggle),
         KeyCode::Char('q') => Control::Quit,
         // `o` (the open key) and `Esc` both back out to the list — the run view is one view,
         // so leaving it returns whole (the old node→log `o`-drill is retired).
@@ -2857,6 +2863,12 @@ mod tests {
         assert_eq!(treeview(ctrl('r')), Control::Reload);
         // `z` maximizes/zooms the focused pane (ADR-0071 slice B).
         assert_eq!(treeview(key('z')), Control::Intent(UiIntent::RunZoomToggle));
+        // `s` scopes the log pane to the tree cursor's node (ADR-0071 slice C) — a shared
+        // cross-pane key, so it fires under the tree focus too.
+        assert_eq!(
+            treeview(key('s')),
+            Control::Intent(UiIntent::RunScopeToggle)
+        );
         // An unbound key is inert (never falls through to the list).
         assert_eq!(treeview(key('x')), Control::Continue);
     }
@@ -2934,8 +2946,9 @@ mod tests {
         assert_eq!(logview(ctrl('c')), Control::Quit);
         // `i` is inert in the log view now (it never scrolls — the headline bug fix).
         assert_eq!(logview(key('i')), Control::Continue);
-        // Unrelated keys are inert in the log view (e.g. start/stop are list-only).
-        assert_eq!(logview(key('s')), Control::Continue);
+        // `s` is the cross-pane log-scope toggle (ADR-0071 slice C) — reachable under the log
+        // focus too, so un-scope never needs a Tab back to the tree.
+        assert_eq!(logview(key('s')), Control::Intent(UiIntent::RunScopeToggle));
     }
 
     #[test]
@@ -7360,6 +7373,7 @@ mod tests {
             title: "afkd › svc · idle · — · 1–2/2".to_string(),
             lines: vec!["alpha".to_string(), "beta".to_string()],
             scrollbar: None,
+            scope: None,
         }
     }
 
@@ -8131,6 +8145,7 @@ mod tests {
                 thumb_start: 3,
                 thumb_len: 4,
             }),
+            scope: None,
         };
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
@@ -8748,6 +8763,79 @@ mod tests {
         assert!(
             band(geom.footer).contains("Tab switch"),
             "the footer renders"
+        );
+    }
+
+    #[test]
+    fn scoping_the_log_pane_filters_to_the_cursor_node_and_titles_it() {
+        // ADR-0071 slice C: `s` scopes the log pane to the tree cursor node's own
+        // output while BOTH panes stay visible, and the pane title names the scope (`Log ·
+        // <node>` vs `Log · all`). Drive it on a busy two-leaf service: scope onto node 2 and
+        // read the screen — node 2's lines show, node 3's do not, and the tree pane is intact.
+        use crate::logsink::LogLine;
+        use afkd_engine::log::LogStream;
+        let (w, h) = (120u16, 40u16);
+        let mut m = split_fixture(Pane::Tree); // node 2 (`tools/bcx …`) carries 40 wide lines
+                                               // Give node 3 (`cargo test …`) its own distinct line, so the scope filter is observable.
+        m.apply_log(LogLine {
+            service: "svc".into(),
+            stream: LogStream::Stdout,
+            stamp: tree_stamp(),
+            line: "linking the release binary — a node-three-only line".into(),
+            node: Some(3),
+        });
+
+        let bands = |m: &crate::model::DashboardModel| {
+            let term = render_split_buf(m, w, h, true);
+            let buf = term.backend().buffer().clone();
+            let footer_h =
+                footer_rows(&treeview::split_footer(Pane::Tree, true, false), w, h).len() as u16;
+            let geom = split_geometry(Rect::new(0, 0, w, h), footer_h, false, Pane::Tree);
+            let band = |rect: Rect| -> String {
+                (rect.y..rect.y + rect.height)
+                    .map(|y| row_text(&buf, y, w))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (band(geom.tree), band(geom.log))
+        };
+
+        // Unscoped: the log pane title reads `Log · all` and shows the busy tail.
+        let (_, log_all) = bands(&m);
+        assert!(log_all.contains("Log · all"), "unscoped title: {log_all}");
+        assert!(
+            log_all.contains("compiling crate"),
+            "the whole-service log shows: {log_all}"
+        );
+
+        // Move the cursor onto node 2 and scope the log to it.
+        m.apply_intent(UiIntent::TreeCursorDown);
+        m.apply_intent(UiIntent::RunScopeToggle);
+        assert_eq!(
+            m.log_scope_node(),
+            Some(2),
+            "scoped to the cursor node (node 2)"
+        );
+
+        let (tree_band, log_band) = bands(&m);
+        // The title names the scoped node (its `node_line` label).
+        assert!(
+            log_band.contains("Log · tools/bcx build"),
+            "the pane title names the scoped node: {log_band}"
+        );
+        // Node 2's own lines fill the scoped log pane; node 3's line is filtered out.
+        assert!(
+            log_band.contains("compiling crate"),
+            "node 2's output shows in the scoped log: {log_band}"
+        );
+        assert!(
+            !log_band.contains("linking the release binary"),
+            "node 3's line is excluded from the node-2 scope: {log_band}"
+        );
+        // Both panes remain visible — the tree pane still shows the run tree beside the scoped log.
+        assert!(
+            tree_band.contains("Tree") && tree_band.contains("afkd_selfdev run"),
+            "the tree pane stays visible beside the scoped log: {tree_band}"
         );
     }
 
