@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
-use afkd_engine::logclock::LogClock;
+use afkd_engine::logclock::{LogClock, StampTime};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -248,13 +248,21 @@ pub struct Shell {
     /// changed. The cadence decision lives here, in the lone effectful module; the model
     /// stays clock-free (it receives `now` as data).
     heartbeat_bucket: u64,
-    /// The **civil** clock the run-tree view's *ticking* TOOK is measured against (ADR-0068):
+    /// The **civil** clock the peek/run-tree *ticking* TOOK is measured against (ADR-0068):
     /// a running node's live elapsed is `now_local() − node.at`, both local civil stamps.
-    /// Read once per [`draw_tree`](Shell::draw_tree) and threaded into
-    /// [`tree_view`](crate::treeview::tree_view) as data, so the pure layer stays clock-free.
+    /// Sampled once per [`draw`](Shell::draw) through [`quantized_civil_clock`] and threaded
+    /// into the pure builders as data, so they stay clock-free.
     /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
     /// same seam the log-line stamping reads.
     clock: Arc<dyn LogClock>,
+    /// The **held**, heartbeat-quantized civil stamp of the frame currently on screen: the
+    /// civil twin of the drive loop's held `render_now` (see [`render_clock`](Shell::render_clock)).
+    /// It advances only when a new [`heartbeat_bucket`](Self::heartbeat_bucket) rolls, so a
+    /// nav/event repaint between ticks re-renders fresh *content* against the same civil stamp
+    /// and no peek/tree duration can jump sub-second — the two clock domains (monotonic
+    /// `Instant` for the list columns, civil `StampTime` for the TOOK cells) tick in lockstep.
+    /// Seeded at [`enter`](Shell::enter) from `clock`, so the draw path needs no `Option`.
+    civil_now: StampTime,
     /// The lowered keymap that drives dispatch (keybindings slice 2) **and display**
     /// (slice 3): every keypress is looked up here for the active scope instead of matching
     /// a literal `KeyCode`, and every key glyph a footer/help overlay shows is derived from
@@ -484,6 +492,10 @@ impl Shell {
             table_state: TableState::default(),
             anchor: Instant::now(),
             heartbeat_bucket: 0,
+            // Seed the held civil stamp before the clock moves into the struct: the first
+            // `draw` sits in bucket 0 (nothing painted yet), so it holds this enter-time
+            // stamp — sub-second stale and in the same bucket, i.e. already correct.
+            civil_now: clock.now_local(),
             clock,
             keymap,
         })
@@ -496,18 +508,31 @@ impl Shell {
     /// view can stamp its measured viewport height back onto the model — the pure
     /// scroll math clamps against it (the same data hand-off `now` is).
     pub fn draw(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+        // Advance the held civil stamp **before** re-sampling the bucket below: `heartbeat_bucket`
+        // still describes the frame on screen here, which is the only signal that says whether a
+        // new bucket rolled. (Same ordering footgun `render_clock` warns about — moved after the
+        // re-sample, `bucket_due` is permanently false and the peek/tree TOOK freezes forever.)
+        self.civil_now = quantized_civil_clock(
+            self.anchor,
+            now,
+            self.heartbeat_bucket,
+            self.civil_now,
+            self.clock.now_local(),
+            HEARTBEAT_CADENCE,
+        );
         // Advance the heartbeat bucket to `now`'s floored-second slot: the drive loop's
         // `heartbeat_due` fires once per new bucket to force an idle repaint, so the
         // `now`-fed cells (elapsed/uptime timers) tick. The cadence decision lives here in
         // the lone effectful module; the model stays clock-free.
         self.heartbeat_bucket = sample_bucket(self.anchor, now, HEARTBEAT_CADENCE);
+        let civil = self.civil_now;
         if model.is_info_view() {
-            return self.draw_info(model, now);
+            return self.draw_info(model, now, civil);
         }
         if model.is_run_view() {
-            return self.draw_split(model, now);
+            return self.draw_split(model, now, civil);
         }
-        self.draw_list(model, now)
+        self.draw_list(model, now, civil)
     }
 
     /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has
@@ -541,7 +566,12 @@ impl Shell {
     /// Render the **list** view (the default, and the log/info fallback). `Service` is the
     /// lone flex sink (ADR-0070), so ratatui lays out the fixed columns and gives `Service`
     /// the leftover; the layout still owns the vertical flex/pin.
-    fn draw_list(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+    fn draw_list(
+        &mut self,
+        model: &mut DashboardModel,
+        now: Instant,
+        civil: StampTime,
+    ) -> io::Result<()> {
         let size = self.terminal.size()?;
         let term_w = size.width;
         // Stamp the full list content width before laying out, so the activity-peek renderer
@@ -549,10 +579,11 @@ impl Shell {
         // `draw_log`'s `set_log_content_width`). Pure column math, so the budget and the drawn
         // width agree and the right-flushed rail lands on the last content column.
         model.set_list_content_width(list_content_width(term_w));
-        // Stamp the civil clock too, so the activity-peek rail measures a running node's
-        // ticking TOOK against a fresh `now` (mirrors `draw_tree`'s `tree_now` hand-off). Read
-        // once per frame and threaded as data — the pure core stays clock-free.
-        model.set_civil_now(self.clock.now_local());
+        // Stamp the civil clock too, so the activity-peek rail measures a running node's ticking
+        // TOOK against the **held, heartbeat-quantized** stamp `draw` sampled — the civil twin of
+        // the quantized `now`, so a nav repaint inside a bucket moves no peek duration either.
+        // Threaded in as data — the pure core stays clock-free.
+        model.set_civil_now(civil);
         let keys = Keys::from(&self.keymap);
         let view = list_view(model, now, keys);
         // The run state drives the header dot accent (color path only).
@@ -575,14 +606,19 @@ impl Shell {
     /// pane geometries come from the terminal size through the pure [`split_geometry`]; each
     /// pane's viewport height + the log content width are stamped onto the model (so both
     /// scroll clamps / the physical-row eviction stay right) **before** the pure builders read
-    /// them. The civil clock is read **once** and threaded into both builders and the header —
-    /// the quantized render-clock hand-off [`draw_list`](Self::draw_list) / the old
-    /// `draw_tree`/`draw_log` used, so nav keypresses never advance a timer. Falls back to the
+    /// them. The civil clock arrives **held and heartbeat-quantized** from [`draw`](Self::draw)
+    /// and is threaded into both builders and the header — the civil twin of the quantized
+    /// render-clock hand-off, so nav keypresses never advance a timer. Falls back to the
     /// list if the service vanished (a stable seed never lets that happen).
-    fn draw_split(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+    fn draw_split(
+        &mut self,
+        model: &mut DashboardModel,
+        now: Instant,
+        civil: StampTime,
+    ) -> io::Result<()> {
         let size = self.terminal.size()?;
         let Some(focus) = model.run_focus() else {
-            return self.draw_list(model, now);
+            return self.draw_list(model, now, civil);
         };
         // One focus-aware footer: the **focused** pane's follow state lights its `f ●/○`.
         let following = match focus {
@@ -607,23 +643,21 @@ impl Shell {
         model.set_log_viewport(geom.log_body_h);
         // The physical-row eviction math in `apply_log` needs the log content width (ADR-0042).
         model.set_log_content_width(geom.log_content_w);
-        // The civil clock, read once and threaded into both builders + the header row (the
-        // tree's ticking TOOK and the header's liveness/elapsed cells all measure against it).
-        let civil_now = self.clock.now_local();
-        model.set_civil_now(civil_now);
+        // The held civil clock, threaded into both builders + the header row (the tree's ticking
+        // TOOK and the header's liveness/elapsed cells all measure against it).
+        model.set_civil_now(civil);
 
         // Build both panes' neutral views + the shared list-row header. `tree_card()` resolves
         // the run service regardless of which pane is focused, so both build for one service.
-        let Some(tree) =
-            treeview::tree_view(model, geom.tree_body_h, civil_now, geom.tree_content_w)
+        let Some(tree) = treeview::tree_view(model, geom.tree_body_h, civil, geom.tree_content_w)
         else {
-            return self.draw_list(model, now);
+            return self.draw_list(model, now, civil);
         };
         let Some(log) = log_view(model, now, geom.log_body_h, geom.log_content_w) else {
-            return self.draw_list(model, now);
+            return self.draw_list(model, now, civil);
         };
         let Some(card) = model.tree_card() else {
-            return self.draw_list(model, now);
+            return self.draw_list(model, now, civil);
         };
         // The header is the run service's list row through the SHARED `service_row` seam
         // (empty connector — a header sits at column 0, not under a group), so it can never
@@ -654,10 +688,15 @@ impl Shell {
     /// viewport stamping or scrollbar geometry, unlike [`draw_split`](Self::draw_split).
     /// If the detailed service vanished (cannot happen with a stable seed) it falls back
     /// to the list rather than drawing nothing, exactly as `draw_split` does.
-    fn draw_info(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
+    fn draw_info(
+        &mut self,
+        model: &mut DashboardModel,
+        now: Instant,
+        civil: StampTime,
+    ) -> io::Result<()> {
         let keys = Keys::from(&self.keymap);
         let Some(view) = info_view(model, now, keys) else {
-            return self.draw_list(model, now);
+            return self.draw_list(model, now, civil);
         };
         let color = self.color;
         let overlay: &DashboardModel = model;
@@ -2259,6 +2298,29 @@ fn quantized_render_clock(
         now
     } else {
         render_now
+    }
+}
+
+/// The **civil** stamp a redraw should render its ticking TOOK cells against: the `fresh`
+/// `now_local()` read iff a new heartbeat bucket has begun since the frame currently on screen
+/// (`painted`), otherwise the `held` stamp unchanged. The civil twin of
+/// [`quantized_render_clock`] — same [`bucket_due`] decision, so the two clock domains
+/// (monotonic `Instant` for the list's Liveness/Elapsed/Next columns, civil [`StampTime`] for
+/// the peek/tree TOOK) can never drift: a nav/event redraw inside a bucket holds *both* (no
+/// time-derived cell on the frame moves), a redraw across a boundary releases both. **Pure**, so
+/// unit-tested directly.
+fn quantized_civil_clock(
+    anchor: Instant,
+    now: Instant,
+    painted: u64,
+    held: StampTime,
+    fresh: StampTime,
+    cadence: Duration,
+) -> StampTime {
+    if bucket_due(anchor, now, painted, cadence) {
+        fresh
+    } else {
+        held
     }
 }
 
@@ -9507,6 +9569,162 @@ mod tests {
         assert!(
             c.contains("Busy 3s") && c.contains("3s ago"),
             "one bucket later the timers ticked exactly 1s (2s → 3s): {c:?}"
+        );
+    }
+
+    /// A civil stamp at `09:00:<second>.<millis>` — the clock domain the peek/tree TOOK is
+    /// measured in (the fixtures below open their node at `09:00:00.000`).
+    fn at_civil(second: u8, millis: u16) -> StampTime {
+        StampTime {
+            year: 2026,
+            month: 7,
+            day: 16,
+            hour: 9,
+            minute: 0,
+            second,
+            millis,
+        }
+    }
+
+    #[test]
+    fn quantized_civil_clock_advances_only_on_a_bucket_crossing() {
+        // The civil twin of `quantized_render_clock_advances_only_on_a_bucket_crossing`: held at
+        // bucket B's stamp, it returns the held stamp for every raw `now` still inside B (the
+        // `fresh` `now_local()` read is discarded), and only releases to `fresh` once a later
+        // bucket rolls. One `bucket_due` decision behind both clock domains.
+        let anchor = Instant::now();
+        let cad = Duration::from_secs(1);
+        let painted = 3; // the frame on screen is in bucket 3
+        let at = at_civil;
+        let held = at(2, 0); // the bucket-3 frame's civil stamp
+
+        // Two more raw instants inside bucket 3 → the held stamp, unchanged both times, even
+        // though the wall clock has visibly moved on.
+        let in_b_early = anchor + Duration::from_millis(3100);
+        let in_b_late = anchor + Duration::from_millis(3700);
+        assert_eq!(
+            quantized_civil_clock(anchor, in_b_early, painted, held, at(2, 100), cad),
+            held,
+            "a redraw inside the painted bucket holds the civil stamp"
+        );
+        assert_eq!(
+            quantized_civil_clock(anchor, in_b_late, painted, held, at(2, 700), cad),
+            held,
+            "a later redraw still inside the bucket holds it too (no sub-second creep)"
+        );
+
+        // The boundary and past it → the fresh stamp.
+        let at_boundary = anchor + Duration::from_secs(4);
+        let past = anchor + Duration::from_millis(4600);
+        assert_eq!(
+            quantized_civil_clock(anchor, at_boundary, painted, held, at(3, 0), cad),
+            at(3, 0),
+            "the first redraw of the next bucket releases to the fresh stamp"
+        );
+        assert_eq!(
+            quantized_civil_clock(anchor, past, painted, held, at(3, 600), cad),
+            at(3, 600),
+            "so does one further into it"
+        );
+    }
+
+    #[test]
+    fn nav_within_a_bucket_freezes_the_peek_duration_then_ticks_1hz() {
+        // The fixture puts BOTH clock domains on the same frame (a busy service with a peeked
+        // open command), so the byte-identical whole-frame assertion proves they hold in
+        // lockstep.
+        use crate::event::ServiceEvent;
+        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let (w, h) = (100u16, 24u16);
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("worker", "manual", false)], // empty group ⇒ top-level row
+        );
+        // A realistic in-flight command: long enough to hit the peek's truncation budget, and
+        // carrying wide CJK glyphs so the right-flushed rail's width math is exercised too.
+        m.apply_trace(
+            "worker",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "bash -c 'cargo build --release 2>&1 | tee ~/logs/建置記録.log'".into(),
+                    detail: String::new(),
+                },
+                at: at_civil(0, 0),
+            },
+        );
+        m.select_initial();
+        m.apply_intent(UiIntent::ToggleCollapse); // open the peek
+                                                  // The `Instant`-domain twin on the same frame: a busy badge + activity anchor skewed
+                                                  // 400 ms off the bucket phase, so its display-second also falls mid-bucket.
+        let skew = Duration::from_millis(400);
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "worker".into(),
+            },
+            m.started + skew,
+        );
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].last_activity_at = Some(m.started + skew);
+        m.set_list_content_width(list_content_width(w)); // what `draw_list` stamps
+
+        let anchor = m.started;
+        let cad = Duration::from_secs(1);
+        let painted = 3; // the frame on screen sits in bucket 3
+        let held_now = m.started + Duration::from_secs(3); // its bucket-3 render instant
+        let held_civil = at_civil(2, 0); // …and its civil stamp: the node has run 2.0s
+
+        // Two rapid nav redraws inside bucket 3, whose *fresh* wall-clock reads straddle a
+        // tenth-of-a-second boundary the peek's TOOK would otherwise render.
+        let frame = |now: Instant, fresh: StampTime, m: &mut DashboardModel| {
+            let civil = quantized_civil_clock(anchor, now, painted, held_civil, fresh, cad);
+            m.set_civil_now(civil);
+            let clk = quantized_render_clock(anchor, now, painted, held_now, cad);
+            let t = render_list_buf_at(m, clk, w, h, false);
+            whole_buf(t.backend().buffer(), w, h)
+        };
+        let a = frame(
+            m.started + Duration::from_millis(3100),
+            at_civil(2, 100),
+            &mut m,
+        );
+        let b = frame(
+            m.started + Duration::from_millis(3700),
+            at_civil(2, 700),
+            &mut m,
+        );
+        assert_eq!(
+            a, b,
+            "rapid nav within one bucket is byte-identical — neither the peek TOOK nor a list column moved"
+        );
+        assert!(
+            a.contains("2.0s") && a.contains("Busy 2s"),
+            "the held frame reads the bucket-3 peek TOOK and the bucket-3 list timer: {a:?}"
+        );
+
+        // Contrast: stamping the RAW civil read (the pre-fix behaviour) moves the TOOK mid-bucket
+        // — so it is the quantization, not the formatter's rounding, that holds the cell.
+        m.set_civil_now(at_civil(2, 700));
+        let raw_t = render_list_buf_at(&m, held_now, w, h, false);
+        let raw = whole_buf(raw_t.backend().buffer(), w, h);
+        assert!(
+            raw.contains("2.7s") && raw != a,
+            "the raw civil stamp advances the peek TOOK mid-bucket (the freeze bites): {raw:?}"
+        );
+
+        // Cross into bucket 4: both clocks release and both cells tick exactly 1s.
+        let c = frame(m.started + Duration::from_secs(4), at_civil(3, 0), &mut m);
+        assert_ne!(
+            a, c,
+            "crossing the bucket boundary repaints the advanced cells"
+        );
+        assert!(
+            c.contains("3.0s") && c.contains("Busy 3s"),
+            "one bucket later the peek TOOK and the list timer both ticked 1s: {c:?}"
         );
     }
 

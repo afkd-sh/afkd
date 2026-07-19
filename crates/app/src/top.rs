@@ -722,15 +722,15 @@ where
     let mut render_now = Instant::now();
     loop {
         // Fold every pending wire frame into the model (an event → the shared reducer, a
-        // log → the reused sink, a meta-error → a flash). A frame is visible change, so it
-        // paints this iteration; a disconnected reader ends the loop into a reconnect.
-        let mut folded_frame = false;
+        // log → the reused sink, a meta-error → a flash). Each fold reports how urgently it
+        // wants paint; the drain keeps the most urgent verdict of the burst (`Repaint` is
+        // ordered least→most urgent). A disconnected reader ends the loop into a reconnect.
+        let mut repaint = Repaint::None;
         let mut disconnected = false;
         loop {
             match frames.try_recv() {
                 Ok(frame) => {
-                    folded_frame = true;
-                    apply_frame(frame, model, log_sink_for, &mut sinks);
+                    repaint = repaint.max(apply_frame(frame, model, log_sink_for, &mut sinks));
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -770,7 +770,13 @@ where
         // streamed log line is on screen whenever the run view is open — not only when the
         // log pane is focused. Redraw so the tail keeps moving beside the tree.
         let log_visible = got_line && model.is_run_view();
-        if pending_redraw || folded_frame || log_visible || heartbeat {
+        if should_draw(
+            pending_redraw,
+            repaint,
+            model.is_run_view(),
+            log_visible,
+            heartbeat,
+        ) {
             let _ = shell.draw(model, render_now);
         }
 
@@ -797,6 +803,73 @@ where
     }
 }
 
+/// How urgently a folded [`Frame`] wants the board repainted. Ordered least→most urgent so
+/// a drain folds a burst with `.max()` — one lifecycle edge among a hundred telemetry
+/// frames still paints at once.
+///
+/// The split is by frame kind: a frame that moved a card's *lifecycle* (a service appeared
+/// or vanished, a badge flipped, a flash was raised) is [`Repaint::Now`]; a frame that only
+/// advanced the in-progress detail of an already-known service (a trace node, a breadcrumb,
+/// a countdown re-anchor) is [`Repaint::Coalesced`] — its content is either 1 Hz-quantized
+/// already (`render_now` is held between heartbeat buckets) or off-screen unless the run
+/// view is open, so it rides the heartbeat instead of forcing a paint per 100 ms poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum Repaint {
+    /// The fold changed nothing on screen (an ignored frame, or one carried downstream).
+    #[default]
+    None,
+    /// In-progress detail advanced: paint it in the run view (where the tree/log tail lives),
+    /// otherwise let the 1 Hz heartbeat carry it.
+    Coalesced,
+    /// A state change the operator must see without waiting for the heartbeat.
+    Now,
+}
+
+/// Whether this loop iteration paints. The pure half of the draw decision, lifted out of
+/// [`drive_top`] (which is a Category-A effectful exclusion) so the coalescing is testable.
+///
+/// A keypress redraw, the heartbeat and a streamed log line in the run view all paint as
+/// before. What changed is the frame trigger: it is no longer "any frame folded" but the
+/// [`Repaint`] verdict — `Now` always paints, `Coalesced` only in the run view, whose tree
+/// and log panes are fed by exactly those telemetry frames. In the overview/info views a
+/// busy service's stream thus paints at the heartbeat's 1 Hz, not the poll's 10 Hz.
+fn should_draw(
+    pending_redraw: bool,
+    repaint: Repaint,
+    run_view: bool,
+    log_visible: bool,
+    heartbeat: bool,
+) -> bool {
+    pending_redraw
+        || heartbeat
+        || log_visible
+        || repaint == Repaint::Now
+        || (repaint == Repaint::Coalesced && run_view)
+}
+
+/// Classify one inbound [`Event`] for the general `Frame::Event` fold (the `ServiceNextFire`
+/// re-anchor is classified at its own arm in [`apply_frame`]). See [`Repaint`] for the rule.
+fn event_repaint(event: &Event) -> Repaint {
+    match event {
+        // Lifecycle edges: a badge flips, a run starts or ends, a service faults.
+        Event::ServiceArmed { .. }
+        | Event::ServicePaused { .. }
+        | Event::ServiceStopping { .. }
+        | Event::FireStarted { .. }
+        | Event::FireOk { .. }
+        | Event::FireFailed { .. }
+        | Event::ServiceError { .. }
+        | Event::ServiceCrashed { .. } => Repaint::Now,
+        // In-progress detail of a running fire: the breadcrumb, and the once-per-fire usage
+        // stamp whose cost/turns cells only redraw with the rest of the row anyway.
+        Event::StepEntered { .. } | Event::AgentFinished { .. } => Repaint::Coalesced,
+        // Classified at `apply_frame`'s dedicated arm; unreachable through this one.
+        Event::ServiceNextFire { .. } => Repaint::Coalesced,
+        // An unknown event folds to nothing (the §3 skew rule).
+        Event::Unknown => Repaint::None,
+    }
+}
+
 /// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
 /// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
@@ -808,12 +881,15 @@ where
 /// sandbox flag, each `orphaned` lights the 🪦 marker, each `adopted` clears it, and each
 /// `dropped` (removed + not running) has its card pulled from the dashboard. Every
 /// other frame (snapshot / command / unknown meta / unknown) is ignored.
+///
+/// Returns how urgently the fold wants paint ([`Repaint`]) — the caller's draw trigger.
 fn apply_frame<F>(
     frame: Frame,
     model: &mut DashboardModel,
     log_sink_for: &F,
     sinks: &mut HashMap<String, Arc<dyn LogSink>>,
-) where
+) -> Repaint
+where
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
     match frame {
@@ -827,11 +903,15 @@ fn apply_frame<F>(
             let deadline =
                 next_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
             model.stamp_next_fire(&service, deadline);
+            // A countdown re-anchor: `Next` only ticks at the held 1 Hz render clock anyway.
+            Repaint::Coalesced
         }
         Frame::Event(event) => {
+            let repaint = event_repaint(&event);
             if let Some(se) = event_to_service_event(event) {
                 model.apply(se, Instant::now());
             }
+            repaint
         }
         Frame::Log(log) => {
             let sink = sinks
@@ -840,6 +920,9 @@ fn apply_frame<F>(
             // Carry the emitting node (ADR-0068) onto the re-minted ring line, so the client
             // can scope the body under its run-tree leaf. An old-daemon frame carries `None`.
             sink.write_line_tagged(engine_stream(log.stream), log.line.as_bytes(), log.node);
+            // The line re-enters this loop through the sink channel and is drained in the same
+            // iteration, so its repaint need is already stated once by `log_visible`.
+            Repaint::None
         }
         // A trace event (ADR-0068) folds into its service's run tree — the structural
         // sibling of the `Log` fold. The proto→engine conversion is the inverse of the
@@ -848,8 +931,13 @@ fn apply_frame<F>(
         Frame::Trace(t) => {
             let (service, event) = trace_to_engine(t);
             model.apply_trace(&service, event);
+            // The high-rate telemetry stream: on screen only in the run view's tree pane.
+            Repaint::Coalesced
         }
-        Frame::Meta(Meta::Error { message }) => model.flash(message, Instant::now()),
+        Frame::Meta(Meta::Error { message }) => {
+            model.flash(message, Instant::now());
+            Repaint::Now
+        }
         Frame::Meta(Meta::Reloaded {
             message,
             added,
@@ -917,11 +1005,16 @@ fn apply_frame<F>(
             for service in dropped {
                 model.apply(ServiceEvent::Dropped { service }, now);
             }
+            Repaint::Now
         }
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
         // attached at the edge). A late attacher instead seeds it from the snapshot flag.
-        Frame::Meta(Meta::Quitting) => model.begin_quitting(),
+        Frame::Meta(Meta::Quitting) => {
+            model.begin_quitting();
+            Repaint::Now
+        }
         Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown) | Frame::Command(_) | Frame::Unknown => {
+            Repaint::None
         }
     }
 }
@@ -2225,6 +2318,341 @@ mod tests {
             web(&model).next_fire_at,
             None,
             "a fire (Idle→Busy) clears the re-stamped deadline"
+        );
+    }
+
+    /// A sink that records the lines a `Frame::Log` fold hands it, so the log arm's
+    /// `Repaint::None` verdict can be asserted *without* claiming the fold was skipped.
+    #[derive(Default)]
+    struct RecordingSink(std::sync::Mutex<Vec<String>>);
+
+    impl LogSink for RecordingSink {
+        fn write_line(&self, _stream: EngineLogStream, line: &[u8]) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(line).into_owned());
+        }
+    }
+
+    /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running fire
+    /// actually streams — a deep trace node with a wide-glyph label, a unicode breadcrumb, a
+    /// long captured log line, and the countdown re-anchor a poller re-reports each beat.
+    fn busy_service_burst() -> Vec<Frame> {
+        vec![
+            Frame::Trace(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 7,
+                        parent: Some(1),
+                        kind: NodeKind::Cmd,
+                        label: "cargo test --workspace --all-targets".into(),
+                        detail: "第 3 段階 — 単体テスト".into(),
+                    },
+                    at: trace_stamp(),
+                },
+            }),
+            Frame::Event(Event::StepEntered {
+                service: "デプロイ".into(),
+                breadcrumb: "build › test › 単体テスト › cargo test --workspace".into(),
+            }),
+            Frame::Log(proto::Log {
+                service: "デプロイ".into(),
+                stream: LogStream::Stdout,
+                line: format!("[デプロイ] {}", "warning: unused variable `x` ".repeat(8)),
+                node: Some(7),
+            }),
+            Frame::Event(Event::ServiceNextFire {
+                service: "デプロイ".into(),
+                next_ms: Some(59_000),
+            }),
+            Frame::Trace(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Closed {
+                    id: 7,
+                    status: NodeStatus::Ok,
+                    elapsed_ms: 4_200,
+                    out: Some(OutSize::Lines { n: 412 }),
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            }),
+        ]
+    }
+
+    /// Fold `frames` into a seeded model, returning each frame's [`Repaint`] verdict.
+    fn verdicts(model: &mut DashboardModel, frames: Vec<Frame>) -> Vec<Repaint> {
+        let sink: Arc<dyn LogSink> = Arc::new(RecordingSink::default());
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { Arc::new(RecordingSink::default()) };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        sinks.insert("デプロイ".into(), Arc::clone(&sink));
+        frames
+            .into_iter()
+            .map(|f| apply_frame(f, model, &sink_for, &mut sinks))
+            .collect()
+    }
+
+    #[test]
+    fn apply_frame_classifies_telemetry_apart_from_state_changes() {
+        // The split the coalescing rests on: a busy fire's telemetry is `Coalesced`, a
+        // lifecycle edge is `Now`, an ignored/carried-downstream frame is `None`. Driven over
+        // a real burst (see `busy_service_burst`) so the verdict is not bought at the cost of
+        // the fold — each assertion below also checks the model actually moved.
+        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let logged: Arc<RecordingSink> = Arc::new(RecordingSink::default());
+        let recorder = Arc::clone(&logged);
+        let sink_for =
+            move |_: &str| -> Arc<dyn LogSink> { Arc::clone(&recorder) as Arc<dyn LogSink> };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut fold = |frame: Frame, model: &mut DashboardModel| {
+            apply_frame(frame, model, &sink_for, &mut sinks)
+        };
+
+        // Telemetry: the trace node, the breadcrumb, the countdown re-anchor, the usage stamp.
+        let burst = busy_service_burst();
+        let (trace_open, step, log, next_fire, trace_close) = (
+            burst[0].clone(),
+            burst[1].clone(),
+            burst[2].clone(),
+            burst[3].clone(),
+            burst[4].clone(),
+        );
+        assert_eq!(fold(trace_open, &mut model), Repaint::Coalesced);
+        assert_eq!(fold(step, &mut model), Repaint::Coalesced);
+        assert_eq!(fold(next_fire, &mut model), Repaint::Coalesced);
+        assert_eq!(fold(trace_close, &mut model), Repaint::Coalesced);
+        assert_eq!(
+            fold(
+                Frame::Event(Event::AgentFinished {
+                    service: "デプロイ".into(),
+                    turns: Some(12),
+                    tokens: Some(48_000),
+                    cost: Some(0.42),
+                }),
+                &mut model,
+            ),
+            Repaint::Coalesced
+        );
+        let svc = |m: &DashboardModel| {
+            m.cards
+                .iter()
+                .find(|c| c.name == "デプロイ")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(svc(&model).trace.len(), 1, "the trace still folded");
+        assert_eq!(
+            svc(&model).breadcrumb,
+            "build › test › 単体テスト › cargo test --workspace",
+            "the breadcrumb still folded"
+        );
+
+        // Carried downstream / ignored: the log line (re-drained as a ring line), a snapshot,
+        // a command echo, an unknown event.
+        assert_eq!(fold(log, &mut model), Repaint::None);
+        assert!(
+            logged.0.lock().unwrap()[0].contains("unused variable"),
+            "the log line still reached its sink"
+        );
+        assert_eq!(
+            fold(Frame::Event(Event::Unknown), &mut model),
+            Repaint::None
+        );
+        assert_eq!(
+            fold(Frame::Command(Command::Reload), &mut model),
+            Repaint::None
+        );
+        assert_eq!(fold(Frame::Unknown, &mut model), Repaint::None);
+
+        assert_eq!(
+            fold(
+                Frame::Event(Event::ServiceCrashed {
+                    service: "デプロイ".into(),
+                    reason: "supervisor thread panicked".into(),
+                    poisoned: true,
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert_eq!(svc(&model).badge, Badge::Crashed, "the crash still folded");
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::Error {
+                    message: "write failed".into()
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert_eq!(fold(Frame::Meta(Meta::Quitting), &mut model), Repaint::Now);
+        assert!(model.is_quitting(), "the drain edge still folded");
+
+        // The remaining lifecycle edges, classified directly: every badge flip and run
+        // boundary is `Now`, so none of them can be held back by the coalescing.
+        let svc = || "デプロイ".to_string();
+        for event in [
+            Event::ServiceArmed { service: svc() },
+            Event::ServicePaused {
+                service: svc(),
+                paused: true,
+            },
+            Event::ServiceStopping { service: svc() },
+            Event::FireStarted { service: svc() },
+            Event::FireOk {
+                service: svc(),
+                elapsed_ms: 4_200,
+            },
+            Event::ServiceError {
+                service: svc(),
+                reason: "spawn failed".into(),
+            },
+        ] {
+            assert_eq!(event_repaint(&event), Repaint::Now, "{event:?} is an edge");
+        }
+        // The next-fire re-anchor never reaches this function (`apply_frame` matches it
+        // first), but it classifies the same way its own arm does — no split verdict.
+        assert_eq!(
+            event_repaint(&Event::ServiceNextFire {
+                service: svc(),
+                next_ms: Some(59_000),
+            }),
+            Repaint::Coalesced
+        );
+    }
+
+    #[test]
+    fn overview_coalesces_streamed_frames_to_the_heartbeat() {
+        // With the overview focused and a service streaming, ten consecutive 100 ms
+        // windows that each caught a full burst draw **zero** times — the repaint waits for
+        // the heartbeat, which then draws once. ~1 Hz, not ~10 Hz.
+        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let mut draws = 0;
+        for _ in 0..10 {
+            let repaint = verdicts(&mut model, busy_service_burst())
+                .into_iter()
+                .fold(Repaint::None, Repaint::max);
+            assert_eq!(repaint, Repaint::Coalesced, "the burst folded as telemetry");
+            // The overview: not the run view, no log pane on screen, no key pressed.
+            if should_draw(false, repaint, false, false, false) {
+                draws += 1;
+            }
+        }
+        assert_eq!(draws, 0, "a streamed burst does not repaint the overview");
+        // The next heartbeat carries the accumulated state onto the board.
+        assert!(should_draw(false, Repaint::Coalesced, false, false, true));
+    }
+
+    #[test]
+    fn run_view_draws_on_each_streamed_line_and_trace() {
+        // The run view's live tail stays responsive — a new log line paints under either
+        // focus (`log_visible`), and the tree pane beside it paints on the very `Trace`
+        // frames the overview coalesces (they are what feeds it).
+        assert!(
+            should_draw(false, Repaint::None, true, true, false),
+            "a streamed log line repaints the run view"
+        );
+        assert!(
+            should_draw(false, Repaint::Coalesced, true, false, false),
+            "a streamed trace repaints the run view's tree pane"
+        );
+    }
+
+    #[test]
+    fn state_changes_draw_without_waiting_for_the_heartbeat() {
+        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let appeared = ServiceState {
+            name: "新しい".into(),
+            state: "starting".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: true,
+            busy_ms: 0,
+            group: "fresh.conf".into(),
+            icon: "🔹".into(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        };
+        let frames = vec![
+            Frame::Event(Event::ServiceCrashed {
+                service: "デプロイ".into(),
+                reason: "step `deploy` exited 137".into(),
+                poisoned: false,
+            }),
+            Frame::Meta(Meta::Reloaded {
+                message: "Config reloaded (1 change(s) applied)".into(),
+                added: vec![appeared],
+                changed: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+                dropped: Vec::new(),
+                stale: Vec::new(),
+            }),
+            Frame::Meta(Meta::Quitting),
+        ];
+        for (i, verdict) in verdicts(&mut model, frames).into_iter().enumerate() {
+            assert_eq!(verdict, Repaint::Now, "frame {i} is a state change");
+            assert!(
+                should_draw(false, verdict, false, false, false),
+                "frame {i} paints without a heartbeat"
+            );
+        }
+        assert!(
+            model.cards.iter().any(|c| c.name == "新しい"),
+            "the added service landed on the board"
+        );
+    }
+
+    #[test]
+    fn keypress_and_idle_draw_decisions_are_unchanged() {
+        // A key that mutated visible state still paints on the next spin, and a spin that
+        // folded nothing paintable still paints nothing (no spurious draw).
+        assert!(should_draw(true, Repaint::None, false, false, false));
+        assert!(!should_draw(false, Repaint::None, false, false, false));
+        assert!(
+            !should_draw(false, Repaint::None, true, false, false),
+            "the run view alone is not a paint trigger"
+        );
+    }
+
+    #[test]
+    fn a_drain_keeps_the_most_urgent_verdict_of_the_burst() {
+        // The fold rule: one lifecycle edge buried in a burst of telemetry is not swallowed by
+        // the frames after it, and telemetry still outranks an ignored frame.
+        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let mut burst = busy_service_burst();
+        burst.insert(
+            2,
+            Frame::Event(Event::FireFailed {
+                service: "デプロイ".into(),
+                reason: "step `test` exited 1".into(),
+                elapsed_ms: 4_200,
+            }),
+        );
+        let folded = verdicts(&mut model, burst)
+            .into_iter()
+            .fold(Repaint::None, Repaint::max);
+        assert_eq!(
+            folded,
+            Repaint::Now,
+            "the failure survives the later telemetry"
+        );
+        assert!(should_draw(false, folded, false, false, false));
+        assert_eq!(
+            [Repaint::None, Repaint::Coalesced, Repaint::None]
+                .into_iter()
+                .fold(Repaint::None, Repaint::max),
+            Repaint::Coalesced
         );
     }
 
