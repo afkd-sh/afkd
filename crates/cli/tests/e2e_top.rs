@@ -3617,10 +3617,11 @@ fn top_info_view_opens_and_renders_the_service_detail() {
 /// The **structured trigger block** over the wire: the info
 /// view breaks a service's trigger config into per-key sub-rows instead of one ` · `-joined
 /// dot-line, and carries no `Icon` row. An `fswatch` service is rich enough to prove it — the
-/// `Trigger` row reads the bare kind (`fswatch`) and `paths`/`events`/`glob` each land on
-/// their own row with their real (adversarial: a `**/*.md` glob, a spaced-free but multi-key)
-/// values, while the diamond never appears as a detail row. Driving it over the real wire
-/// proves the whole daemon→snapshot→client `trigger_fields` plumbing, not just the pure render.
+/// `Trigger` row reads the bare kind (`fswatch`) and `Paths`/`Events`/`Glob` (the config keys
+/// prettified to sentence case) each land on their own row with their real (adversarial: a
+/// `**/*.md` glob, a multi-key) values, while the diamond never appears as a detail row. Driving
+/// it over the real wire proves the whole daemon→snapshot→client `trigger_fields` plumbing, not
+/// just the pure render.
 #[test]
 fn top_info_view_lays_out_the_structured_trigger_block() {
     let dir = dir_with_config(
@@ -3657,10 +3658,11 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     assert!(
         tui.wait_until(BUDGET, |s| {
             s.contains("afkd › watcher")
-                // The trigger config is laid out per-key: each setting is its own row.
-                && s.contains("paths")
-                && s.contains("events")
-                && s.contains("glob")
+                // The trigger config is laid out per-key: each setting is its own row, with the
+                // config key prettified to a sentence-case label.
+                && s.contains("Paths")
+                && s.contains("Events")
+                && s.contains("Glob")
                 // Not the old ` · `-joined dot-line, and no `Icon` row.
                 && !s.contains("fswatch · paths")
                 && !s.contains("Icon")

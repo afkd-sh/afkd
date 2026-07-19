@@ -23,7 +23,7 @@ use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::crossterm::{cursor, execute};
-use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -324,9 +324,10 @@ const NEXT_COL_WIDTH: u16 = 8;
 const COLUMN_SPACING: u16 = 3;
 
 /// The info view's minimum body width before it opens a second column ([`render_info`]'s
-/// grid). Below this the detail page stays a single column; at or above it a second column
-/// opens *only* when the page's widest row also fits inside a half-width column (the
-/// content-aware gate below), so "degrade without clipping" is structural, not hoped-for.
+/// grid). Below this the detail page stacks its panels in one column; at or above it a second
+/// column opens with the fixed left/right section assignment. There is no longer a
+/// content-aware collapse gate — each section is an independently-sized bordered panel, so a
+/// long value ellipsizes **inside** its panel rather than forcing the whole page to one column.
 const INFO_TWO_COL_MIN_WIDTH: u16 = 100;
 /// The horizontal gutter between the info view's grid columns ([`render_info`]).
 const INFO_COL_GUTTER: u16 = 2;
@@ -1041,19 +1042,19 @@ fn render_log(frame: &mut ratatui::Frame, view: &LogView, color: bool) {
 }
 
 /// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the grouped
-/// detail [`Section`]s laid out across the body as a responsive **multi-column grid** (the card's
-/// stop-wasting-width ask), and a pinned footer of info-view keys — no outer frame.
+/// detail [`Section`]s laid out across the body as a grid of **bordered panels** (the k9s/lazygit
+/// look — the card's stop-wasting-width ask), and a pinned footer of info-view keys — no *outer*
+/// frame (the panels are inset from the perimeter by a horizontal body margin).
 /// Mirrors [`render_log`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
 /// — title + blank spacer — the footer a `Constraint::Length` chunk; the body flexes via
 /// `Constraint::Min(0)`) but has no scrollbar gutter — the info view is a static detail page.
 ///
-/// The body opens a second column only when it is [`INFO_TWO_COL_MIN_WIDTH`] wide *and* the
-/// page's widest row still fits inside a half-width (minus the [`INFO_COL_GUTTER`]) column, so a
-/// narrow terminal degrades to one column without clipping a long value. Sections are packed
-/// greedily onto the shortest column (balanced by total row height), each stacking its sections
-/// with a blank spacer between them. Every column reuses the **page-wide** label widths so values
-/// line up in one true column across the whole page; the `State` row value carries the badge's
-/// accent hue ([`badge_style`]).
+/// The body opens a second column when it clears [`INFO_TWO_COL_MIN_WIDTH`], with a **fixed**
+/// section→column assignment ([`info_section_column`]: left Overview/Activity/Health, right
+/// Trigger/Usage); below the threshold every section stacks in one column. There is no
+/// content-aware collapse gate — each section is an independently-sized panel, so a long value
+/// ellipsizes *inside* its panel ([`section_body_lines`]) rather than forcing the whole page to
+/// one column. The `State` row carries the badge's accent glyph + hue ([`badge_style`]).
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
@@ -1070,119 +1071,62 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         chunks[0],
     );
 
-    // The shared row styling handed to every column's `info_section_lines`: the header is bold
+    // The shared row styling handed to every panel's `section_body_lines`: the header is bold
     // and color-independent (the accent degrades identically under NO_COLOR — cyan stays reserved
     // for `Busy`), labels dim, values full-intensity, and the lone colored accent is the `State`
-    // row value styled with the badge's own hue (`badge_style`), consistent with the list badge
-    // cell.
+    // row's badge glyph + value styled with the badge's own hue (`badge_style`), consistent with
+    // the list badge cell.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let state_style = badge_style(view.state_badge, color);
+    let state_glyph = view.state_badge.glyph();
 
-    // The page-wide `Field` label column: the widest single-field label across *all* sections,
-    // so every value starts at the same column. `Pair` cells lay out their own two-up columns
-    // and don't widen this.
-    let field_label_w = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .filter_map(|row| match row {
-            InfoRow::Field((label, _)) => Some(label.chars().count()),
-            InfoRow::Pair(_) => None,
-        })
-        .max()
-        .unwrap_or(0);
-    // A `Pair`'s left cell is padded to a common column so the right cell aligns across the
-    // pair rows: the widest `label + " " + value` of any pair's first cell.
-    let pair_label_w = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .filter_map(|row| match row {
-            InfoRow::Pair(cells) => Some(cells),
-            InfoRow::Field(_) => None,
-        })
-        .flat_map(|cells| cells.iter())
-        .map(|(label, _)| label.chars().count())
-        .max()
-        .unwrap_or(0);
-    let pair_first_w = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .filter_map(|row| match row {
-            InfoRow::Pair([(_, value), _]) => Some(pair_label_w + 1 + value.chars().count()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-
-    // The page's widest rendered row (over every section), so the grid never opens a second
-    // column narrower than the widest value needs — the content-aware gate that makes "degrade
-    // without clipping" structural. A `Field` spans `label + 3 (pad) + value`; a `Pair` spans its
-    // two-up layout (`pair_first_w + 3 (gap) + pair_label_w + 1 + right value`).
-    let widest_row = view
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .map(|row| match row {
-            InfoRow::Field((label, value)) => {
-                field_label_w.max(label.chars().count()) + 3 + value.chars().count()
-            }
-            InfoRow::Pair([_, (lb, vb)]) => {
-                pair_first_w + 3 + pair_label_w.max(lb.chars().count()) + 1 + vb.chars().count()
-            }
-        })
-        .max()
-        .unwrap_or(0);
-
-    // Column count from the body width: two columns only when the body clears the minimum *and*
-    // two content-wide columns (plus the gutter) fit — otherwise one column, so a long value is
-    // never squeezed into a half-width column and clipped.
-    let body_w = chunks[1].width as usize;
-    let cols = if chunks[1].width >= INFO_TWO_COL_MIN_WIDTH
-        && body_w >= 2 * (widest_row + INFO_COL_GUTTER as usize)
-    {
+    // Inset the body by one column each side so the panel borders never touch the terminal
+    // perimeter (the info view draws no *outer* frame — `base_screens_draw_no_outer_frame`).
+    let body = chunks[1].inner(Margin::new(1, 0));
+    let cols = if body.width >= INFO_TWO_COL_MIN_WIDTH {
         2
     } else {
         1
     };
 
-    // Greedy bin-pack: assign each section (in display order) to the currently shortest column,
-    // balancing the columns by total row height. A section's weight is its header + rows + the
-    // blank spacer, so a long trello Trigger section re-balances the split rather than crowding a
-    // fixed half. Stable given the fixed section order.
+    // In a single column everything stacks left, in display order.
     let mut columns: Vec<Vec<&InfoSection>> = vec![Vec::new(); cols];
-    let mut heights = vec![0usize; cols];
     for section in &view.sections {
-        let weight = 1 + section.rows.len() + 1; // header + rows + spacer
-        let target = heights
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, h)| **h)
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let target = if cols == 2 {
+            info_section_column(&section.header)
+        } else {
+            0
+        };
         columns[target].push(section);
-        heights[target] += weight;
     }
 
-    // Split the body into `cols` equal columns with the gutter between them, and render each
-    // column's section lines. One shared `info_section_lines` builder feeds every column, so the
-    // render logic is not duplicated per column.
+    // Split the body into `cols` equal columns with the gutter between them; within each column
+    // stack its sections as bordered panels sized to their own row count (`rows + 2` for the
+    // borders — adjacent panels' borders read as separate boxes) and a trailing `Min(0)` soaking
+    // the slack.
     let areas = Layout::horizontal(vec![Constraint::Fill(1); cols])
         .spacing(INFO_COL_GUTTER)
-        .split(chunks[1]);
-    for (col, area) in columns.iter().zip(areas.iter()) {
-        let lines = info_section_lines(
-            col,
-            field_label_w,
-            pair_label_w,
-            pair_first_w,
-            dim,
-            bold,
-            state_style,
-        );
-        frame.render_widget(Paragraph::new(lines), *area);
+        .split(body);
+    for (col, col_area) in columns.iter().zip(areas.iter()) {
+        let constraints: Vec<Constraint> = col
+            .iter()
+            .map(|s| Constraint::Length(s.rows.len() as u16 + 2))
+            .chain(std::iter::once(Constraint::Min(0)))
+            .collect();
+        let panels = Layout::vertical(constraints).split(*col_area);
+        for (section, panel) in col.iter().zip(panels.iter()) {
+            // The header rides the top border (bold, color-independent — a plain border needs no
+            // color), the classic k9s/lazygit panel look.
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .title(Span::styled(format!(" {} ", section.header), bold));
+            let inner = block.inner(*panel);
+            frame.render_widget(block, *panel);
+            let lines =
+                section_body_lines(section, inner.width as usize, dim, state_style, state_glyph);
+            frame.render_widget(Paragraph::new(lines), inner);
+        }
     }
 
     let footer: Vec<Line> = footer
@@ -1192,58 +1136,101 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
 
-/// Build one grid column's lines for [`render_info`]: each section a bold header followed by its
-/// laid-out rows, with a blank spacer before every section but the first *in this column* so the
-/// groups read as distinct blocks (the card's spacer ask). Every `Field` label is padded to the
-/// **page-wide** `field_label_w` (computed across all sections) so values line up in one true
-/// column across the whole page, not just within a column; a `Pair` lays its two short scalars
-/// two-up on one line. The label run is dimmed and the value runs at full intensity for a
-/// quiet-label/clear-value read. The lone colored accent is the `State` row value, styled with
-/// the badge's own hue (`state_style`) — keyed off the fixed `"State"` label (unique by the
-/// info-view label contract). One shared builder feeds every column so the render logic is not
-/// duplicated per column.
-fn info_section_lines(
-    sections: &[&InfoSection],
-    field_label_w: usize,
-    pair_label_w: usize,
-    pair_first_w: usize,
+/// The grid column a section renders in when the info view is two-up (the card's fixed
+/// assignment): the `Trigger`/`Usage` pair goes right (`1`), everything else — Overview /
+/// Activity / Health, and any unknown header — goes left (`0`). Deterministic (no content-driven
+/// bin-pack), so the layout is stable for the render tests and the operator's eye.
+fn info_section_column(header: &str) -> usize {
+    match header {
+        "Trigger" | "Usage" => 1,
+        _ => 0,
+    }
+}
+
+/// Build one bordered panel's body lines for [`render_info`]: each `Field` a `label  value` line
+/// with the label padded to **this panel's own** widest label (independent alignment — a wide
+/// Trigger label no longer bloats Overview), a `Pair` its two short scalars two-up. A `Field`
+/// value that overruns the panel is width-ellipsized ([`treeview::truncate_width`]) so it clips *inside* the
+/// panel and never widens the column; `Pair` values are bounded short scalars (counters/stats), so
+/// they are not truncated. The label run is dimmed and the value full-intensity for a
+/// quiet-label/clear-value read. The `State` row is the lone colored accent: its badge glyph +
+/// value carry the badge's own hue (`state_style`) — the same degradation under NO_COLOR (bold,
+/// no fg) as the list badge cell.
+fn section_body_lines(
+    section: &InfoSection,
+    inner_w: usize,
     dim: Style,
-    bold: Style,
     state_style: Style,
+    state_glyph: char,
 ) -> Vec<Line<'static>> {
+    // This panel's own `Field` label column and `Pair` two-up widths (independent per panel).
+    let field_label_w = section
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            InfoRow::Field((label, _)) => Some(label.chars().count()),
+            InfoRow::Pair(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let pair_label_w = section
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            InfoRow::Pair(cells) => Some(cells),
+            InfoRow::Field(_) => None,
+        })
+        .flat_map(|cells| cells.iter())
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or(0);
+    let pair_first_w = section
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            InfoRow::Pair([(_, value), _]) => Some(pair_label_w + 1 + value.chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
     let mut lines: Vec<Line> = Vec::new();
-    for (i, section) in sections.iter().enumerate() {
-        if i > 0 {
-            lines.push(Line::from(""));
-        }
-        lines.push(Line::from(Span::styled(section.header.clone(), bold)));
-        for row in &section.rows {
-            match row {
-                InfoRow::Field((label, value)) => {
-                    let value_style = if label == "State" {
-                        state_style
-                    } else {
-                        Style::default()
-                    };
+    for row in &section.rows {
+        match row {
+            InfoRow::Field((label, value)) => {
+                // The value starts after the padded label + a 3-space gutter; ellipsize whatever
+                // is still too wide so it clips inside the panel, never overwriting a border.
+                if label == "State" {
+                    // The `State` row carries the badge glyph as a colored prefix (`● Idle …`) —
+                    // the one page accent — before its accented value; the glyph + trailing space
+                    // eat 2 cells of the value budget.
+                    let budget = inner_w.saturating_sub(field_label_w + 3 + 2);
                     lines.push(Line::from(vec![
                         Span::styled(format!("{label:<field_label_w$}   "), dim),
-                        Span::styled(value.clone(), value_style),
+                        Span::styled(format!("{state_glyph} "), state_style),
+                        Span::styled(treeview::truncate_width(value, budget), state_style),
                     ]));
-                }
-                InfoRow::Pair([(la, va), (lb, vb)]) => {
-                    // Lay two short scalars two-up: `la va` then a gap to the aligned second
-                    // column and `lb vb`. Labels dim, values full-intensity (both neutral —
-                    // the State accent is a `Field`, never a paired scalar).
-                    let used = pair_label_w + 1 + va.chars().count();
-                    let gap = pair_first_w.saturating_sub(used) + 3;
+                } else {
+                    let budget = inner_w.saturating_sub(field_label_w + 3);
                     lines.push(Line::from(vec![
-                        Span::styled(format!("{la:<pair_label_w$} "), dim),
-                        Span::raw(va.clone()),
-                        Span::raw(" ".repeat(gap)),
-                        Span::styled(format!("{lb:<pair_label_w$} "), dim),
-                        Span::raw(vb.clone()),
+                        Span::styled(format!("{label:<field_label_w$}   "), dim),
+                        Span::raw(treeview::truncate_width(value, budget)),
                     ]));
                 }
+            }
+            InfoRow::Pair([(la, va), (lb, vb)]) => {
+                // Lay two short scalars two-up: `la va` then a gap to the aligned second column
+                // and `lb vb`. Labels dim, values full-intensity (both neutral — the State accent
+                // is a `Field`, never a paired scalar). Bounded short scalars, so not truncated.
+                let used = pair_label_w + 1 + va.chars().count();
+                let gap = pair_first_w.saturating_sub(used) + 3;
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{la:<pair_label_w$} "), dim),
+                    Span::raw(va.clone()),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(format!("{lb:<pair_label_w$} "), dim),
+                    Span::raw(vb.clone()),
+                ]));
             }
         }
     }
@@ -4589,9 +4576,7 @@ mod tests {
             "the poisoned footer still gates `[s]` off: {whole:?}"
         );
 
-        // The info view paints the `Recovery` row with the same wording. (At 120 the 75-wide
-        // recovery row is too wide for a half-width column, so the content gate would keep it
-        // single-column and overflow vertically.)
+        // The info view paints the `Recovery` row with the same wording.
         let (iw, ih) = (160u16, 24u16);
         let mut mi = m.clone();
         mi.apply_intent(UiIntent::InfoToggle);
@@ -4640,23 +4625,27 @@ mod tests {
 
     #[test]
     fn info_section_headers_are_bold_and_no_color_safe() {
-        // AC: NO_COLOR degrades cleanly. The section headers are the grouping accent and are
-        // bold + color-**independent** (cyan stays reserved for `Busy`): a header cell carries
-        // `BOLD` and no fg whether or not color is on. Read the first glyph of the `Overview`
-        // header (found by scanning) in both modes.
+        // NO_COLOR degrades cleanly. The section header rides its panel's top border and is
+        // bold + color-**independent** (cyan stays reserved for `Busy`): the `Overview` header
+        // text carries `BOLD` and no fg whether or not color is on, and a border glyph on the
+        // same line is a plain border (no fg) — the panel needs no color to read as a group.
         use ratatui::backend::TestBackend;
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started).expect("the info view is open");
 
-        let header_cell = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
+        // The (x, y) of the `O` of `Overview` inside its top-border line, and the x of a border
+        // glyph (`─`) on the same line (there is always dash fill after the title).
+        let header_at = |buf: &ratatui::buffer::Buffer| -> (u16, u16, u16) {
             (0..h)
                 .find_map(|y| {
                     let line = row_text(buf, y, w);
-                    line.starts_with("Overview").then_some((0u16, y))
+                    let ox = line.find("Overview")? as u16;
+                    let dash = (0..w).find(|&x| glyph(buf, x, y) == "─")?;
+                    Some((ox, dash, y))
                 })
-                .expect("the Overview header renders on its own line")
+                .expect("the Overview header renders in a top-border line")
         };
 
         for color in [false, true] {
@@ -4665,8 +4654,8 @@ mod tests {
                 .draw(|frame| render_info(frame, &view, color))
                 .unwrap();
             let buf = terminal.backend().buffer();
-            let (hx, hy) = header_cell(buf);
-            let cell = buf.cell((hx, hy)).unwrap();
+            let (ox, dash, y) = header_at(buf);
+            let cell = buf.cell((ox, y)).unwrap();
             assert!(
                 cell.modifier.contains(Modifier::BOLD),
                 "the section header is bold (color={color})"
@@ -4675,6 +4664,11 @@ mod tests {
                 cell.fg,
                 Color::Reset,
                 "the section header carries no fg — the accent is color-independent (color={color})"
+            );
+            assert_eq!(
+                cell_fg(buf, dash, y),
+                Some(Color::Reset),
+                "the panel border is plain — no color needed to read the group (color={color})"
             );
         }
     }
@@ -4790,79 +4784,189 @@ mod tests {
         (0..h).map(|y| row_text(buf, y, w)).collect()
     }
 
+    /// The (label_start, value_start) char columns of the info-view line whose label is `label`:
+    /// find the label as a char run (the lines carry wide box glyphs, so byte offsets lie), then
+    /// the first non-space after it is the value column. Shared by the panel-alignment tests.
+    fn label_and_value_cols(lines: &[String], label: &str) -> (usize, usize) {
+        let label_chars: Vec<char> = label.chars().collect();
+        let line = lines
+            .iter()
+            .find(|l| {
+                let c: Vec<char> = l.chars().collect();
+                c.windows(label_chars.len()).any(|w| w == label_chars)
+            })
+            .unwrap_or_else(|| panic!("row {label} renders: {lines:?}"));
+        let chars: Vec<char> = line.chars().collect();
+        let start = (0..=chars.len().saturating_sub(label_chars.len()))
+            .find(|&i| chars[i..i + label_chars.len()] == label_chars[..])
+            .unwrap();
+        let mut i = start + label_chars.len();
+        while i < chars.len() && chars[i] == ' ' {
+            i += 1;
+        }
+        (start, i)
+    }
+
     #[test]
-    fn info_view_spacer_before_every_section_but_the_first() {
-        // A blank spacer sits between sections — the line directly above each section
-        // header (Activity/Usage/Health, all but the first Overview) is entirely blank.
-        let (w, h) = (100u16, 40u16);
+    fn info_sections_render_as_boxed_panels() {
+        // Each section renders as a bordered panel with its header riding the top border
+        // (`┌ Overview ─┐`, the k9s/lazygit look), not a bare underlined word. Assert the
+        // box-drawing glyphs render and every one of the five headers sits on a line that also
+        // carries a `┌` top-left corner.
+        let (w, h) = (160u16, 40u16);
         let lines = structured_trigger_info_lines(w, h);
-        for header in ["Activity", "Usage", "Health"] {
-            let y = lines
-                .iter()
-                .position(|l| l.trim_start().starts_with(header))
-                .unwrap_or_else(|| panic!("the {header} header renders: {lines:?}"));
+        let whole = lines.concat();
+        for g in ["┌", "┐", "└", "┘", "─", "│"] {
             assert!(
-                y > 0 && lines[y - 1].trim().is_empty(),
-                "a blank spacer sits above the {header} header: {:?}",
-                lines[y - 1]
+                whole.contains(g),
+                "the info panels draw the {g} box glyph: {lines:?}"
             );
         }
-        // The first section (Overview) has no *leading* spacer — the row above it is the title
-        // band's blank row, but Overview isn't preceded by a second, wasted blank line. The
-        // Activity header being the first with a spacer above it (asserted above) is the proof
-        // that the spacer is a between-sections rule, not a before-every-header one.
-        let overview_y = lines
-            .iter()
-            .position(|l| l.trim_start().starts_with("Overview"))
-            .expect("the Overview header renders");
-        let activity_y = lines
-            .iter()
-            .position(|l| l.trim_start().starts_with("Activity"))
-            .expect("the Activity header renders");
+        for header in INFO_SECTION_HEADERS {
+            assert!(
+                lines.iter().any(|l| l.contains(header) && l.contains('┌')),
+                "the {header} header rides a panel top border: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn info_view_values_align_per_panel_independently() {
+        // Each panel pads its label column to its OWN widest label — a wide Trigger label
+        // (`Poll interval`, 13) does NOT push Overview's narrower values (widest `Next run`, 8)
+        // right. Within Overview the value column is shared (State/Group/Next run); across panels
+        // Overview's value *offset* from its label (8+3) is narrower than Trigger's (13+3) — proof
+        // the alignment is per-panel, not the one page-wide column the old view used (which would
+        // make the two offsets equal).
+        let (w, h) = (160u16, 40u16);
+        let lines = structured_trigger_info_lines(w, h);
+        // Within Overview, the three fields share one value column.
+        let (_, state_v) = label_and_value_cols(&lines, "State");
+        let (_, group_v) = label_and_value_cols(&lines, "Group");
+        let (_, next_v) = label_and_value_cols(&lines, "Next run");
+        assert_eq!(state_v, group_v, "Overview values share a value column");
+        assert_eq!(state_v, next_v, "Overview values share a value column");
+        // Across panels, the value offset from the label is independent per panel.
+        let (state_l, state_v) = label_and_value_cols(&lines, "State");
+        let (board_l, board_v) = label_and_value_cols(&lines, "Board");
         assert!(
-            activity_y > overview_y,
-            "sections render top-down (Overview before Activity)"
+            state_v - state_l < board_v - board_l,
+            "Overview's value offset ({}) is narrower than Trigger's ({}) — per-panel alignment, \
+             not one page-wide column",
+            state_v - state_l,
+            board_v - board_l
         );
     }
 
     #[test]
-    fn info_view_values_align_in_one_page_wide_column() {
-        // Every `Field` value starts at the same column across *all* sections (one true
-        // column, not per-section) — including the trigger sub-field rows. Compare rows whose
-        // labels carry no internal space (so the value-start scan is unambiguous): `State`
-        // (Overview), a `board` trigger sub-field, and `Sandbox` (Health).
-        let (w, h) = (100u16, 40u16);
-        let lines = structured_trigger_info_lines(w, h);
-        // The column of a row's value: skip the leading label (a non-space run), then the pad.
-        let value_col = |label: &str| -> usize {
-            let line = lines
+    fn info_over_long_value_ellipsizes_without_collapsing_columns() {
+        // An over-long (non-URL) trigger value is truncated INSIDE its panel — it never
+        // forces the whole page to a single column (the old content-gate behaviour). Drive an
+        // absurdly long glob list and render wide (160×30): the grid stays 2-col (a right-column
+        // header past mid-width) and the value's line carries a `…` ellipsis that sits *before*
+        // the panel's right border (the value is clipped, never overwriting the frame).
+        use ratatui::backend::TestBackend;
+        let (w, h) = (160u16, 30u16);
+        let mut m = one_service_model();
+        let long = "**/*.{md,rs,toml,txt,json,yaml,yml,lock,cfg,ini,sh,py,js,ts,go}/".repeat(4);
+        m.cards[0].trigger_detail = format!("fswatch · glob {long}");
+        m.cards[0].trigger_fields = vec![("glob".into(), long.clone())];
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started).expect("the info view is open");
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_info(frame, &view, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let lines: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        // The grid stays 2-col: a right-column header (Trigger/Usage → right) renders past
+        // mid-width — impossible in a single column, so the long value did not collapse the grid.
+        let right_header = INFO_SECTION_HEADERS.iter().any(|hdr| {
+            lines
                 .iter()
-                .find(|l| l.trim_start().starts_with(label))
-                .unwrap_or_else(|| panic!("row {label} renders: {lines:?}"));
-            let chars: Vec<char> = line.chars().collect();
-            let mut i = 0;
-            while i < chars.len() && chars[i] != ' ' {
-                i += 1;
-            }
-            while i < chars.len() && chars[i] == ' ' {
-                i += 1;
-            }
-            i
-        };
-        let state = value_col("State");
-        let board = value_col("board");
-        let sandbox = value_col("Sandbox");
-        assert_eq!(
-            state, board,
-            "State and a trigger sub-field share the value column"
-        );
-        assert_eq!(state, sandbox, "State and Sandbox share the value column");
-        // The column is past the widest label (`Diagnostics (swallowed)` = 23) — a real
-        // aligned column, not a coincidence at 0.
+                .any(|l| l.match_indices(hdr).any(|(x, _)| x > 80))
+        });
         assert!(
-            state >= 23,
-            "the value column clears the widest label: {state}"
+            right_header,
+            "the grid stays 2-col despite the long value: {lines:?}"
         );
+        // The Glob value's line is ellipsized, and the `…` sits before the panel's right border —
+        // the value clips inside the panel, never overwriting the frame.
+        let glob_line = lines
+            .iter()
+            .find(|l| l.contains("Glob"))
+            .expect("the Glob row renders");
+        let chars: Vec<char> = glob_line.chars().collect();
+        let ell = chars
+            .iter()
+            .position(|&c| c == '…')
+            .unwrap_or_else(|| panic!("the over-long value is ellipsized: {glob_line:?}"));
+        let last_border = chars
+            .iter()
+            .rposition(|&c| c == '│')
+            .expect("the Glob row keeps its panel right border");
+        assert!(
+            ell < last_border,
+            "the ellipsis sits inside the panel, before the right border: {glob_line:?}"
+        );
+        // The full untruncated value never renders — it was clipped, not wrapped or shown whole.
+        assert!(
+            !lines.iter().any(|l| l.contains(&long)),
+            "the long value is clipped, not shown whole: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn info_state_dot_is_accented_and_no_color_safe() {
+        // The State row carries an accented badge glyph immediately before its value. Drive
+        // a service Busy → the `▶` glyph precedes `Busy 8s (running)`; under color the glyph cell
+        // is the badge hue (cyan == `badge_style(Busy)`), under NO_COLOR it is bold with no fg —
+        // the same degradation the value accent uses.
+        use crate::event::ServiceEvent;
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 30u16);
+        let mut m = one_service_model();
+        let svc = m.cards[0].name.clone();
+        m.apply(ServiceEvent::FireStarted { service: svc }, m.started);
+        m.apply_intent(UiIntent::InfoToggle);
+        let view = info_view(&m, m.started + std::time::Duration::from_secs(8))
+            .expect("the info view is open");
+
+        // The (x, y) of the `▶` badge glyph on the State line — the cell right before `Busy`.
+        let dot_at = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
+            (0..h)
+                .find_map(|y| {
+                    let line = row_text(buf, y, w);
+                    if !line.contains("Busy 8s (running)") {
+                        return None;
+                    }
+                    (0..w).find(|&x| glyph(buf, x, y) == "▶").map(|x| (x, y))
+                })
+                .expect("the State row renders the busy glyph before its phrase")
+        };
+
+        for (color, want_fg) in [(true, Color::Cyan), (false, Color::Reset)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_info(frame, &view, color))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let (gx, gy) = dot_at(buf);
+            // The glyph sits immediately before the value (`▶ Busy`): a space then `B` follow.
+            assert_eq!(glyph(buf, gx + 2, gy), "B", "the glyph precedes the value");
+            assert_eq!(
+                cell_fg(buf, gx, gy),
+                Some(want_fg),
+                "the State dot carries the badge accent (color={color})"
+            );
+            assert!(
+                buf.cell((gx, gy))
+                    .unwrap()
+                    .modifier
+                    .contains(Modifier::BOLD),
+                "the State dot stays bold (color={color})"
+            );
+        }
     }
 
     #[test]
@@ -4895,11 +4999,11 @@ mod tests {
 
     #[test]
     fn info_grid_uses_two_columns_when_wide() {
-        // On a wide terminal the sections lay out across the width in >= 2 columns. Render
-        // the realistic structured-trello fixture (URL board + spaced pick list) at 160 wide and
-        // prove (a) all five section headers still render (nothing dropped) and (b) at least one
-        // header renders in a right-hand column (x > 0) — impossible in a single column, so this
-        // is structural proof the grid opened a second column, robust to the exact bin-pack.
+        // On a wide terminal the sections lay out in two columns with the FIXED assignment
+        // (right: Trigger/Usage). Render the realistic structured-trello fixture at 160 wide and
+        // prove (a) all five headers render (nothing dropped) and (b) the `Trigger` header — a
+        // right-column section — renders past mid-width (x > 80), impossible in a single column,
+        // so it is structural proof of the second column *and* the fixed right assignment.
         let (w, h) = (160u16, 30u16);
         let rows = structured_trigger_info_lines(w, h);
         let whole = rows.concat();
@@ -4909,45 +5013,46 @@ mod tests {
                 "the {header} header renders at 160 wide: {rows:?}"
             );
         }
-        let right_col_header = INFO_SECTION_HEADERS.iter().any(|header| {
-            rows.iter()
-                .any(|line| line.match_indices(header).any(|(x, _)| x > 0))
-        });
+        let trigger_right = rows
+            .iter()
+            .any(|line| line.match_indices("Trigger").any(|(x, _)| x > 80));
         assert!(
-            right_col_header,
-            "a section header renders in a right column (>= 2 columns): {rows:?}"
+            trigger_right,
+            "the Trigger header renders in the right column (x > 80): {rows:?}"
         );
-        // The adversarial URL value renders intact in its column — no clip when the grid splits.
+        // The board value is trimmed to its tail and renders intact in its column — no clip.
         assert!(
-            whole.contains("https://trello.com/b/abc"),
-            "the URL board value renders intact in a grid column: {rows:?}"
+            whole.contains("…/b/abc"),
+            "the trimmed board tail renders intact in a grid column: {rows:?}"
         );
     }
 
     #[test]
     fn info_grid_single_column_when_narrow() {
-        // A narrow terminal degrades to a single column without clipping. At 80 wide every
-        // section header starts at column 0 (a single stacked column) and none appears at x > 0,
-        // and the realistic values (the URL board, the spaced `Up for Grabs` pick list) render
-        // intact — nothing is squeezed into a half-width column and truncated.
+        // A narrow terminal stacks every section in one column without clipping. At 80 wide
+        // each header renders with its text in the left strip (x < 40) and none lands in a second
+        // column (x > 80), and the realistic values (the trimmed board tail, the spaced
+        // `Up for Grabs` pick list) render intact — nothing forced into a half-width column.
         let (w, h) = (80u16, 30u16);
         let rows = structured_trigger_info_lines(w, h);
         for header in INFO_SECTION_HEADERS {
+            let xs: Vec<usize> = rows
+                .iter()
+                .flat_map(|l| l.match_indices(header).map(|(x, _)| x))
+                .collect();
             assert!(
-                rows.iter().any(|l| l.starts_with(header)),
-                "the {header} header starts at column 0 (single column): {rows:?}"
+                xs.iter().any(|&x| x < 40),
+                "the {header} header renders in the left strip (x < 40): {rows:?}"
             );
             assert!(
-                !rows
-                    .iter()
-                    .any(|l| l.match_indices(header).any(|(x, _)| x > 0)),
+                !xs.iter().any(|&x| x > 80),
                 "the {header} header never lands in a second column at 80 wide: {rows:?}"
             );
         }
         let whole = rows.concat();
         assert!(
-            whole.contains("https://trello.com/b/abc") && whole.contains("Up for Grabs"),
-            "the long/spaced trigger values render intact in the single column: {rows:?}"
+            whole.contains("…/b/abc") && whole.contains("Up for Grabs"),
+            "the trimmed/spaced trigger values render intact in the single column: {rows:?}"
         );
     }
 

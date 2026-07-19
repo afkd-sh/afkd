@@ -17,12 +17,11 @@ use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 const SECS_PER_DAY: u32 = 86_400;
 
 /// One labelled group of detail rows in the info view (ADR-0030): a Title-case section
-/// `header` followed by its laid-out [`Row`]s. The shell draws the header (bold,
-/// color-independent), pads each `Field` label to a **page-wide** common width so every
-/// value lands in one true column, and lays a `Pair`'s two short scalars two-up on one line.
-/// A blank spacer sits before every section but the first, so the groups read as distinct
-/// blocks. Purely `String` — no `ratatui` type leaks into the pure core (the ADR-0024
-/// boundary), so it is unit-tested without a terminal.
+/// `header` followed by its laid-out [`Row`]s. The shell draws each section as a bordered
+/// panel with the header riding its top border (the k9s/lazygit look), pads each `Field`
+/// label to **this panel's own** widest label so its values line up independently, and lays a
+/// `Pair`'s two short scalars two-up on one line. Purely `String` — no `ratatui` type leaks
+/// into the pure core (the ADR-0024 boundary), so it is unit-tested without a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     /// The section header, one of `Overview` / `Trigger` / `Activity` / `Usage` / `Health`.
@@ -37,7 +36,7 @@ pub struct Section {
 /// `ratatui` type — so the pure core stays terminal-free (the ADR-0024 boundary).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A single `(label, value)` field on its own line — the value aligned to the page-wide
+    /// A single `(label, value)` field on its own line — the value aligned to its panel's own
     /// label column.
     Field((String, String)),
     /// Two `(label, value)` cells paired two-up on one line (short scalars, e.g. the Usage
@@ -236,10 +235,11 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
 }
 
 /// The Trigger section's rows (ADR-0030): the trigger **kind** on a `Kind` row, then the
-/// **structured** config keys. The `Kind` label is Title-case; the trigger sub-field labels
-/// are config-key data (echoing the config vocabulary, like the flat line), so they stay
-/// verbatim lowercase — exempt from the Title-case field-label contract
-/// (`docs/tui-style.md`), the same way config-state tags are.
+/// **structured** config keys. The sub-field labels are **prettified** to sentence case
+/// ([`pretty_key`]) so they read like every other Title-case field label (`docs/tui-style.md`),
+/// not raw `snake_case`; a URL-shaped value (a trello board) is trimmed to its meaningful tail
+/// ([`trim_url_tail`]) so a long link does not dominate the panel — the render layer
+/// width-ellipsizes whatever is still too wide.
 fn trigger_rows(card: &CardModel) -> Vec<Row> {
     if card.trigger_fields.is_empty() {
         // Fallback: no structured fields (older daemon or a bare-kind trigger) → the flat line.
@@ -250,9 +250,37 @@ fn trigger_rows(card: &CardModel) -> Vec<Row> {
     }
     let mut rows = vec![Row::Field(("Kind".to_string(), trigger_kind(card)))];
     for (key, value) in &card.trigger_fields {
-        rows.push(Row::Field((key.clone(), value.clone())));
+        rows.push(Row::Field((pretty_key(key), trim_url_tail(value))));
     }
     rows
+}
+
+/// Prettify a raw config key to a sentence-case field label: `_`→space and the first char
+/// upper-cased (`pick_from`→`Pick from`, `require_member`→`Require member`, `board`→`Board`),
+/// so a trigger sub-label reads like every other Title-case label instead of raw `snake_case`.
+/// Only the first character is touched — an already-lowercase remainder is a word, not an
+/// acronym, so `poll_interval`→`Poll interval` (not `Poll Interval`).
+fn pretty_key(key: &str) -> String {
+    let spaced = key.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => spaced,
+    }
+}
+
+/// Returns the value unchanged when it carries no `://` scheme, or when the URL has no path
+/// after the host (nothing to trim). Lossy on purpose, like the other pure info formatters
+/// (`format_next`/`format_elapsed`); the render layer then width-ellipsizes whatever remains
+/// over-long inside its panel.
+fn trim_url_tail(value: &str) -> String {
+    if let Some(scheme) = value.find("://") {
+        let host_start = scheme + 3;
+        if let Some(slash) = value[host_start..].find('/') {
+            return format!("…{}", &value[host_start + slash..]);
+        }
+    }
+    value.to_string()
 }
 
 /// The bare trigger **kind** for the structured `Trigger` row — the leading segment of the
@@ -523,16 +551,19 @@ mod tests {
 
     #[test]
     fn trigger_config_is_its_own_section_not_overview() {
-        // The trigger kind + config keys render under their OWN `Trigger` section, and the
-        // Overview section is exactly the at-a-glance scalars — no trigger config key leaks in.
-        // Adversarial values: a URL board and a space-containing `Up for Grabs` pick list.
+        // The trigger kind + config keys render under their OWN `Trigger` section, and
+        // the Overview section is exactly the at-a-glance scalars — no trigger config key leaks
+        // in. The sub-labels are prettified to sentence case (`pick_from`→`Pick from`), not raw
+        // `snake_case`. Adversarial values: a URL board and a space-containing `Up for Grabs`
+        // pick list; `require_member` is the two-word key that proves the `_`→space prettify.
         let mut m = five();
         m.cards[0].trigger_detail = "trello · board https://trello.com/b/abc · \
-             pick_from Up for Grabs · poll_interval 30s · max_attempts 3"
+             pick_from Up for Grabs · require_member self · poll_interval 30s · max_attempts 3"
             .to_string();
         m.cards[0].trigger_fields = vec![
             ("board".into(), "https://trello.com/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
+            ("require_member".into(), "self".into()),
             ("poll_interval".into(), "30s".into()),
             ("max_attempts".into(), "3".into()),
         ];
@@ -551,19 +582,26 @@ mod tests {
                 })
                 .unwrap_or_default()
         };
-        // The Trigger section carries the `Kind` row + every config key, in order.
+        // The Trigger section carries the `Kind` row + every config key (Title-cased), in order.
         assert_eq!(
             labels_of("Trigger"),
             vec![
                 "Kind",
-                "board",
-                "pick_from",
-                "poll_interval",
-                "max_attempts"
+                "Board",
+                "Pick from",
+                "Require member",
+                "Poll interval",
+                "Max attempts"
             ]
         );
         // The Overview section is exactly the fixed scalars — no trigger key leaked back in.
         assert_eq!(labels_of("Overview"), vec!["State", "Group", "Next run"]);
+        // No sub-label slipped through all-lowercase — checked through the one shared casing
+        // guard that also backs `Badge::label`/`Column::label`, so the trigger labels can never
+        // drift back to raw `snake_case` (see `docs/tui-style.md`).
+        let trigger_labels = labels_of("Trigger");
+        let trigger_labels: Vec<&str> = trigger_labels.iter().map(String::as_str).collect();
+        crate::legend::assert_title_case_labels(&trigger_labels);
     }
 
     #[test]
@@ -1166,17 +1204,47 @@ mod tests {
         let v = info_view(&m, m.started).unwrap();
         // The `Kind` row is the bare kind — no separator, no key soup.
         assert_eq!(row_value(&v, "Kind"), "trello");
-        // Each config key is its own row carrying the exact (adversarial) value.
-        assert_eq!(row_value(&v, "board"), "https://trello.com/b/abc");
-        assert_eq!(row_value(&v, "pick_from"), "Up for Grabs");
-        assert_eq!(row_value(&v, "poll_interval"), "30s");
-        assert_eq!(row_value(&v, "max_attempts"), "3");
+        // Each config key is its own Title-cased row; the board URL is trimmed to its tail
+        // (`…/b/abc`), the other (adversarial) values pass through verbatim.
+        assert_eq!(row_value(&v, "Board"), "…/b/abc");
+        assert_eq!(row_value(&v, "Pick from"), "Up for Grabs");
+        assert_eq!(row_value(&v, "Poll interval"), "30s");
+        assert_eq!(row_value(&v, "Max attempts"), "3");
         // No rendered row value is a ` · `-joined trigger line — the thing the overhaul kills.
         assert!(
             v.rows().all(|(_, val)| !val.contains(" · ")),
             "no row carries a ` · `-joined trigger line: {:?}",
             v.sections
         );
+    }
+
+    #[test]
+    fn trim_url_tail_keeps_path_drops_scheme_host_and_passes_non_urls_through() {
+        // A trello board URL is trimmed to its meaningful path tail; a URL with no
+        // path, and any non-URL scalar, pass through untouched (nothing to trim). Adversarial:
+        // a deep multi-segment path, a host-only URL, a bare value, and an empty string.
+        assert_eq!(
+            trim_url_tail("https://trello.com/b/BOARDID/noodles"),
+            "…/b/At7UjH6z/noodles"
+        );
+        assert_eq!(trim_url_tail("https://trello.com/b/abc"), "…/b/abc");
+        // A host-only URL has no path after the host → unchanged (nothing to trim).
+        assert_eq!(trim_url_tail("https://trello.com"), "https://trello.com");
+        // Non-URL scalars (a glob, a duration, empty) are never touched.
+        assert_eq!(trim_url_tail("**/*.md"), "**/*.md");
+        assert_eq!(trim_url_tail("1m–3m"), "1m–3m");
+        assert_eq!(trim_url_tail(""), "");
+    }
+
+    #[test]
+    fn pretty_key_sentence_cases_snake_case_config_keys() {
+        // A raw config key reads as a sentence-case label — `_`→space, first char
+        // upper — so only the leading word is capitalized (a word, not an acronym).
+        assert_eq!(pretty_key("board"), "Board");
+        assert_eq!(pretty_key("pick_from"), "Pick from");
+        assert_eq!(pretty_key("require_member"), "Require member");
+        assert_eq!(pretty_key("poll_interval"), "Poll interval");
+        assert_eq!(pretty_key("max_attempts"), "Max attempts");
     }
 
     #[test]
