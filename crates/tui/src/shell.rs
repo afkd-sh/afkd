@@ -4103,7 +4103,7 @@ mod tests {
         ];
         for &a in &bounds {
             // Age-only, in-flight or idle alike — the cell is `{age} ago` at every band (an
-            // open leaf only ever *blanks* it, which trivially fits).
+            // open leaf instead reads `now`, 3 chars, which trivially fits).
             for in_flight in [None, Some(now)] {
                 let cell =
                     liveness_cell(in_flight, Some(now), false, now + Duration::from_secs(a)).text;

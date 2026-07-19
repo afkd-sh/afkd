@@ -740,15 +740,18 @@ pub(crate) fn service_row(
 ///   `{age} ago`.
 /// - **In-flight** with a last-output anchor → the same `{age} ago`: the silence age still
 ///   reads (the running signal is the badge's job now), *unless* a command leaf is open.
-/// - **In-flight with an open command leaf** (`leaf_open`) → **blank**: an executing command
-///   is not dead air, so the climbing silence age would mislead. A long buffered `run_cmd`
-///   (`… | tail`) opens its `Cmd` node, stamps the anchor once, then emits nothing for minutes;
-///   without this the age would climb while the command actively runs. The row still reads as
-///   running via the badge's ticking `Busy {elapsed}` (its clock is `in_flight_since`,
-///   unaffected by `leaf_open`). The age reappears (reading `0s ago`, since the close re-stamps
-///   the anchor) and grows only through the genuine inter-command gap.
+/// - **In-flight with an open command leaf** (`leaf_open`) and an anchor → **`now`** (fresh): a
+///   command is executing, so neither the climbing silence age (an active command is not dead
+///   air) nor blank (which reads as "nothing" when the truth is "active right now") is right. A
+///   long buffered `run_cmd` (`… | tail`) opens its `Cmd` node, stamps the anchor once, then
+///   emits nothing for minutes; `now` reads honestly throughout and is forced *fresh* even when
+///   the underlying silence runs past [`ACTIVITY_FRESH_WINDOW`] — an executing command is the
+///   freshest possible state. The badge keeps ticking `Busy {elapsed}` alongside. On the leaf
+///   close the anchor re-stamps, so the age reappears (reading `0s ago`) and grows only through
+///   the genuine inter-command gap.
 /// - **In-flight** with no anchor yet (defensive; prod stamps `last_activity_at` at arm) →
-///   blank (no anchor ⇒ nothing to age from; the elapsed shows on the badge).
+///   blank (no anchor ⇒ nothing to age from, and no leaf output to call `now`; the elapsed shows
+///   on the badge).
 /// - **Never active** (both `None`) → blank, the "never-active → blank" rule.
 ///
 /// The age renders via the shared two-unit [`format_elapsed`] (seconds below the hour, dropped
@@ -770,23 +773,31 @@ pub(crate) fn liveness_cell(
     // same instant — a cell shows an age *and* is fresh from the one `elapsed`.
     let elapsed = last_activity_at.map(|a| now.saturating_duration_since(a));
     let age = elapsed.map(format_elapsed);
+    // A command is executing right now: in-flight, its `Cmd` leaf open, and an anchor stamped.
+    // Single-sourced from the same three predicates the `now` arm keys on, so the freshness bit
+    // below can never drift from the text it dims.
+    let leaf_now = in_flight_since.is_some() && leaf_open && last_activity_at.is_some();
     let text = match (in_flight_since, age) {
-        // In-flight with an anchor: show the silence age, unless a command leaf is open — an
-        // executing command is not dead air, so blank the climbing age until the leaf closes
-        // and the gap age reappears (the badge keeps ticking `Busy {elapsed}` throughout). Only
-        // consulted when in-flight; a non-in-flight card holds no open leaf.
+        // In-flight with an anchor and no open leaf: show the silence age against the genuine
+        // inter-command gap.
         (Some(_), Some(age)) if !leaf_open => format!("{age} ago"),
-        // In-flight with an open leaf, or no anchor yet: nothing to age from here — the elapsed
-        // rides the badge.
-        (Some(_), _) => String::new(),
+        // In-flight with an open leaf and an anchor: a command is executing → `now`. Not the
+        // climbing silence age (an active command is not dead air) and not blank (blank reads as
+        // "nothing" when the truth is "active right now"). The badge still ticks `Busy {elapsed}`.
+        (Some(_), Some(_)) => "now".to_string(),
+        // In-flight with no anchor yet (defensive; prod stamps `last_activity_at` at arm): nothing
+        // to age from, and no leaf output to call `now` — blank.
+        (Some(_), None) => String::new(),
         (None, Some(age)) => format!("{age} ago"),
         (None, None) => String::new(),
     };
     // Stale only when the cell actually shows an age (a blanked cell — never-active, or in-flight
-    // under an open leaf — carries no age, so it must never dim) AND that age is past the window.
+    // with no anchor — carries no age, so it must never dim) AND that age is past the window.
+    // `now` is the freshest possible state — an executing command — so it is forced fresh even
+    // when the underlying silence has run past the window (a long buffered `… | tail`).
     // `text.is_empty()` folds both blank arms above in lockstep with the text, so the emphasis can
     // never outlive the number it dims.
-    let stale = !text.is_empty() && elapsed.is_some_and(|e| e > ACTIVITY_FRESH_WINDOW);
+    let stale = !leaf_now && !text.is_empty() && elapsed.is_some_and(|e| e > ACTIVITY_FRESH_WINDOW);
     LivenessCell { text, stale }
 }
 
@@ -2943,10 +2954,10 @@ mod tests {
     #[test]
     fn liveness_cell_freezes_age_under_an_open_leaf() {
         // The seam branch: an in-flight `Last Activity` cell with an open command leaf drops the
-        // climbing age entirely (a running command is not dead air) and reads `""`; without the
-        // leaf it shows the bare `{age} ago` (the run elapsed rides the badge, not this cell).
-        // The `leaf_open` flag is consulted *only* when in-flight — an idle age-only cell ignores
-        // it.
+        // climbing age entirely (a running command is not dead air) and reads `now` (active right
+        // now); without the leaf it shows the bare `{age} ago` (the run elapsed rides the badge,
+        // not this cell). The `leaf_open` flag is consulted *only* when in-flight — an idle
+        // age-only cell ignores it.
         let t0 = Instant::now();
         let anchor = t0; // last output a long time before `now`
         let since = t0; // fire started at `t0`
@@ -2958,16 +2969,23 @@ mod tests {
         );
         let frozen = liveness_cell(Some(since), Some(anchor), true, now);
         assert_eq!(
-            frozen.text, "",
-            "an open leaf freezes the age to a blank cell (the badge carries the elapsed)"
+            frozen.text, "now",
+            "an open leaf reads `now` — a command is executing (the badge carries the elapsed)"
         );
         assert!(
             !frozen.text.contains(" ago"),
-            "the frozen cell drops the age entirely: {frozen:?}"
+            "the frozen cell drops the climbing age entirely: {frozen:?}"
         );
         assert!(
             !frozen.stale,
-            "a blanked (open-leaf) cell never dims, even at an old anchor: {frozen:?}"
+            "a `now` (open-leaf) cell never dims, even at an old anchor: {frozen:?}"
+        );
+        // Defensive: in-flight with an open leaf but no anchor yet — nothing to age from and no
+        // leaf output to call `now`, so this distinct arm stays blank.
+        assert_eq!(
+            liveness_cell(Some(since), None, true, now).text,
+            "",
+            "an open leaf with no anchor yet stays blank"
         );
         // Not in-flight: `leaf_open` is inert — the idle age-only cell is unaffected.
         assert_eq!(
@@ -2978,10 +2996,33 @@ mod tests {
     }
 
     #[test]
+    fn liveness_cell_now_is_fresh_past_the_window() {
+        // AC: the `now` cell (in-flight + open leaf + anchor) reads FRESH even when the underlying
+        // silence has run past `ACTIVITY_FRESH_WINDOW` — an executing command is the freshest
+        // possible state, so a long buffered `… | tail` (anchor stamped once, then quiet for
+        // minutes) must glow, not dim. Offsets derived *from* the const, mirroring
+        // `liveness_cell_stale_flips_across_the_window`.
+        let t0 = Instant::now();
+        let now = t0 + (ACTIVITY_FRESH_WINDOW + Duration::from_secs(60)); // well past the window
+        let cell = liveness_cell(Some(t0), Some(t0), true, now);
+        assert_eq!(cell.text, "now", "an open-leaf cell reads `now`: {cell:?}");
+        assert!(
+            !cell.stale,
+            "`now` is forced fresh even {}s of silence past the window: {cell:?}",
+            (ACTIVITY_FRESH_WINDOW + Duration::from_secs(60)).as_secs()
+        );
+        // Contrast: the same old anchor with the leaf *closed* is genuine dead air, and dims.
+        assert!(
+            liveness_cell(Some(t0), Some(t0), false, now).stale,
+            "with no open leaf the same silence past the window recedes"
+        );
+    }
+
+    #[test]
     fn busy_service_liveness_hides_climbing_age_while_cmd_runs() {
         // End-to-end through the service-row render: a busy card runs a long silent `run_cmd`
         // (the leaf opens once, stamps the anchor, then emits nothing). The row's `Last Activity`
-        // must read `""` — no climbing `… ago` — while the badge still shows the ticking elapsed
+        // must read `now` — no climbing `… ago` — while the badge still shows the ticking elapsed
         // (`elapsed_of == Some`), the whole point of the card. When the leaf closes, the genuine
         // inter-command gap age reappears and grows.
         let mut m = next_model(Badge::Busy);
@@ -2994,8 +3035,12 @@ mod tests {
         let v = view(&m, now);
         let row = service_rows(&v)[0];
         assert_eq!(
-            row.liveness, "",
-            "a silently-executing command is not dead air — the age blanks"
+            row.liveness, "now",
+            "a silently-executing command is active right now — the age reads `now`"
+        );
+        assert!(
+            !row.liveness_stale,
+            "the `now` cell glows fresh even 14m 44s past the anchor (an active command)"
         );
         assert_eq!(
             elapsed_of(row),
@@ -3023,10 +3068,10 @@ mod tests {
     #[test]
     fn group_and_service_liveness_freeze_together_under_an_open_leaf() {
         // Parity (crates/app/src/parity.rs posture — one fixture, both surfaces): a group whose
-        // sole in-flight member runs an open `Cmd` freezes BOTH the group-header row's Liveness
-        // and the member row's, off the one `liveness_cell` seam (the header via
+        // sole in-flight member runs an open `Cmd` reads `now` on BOTH the group-header row's
+        // Liveness and the member row's, off the one `liveness_cell` seam (the header via
         // `GroupRollup.any_leaf_open`, the member via `card.trace.has_open_leaf`). Neither may
-        // drift: both drop the age while the leaf runs, both regain it once it closes.
+        // drift: both read `now` while the leaf runs, both regain the gap age once it closes.
         let mut m = grouped(); // web.conf = s1 (cards[0]) + s2 (cards[2])
         let t0 = m.started;
         let s1 = m.cards[0].name.clone();
@@ -3050,13 +3095,13 @@ mod tests {
         let header = v.rows[0].liveness.clone();
         let member = member_liveness(&v);
         assert_eq!(
-            header, "",
-            "the group header freezes with its busy member (age blanks)"
+            header, "now",
+            "the group header reads `now` with its busy member (active right now)"
         );
-        assert_eq!(member, "", "the member row freezes too");
+        assert_eq!(member, "now", "the member row reads `now` too");
         assert!(
             !header.contains(" ago") && !member.contains(" ago"),
-            "both drop the age"
+            "both drop the climbing age"
         );
 
         // Close the leaf — the age reappears on both surfaces (re-anchored at the close).
