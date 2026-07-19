@@ -5469,10 +5469,14 @@ mod tests {
         let bar = TREE_BODY_BAR;
         let cp = crate::treeview::connector_prefix;
         use crate::treeview::Connector;
-        // wf root: no connector (index 0) — the ancestor row is present and flat under the bar.
+        // Workflow root: no connector (index 0) — the ancestor row is present and flat under the
+        // bar, prefixed by its kind glyph (read through `kind_glyph`, so a future re-swap tracks).
         assert!(
-            peeks[0].contains("wf build the card"),
-            "wf ancestor row: {:?}",
+            peeks[0].contains(&format!(
+                "{} build the card",
+                crate::treeview::kind_glyph(afkd_engine::trace::NodeKind::Workflow)
+            )),
+            "workflow ancestor row: {:?}",
             peeks[0]
         );
         // agent: sole node at its level → `└─`, no guide columns.

@@ -1175,16 +1175,17 @@ pub(crate) fn peek_row_line(
 ///
 /// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
 /// terminal paints, so the right-flushed rail (OUT/TOOK/ST) lands on one column on
-/// every row. The genuine width-2 emoji (`🤖 🔧 🌿`) already paint 2; every width-1
+/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀`) already paint 2; every width-1
 /// symbol carries a trailing VS15 (`\u{fe0e}`) forcing *text* presentation, so an
-/// emoji-presentation-default terminal paints 1 (measured) instead of 2. `wf` is ASCII.
+/// emoji-presentation-default terminal paints 1 (measured) instead of 2 — including
+/// `🛡`, which has a text-presentation form the VS15 selects.
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
-        NodeKind::Workflow => "wf",
+        NodeKind::Workflow => "🚀",
         NodeKind::Agent => "🤖",
         NodeKind::Cmd => "⚙\u{fe0e}",
         NodeKind::Tool => "🔧",
-        NodeKind::Sandbox => "⬢\u{fe0e}",
+        NodeKind::Sandbox => "🛡\u{fe0e}",
         NodeKind::Worktree => "🌿",
         NodeKind::Guard => "⊘\u{fe0e}",
         NodeKind::Parallel => "∥\u{fe0e}",
@@ -1590,8 +1591,8 @@ mod tests {
     /// The rail is right-flushed by `unicode_width`, so it lands on one column only if
     /// every glyph's *measured* width equals what the terminal *paints*. A glyph is
     /// alignment-safe iff it is one of:
-    ///   - all-ASCII (`wf`, painted 1:1);
-    ///   - a genuine width-2 emoji (measured 2 == painted 2, e.g. `🤖 🔧 🌿`);
+    ///   - all-ASCII (painted 1:1 — a structural branch no kind glyph exercises today);
+    ///   - a genuine width-2 emoji (measured 2 == painted 2, e.g. `🤖 🔧 🌿 🚀`);
     ///   - a width-1 symbol forced to *text* presentation with a trailing VS15
     ///     (`\u{fe0e}`), so an emoji-presentation-default terminal paints 1, not 2.
     ///
@@ -1641,6 +1642,12 @@ mod tests {
             assert_alignment_safe(status_glyph(status, false));
         }
         assert_alignment_safe(status_glyph(NodeStatus::Ok, true)); // recovered `↻`
+
+        // Pin the two ADR-0068 swap targets so a silent future re-swap trips here: the
+        // Sandbox shield is VS15-forced to width 1, the Workflow rocket is a bare width-2
+        // emoji (no text form exists — VS15 would be inert), both proven alignment-safe above.
+        assert_eq!(kind_glyph(NodeKind::Sandbox), "🛡\u{fe0e}");
+        assert_eq!(kind_glyph(NodeKind::Workflow), "🚀");
     }
 
     #[test]

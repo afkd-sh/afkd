@@ -6661,7 +6661,7 @@ mod tests {
     #[test]
     fn render_tree_paints_connectors_chevrons_and_the_failure_glyph() {
         // A real run-tree renders the shared `⊟` chevron (the same
-        // const `list_view` uses), a `└─` connector under the root, the `wf` kind icon, and
+        // const `list_view` uses), a `└─` connector under the root, the workflow kind icon, and
         // the failing command's `✗` status glyph — with the pinned title + footer legend.
         use crate::model::{CardModel, DashboardModel, UiIntent};
         use afkd_engine::logclock::StampTime;
@@ -6729,7 +6729,7 @@ mod tests {
             "an expanded chevron renders: {screen}"
         );
         assert!(
-            screen.contains("wf"),
+            screen.contains(crate::treeview::kind_glyph(NodeKind::Workflow)),
             "the workflow kind icon renders: {screen}"
         );
         assert!(
@@ -7193,7 +7193,7 @@ mod tests {
     #[test]
     fn the_rail_st_lands_on_one_column_across_kinds() {
         // A root with one child of each kind whose icon width differs — the width-2
-        // `🤖` (Agent) and the VS15-forced width-1 `⚙`/`✎`/`⬢` (Cmd/Fs/Sandbox). The `ST`
+        // `🤖` (Agent) and the VS15-forced width-1 `⚙`/`✎`/`🛡` (Cmd/Fs/Sandbox). The `ST`
         // glyph lands on the *same* right-flushed column on every row regardless of which
         // kind icon it carries (measured == painted, so the pad math holds for all).
         use afkd_engine::trace::NodeKind::{Agent, Cmd, Fs, Sandbox, Workflow};
