@@ -47,6 +47,7 @@ mod duration;
 mod env;
 mod error;
 mod grammar;
+mod keymap;
 mod lexer;
 mod loader;
 mod loops;
@@ -66,6 +67,7 @@ pub use canon::{canonicalize_durations, SettingsSchema};
 pub use duration::{parse_duration_spec, DurationSpec};
 pub use env::{EnvLookup, ProcessEnv};
 pub use error::{ConfigError, GuardLead};
+pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
     variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction,

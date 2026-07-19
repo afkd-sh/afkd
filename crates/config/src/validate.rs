@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::grammar::{RawGroup, RawMap, RawService};
+use crate::keymap::lower_keymap;
 use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
     Service, Step, TopSetting, Workflow,
@@ -199,6 +200,13 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // sees the shadow when running, not only under `afkd validate`.
     warnings.extend(collect_map_reserved_warnings(&raw.maps));
 
+    // Lower every top-level `keys { … }` block onto the default keymap (keybindings
+    // slice 1). Placed here deliberately: it pushes *both* `errors` (unknown
+    // scope/action/token, sequence, within-block collision) and `warnings`
+    // (cross-block key steal), so it must run after the `warnings` vec exists and
+    // before the `errors.is_empty()` lower that drops the tree on the fault path.
+    let keymap = lower_keymap(&raw.keys, &mut errors, &mut warnings);
+
     let cfg = if errors.is_empty() {
         // Unwrap the `Located` provenance the raw DTO carried for the fault locations:
         // the public `Config` holds the model types plain (`.item`) — a clean lower
@@ -215,6 +223,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             runs_dir,
             bind,
             top,
+            keymap,
         })
     } else {
         None
@@ -1481,6 +1490,23 @@ mod tests {
             .loader(loader)
             .root("afkd.conf")
             .load()
+    }
+
+    /// Build a single-char (optionally `ctrl-`) [`KeyChord`] for the keymap tests —
+    /// enough for the char/chord bindings they assert (they never expect a named key).
+    fn chord(atom: &str) -> KeyChord {
+        let (ctrl, rest) = match atom.strip_prefix("ctrl-") {
+            Some(rest) => (true, rest),
+            None => (false, atom),
+        };
+        let mut chars = rest.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => KeyChord {
+                ctrl,
+                key: KeyToken::Char(c),
+            },
+            _ => panic!("the keymap test helper only builds single-char chords, got `{atom}`"),
+        }
     }
 
     #[test]
@@ -3017,5 +3043,165 @@ mod tests {
             }
             other => panic!("expected MapNamedReserved, got {other:?}"),
         }
+    }
+
+    // --- keys { } keymap lowering (keybindings slice 1) ----------------------
+
+    /// The lowered chords bound to `action` in `scope`, from a `keys`-only config.
+    fn keymap_of(src: &str) -> Keymap {
+        load(src)
+            .unwrap_or_else(|e| panic!("`{src}` should validate: {e:?}"))
+            .keymap
+    }
+
+    #[test]
+    fn no_keys_block_lowers_to_the_default_keymap() {
+        // AC: a config with no `keys {}` block lowers to the exact stock default — even
+        // a real service-bearing config leaves the keymap untouched.
+        let cfg =
+            load("service s { trigger interval { every 1h }\nrun { run_cmd \"true\" } }").unwrap();
+        assert_eq!(cfg.keymap, Keymap::default());
+        // A wholly empty config is the default too.
+        assert_eq!(load("").unwrap().keymap, Keymap::default());
+    }
+
+    #[test]
+    fn a_rebind_changes_the_map_and_leaves_other_actions_default() {
+        // AC: a rebind changes the lowered keymap; an absent action keeps its default.
+        let keymap = keymap_of("keys { overview { service_stop w } }");
+        assert_eq!(
+            keymap.chords(Scope::Overview, "service_stop"),
+            &[chord("w")]
+        );
+        // An untouched action keeps its stock binding.
+        assert_eq!(
+            keymap.chords(Scope::Overview, "service_start"),
+            &[chord("s")]
+        );
+        // …and every other scope is untouched too.
+        assert_eq!(
+            keymap.chords(Scope::Global, "quit"),
+            &[chord("q"), chord("ctrl-c")]
+        );
+    }
+
+    #[test]
+    fn two_blocks_binding_one_action_last_wins_without_a_steal() {
+        // AC: two blocks binding the same action → last wins, and rebinding the SAME
+        // action steals nothing (no warning).
+        let (cfg, warnings) = load_with_warnings(
+            "keys { overview { service_stop x } }\nkeys { overview { service_stop y } }",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.keymap.chords(Scope::Overview, "service_stop"),
+            &[chord("y")]
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::KeySteal { .. })),
+            "a same-action rebind must not steal: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn within_block_key_collision_is_a_hard_error() {
+        // AC: a within-scope duplicate key in one block fails validate, naming both
+        // actions. Covers a plain char, a chord, and the two decision-#1 boundaries.
+        let err = load("keys { overview { service_start z; service_stop z } }").unwrap_err();
+        match err {
+            ConfigError::KeyCollision {
+                key,
+                first,
+                second,
+                scope,
+                ..
+            } => {
+                assert_eq!(key, "z");
+                assert_eq!(first, "service_start");
+                assert_eq!(second, "service_stop");
+                assert_eq!(scope, "overview");
+            }
+            other => panic!("expected KeyCollision, got {other:?}"),
+        }
+        // A ctrl-chord collides the same way.
+        assert!(matches!(
+            load("keys { overview { service_start ctrl-x; service_stop ctrl-x } }").unwrap_err(),
+            ConfigError::KeyCollision { .. }
+        ));
+        // Decision #1: `output.tree.up` and `output.log.up` sharing a key in ONE block
+        // does NOT collide (the panes never share a dispatch context).
+        keymap_of("keys { output { tree { up w }\nlog { up w } } }");
+        // …but an output-FRAME key colliding with a tree key DOES (the frame folds into
+        // both sub-panes).
+        assert!(matches!(
+            load("keys { output { back w\ntree { up w } } }").unwrap_err(),
+            ConfigError::KeyCollision { .. }
+        ));
+    }
+
+    #[test]
+    fn unknown_scope_action_token_and_sequence_are_hard_errors() {
+        // AC: unknown action, unknown key token, and a space-atom sequence each fail
+        // validate with a specific message; plus decision #2's unknown scope.
+        match load("keys { overview { service_strt s } }").unwrap_err() {
+            ConfigError::KeyUnknownAction { scope, action, .. } => {
+                assert_eq!(scope, "overview");
+                assert_eq!(action, "service_strt");
+            }
+            other => panic!("expected KeyUnknownAction, got {other:?}"),
+        }
+        match load("keys { overview { service_stop £ } }").unwrap_err() {
+            ConfigError::KeyUnknownToken { token, .. } => assert_eq!(token, "£"),
+            other => panic!("expected KeyUnknownToken, got {other:?}"),
+        }
+        // A `ctrl-<not-a-key>` is an unknown token too.
+        assert!(matches!(
+            load("keys { overview { service_stop ctrl-nope } }").unwrap_err(),
+            ConfigError::KeyUnknownToken { .. }
+        ));
+        match load("keys { overview { first \"g g\" } }").unwrap_err() {
+            ConfigError::KeySequenceUnsupported { atom, .. } => assert_eq!(atom, "g g"),
+            other => panic!("expected KeySequenceUnsupported, got {other:?}"),
+        }
+        match load("keys { bogus { quit q } }").unwrap_err() {
+            ConfigError::KeyUnknownScope { scope, .. } => assert_eq!(scope, "bogus"),
+            other => panic!("expected KeyUnknownScope, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cross_block_steal_warns_and_the_loser_loses_the_key() {
+        // AC: a cross-block key steal produces the new warning on the `✓` path, naming
+        // both actions, and the loser really loses the key in the lowered map. Block 2
+        // binds `service_start` to `x` — the default `service_stop`'s key.
+        let (cfg, warnings) = load_with_warnings("keys { overview { service_start x } }").unwrap();
+        let steal = warnings
+            .iter()
+            .find_map(|w| match w {
+                ConfigWarning::KeySteal {
+                    key, loser, winner, ..
+                } => Some((key.clone(), loser.clone(), winner.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected a KeySteal warning in {warnings:?}"));
+        assert_eq!(
+            steal,
+            (
+                "x".to_string(),
+                "service_stop".to_string(),
+                "service_start".to_string()
+            )
+        );
+        // The winner has `x`; the loser lost it (its default `x` is gone).
+        assert_eq!(
+            cfg.keymap.chords(Scope::Overview, "service_start"),
+            &[chord("x")]
+        );
+        assert!(cfg
+            .keymap
+            .chords(Scope::Overview, "service_stop")
+            .is_empty());
     }
 }

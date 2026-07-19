@@ -946,6 +946,75 @@ pub enum ConfigError {
         /// Line of the offending prop's step.
         line: usize,
     },
+
+    /// A `keys { … }` block named a scope that no keymap scope declares (keybindings
+    /// slice 1): the top-level block names are `global`/`overview`/`output`/`info`/
+    /// `confirm`. A hard error rather than a silent no-op, mirroring
+    /// [`Self::KeyUnknownAction`]. Raised by [`crate::keymap`].
+    #[error("unknown keys scope `{scope}` (line {line})")]
+    KeyUnknownScope {
+        /// The unrecognized scope block name.
+        scope: String,
+        /// Line of the scope block.
+        line: usize,
+    },
+
+    /// A `keys` scope bound an action the scope does not define (keybindings slice 1):
+    /// e.g. `overview { service_strt s }`. The legal action set is the stock-default
+    /// table, so an unknown action is a hard error, never a silent no-op. Raised by
+    /// [`crate::keymap`].
+    #[error("unknown keys action `{action}` in scope `{scope}` (line {line})")]
+    KeyUnknownAction {
+        /// The scope the unknown action was written in.
+        scope: String,
+        /// The unrecognized action name.
+        action: String,
+        /// Line of the action binding.
+        line: usize,
+    },
+
+    /// A `keys` binding value was not a recognized key token (keybindings slice 1):
+    /// not a named key (`up`/`enter`/…), a single printable char, or a `ctrl-<key>`
+    /// chord. A hard error. Raised by [`crate::keymap`].
+    #[error("unknown key token `{token}` (line {line})")]
+    KeyUnknownToken {
+        /// The unrecognized key token, verbatim.
+        token: String,
+        /// Line of the binding the token appears on.
+        line: usize,
+    },
+
+    /// A `keys` binding value was a **sequence** — a quoted atom containing a space,
+    /// like `"g g"` (keybindings slice 1). Single-step bindings only this slice; a
+    /// sequence is a hard error, the door left open for a later slice. Raised by
+    /// [`crate::keymap`].
+    #[error("key sequences are not yet supported: `{atom}` (line {line})")]
+    KeySequenceUnsupported {
+        /// The space-containing atom that spelled a sequence.
+        atom: String,
+        /// Line of the binding the atom appears on.
+        line: usize,
+    },
+
+    /// One physical key was bound to two different actions **in one `keys` block**,
+    /// in one dispatch scope (keybindings slice 1) — an author contradiction in one
+    /// place, so a hard error. A cross-*block* steal is a warning
+    /// ([`crate::ConfigWarning::KeySteal`]), not this. Raised by [`crate::keymap`].
+    #[error(
+        "key `{key}` is bound to both `{first}` and `{second}` in scope `{scope}` (line {line})"
+    )]
+    KeyCollision {
+        /// The key bound twice, in DSL spelling (`ctrl-c`, `enter`).
+        key: String,
+        /// The first action the key was bound to.
+        first: String,
+        /// The second (colliding) action.
+        second: String,
+        /// The scope the collision is in (`overview`, `output.tree`).
+        scope: String,
+        /// Line of the second binding.
+        line: usize,
+    },
 }
 
 impl ConfigError {
@@ -1076,7 +1145,12 @@ impl ConfigError {
             | ConfigError::UnknownService { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
             | ConfigError::SelfWaitNotAllowed { line, .. }
-            | ConfigError::TimeoutWithoutWait { line, .. } => Some(*line),
+            | ConfigError::TimeoutWithoutWait { line, .. }
+            | ConfigError::KeyUnknownScope { line, .. }
+            | ConfigError::KeyUnknownAction { line, .. }
+            | ConfigError::KeyUnknownToken { line, .. }
+            | ConfigError::KeySequenceUnsupported { line, .. }
+            | ConfigError::KeyCollision { line, .. } => Some(*line),
         }
     }
 
@@ -1306,6 +1380,21 @@ impl ConfigError {
             ConfigError::TimeoutWithoutWait { step, .. } => {
                 format!("{step}: `timeout` has no wait to bound")
             }
+            ConfigError::KeyUnknownScope { scope, .. } => format!("unknown keys scope `{scope}`"),
+            ConfigError::KeyUnknownAction { scope, action, .. } => {
+                format!("unknown keys action `{action}` in `{scope}`")
+            }
+            ConfigError::KeyUnknownToken { token, .. } => format!("unknown key token `{token}`"),
+            ConfigError::KeySequenceUnsupported { atom, .. } => {
+                format!("key sequence `{atom}` is not yet supported")
+            }
+            ConfigError::KeyCollision {
+                key,
+                first,
+                second,
+                scope,
+                ..
+            } => format!("key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
         }
     }
 
@@ -1488,6 +1577,19 @@ impl ConfigError {
             ConfigError::TimeoutWithoutWait { .. } => {
                 "drop `timeout`, or wait on another service".to_string()
             }
+            ConfigError::KeyUnknownScope { .. } => {
+                "valid scopes: global, overview, output, info, confirm".to_string()
+            }
+            ConfigError::KeyUnknownAction { .. } => {
+                "see examples/keys.conf for the actions each scope binds".to_string()
+            }
+            ConfigError::KeyUnknownToken { .. } => {
+                "use a named key (up/enter/…), a printable char, or ctrl-<key>".to_string()
+            }
+            ConfigError::KeySequenceUnsupported { .. } => {
+                "bind a single key or one ctrl-<key> chord".to_string()
+            }
+            ConfigError::KeyCollision { .. } => "rebind one of the two actions".to_string(),
         }
     }
 }

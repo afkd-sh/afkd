@@ -515,6 +515,7 @@ fn item_kind(item: &Item) -> &'static str {
         Item::ForEach(_) => "foreach",
         Item::Bind(_) => "bind",
         Item::Top(_) => "top",
+        Item::Keys(_) => "keys",
         Item::Include { .. } => "include",
     }
 }

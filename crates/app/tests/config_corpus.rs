@@ -396,6 +396,11 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",
         ConfigError::SelfWaitNotAllowed { .. } => "SelfWaitNotAllowed",
         ConfigError::TimeoutWithoutWait { .. } => "TimeoutWithoutWait",
+        ConfigError::KeyUnknownScope { .. } => "KeyUnknownScope",
+        ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
+        ConfigError::KeyUnknownToken { .. } => "KeyUnknownToken",
+        ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
+        ConfigError::KeyCollision { .. } => "KeyCollision",
     }
 }
 

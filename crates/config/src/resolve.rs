@@ -525,6 +525,11 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             item: t,
             order,
         }),
+        Item::Keys(k) => raw.keys.push(Located {
+            file: file.to_path_buf(),
+            item: k,
+            order,
+        }),
         Item::Include { .. } => {
             unreachable!("includes are spliced by the caller, not stamp_definition")
         }

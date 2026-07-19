@@ -156,6 +156,29 @@ pub enum ConfigWarning {
         /// (like [`ConfigWarning::EmptyWorkflow`]'s `file`).
         file: PathBuf,
     },
+    /// A `keys { … }` binding **stole** a key already bound to a different action —
+    /// in an earlier block or the stock default (keybindings slice 1). The later
+    /// binding wins the key, the earlier action loses it, and by construction the
+    /// merged keymap holds no collision (last writer wins). **Non-fatal**: an override
+    /// is exactly what a `keys` block is for, so it warns rather than faults — but a
+    /// key silently changing action is worth a nudge naming both. Rebinding the *same*
+    /// action to a new key steals nothing (no warning). Emitted by [`crate::keymap`],
+    /// located at the winning binding's source file/line.
+    KeySteal {
+        /// The stolen key, in DSL spelling (`ctrl-c`, `enter`).
+        key: String,
+        /// The action that **lost** the key.
+        loser: String,
+        /// The action that **won** the key.
+        winner: String,
+        /// The scope the steal is in (`overview`, `output.tree`).
+        scope: String,
+        /// Line of the winning binding.
+        line: usize,
+        /// The source file the winning `keys` block was written in, stamped through
+        /// `include`s (like [`ConfigWarning::MapNamedReserved`]'s `file`).
+        file: PathBuf,
+    },
 }
 
 /// A reserved `@{…}` namespace a top-level `map` can shadow (ADR-0061 §5,
@@ -255,7 +278,8 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
             | ConfigWarning::WeakWebhookId { file, line, .. }
-            | ConfigWarning::MapNamedReserved { file, line, .. } => {
+            | ConfigWarning::MapNamedReserved { file, line, .. }
+            | ConfigWarning::KeySteal { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -275,7 +299,8 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
             | ConfigWarning::WeakWebhookId { file, .. }
-            | ConfigWarning::MapNamedReserved { file, .. } => *file = source,
+            | ConfigWarning::MapNamedReserved { file, .. }
+            | ConfigWarning::KeySteal { file, .. } => *file = source,
         }
         self
     }
@@ -317,6 +342,13 @@ impl ConfigWarning {
                     "map named `run` shadows the run-facts namespace".to_string()
                 }
             },
+            ConfigWarning::KeySteal {
+                key,
+                loser,
+                winner,
+                scope,
+                ..
+            } => format!("key `{key}` rebound from `{loser}` to `{winner}` in `{scope}`"),
         }
     }
 
@@ -355,6 +387,9 @@ impl ConfigWarning {
                     "@{run:…} is reserved for run facts; rename to avoid confusion".to_string()
                 }
             },
+            ConfigWarning::KeySteal { .. } => {
+                "both bind the key; the last block wins — drop or rebind one".to_string()
+            }
         }
     }
 
@@ -489,6 +524,16 @@ impl std::fmt::Display for ConfigWarning {
             // shadows the … namespace  → …; rename to avoid confusion` — the same
             // body→fix shape, with the namespace-specific wording from `card_body`/`card_fix`.
             ConfigWarning::MapNamedReserved { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // A key steal reads `<file>:<line>  key `x` rebound from `foo` to `bar` in
+            // `overview`  → both bind the key; the last block wins — drop or rebind one`
+            // — the same body→fix shape as the other single-line warnings.
+            ConfigWarning::KeySteal { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -805,6 +850,53 @@ mod tests {
             "afkd.conf:4  map named `run` shadows the run-facts namespace  → \
              @{run:…} is reserved for run facts; rename to avoid confusion",
         );
+    }
+
+    /// The key-steal warning (keybindings slice 1) names the key + both actions in its
+    /// body, and its fix says the last block wins. Pins `card_body()`/`card_fix()` (the
+    /// mixed-findings-card surface) **and** the `Display` (`✓`-path) render, mirroring
+    /// the `MapNamedReserved` tests.
+    #[test]
+    fn key_steal_renders() {
+        let w = ConfigWarning::KeySteal {
+            key: "x".to_string(),
+            loser: "service_stop".to_string(),
+            winner: "service_start".to_string(),
+            scope: "overview".to_string(),
+            line: 3,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(w.location(), "afkd.conf:3");
+        assert_eq!(
+            w.card_body(),
+            "key `x` rebound from `service_stop` to `service_start` in `overview`"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "both bind the key; the last block wins — drop or rebind one"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:3  key `x` rebound from `service_stop` to `service_start` in `overview`  \
+             → both bind the key; the last block wins — drop or rebind one",
+        );
+    }
+
+    /// The key-steal warning stamps its own source file at emit time (unlike the
+    /// vendor-built warnings), so `with_source_file` re-stamps it just as uniformly.
+    #[test]
+    fn key_steal_stamps_the_source_file() {
+        let unstamped = ConfigWarning::KeySteal {
+            key: "x".to_string(),
+            loser: "a".to_string(),
+            winner: "b".to_string(),
+            scope: "overview".to_string(),
+            line: 9,
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":9");
+        let stamped = unstamped.with_source_file(PathBuf::from("afkd.conf"));
+        assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
     /// A warning produced without a source path (the vendor crate builds `UnknownModel`

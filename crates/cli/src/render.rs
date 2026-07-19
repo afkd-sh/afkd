@@ -541,6 +541,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     for line in map_named_reserved_lines(warnings) {
         write_severity_line(out, &line)?;
     }
+    for line in key_steal_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
     Ok(())
 }
 
@@ -715,6 +718,19 @@ pub(crate) fn map_named_reserved_lines(warnings: &[ConfigWarning]) -> Vec<String
     warnings
         .iter()
         .filter(|w| matches!(w, ConfigWarning::MapNamedReserved { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each cross-block key-steal warning ([`ConfigWarning::KeySteal`],
+/// keybindings slice 1) as a standalone `  ⚠ <message>` line (its own [`Display`]
+/// owns the wording, incl. the `→ … the last block wins` tail), for the
+/// warnings-only `✓` path. Empty for a config with no steal, so a config that raises
+/// none is byte-for-byte unchanged. Mirrors [`map_named_reserved_lines`].
+pub(crate) fn key_steal_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::KeySteal { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1744,6 +1760,31 @@ mod tests {
         );
         // A slice with no reserved-map shadow contributes nothing.
         assert!(map_named_reserved_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    #[test]
+    fn key_steal_lines_renders_the_variant() {
+        // A `KeySteal` renders as one self-contained `  ⚠ …` line whose text is the
+        // variant's own `Display` (location, body, `→ fix`), prefixed with the glyph —
+        // the warnings-only `✓` path (keybindings slice 1).
+        let steal = ConfigWarning::KeySteal {
+            key: "x".to_string(),
+            loser: "service_stop".to_string(),
+            winner: "service_start".to_string(),
+            scope: "overview".to_string(),
+            line: 3,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            key_steal_lines(&[steal]),
+            vec![
+                "  ⚠ afkd.conf:3  key `x` rebound from `service_stop` to `service_start` in \
+                 `overview`  → both bind the key; the last block wins — drop or rebind one"
+                    .to_string()
+            ]
+        );
+        // A slice with no key steal contributes nothing (an unrelated warning is inert).
+        assert!(key_steal_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]

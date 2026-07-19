@@ -2671,6 +2671,11 @@ mod tests {
             /// `include`s this fragment and into which it must splice.
             included_by: &'static str,
         },
+        /// A full **reference dump** a user reads and copies from: it loads and
+        /// validates clean, declares **no** service, and is `include`d by no one.
+        /// `keys.conf` is the first of the class (it documents every keybinding at
+        /// its default); asserted to load, validate, and be service-less.
+        Reference,
     }
 
     /// Every config shipped under `examples/`, with the contract it must honour.
@@ -2705,6 +2710,10 @@ mod tests {
             disposition: Disposition::Fragment {
                 included_by: "afkd.conf",
             },
+        },
+        ExpectedConfig {
+            file: "keys.conf",
+            disposition: Disposition::Reference,
         },
         ExpectedConfig {
             file: "gallery/01-trello-workflow.conf",
@@ -3024,8 +3033,34 @@ mod tests {
                         );
                     }
                 }
+                Disposition::Reference => {
+                    // A full reference dump: loads + validates clean and declares no
+                    // service (it exists to be read/copied, not run). `keys.conf` is
+                    // the first — its keymap-equals-default guarantee is a dedicated
+                    // test (`shipped_keys_conf_lowers_to_the_default_keymap`).
+                    let config =
+                        load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
+                    validate(&path).unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
+                    assert!(
+                        config.services.is_empty(),
+                        "{} is a reference dump but declares services",
+                        entry.file
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn shipped_keys_conf_lowers_to_the_default_keymap() {
+        // The shipped `examples/keys.conf` documents every action AT ITS DEFAULT, so
+        // lowering it must yield a keymap byte-for-byte equal to the stock default —
+        // proving the reference file carries no drift from the built-in table
+        // (keybindings slice 1). A drifted binding (or a dropped/added action line)
+        // reds here.
+        let path = format!("{EXAMPLES_ROOT}/keys.conf");
+        let config = load(&path).expect("keys.conf parses");
+        assert_eq!(config.keymap, afkd_config::Keymap::default());
     }
 
     #[test]

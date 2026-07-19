@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use crate::grammar::{
     DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService, UnknownProperty,
 };
-use crate::model::{Agent, BindSetting, RunsDirSetting, Sandbox, TopSetting, Workflow};
+use crate::model::{
+    Agent, BindSetting, KeysSetting, RunsDirSetting, Sandbox, TopSetting, Workflow,
+};
 
 /// A definition (or directive) paired with the source file it was spliced in from.
 ///
@@ -73,6 +75,12 @@ pub(crate) struct RawConfig {
     /// [`crate::validate`] to collapse exactly like [`binds`](RawConfig::binds): two
     /// or more ⇒ a `DuplicateTop` fault.
     pub tops: Vec<Located<TopSetting>>,
+    /// Every top-level `keys { … }` block, in encounter order across all files,
+    /// **accumulated in load order and lowered by [`crate::validate`] onto the default
+    /// keymap** — a patch, never complete (keybindings slice 1). Unlike `binds`/`tops`,
+    /// repeats do **not** fault: multiple blocks merge, last-definition-wins per action
+    /// ([`crate::keymap::lower_keymap`]).
+    pub keys: Vec<Located<KeysSetting>>,
     /// Every top-level `const` directive, in encounter order across all files, for
     /// the post-merge substitution pass ([`crate::consts`]) to collect, dedup, and
     /// resolve before [`crate::validate`] lowers the tree (ADR-0051). Consts are

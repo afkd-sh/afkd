@@ -113,6 +113,11 @@ impl StripSpans for Config {
             runs_dir,
             bind,
             top,
+            // The keymap carries no source span (its bindings are static action names
+            // and parsed chords, no lines), so there is nothing to strip — but it IS
+            // semantic identity: a rebound key is a genuine config change a reload must
+            // notice, so it stays in the equality comparison.
+            keymap: _,
         } = self;
         workflows.strip_spans();
         services.strip_spans();

@@ -32,7 +32,7 @@ use crate::triggers::{
 /// [`DEFINITION_KINDS`], but it is listed here too because it also reads as a
 /// directive — the union folds the duplicate away.
 const TOP_LEVEL_DIRECTIVES: &[&str] = &[
-    "include", "const", "runs_dir", "map", "foreach", "bind", "top",
+    "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys",
 ];
 
 /// The connective keywords that select no sub-production but are recognized inline:

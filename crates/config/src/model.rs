@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::keymap::Keymap;
 use crate::settings::{deep_merge, SettingsTree, SettingsValue};
 
 /// A fully loaded and validated configuration.
@@ -45,6 +46,13 @@ pub struct Config {
     /// **opaquely**, exactly like [`bind`](Config::bind) — the endpoint parsing and
     /// required-field validation are a wiring concern.
     pub top: Option<TopSetting>,
+    /// The process-wide TUI keymap (keybindings slice 1): the default keymap with
+    /// every top-level `keys { … }` block lowered and merged onto it. Always present
+    /// — an absent `keys` block leaves this the stock [`Keymap::default`] — so no
+    /// downstream consumer has to know the defaulting rule. **Built and exposed but
+    /// read by nothing this slice** (the TUI keeps its hardcoded bindings); dispatch
+    /// (slice 2) and display (slice 3) consume it.
+    pub keymap: Keymap,
 }
 
 /// A parsed top-level `bind { … }` block: the host server's listen settings as an
@@ -68,6 +76,19 @@ pub struct TopSetting {
     /// The block body, opaque to the core and read by the wiring layer.
     pub settings: SettingsTree,
     /// Source line of the `top` keyword (for the duplicate diagnostic).
+    pub line: usize,
+}
+
+/// A parsed top-level `keys { … }` block: the keybinding overrides as an opaque
+/// [`SettingsTree`] and the block's source line (keybindings slice 1). Stored
+/// **opaquely**, exactly like a [`BindSetting`] — the vendor-blind settings grammar
+/// carries the block body verbatim, and [`crate::keymap::lower_keymap`] interprets it
+/// (resolving scopes/actions/chords and validating collisions) at `validate` time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeysSetting {
+    /// The block body, opaque to the grammar and interpreted by the keymap lowering.
+    pub settings: SettingsTree,
+    /// Source line of the `keys` keyword.
     pub line: usize,
 }
 

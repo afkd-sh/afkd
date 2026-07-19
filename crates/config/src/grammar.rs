@@ -357,6 +357,13 @@ pub(crate) enum Item {
     /// top` client connects to. Stored opaquely like [`Item::Bind`] (see
     /// [`TopSetting`]); the wiring layer reads `endpoint`/`password` later.
     Top(TopSetting),
+    /// A top-level `keys { … }` block (keybindings slice 1): the process-wide TUI
+    /// keybinding overrides. The body is a vendor-blind [`SettingsTree`] stored
+    /// opaquely (see [`KeysSetting`]), exactly like [`Item::Bind`] — the grammar
+    /// recognizes no scope/action inside; [`crate::keymap`] resolves and validates it
+    /// at `validate` time. May appear more than once (each block is a patch), lowered
+    /// and merged in load order.
+    Keys(KeysSetting),
 }
 
 /// A top-level `const` directive as parsed, before the post-merge substitution
@@ -577,6 +584,7 @@ fn is_definition_keyword(word: &str) -> bool {
             | "const"
             | "bind"
             | "top"
+            | "keys"
     )
 }
 
@@ -962,6 +970,20 @@ impl<'t> Productions<'t> {
                     let open = expect_open_brace(&mut self.cur, tok.line)?;
                     let settings = self.parse_settings_block(open)?;
                     Ok(Some(Item::Top(TopSetting {
+                        settings,
+                        line: tok.line,
+                    })))
+                }
+                // The `keys { … }` block (keybindings slice 1): a keyword taking a
+                // required `{ }` settings body, parsed by the same uniform settings
+                // grammar as `bind`/`top`. The grammar recognizes no scope/action key
+                // inside — every semantic check is deferred to [`crate::keymap`] at
+                // `validate` — so any well-formed block parses here.
+                "keys" => {
+                    self.cur.bump();
+                    let open = expect_open_brace(&mut self.cur, tok.line)?;
+                    let settings = self.parse_settings_block(open)?;
+                    Ok(Some(Item::Keys(KeysSetting {
                         settings,
                         line: tok.line,
                     })))
