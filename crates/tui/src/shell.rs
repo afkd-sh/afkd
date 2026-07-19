@@ -3746,7 +3746,7 @@ mod tests {
             // `Badge::Starting` → the large executing 🔷).
             c.badge = crate::model::Badge::Idle;
         }
-        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 0s ago" — the "1m" needle.
+        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 30s ago" — the "1m" needle.
         m.cards[0].last_activity_at = Some(m.started);
         // Groups default to collapsed (ADR-0066); expand so a member connector renders.
         m.select_initial(); // row 0 — the web.conf header

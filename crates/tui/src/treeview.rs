@@ -758,21 +758,23 @@ pub(crate) fn took_content<R: RailNode>(row: &R, now: StampTime) -> String {
     }
 }
 
-/// The rail's duration formatter (ADR-0068) — a **fourth**, deliberately distinct from the
-/// three that already diverge (`logview::format_elapsed` clock-form `MM:SS`,
-/// `layout::format_elapsed` word-form, `narrate::format_duration` two-decimal): none emits
-/// the mock's zero-padded, one-decimal shape, so collapsing them would break a caller.
-/// Under a minute → `{:.1}s` (`0.0s`, `47.2s`); under an hour → `{m}m{s:02}s` (`2m04s`,
-/// `12m22s`); an hour or more → `{h}h{m:02}m`, the minimal tier that keeps the `:>6` column
-/// from overflowing on a multi-hour run.
+/// The rail's duration formatter (ADR-0068). Its **sub-minute** band stays deliberately its
+/// own: `{:.1}s` one-decimal tool precision (`0.0s`, `47.2s`), distinct from the other three
+/// (`logview::format_elapsed` clock-form `MM:SS`, `layout::format_elapsed` integer `{secs}s`,
+/// `narrate::format_duration` two-decimal). Its **composite** (≥ 60s) tiers, however, share the
+/// one canonical `Xm Ys` shape via [`crate::layout::format_two_units`] — space, no zero-pad,
+/// trailing-zero dropped — so a `1m 1s` here is byte-identical to the `Last Activity` cell's.
+/// Under an hour → `{m}m {s}s` (`2m 4s`, `12m 22s`, `10m`); an hour or more → `{h}h {m}m`
+/// (`1h 5m`, `1h`), the minimal tier that keeps the `:>6` column from overflowing on a
+/// multi-hour run.
 pub(crate) fn format_took(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
         format!("{:.1}s", elapsed.as_secs_f64())
     } else if secs < 3600 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
+        crate::layout::format_two_units(secs / 60, 'm', secs % 60, 's')
     } else {
-        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+        crate::layout::format_two_units(secs / 3600, 'h', (secs % 3600) / 60, 'm')
     }
 }
 
@@ -1997,7 +1999,7 @@ mod tests {
         assert_eq!(took_content(&running, plus_secs(5)), "5.0s");
         assert_eq!(
             took_content(&running, plus_secs(65)),
-            "1m05s",
+            "1m 5s",
             "the ticking TOOK is elapsed-driven, not a frozen value"
         );
         // No fabricated `ln` leaks into the OUT while running.
@@ -2025,14 +2027,41 @@ mod tests {
 
     #[test]
     fn format_took_switches_shape_at_a_minute_and_an_hour() {
-        // Under a minute → one decimal; under an hour → zero-padded `MmSSs`; an hour or more
-        // → `HhMMm` — the three tiers, all fitting the `:>6` column.
+        // Under a minute → one decimal; under an hour → the shared `Xm Ys` composite (space, no
+        // pad, dropped trailing zero); an hour or more → `Xh Ym` — the three tiers.
         assert_eq!(format_took(Duration::from_millis(0)), "0.0s");
         assert_eq!(format_took(Duration::from_millis(47_200)), "47.2s");
-        assert_eq!(format_took(Duration::from_secs(124)), "2m04s");
-        assert_eq!(format_took(Duration::from_secs(742)), "12m22s");
-        assert_eq!(format_took(Duration::from_secs(3_600)), "1h00m");
-        assert_eq!(format_took(Duration::from_secs(3_900)), "1h05m");
+        assert_eq!(format_took(Duration::from_secs(124)), "2m 4s");
+        assert_eq!(format_took(Duration::from_secs(742)), "12m 22s");
+        assert_eq!(
+            format_took(Duration::from_secs(600)),
+            "10m",
+            "whole minute drops the 0s"
+        );
+        assert_eq!(
+            format_took(Duration::from_secs(3_600)),
+            "1h",
+            "whole hour drops the 0m"
+        );
+        assert_eq!(format_took(Duration::from_secs(3_900)), "1h 5m");
+    }
+
+    #[test]
+    fn format_took_and_format_elapsed_agree_on_the_composite_form() {
+        // The TOOK column and the `Last Activity` cell route their ≥ 60s tiers
+        // through the one shared `format_two_units` renderer, so for any duration in
+        // `[60s, 24h)` — where both pick the same two units — they are byte-identical. Covers
+        // whole-minute/hour (drop-zero), m+s, h+m, and the ≥ 10-minute 7-char case.
+        for secs in [
+            60, 61, 120, 600, 742, 1_000, 3_600, 3_661, 5_000, 40_000, 86_399,
+        ] {
+            let d = Duration::from_secs(secs);
+            assert_eq!(
+                format_took(d),
+                crate::layout::format_elapsed(d),
+                "TOOK and Last Activity must agree at {secs}s"
+            );
+        }
     }
 
     #[test]

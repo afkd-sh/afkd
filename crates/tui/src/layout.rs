@@ -899,10 +899,10 @@ pub(crate) struct NextCell {
 /// Format a duration as **single-unit coarse** text: the one largest whole unit, seconds
 /// only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. The shape for a next-fire
 /// **countdown** ([`next_cell`]) — one formatter, no fourth divergent variant. Deliberately
-/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 0s"`, and formats both
+/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 3s"`, and formats both
 /// the `Last Activity` cell's age and the `▶ Busy` badge's elapsed): a value that shows a
 /// seconds field jitters every tick
-/// (`9m 0s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter (ADR-0070
+/// (`9m 1s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter (ADR-0070
 /// §3) and, being content-narrow, keeps the `Next` column from reflowing as it descends `10m →
 /// 9m → 59s`. A long-interval next-fire reads `365d`.
 ///
@@ -1088,13 +1088,32 @@ fn peek_gutter(top_level: bool, last: bool, icon_width: usize) -> String {
     }
 }
 
+/// The one canonical **composite** (≥ 60s) duration shape: two units, a **space** between
+/// them, **no** zero-padding, and a **dropped** trailing zero unit — `"1m 1s"`, `"16m 40s"`,
+/// `"1h 2m"`, but a whole `hi` reads as the single unit (`"1m"`, `"10m"`, `"1h"`, `"3d"`,
+/// never `"1m 0s"`/`"10m00s"`). Both [`format_elapsed`] and [`format_took`](crate::treeview::format_took)
+/// route their ≥ 60s tiers through here, handing the two components they chose, so the TOOK
+/// column and the `Last Activity` cell render a byte-identical string for the same duration
+/// and can never drift again. Each caller still owns its own **tier selection** (TOOK caps at
+/// hours, elapsed rolls to days) and its own sub-minute band; this renderer owns only the shape.
+pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -> String {
+    if lo == 0 {
+        format!("{hi}{hi_unit}")
+    } else {
+        format!("{hi}{hi_unit} {lo}{lo_unit}")
+    }
+}
+
 /// Format an elapsed duration as human text, the **two largest** units: `"45s"` under
-/// a minute, `"1m 2s"` under an hour, `"4h 3m"` under a day, else `"3d 4h"`. A coarse
-/// elapsed reads better as words than as a clock.
+/// a minute, `"1m 2s"` under an hour, `"4h 3m"` under a day, else `"3d 4h"`. A whole unit
+/// drops the trailing zero (`"1m"`, `"1h"`, `"3d"` — not `"1m 0s"`). A coarse elapsed reads
+/// better as words than as a clock.
 ///
-/// Shared (`pub(crate)`) with the info view's `total run time` row (ADR-0030) and the header
-/// uptime (`● Running 9h 7m`) so the word-form duration surfaces never drift. (The log view's
-/// own `format_elapsed` is a *different*, clock-form formatter and stays separate.) Note the
+/// The composite (≥ 60s) shape lives in [`format_two_units`], shared with the run tree's
+/// `TOOK` column so the two never diverge; this formatter only picks the tier and keeps its
+/// own sub-minute `{secs}s` band. Shared (`pub(crate)`) with the info view's `total run time`
+/// row (ADR-0030) and the header uptime (`● Running 9h 7m`). (The log view's own
+/// `format_elapsed` is a *different*, clock-form formatter and stays separate.) Note the
 /// seconds band (`< 60s`) and minutes band (`60s–3600s`) still show seconds, so header uptime
 /// is jitter-free only at the hour+ scale — accepted (no worse than the retired `up 9:07:13`
 /// clock, strictly better where the header lives).
@@ -1103,11 +1122,11 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     if secs < 60 {
         format!("{secs}s")
     } else if secs < 3600 {
-        format!("{}m {}s", secs / 60, secs % 60)
+        format_two_units(secs / 60, 'm', secs % 60, 's')
     } else if secs < 86_400 {
-        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+        format_two_units(secs / 3600, 'h', (secs % 3600) / 60, 'm')
     } else {
-        format!("{}d {}h", secs / 86_400, (secs % 86_400) / 3600)
+        format_two_units(secs / 86_400, 'd', (secs % 86_400) / 3600, 'h')
     }
 }
 
@@ -2448,9 +2467,9 @@ mod tests {
         m.cards[2].last_activity_at = Some(t0 + Duration::from_secs(540)); // 1m before `now` (newer)
         let now = t0 + Duration::from_secs(600);
         let v = view(&m, now);
-        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m 0s"`),
+        // Row 0 is the web.conf header — the newer member's age (`600 − 540 = 60s ⇒ "1m"`),
         // idle so no run elapsed anywhere.
-        assert_eq!(v.rows[0].liveness, "1m 0s ago");
+        assert_eq!(v.rows[0].liveness, "1m ago");
     }
 
     #[test]
@@ -2479,7 +2498,7 @@ mod tests {
         let now = t0 + Duration::from_secs(134);
         let v = view(&m, now);
         // `{60s} ago` — the newest anchor's age; the earliest start's elapsed is gone from here.
-        assert_eq!(v.rows[0].liveness, "1m 0s ago");
+        assert_eq!(v.rows[0].liveness, "1m ago");
         // workers.conf (row 3) has nothing in flight and no active member ⇒ a blank cell.
         assert_eq!(v.rows[3].liveness, "");
     }
@@ -2904,8 +2923,8 @@ mod tests {
         let stale = rows.iter().find(|r| r.name == "s2").unwrap();
         assert_eq!(fresh.liveness, "27s ago");
         assert!(!fresh.liveness_stale, "27s ago keeps full weight");
-        assert_eq!(stale.liveness, "37m 0s ago");
-        assert!(stale.liveness_stale, "37m 0s ago recedes to the base");
+        assert_eq!(stale.liveness, "37m ago");
+        assert!(stale.liveness_stale, "37m ago recedes to the base");
     }
 
     #[test]
@@ -3022,8 +3041,9 @@ mod tests {
     fn liveness_age_ticks_on_the_heartbeat_between_emissions() {
         // AC "refreshes on emission, ticks between": for a busy service, advancing the shared
         // `now` grows the `Last Activity` age off the 1 Hz heartbeat — the age climbs
-        // `5s → 1m 0s → 2h 0m` (the two-unit `format_elapsed` shape, secs below the hour, dropped
-        // above it), the "running but quiet, go look" signal. A fresh stamp resets the age back
+        // `5s → 1m → 2h` (the two-unit `format_elapsed` shape, secs below the hour, dropped
+        // above it; a whole unit drops the trailing zero), the "running but quiet, go look"
+        // signal. A fresh stamp resets the age back
         // toward `0s`. The run elapsed no longer folds into this cell (it rides the `▶ Busy`
         // badge now), so the cell is a bare `{age} ago`. (Forward-only `Instant` arithmetic: the
         // anchor is `t0` and every read is `t0 + Δ`, so a freshly-booted `CLOCK_MONOTONIC` never
@@ -3040,13 +3060,13 @@ mod tests {
         // 60s in, no new emission → the heartbeat ticks the age into the minute band (secs shown).
         assert_eq!(
             liveness_of(&m, t0 + Duration::from_secs(60)),
-            "1m 0s ago",
+            "1m ago",
             "the age grows off the shared `now` with no new stamp"
         );
         // A quiet-for-hours fire reads coarse hours — secs dropped above the hour.
         assert_eq!(
             liveness_of(&m, t0 + Duration::from_secs(2 * 3600)),
-            "2h 0m ago"
+            "2h ago"
         );
         // A fresh emission re-anchors the age near zero (the badge elapsed keeps climbing
         // independently — the gap that flags a long silent run).
@@ -3238,7 +3258,7 @@ mod tests {
         m.cards[0].last_activity_at = Some(t0);
         assert_eq!(
             liveness_of(&m, t0 + Duration::from_secs(2 * 3600)),
-            "2h 0m ago"
+            "2h ago"
         );
     }
 
@@ -4918,13 +4938,28 @@ mod tests {
             format_elapsed(Duration::from_secs(4 * 3600 + 3 * 60 + 9)),
             "4h 3m"
         );
-        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1h 0m");
+        // A whole unit drops the trailing zero: `1h`, not `1h 0m`; `1d`, not `1d 0h`.
+        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1h");
         // At/over a day → days + hours.
         assert_eq!(
             format_elapsed(Duration::from_secs(3 * 86_400 + 4 * 3600)),
             "3d 4h"
         );
-        assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1d 0h");
+        assert_eq!(format_elapsed(Duration::from_secs(86_400)), "1d");
+    }
+
+    #[test]
+    fn format_two_units_spaces_no_pads_and_drops_a_trailing_zero() {
+        // The one canonical composite shape: space between units, no zero-padding, and a whole
+        // `hi` collapses to the single unit.
+        assert_eq!(format_two_units(1, 'm', 1, 's'), "1m 1s");
+        assert_eq!(format_two_units(16, 'm', 40, 's'), "16m 40s");
+        assert_eq!(format_two_units(1, 'h', 2, 'm'), "1h 2m");
+        // Drop the trailing zero at every tier.
+        assert_eq!(format_two_units(1, 'm', 0, 's'), "1m");
+        assert_eq!(format_two_units(10, 'm', 0, 's'), "10m");
+        assert_eq!(format_two_units(1, 'h', 0, 'm'), "1h");
+        assert_eq!(format_two_units(3, 'd', 0, 'h'), "3d");
     }
 
     /// Open the activity peek on a single top-level (`group none`) service carrying one trace
@@ -5081,7 +5116,7 @@ mod tests {
             service.contains("$0.42"),
             "the agent cost cell: {service:?}"
         );
-        assert!(service.contains("4m03s"), "the agent duration: {service:?}");
+        assert!(service.contains("4m 3s"), "the agent duration: {service:?}");
         assert!(service.ends_with("✓\u{fe0e}"), "ST is last: {service:?}");
     }
 

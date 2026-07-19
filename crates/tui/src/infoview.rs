@@ -662,7 +662,7 @@ mod tests {
         let mut m = five();
         let t = m.started;
         // Three ok fires of 90s / 30s / 60s and one failed fire of 60s → 4 runs, 1 fail,
-        // busy_total 240s ⇒ 75% ok, 60s average = "1m 0s".
+        // busy_total 240s ⇒ 75% ok, 60s average = "1m".
         let mut at = t;
         for (ok, secs) in [(true, 90u64), (true, 30), (false, 60), (true, 60)] {
             m.apply(
@@ -688,7 +688,7 @@ mod tests {
         }
         open_info(&mut m);
         let v = info_view(&m, at).unwrap();
-        assert_eq!(row_value(&v, "Stats"), "75% ok · 1m 0s avg");
+        assert_eq!(row_value(&v, "Stats"), "75% ok · 1m avg");
         // A never-fired service reads a calm `n/a` (nothing to derive).
         let mut clean = five();
         open_info(&mut clean);
@@ -920,7 +920,7 @@ mod tests {
         m.set_started_tod(14 * 3600 + 40 * 60);
         open_info(&mut m);
         let v = info_view(&m, stop + Duration::from_secs(300)).unwrap();
-        assert_eq!(row_value(&v, "State"), "Stopped since 14:40 (5m 0s ago)");
+        assert_eq!(row_value(&v, "State"), "Stopped since 14:40 (5m ago)");
         assert!(!row_value(&v, "State").contains('·'));
     }
 
@@ -970,10 +970,10 @@ mod tests {
         open_info(&mut m);
         let now = t + Duration::from_secs(2280); // 38m
         let v = info_view(&m, now).unwrap();
-        assert_eq!(row_value(&v, "Started"), "14:02:11 (38m 0s ago)");
+        assert_eq!(row_value(&v, "Started"), "14:02:11 (38m ago)");
         // The wall-clock time is fixed; only the `ago` advances as `now` advances.
         let later = info_view(&m, now + Duration::from_secs(60)).unwrap();
-        assert_eq!(row_value(&later, "Started"), "14:02:11 (39m 0s ago)");
+        assert_eq!(row_value(&later, "Started"), "14:02:11 (39m ago)");
     }
 
     #[test]
