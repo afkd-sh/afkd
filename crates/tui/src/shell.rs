@@ -702,7 +702,8 @@ fn color_enabled() -> bool {
 /// unconditionally (`crashed` and `busy` bold; `stopped` dims) so the no-color render
 /// still carries the signal. When `color`, the palette fg is layered on **additively**
 /// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
-/// cyan (the one accent), `crashed` is red, `stopped` is dark-gray, and `idle` stays neutral.
+/// cyan (the one accent), `crashed` is red, and the two resting states recede in two shades:
+/// `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct side by side.
 /// All `Color` decisions live here, never on the neutral `Row`.
 fn badge_style(badge: Badge, color: bool) -> Style {
     let base = match badge {
@@ -723,8 +724,12 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         // `busy` is the lone accent — cyan reads "in progress", not a health verdict.
         Badge::Busy => base.fg(Color::Cyan),
         Badge::Crashed => base.fg(Color::Red),
+        // The two resting states recede in two named shades so they read below the
+        // active/transitional badges yet stay distinct on vs off. Tuning point: if a theme
+        // collapses ANSI 7/8, fall back to `Rgb(150, 150, 150)` (idle) / `Rgb(90, 90, 90)`
+        // (stopped).
+        Badge::Idle => base.fg(Color::Gray),
         Badge::Stopped => base.fg(Color::DarkGray),
-        Badge::Idle => base,
     }
 }
 
@@ -2992,7 +2997,8 @@ mod tests {
     #[test]
     fn badge_styling_keeps_the_modifier_baseline_with_color_off() {
         // With color OFF the signal survives in the modifier: crashed and busy bold,
-        // stopped dims, idle plain.
+        // stopped dims, idle plain. The two resting states can't show two dim shades
+        // without color, so the NO_COLOR contract is: idle = normal, stopped = DIM.
         assert!(badge_style(Badge::Crashed, false)
             .add_modifier
             .contains(Modifier::BOLD));
@@ -3035,7 +3041,8 @@ mod tests {
             "stopped keeps dim under color"
         );
         // The arming/draining states pop yellow (transitional/caution); busy is the lone cyan
-        // accent (keeping its bold); stopped dark-gray; idle stays neutral.
+        // accent (keeping its bold); the two resting states recede in two shades — idle light
+        // gray, stopped dark gray — visibly distinct side by side.
         assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::Yellow));
         assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::Yellow));
         let busy = badge_style(Badge::Busy, true);
@@ -3044,7 +3051,75 @@ mod tests {
             busy.add_modifier.contains(Modifier::BOLD),
             "busy keeps bold under color"
         );
-        assert_eq!(badge_style(Badge::Idle, true).fg, None);
+        let idle = badge_style(Badge::Idle, true);
+        assert_eq!(idle.fg, Some(Color::Gray));
+        assert_ne!(
+            idle.fg, stopped.fg,
+            "the two resting badges must stay distinct side by side"
+        );
+    }
+
+    #[test]
+    fn resting_badges_recede_in_two_shades_side_by_side() {
+        // Scans for each badge's glyph (`●` idle, `□` stopped) and reads the style at that cell
+        // straight off the buffer.
+        use crate::model::{CardModel, DashboardModel};
+        let (w, h) = (100u16, 24u16);
+        let mut idle = CardModel::seed("alpha-idle", "manual", false);
+        idle.badge = Badge::Idle;
+        let mut stopped = CardModel::seed("bravo-stopped", "manual", false);
+        stopped.badge = Badge::Stopped;
+        let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![idle, stopped]);
+
+        // The `(x, y)` of the badge glyph `sym` on the row carrying service `name` — scoped to
+        // the service's own row so it never latches the header's running-state `●`.
+        let badge_at =
+            |t: &Terminal<ratatui::backend::TestBackend>, name: &str, sym: &str| -> (u16, u16) {
+                let buf = t.backend().buffer();
+                let y = (0..h - 1)
+                    .find(|&y| row_text(buf, y, w).contains(name))
+                    .unwrap_or_else(|| panic!("service {name:?} not rendered"));
+                let x = (0..w)
+                    .find(|&x| glyph(buf, x, y) == sym)
+                    .unwrap_or_else(|| panic!("badge glyph {sym:?} not on the {name:?} row"));
+                (x, y)
+            };
+
+        // Under color the two resting states recede in two distinct named shades.
+        let on = render_list_buf(&m, w, h, true);
+        let (ix, iy) = badge_at(&on, "alpha-idle", "●");
+        let (sx, sy) = badge_at(&on, "bravo-stopped", "□");
+        assert_eq!(
+            cell_fg(on.backend().buffer(), ix, iy),
+            Some(Color::Gray),
+            "idle badge renders light gray under color"
+        );
+        assert_eq!(
+            cell_fg(on.backend().buffer(), sx, sy),
+            Some(Color::DarkGray),
+            "stopped badge renders dark gray under color"
+        );
+        assert_ne!(
+            cell_fg(on.backend().buffer(), ix, iy),
+            cell_fg(on.backend().buffer(), sx, sy),
+            "the idle and stopped badges stay visibly distinct side by side"
+        );
+
+        // Under NO_COLOR the fg drops and the split is normal (idle) vs DIM (stopped).
+        let off = render_list_buf(&m, w, h, false);
+        let (ix, iy) = badge_at(&off, "alpha-idle", "●");
+        let (sx, sy) = badge_at(&off, "bravo-stopped", "□");
+        let cell_modifier = |t: &Terminal<ratatui::backend::TestBackend>, x, y| -> Modifier {
+            t.backend().buffer().cell((x, y)).unwrap().modifier
+        };
+        assert!(
+            !cell_modifier(&off, ix, iy).contains(Modifier::DIM),
+            "idle badge is normal (undimmed) under NO_COLOR"
+        );
+        assert!(
+            cell_modifier(&off, sx, sy).contains(Modifier::DIM),
+            "stopped badge keeps DIM under NO_COLOR"
+        );
     }
 
     #[test]
