@@ -810,22 +810,32 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The row's gutter — the guides + connector + chevron + kind icon + trailing space the
-/// shell draws *before* the label.
-pub(crate) fn gutter(row: &TreeRow) -> String {
+/// The guides-then-connector prefix a row draws before its chevron/glyph — the ancestor
+/// `│  `/`   ` guide columns followed by this node's own `├─`/`└─` connector (nothing for a
+/// root). Extracted from [`gutter`] as the **single** connector implementation, so the
+/// service-view peek's mini-tree ([`active_branch_peek`]) reuses it rather than reimplementing
+/// the box-drawing (the card's "reuse the tree's gutter/connector" ask).
+pub(crate) fn connector_prefix(guides: &[bool], connector: Connector) -> String {
     let mut s = String::new();
-    for &bar in &row.guides {
+    for &bar in guides {
         s.push_str(if bar {
             TREE_GUIDE_BAR
         } else {
             TREE_GUIDE_BLANK
         });
     }
-    s.push_str(match row.connector {
+    s.push_str(match connector {
         Connector::Mid => TREE_CONNECTOR_MID,
         Connector::Last => TREE_CONNECTOR_LAST,
         Connector::None => "",
     });
+    s
+}
+
+/// The row's gutter — the guides + connector + chevron + kind icon + trailing space the
+/// shell draws *before* the label.
+pub(crate) fn gutter(row: &TreeRow) -> String {
+    let mut s = connector_prefix(&row.guides, row.connector);
     if let Some(collapsed) = row.chevron {
         s.push_str(if collapsed {
             TREE_CHEVRON_COLLAPSED
@@ -959,13 +969,31 @@ pub struct PeekLine {
     elapsed_ms: u64,
     /// The civil time the node opened — a running node's ticking TOOK anchor.
     at: StampTime,
+    /// The mini-tree's ancestor guide columns above this peek row (`│  `/`   ` per ancestor),
+    /// the same fact a [`TreeRow`] carries — the shell draws them via the shared
+    /// [`connector_prefix`] so the peek nests like a scoped slice of the run tree. Empty for a
+    /// depth-0 (flat/not-yet-nested) row.
+    pub guides: Vec<bool>,
+    /// This peek row's own tree connector (`├─`/`└─`/none), drawn after the service `▏` bar.
+    pub connector: Connector,
+    /// Whether this is the deep-ancestor **elision** marker (`…`), not a real node — it renders
+    /// through the dim placeholder path (no rail), its `kind`/`status`/rail facts unused.
+    pub ellipsis: bool,
 }
 
 impl PeekLine {
-    /// Build a [`PeekLine`] from a folded [`Node`] (the peek's `recent(..)` window): the label
-    /// is the kind glyph + the shared [`node_line`] (byte-identical to the tree), and the rail
-    /// facts are read straight off the node.
+    /// Build a [`PeekLine`] from a folded [`Node`], with no depth (a flat depth-0 row): the
+    /// label is the kind glyph + the shared [`node_line`] (byte-identical to the tree), and the
+    /// rail facts are read straight off the node. The parity guard compares this label to the
+    /// tree's, so the label formatting stays shared.
     pub fn from_node(node: &Node) -> PeekLine {
+        Self::from_node_at(node, Vec::new(), Connector::None)
+    }
+
+    /// Build a [`PeekLine`] from a folded [`Node`] at a known depth in the active-branch
+    /// mini-tree — the same label/rail construction as [`from_node`], carrying the `guides`
+    /// and `connector` the shell draws to nest the row.
+    pub fn from_node_at(node: &Node, guides: Vec<bool>, connector: Connector) -> PeekLine {
         PeekLine {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
             kind: node.kind,
@@ -974,6 +1002,36 @@ impl PeekLine {
             out: node.out,
             elapsed_ms: node.elapsed_ms,
             at: node.at,
+            guides,
+            connector,
+            ellipsis: false,
+        }
+    }
+
+    /// The deep-ancestor elision marker row (`…`) at a known mini-tree depth: rail facts
+    /// defaulted/unused, `ellipsis = true` so the shell renders it as a dim placeholder.
+    pub fn ellipsis(guides: Vec<bool>, connector: Connector) -> PeekLine {
+        PeekLine {
+            label: "…".to_string(),
+            kind: NodeKind::Workflow,
+            status: NodeStatus::Unknown,
+            cost: None,
+            out: None,
+            elapsed_ms: 0,
+            // Never read — an ellipsis row renders through the dim placeholder path, not the
+            // rail — so a zeroed stamp is fine.
+            at: StampTime {
+                year: 0,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                millis: 0,
+            },
+            guides,
+            connector,
+            ellipsis: true,
         }
     }
 }
@@ -997,6 +1055,121 @@ impl RailNode for PeekLine {
     fn at(&self) -> StampTime {
         self.at
     }
+}
+
+/// How many of the deepest run's ancestors the peek keeps at the **head** of the path (the
+/// root) when it is too deep to show whole, and at the **tail** (the closest ancestors to the
+/// rolling leaves). A path longer than `HEAD + TAIL + 1` elides its middle to one `…` row, so
+/// a deeply-nested workflow never blows the peek height unbounded — the total is bounded at
+/// `HEAD + 1 + TAIL + PEEK_LINES` rows.
+const PEEK_ANCESTOR_HEAD: usize = 1;
+const PEEK_ANCESTOR_TAIL: usize = 2;
+
+/// The service-view peek's **active-branch** selector (the card's hierarchy peek): instead of
+/// the flat newest-N nodes, render the branch from the run's root down to the innermost active
+/// container, then that container's newest `max_leaves` children as the rolling leaf level —
+/// each row carrying the `guides`/`connector` the shell nests it with, so the peek reads as a
+/// scoped slice of the run tree rather than a flat list.
+///
+/// The active branch is a *linear* chain (each ancestor the only node shown at its level) plus
+/// one sibling group of leaves, so a row's guides/connector are fully determined by its index —
+/// there is no cross-sibling `│` continuation to track. A deep ancestor path is elided to one
+/// `…` row (see [`PEEK_ANCESTOR_HEAD`]/[`PEEK_ANCESTOR_TAIL`]). An empty tree yields `vec![]`
+/// (the `empty` placeholder); a not-yet-nested run (leaves at top level) degrades to depth-0
+/// rows, still capped at `max_leaves`. `O(depth + leaf window)` — no worse than the old
+/// `recent()`, so the heartbeat/in-band cadence is unchanged.
+pub fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
+    let Some(anchor) = tree.newest() else {
+        return Vec::new();
+    };
+    let Some(anchor_node) = tree.get(anchor) else {
+        return Vec::new();
+    };
+
+    // The rolling leaf group + the innermost container. Anchor under a parent → that parent's
+    // children roll; an anchor that is itself a root → the roots roll (the flat degrade case),
+    // with no ancestor path.
+    let (container, rolling_group): (Option<u64>, &[u64]) = match anchor_node.parent {
+        Some(p) => (
+            Some(p),
+            tree.get(p).map(|n| n.children.as_slice()).unwrap_or(&[]),
+        ),
+        None => (None, tree.roots()),
+    };
+
+    // The ancestor path, root first: walk `parent` pointers up from the container.
+    let mut path: Vec<u64> = Vec::new();
+    let mut cur = container;
+    while let Some(id) = cur {
+        path.push(id);
+        cur = tree.get(id).and_then(|n| n.parent);
+    }
+    path.reverse();
+
+    // Elide a too-deep path to `[root, …, deepest TAIL]`; a short one shows whole.
+    enum Ancestor {
+        Node(u64),
+        Ellipsis,
+    }
+    let shown: Vec<Ancestor> = if path.len() <= PEEK_ANCESTOR_HEAD + PEEK_ANCESTOR_TAIL + 1 {
+        path.iter().map(|&id| Ancestor::Node(id)).collect()
+    } else {
+        let mut v: Vec<Ancestor> = path[..PEEK_ANCESTOR_HEAD]
+            .iter()
+            .map(|&id| Ancestor::Node(id))
+            .collect();
+        v.push(Ancestor::Ellipsis);
+        v.extend(
+            path[path.len() - PEEK_ANCESTOR_TAIL..]
+                .iter()
+                .map(|&id| Ancestor::Node(id)),
+        );
+        v
+    };
+
+    let mut out: Vec<PeekLine> = Vec::new();
+    // Ancestor rows: index 0 (the root) draws no connector; every deeper ancestor is the sole
+    // node shown at its level, so it draws `└─` with all-blank guides above it.
+    for (i, ancestor) in shown.iter().enumerate() {
+        let connector = if i == 0 {
+            Connector::None
+        } else {
+            Connector::Last
+        };
+        let guides = vec![false; i.saturating_sub(1)];
+        match ancestor {
+            Ancestor::Node(id) => {
+                if let Some(node) = tree.get(*id) {
+                    out.push(PeekLine::from_node_at(node, guides, connector));
+                }
+            }
+            Ancestor::Ellipsis => out.push(PeekLine::ellipsis(guides, connector)),
+        }
+    }
+
+    // The rolling leaf level: the newest `max_leaves` children off the tail of the group,
+    // preserving open order. At level `L` each leaf's guides are `L-1` blanks (the linear
+    // ancestor chain leaves no continuation bars); the newest shown leaf is the group's true
+    // last child, so it draws `└─` and the rest `├─`.
+    let level = shown.len();
+    let start = rolling_group.len().saturating_sub(max_leaves);
+    let window = &rolling_group[start..];
+    let last_idx = window.len().saturating_sub(1);
+    for (i, &id) in window.iter().enumerate() {
+        let Some(node) = tree.get(id) else { continue };
+        let (guides, connector) = if level == 0 {
+            (Vec::new(), Connector::None)
+        } else {
+            let connector = if i == last_idx {
+                Connector::Last
+            } else {
+                Connector::Mid
+            };
+            (vec![false; level - 1], connector)
+        };
+        out.push(PeekLine::from_node_at(node, guides, connector));
+    }
+    out
 }
 
 /// The full-width service-view peek line (ADR-0068/ADR-0070): the finished `String` the
@@ -1073,6 +1246,7 @@ pub fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::PEEK_LINES;
     use afkd_engine::logclock::StampTime;
     use afkd_engine::trace::{
         NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode as EngineTraceNode,
@@ -1868,6 +2042,9 @@ mod tests {
             out: None,
             elapsed_ms: 0,
             at: stamp(),
+            guides: Vec::new(),
+            connector: Connector::None,
+            ellipsis: false,
         }
     }
 
@@ -1992,6 +2169,222 @@ mod tests {
         assert_eq!(out_content(&pl), "16 ln");
         assert_eq!(took_content(&pl, stamp()), "1.2s");
         assert_eq!(status_glyph(pl.status, false), "✓\u{fe0e}");
+        // A flat (no-depth) `from_node` carries no mini-tree facts — it renders at depth 0.
+        assert_eq!(pl.guides, Vec::<bool>::new());
+        assert_eq!(pl.connector, Connector::None);
+        assert!(!pl.ellipsis);
+    }
+
+    // --- The active-branch (hierarchy) peek selector (the card) ---
+
+    /// The `(label, guides, connector, ellipsis)` shape of a peek line — the facts the shell
+    /// nests it with, so a test reads the whole mini-tree row at once.
+    fn peek_shape(pl: &PeekLine) -> (&str, Vec<bool>, Connector, bool) {
+        (
+            pl.label.as_str(),
+            pl.guides.clone(),
+            pl.connector,
+            pl.ellipsis,
+        )
+    }
+
+    #[test]
+    fn active_branch_peek_empty_tree_is_empty() {
+        // AC "empty → placeholder": no nodes ⇒ no peek lines (the layout then draws `empty`).
+        assert!(active_branch_peek(&TraceTree::default(), PEEK_LINES).is_empty());
+    }
+
+    #[test]
+    fn active_branch_peek_nests_ancestors_and_leaves() {
+        // AC "leaf under agent under wf renders indented with connectors, not flat": the peek
+        // is the ancestor path (wf, agent) then the leaves, each carrying the guides/connector
+        // that nest it — never a flat depth-0 list.
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf foo"));
+        tree.apply(opened_kind(2, Some(1), NodeKind::Agent, "agent whatever"));
+        tree.apply(opened_kind(3, Some(2), NodeKind::Cmd, "bash x"));
+        tree.apply(opened_kind(4, Some(2), NodeKind::Cmd, "bash y"));
+        tree.apply(opened_kind(5, Some(2), NodeKind::Fs, "edit z"));
+
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        let g = kind_glyph;
+        assert_eq!(
+            peek.iter().map(peek_shape).collect::<Vec<_>>(),
+            vec![
+                // Ancestors: the root draws no connector; agent is the sole node at its level.
+                (
+                    format!("{} wf foo", g(NodeKind::Workflow)).as_str(),
+                    vec![],
+                    Connector::None,
+                    false,
+                ),
+                (
+                    format!("{} agent whatever", g(NodeKind::Agent)).as_str(),
+                    vec![],
+                    Connector::Last,
+                    false,
+                ),
+                // Leaves under agent (level 2 → one blank guide column): `├─` then the newest `└─`.
+                (
+                    format!("{} bash x", g(NodeKind::Cmd)).as_str(),
+                    vec![false],
+                    Connector::Mid,
+                    false,
+                ),
+                (
+                    format!("{} bash y", g(NodeKind::Cmd)).as_str(),
+                    vec![false],
+                    Connector::Mid,
+                    false,
+                ),
+                (
+                    format!("{} edit z", g(NodeKind::Fs)).as_str(),
+                    vec![false],
+                    Connector::Last,
+                    false,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_rolls_innermost_keeps_ancestors() {
+        // AC "innermost ≤ 5, rolling to newest; ancestors always show": a container with >5
+        // children shows the wf ancestor + exactly the newest 5 leaves; opening one more rolls
+        // the window (new newest in, previous oldest-of-5 out).
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf"));
+        for id in 2..=8 {
+            tree.apply(opened(id, Some(1), &format!("leaf {id}")));
+        }
+        let labels =
+            |peek: &[PeekLine]| -> Vec<String> { peek.iter().map(|p| p.label.clone()).collect() };
+        let g = kind_glyph;
+        let cmd = |n: u64| format!("{} leaf {n}", g(NodeKind::Cmd));
+
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        // Ancestor row + the newest 5 (ids 4..=8); ids 2,3 rolled off.
+        assert_eq!(
+            labels(&peek),
+            vec![
+                format!("{} wf", g(NodeKind::Workflow)),
+                cmd(4),
+                cmd(5),
+                cmd(6),
+                cmd(7),
+                cmd(8),
+            ]
+        );
+        assert_eq!(
+            peek.len(),
+            1 + PEEK_LINES,
+            "ancestor is never counted against the 5"
+        );
+
+        // Open one more leaf: the window rolls — id 9 in, id 4 out; ancestor unchanged.
+        tree.apply(opened(9, Some(1), "leaf 9"));
+        let rolled = active_branch_peek(&tree, PEEK_LINES);
+        assert_eq!(
+            labels(&rolled),
+            vec![
+                format!("{} wf", g(NodeKind::Workflow)),
+                cmd(5),
+                cmd(6),
+                cmd(7),
+                cmd(8),
+                cmd(9),
+            ]
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_elides_deep_ancestors() {
+        // AC "deep ancestor path elided, bounded": a chain deeper than HEAD+TAIL+1 keeps the
+        // root + the deepest 2 ancestors, elides the middle to one `…` row, and never exceeds
+        // HEAD + 1 + TAIL + PEEK_LINES rows.
+        let mut tree = TraceTree::default();
+        // A 6-deep container chain 1→2→3→4→5→6, then a leaf 7 under 6.
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "root"));
+        for id in 2..=6 {
+            tree.apply(opened_kind(
+                id,
+                Some(id - 1),
+                NodeKind::Agent,
+                &format!("a{id}"),
+            ));
+        }
+        tree.apply(opened(7, Some(6), "leaf"));
+
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        // Container of leaf 7 is node 6; path = [1,2,3,4,5,6] (len 6 > 4) → [1, …, 5, 6].
+        let ellipses: Vec<usize> = peek
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.ellipsis)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(ellipses, vec![1], "exactly one `…` row, at index 1");
+        assert_eq!(
+            peek[0].label,
+            format!("{} root", kind_glyph(NodeKind::Workflow))
+        );
+        assert_eq!(peek[1].label, "…");
+        assert_eq!(peek[2].label, format!("{} a5", kind_glyph(NodeKind::Agent)));
+        assert_eq!(peek[3].label, format!("{} a6", kind_glyph(NodeKind::Agent)));
+        assert_eq!(peek[4].label, format!("{} leaf", kind_glyph(NodeKind::Cmd)));
+        assert!(
+            peek.len() <= PEEK_ANCESTOR_HEAD + 1 + PEEK_ANCESTOR_TAIL + PEEK_LINES,
+            "peek height stays bounded"
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_flat_roots_degrade_to_depth_zero() {
+        // AC "not-yet-nested run degrades to today's flat, capped at 5": several top-level
+        // roots (no parents) render at depth 0 (no connector, no guides), newest 5.
+        let mut tree = TraceTree::default();
+        for id in 1..=7 {
+            tree.apply(opened(id, None, &format!("root {id}")));
+        }
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        assert_eq!(peek.len(), PEEK_LINES, "capped at 5, no ancestor context");
+        for pl in &peek {
+            assert_eq!(
+                pl.connector,
+                Connector::None,
+                "flat roots draw no connector"
+            );
+            assert!(pl.guides.is_empty(), "flat roots have no guide columns");
+            assert!(!pl.ellipsis);
+        }
+        // The newest 5 roots (ids 3..=7).
+        assert_eq!(
+            peek.iter().map(|p| p.label.clone()).collect::<Vec<_>>(),
+            (3..=7)
+                .map(|n| format!("{} root {n}", kind_glyph(NodeKind::Cmd)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn gutter_reuses_connector_prefix() {
+        // Card "reuse the tree's gutter/connector, not a second impl": the full run-tree gutter
+        // begins with exactly the shared `connector_prefix` the peek draws — one box-drawing
+        // implementation, locked over a nested row (guides + a `├─` connector).
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "root"));
+        tree.apply(opened(2, Some(1), "a"));
+        tree.apply(opened(3, Some(2), "a1"));
+        tree.apply(opened(4, Some(2), "a2"));
+        let rows = flatten(&tree, &none(), None);
+        let a1 = rows.iter().find(|r| r.id == 3).unwrap();
+        assert_eq!(a1.connector, Connector::Mid, "a1 has a sibling below");
+        let prefix = connector_prefix(&a1.guides, a1.connector);
+        assert!(!prefix.is_empty(), "a nested row has a non-empty prefix");
+        assert!(
+            gutter(a1).starts_with(&prefix),
+            "the tree gutter is the shared connector_prefix then chevron/glyph"
+        );
     }
 
     // --- Node-scoped log bodies under an expanded leaf (ADR-0068) ---

@@ -621,29 +621,44 @@ pub fn list_view(model: &DashboardModel, now: Instant) -> ListView {
                 // plain dim-italic `empty` word, budgeted within the Service column (no rail, no
                 // overpaint). Every other cell is empty — a peek carries no state/counts/timing.
                 use unicode_width::UnicodeWidthStr;
-                // `None` is the empty placeholder; `Some(status)` a real activity line whose
-                // ST glyph the shell hues via the tree's shared `status_cell`.
-                let status = line.map(|pl| pl.status);
-                let gutter = peek_gutter(top_level, last, icon_width);
+                // The base gutter is the service-alignment indent + `▏ ` body bar (unchanged); a
+                // nested peek row then draws the mini-tree box-drawing *after* it via the shared
+                // `connector_prefix`, so the peek reads as a scoped slice of the run tree.
+                let base = peek_gutter(top_level, last, icon_width);
+                let gutter = match line {
+                    Some(pl) => format!(
+                        "{base}{}",
+                        crate::treeview::connector_prefix(&pl.guides, pl.connector)
+                    ),
+                    None => base,
+                };
+                // A `None` line is the empty placeholder; an `ellipsis` marker likewise renders
+                // through the dim-placeholder path (no rail overpaint). Only a real activity line
+                // carries an ST glyph the shell hues via the tree's shared `status_cell`.
+                let status = match line {
+                    Some(pl) if !pl.ellipsis => Some(pl.status),
+                    _ => None,
+                };
                 let service = match line {
-                    None => {
-                        let avail = model
-                            .list_content_width()
-                            .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
-                        format!(
-                            "{gutter}{}",
-                            crate::treeview::truncate_width(PEEK_EMPTY, avail)
-                        )
-                    }
-                    // A running node's TOOK ticks against the shell's per-frame civil clock
+                    // A real activity node: full-width, right-flushed OUT/TOOK/ST rail. A
+                    // running node's TOOK ticks against the shell's per-frame civil clock
                     // (`None` before the first draw → `peek_row_line` anchors it on the node's own
                     // `at`, so a still-open node reads ~0.0s, never a bogus span).
-                    Some(pl) => crate::treeview::peek_row_line(
+                    Some(pl) if !pl.ellipsis => crate::treeview::peek_row_line(
                         pl,
                         model.civil_now(),
                         model.list_content_width(),
                         &gutter,
                     ),
+                    // The empty placeholder (`None`) and the deep-ancestor `…` marker share the
+                    // plain, rail-less render: a width-budgeted word left-flushed after the gutter.
+                    _ => {
+                        let word = line.map_or(PEEK_EMPTY, |pl| pl.label.as_str());
+                        let avail = model
+                            .list_content_width()
+                            .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
+                        format!("{gutter}{}", crate::treeview::truncate_width(word, avail))
+                    }
                 };
                 Row {
                     service,
@@ -5020,6 +5035,140 @@ mod tests {
             name_col,
             "the peek content column equals the service name column: {:?}",
             peek.service
+        );
+    }
+
+    #[test]
+    fn peek_renders_nested_branch_with_connectors() {
+        // AC "a leaf under an agent under a workflow renders indented under its real parents,
+        // with connectors — not flat": drive a real `wf → agent → 3 leaves` branch on a peeked
+        // service (the innermost leaf an adversarial multi-line + unicode + long command),
+        // render the list, and assert each peek row's Service cell carries the `▏` body bar then
+        // the mini-tree connectors from the shared `connector_prefix` — the ancestor path always
+        // shown, the newest leaf drawing `└─`.
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![CardModel::seed("svc", "manual", false)], // top-level (no group)
+        );
+        let at = StampTime {
+            year: 2026,
+            month: 7,
+            day: 16,
+            hour: 9,
+            minute: 0,
+            second: 0,
+            millis: 0,
+        };
+        let open = |id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &str| {
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id,
+                    parent,
+                    kind,
+                    label: label.into(),
+                    detail: detail.into(),
+                },
+                at,
+            }
+        };
+        m.apply_trace(
+            "svc",
+            open(1, None, NodeKind::Workflow, "build the card", ""),
+        );
+        m.apply_trace("svc", open(2, Some(1), NodeKind::Agent, "implementer", ""));
+        m.apply_trace("svc", open(3, Some(2), NodeKind::Cmd, "cargo build", ""));
+        m.apply_trace(
+            "svc",
+            open(4, Some(2), NodeKind::Fs, "crates/tui/src/treeview.rs", ""),
+        );
+        // The newest (innermost) leaf: multi-line + unicode/wide + long — the input that breaks a
+        // naive flat/one-line render. `Tool` label + command detail (the `Bash` shape).
+        m.apply_trace(
+            "svc",
+            open(
+                5,
+                Some(2),
+                NodeKind::Tool,
+                "Bash",
+                "grep -R 'активная ветвь 🌿' . \\\n  | sort -u | awk '{print $2}' | xargs -I{} \
+                 echo 'a deliberately very long multi-line command that must elide' {} ✨",
+            ),
+        );
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek svc
+        m.set_list_content_width(120);
+
+        let peeks: Vec<String> = list_view(&m, Instant::now())
+            .rows
+            .into_iter()
+            .filter(|r| matches!(r.kind, RowKind::Peek { .. }))
+            .map(|r| r.service)
+            .collect();
+        assert_eq!(
+            peeks.len(),
+            5,
+            "wf + agent ancestors then the 3 leaves: {peeks:?}"
+        );
+
+        // Every peek row still nests under its service via the `▏` body bar (kept, per plan).
+        for svc in &peeks {
+            assert!(
+                svc.contains(TREE_BODY_BAR),
+                "peek keeps the body bar: {svc:?}"
+            );
+        }
+        // The mini-tree box-drawing is the shared `connector_prefix`, drawn after the bar. The
+        // ancestor path (wf root, agent) is always shown; the leaves nest one level deeper.
+        let bar = TREE_BODY_BAR;
+        let cp = crate::treeview::connector_prefix;
+        use crate::treeview::Connector;
+        // wf root: no connector (index 0) — the ancestor row is present and flat under the bar.
+        assert!(
+            peeks[0].contains("wf build the card"),
+            "wf ancestor row: {:?}",
+            peeks[0]
+        );
+        // agent: sole node at its level → `└─`, no guide columns.
+        assert!(
+            peeks[1].contains(&format!("{bar}{}", cp(&[], Connector::Last))),
+            "agent draws └─ after the bar: {:?}",
+            peeks[1]
+        );
+        // Leaves at level 2 (one blank guide column): the first two `├─`, the newest `└─`.
+        assert!(
+            peeks[2].contains(&format!("{bar}{}", cp(&[false], Connector::Mid))),
+            "first leaf draws ├─: {:?}",
+            peeks[2]
+        );
+        assert!(
+            peeks[3].contains(&format!("{bar}{}", cp(&[false], Connector::Mid))),
+            "second leaf draws ├─: {:?}",
+            peeks[3]
+        );
+        assert!(
+            peeks[4].contains(&format!("{bar}{}", cp(&[false], Connector::Last))),
+            "the newest leaf draws └─: {:?}",
+            peeks[4]
+        );
+        // The adversarial multi-line command is folded to one logical line — no `\n` leaks and
+        // the wide/long text elides with a `…` rather than wrapping or blowing the row.
+        assert!(
+            !peeks[4].contains('\n'),
+            "multi-line leaf folds to one line: {:?}",
+            peeks[4]
+        );
+        assert!(
+            peeks[4].contains('…'),
+            "the long leaf elides: {:?}",
+            peeks[4]
+        );
+        assert!(
+            peeks[4].contains("активная"),
+            "unicode survives the fold: {:?}",
+            peeks[4]
         );
     }
 

@@ -155,8 +155,8 @@ impl TraceTree {
         self.nodes.keys().next_back().copied()
     }
 
-    /// The newest `n` retained nodes in **chronological** order (oldest→newest) — the
-    /// rolling activity window the service-tree peek reads. Ids are monotonic in open order
+    /// The newest `n` retained nodes in **chronological** order (oldest→newest). Ids are
+    /// monotonic in open order
     /// (the per-service allocator, ADR-0068), so the greatest keys are the most
     /// recently-opened nodes: take them off the tail of the id-ordered map, then re-reverse so
     /// the caller reads them top-to-bottom oldest→newest. Fewer than `n` nodes yields all of

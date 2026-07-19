@@ -302,12 +302,14 @@ pub struct CardModel {
     /// renderer reads it.
     pub trace: TraceTree,
     /// The heartbeat-throttled snapshot of this service's most-recent activity, shown inline
-    /// when the service's **peek** is expanded (the service-tree third expand level): the last
-    /// [`PEEK_LINES`] trace nodes as [`PeekLine`](treeview::PeekLine)s, oldest→newest — each
-    /// carrying the untruncated `<kind-glyph> <label> <detail>` label plus the run tree's
-    /// OUT/TOOK/ST rail facts (result/duration/output/cost), so the layout renders the same
-    /// metadata rail the `o` tree shows (the rail is width-budgeted and the ticking TOOK read
-    /// at render, ADR-0068/ADR-0070). Written **only** by
+    /// when the service's **peek** is expanded (the service-tree third expand level): the run's
+    /// **active branch** — the ancestor path down to the innermost active container, then that
+    /// container's newest [`PEEK_LINES`] children as the rolling leaf level — as
+    /// [`PeekLine`](treeview::PeekLine)s ([`treeview::active_branch_peek`]). Each carries the
+    /// untruncated `<kind-glyph> <label> <detail>` label plus the run tree's OUT/TOOK/ST rail
+    /// facts (result/duration/output/cost) and the guides/connector that nest it, so the layout
+    /// renders the same metadata rail and box-drawing the `o` tree shows (the rail is
+    /// width-budgeted and the ticking TOOK read at render, ADR-0068/ADR-0070). Written **only** by
     /// [`refresh_peek`](DashboardModel::refresh_peek) (once per second off the client
     /// heartbeat, and once on toggle-open), never by the per-line `apply_trace`/`apply_log`
     /// folds — so a busy service does not repaint the tree on every activity event. Empty for a
@@ -3062,10 +3064,12 @@ impl DashboardModel {
     /// calls this once per second off its 1 Hz heartbeat (and once on toggle-open, for instant
     /// feedback), so a busy service folding many `apply_trace` events between heartbeats yields
     /// exactly **one** peek recompute, not one per event: the per-line folds never touch
-    /// `peek`, only this does. Each peeked service's snapshot is the newest [`PEEK_LINES`] trace
-    /// nodes as [`PeekLine`](treeview::PeekLine)s (the `<kind-glyph> <label> <detail>` label
-    /// plus the OUT/TOOK/ST rail facts, oldest→newest); a service whose peek is closed has its
-    /// snapshot cleared, so it never carries stale lines into a later re-open.
+    /// `peek`, only this does. Each peeked service's snapshot is its run's **active branch**
+    /// (the ancestor path down to the innermost container, then its newest [`PEEK_LINES`]
+    /// children) as [`PeekLine`](treeview::PeekLine)s — the `<kind-glyph> <label> <detail>`
+    /// label plus the OUT/TOOK/ST rail facts, indented with tree connectors
+    /// ([`treeview::active_branch_peek`]); a service whose peek is closed has its snapshot
+    /// cleared, so it never carries stale lines into a later re-open.
     pub fn refresh_peek(&mut self) {
         for card in &mut self.cards {
             if self.ui.is_peeked(&card.name) {
@@ -3076,18 +3080,15 @@ impl DashboardModel {
         }
     }
 
-    /// Rebuild one card's cached peek snapshot from its run tree — the newest [`PEEK_LINES`]
-    /// trace nodes as [`PeekLine`](treeview::PeekLine)s (oldest→newest). Shared by the
+    /// Rebuild one card's cached peek snapshot from its run tree — the run's **active branch**
+    /// (root → innermost active container, then that container's newest [`PEEK_LINES`] children
+    /// as the rolling leaf level) as [`PeekLine`](treeview::PeekLine)s, each carrying the
+    /// guides/connector that nest it (see [`treeview::active_branch_peek`]). Shared by the
     /// heartbeat sweep [`refresh_peek`](Self::refresh_peek) and the scoped in-band
-    /// [`refresh_peek_for`](Self::refresh_peek_for), so the two can't drift on the
-    /// `recent(PEEK_LINES) → from_node` expression. Callers own the peeked-gate decision.
+    /// [`refresh_peek_for`](Self::refresh_peek_for), so the two can't drift on the selector.
+    /// Callers own the peeked-gate decision.
     fn rebuild_peek(card: &mut CardModel) {
-        card.peek = card
-            .trace
-            .recent(PEEK_LINES)
-            .into_iter()
-            .map(treeview::PeekLine::from_node)
-            .collect();
+        card.peek = treeview::active_branch_peek(&card.trace, PEEK_LINES);
     }
 
     /// Recompute **one** service's peek snapshot in-band, the moment its frame folds — the
@@ -5788,6 +5789,7 @@ mod tests {
 
     #[test]
     fn peek_shows_last_n_activity_lines_not_raw_stdout() {
+        // The ancestor row is always shown; the 5-cap is the leaf level only.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
         topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
@@ -5805,6 +5807,7 @@ mod tests {
 
         let g = treeview::kind_glyph;
         let expected = vec![
+            format!("{} wf", g(NodeKind::Workflow)),
             format!("{} Cargo.toml", g(NodeKind::Fs)),
             format!("{} Bash: cat", g(NodeKind::Tool)),
             format!("{} builder", g(NodeKind::Agent)),
@@ -5814,7 +5817,7 @@ mod tests {
         assert_eq!(
             peek_texts(&m),
             expected,
-            "the newest {PEEK_LINES} activity lines, oldest→newest"
+            "the wf ancestor row then the newest {PEEK_LINES} activity children, oldest→newest"
         );
         assert!(
             peek_texts(&m).iter().all(|p| !p.contains("git diff")),
