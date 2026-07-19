@@ -1850,8 +1850,9 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 /// [`Modifier::REVERSED`] under `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom.
 /// The BOLD is a **theme-independent** second cue: weight is palette-agnostic, so selection
 /// still reads even where a terminal renders the bar faintly, and it unions cleanly over the
-/// per-cell styles (`badge_style`/`group_name_style` already bold, `recede_style` stays receded
-/// just bolded). An unselected row is **plain** (no DIM: the dim only existed to make the old
+/// per-cell styles (`badge_style`/`group_name_style` already bold; a receded cell deliberately
+/// **drops** the bold so it still reads quieter than its neighbours on the bar, `recede_style`).
+/// An unselected row is **plain** (no DIM: the dim only existed to make the old
 /// white row pop; with a bar the rest of the board returns to full brightness and reads more
 /// legibly). Crucially the selected row keeps its foreground: no forced White, so the per-cell
 /// `badge_style` and the whole-row status tint survive on top of the bar. **Pure** — unit-tested
@@ -2023,8 +2024,9 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// vocabulary onto the body, beside [`Column::label`]'s onto the header and
 /// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
 /// state cell) live here; they cascade over the row's own line style. Cells borrow their
-/// strings from `row` (no per-frame clones).
-fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
+/// strings from `row` (no per-frame clones). `selected` is threaded in for the recede alone
+/// ([`recede_style`]), which has to resolve differently on top of the selection bar.
+fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
     match col {
         // A service row's state cell is its badge glyph + label. A group header surfaces
         // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
@@ -2075,15 +2077,19 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
         // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
         // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
         // just-active one keeps full weight. The per-cell style cascades over the line style like
-        // `badge_style`, so it dims this cell alone, over the plain base or the
-        // selection bar, disturbing no other cell and introducing no new hue.
-        Column::Liveness => {
-            Cell::from(row.liveness.as_str()).style(recede_style(row.liveness_stale))
-        }
+        // `badge_style`, so it dims this cell alone — over the plain base as a `DarkGray` mute, on
+        // the selection bar as a bar-legible `DIM` — disturbing no other cell and adding no hue.
+        Column::Liveness => Cell::from(row.liveness.as_str()).style(recede_style(
+            row.liveness_stale,
+            selected,
+            color,
+        )),
         // The `Next` cell dims through the same shared recede style: a far-future countdown
         // (past `NEXT_SOON_WINDOW`) recedes while an imminent one keeps full weight. The per-cell
         // style cascades over the row line/selection bar, dimming this cell alone.
-        Column::Next => Cell::from(row.next.as_str()).style(recede_style(row.next_far)),
+        Column::Next => {
+            Cell::from(row.next.as_str()).style(recede_style(row.next_far, selected, color))
+        }
     }
 }
 
@@ -2098,19 +2104,22 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
+    // A peek row is never the cursor's row (the cursor skips it) — one binding so the line style
+    // and the cells cannot disagree about it.
+    let selected = selected && !matches!(row.kind, RowKind::Peek { .. });
     // A service row takes its badge-tinted whole-line style; a group header has no badge, so
     // it takes the neutral selection style (no state tint), ADR-0066.
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, color),
         RowKind::Group { .. } => row_style(selected, color),
-        // A peek row is never the selected row (the cursor skips it), so it takes the neutral
-        // unselected base — the dim/italic now lives on the peek **body** span
+        // A peek row is never the selected row (`selected` is forced false above), so it takes the
+        // neutral unselected base — the dim/italic now lives on the peek **body** span
         // ([`peek_prefix_spans`]) so the leading group guide can read at full weight, not on the
         // whole line. A real peek's cells are overpainted (Service emptied), so this base is
         // invisible for it; the `None` placeholder carries its dim+italic in the Service cell span.
-        RowKind::Peek { .. } => row_style(false, color),
+        RowKind::Peek { .. } => row_style(selected, color),
     };
-    TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
+    TableRow::new(cols.iter().map(|c| row_cell(row, *c, selected, color))).style(line_style)
 }
 
 /// The body-row floor for the pathological narrow-and-short terminal: the wrapped footer
@@ -2178,23 +2187,34 @@ fn tree_content_width(term_w: u16) -> usize {
 /// `Modifier::DIM`, else plain, so a receded row reads as a distinctly muted gray while a
 /// full-weight one keeps the base (ADR-0030). One function so the two columns' dim look is a
 /// single source and cannot drift. `DarkGray` is the same de-emphasis color the `Stopped` badge
-/// uses, so it stays in the existing muted vocabulary and stays legible over the selection bar
-/// (`SELECTION_BG` is the steel selection-blue `Indexed(24)`, deliberately darker in luminance
-/// than `DarkGray`, so a receded `DarkGray` fg still reads on top of it). On a *selected* receded
-/// cell the row's [`Modifier::BOLD`] unions with this `DIM` — an intended recede-plus-bold, not a
-/// bad combo: the `DarkGray` fg keeps carrying the recede, just bolded. The two legs are **complementary**:
-/// with color the `DarkGray` fg carries the recede, and under `NO_COLOR` — where the fg is
-/// dropped — the `DIM` still carries the signal, so the cue rides the grayscale/weight ladder and
-/// survives (tui-style.md §5). **Pure** — unit-tested without a terminal.
-fn recede_style(recede: bool) -> Style {
-    if recede {
+/// uses, so it stays in the existing muted vocabulary.
+///
+/// The recede is **selection-aware**, because the same expression has to read on two very
+/// different backgrounds. Off the bar (`!selected`, or any `NO_COLOR` row — there the selection
+/// is `REVERSED`, no bar and no BOLD) it is `DarkGray` fg + `DIM`, exactly the base look. *On*
+/// the color selection bar a `DarkGray` fg sinks into `SELECTION_BG` (the steel-blue
+/// `Indexed(24)`) and the row's [`Modifier::BOLD`] unions in on top, so the cell reads as a
+/// bold+dim muddle rather than a recede. There it drops the fg entirely — inheriting whatever
+/// the row painted, which reads on the blue — and **removes** the row's BOLD, leaving the `DIM`
+/// alone to carry the muting. Net on a selected row: a full-weight cell is bold on the bar
+/// (loud), a receded one is dim on the bar (quiet but legible). The two legs are
+/// **complementary**: with color off the bar the `DarkGray` fg carries the recede, and wherever
+/// the fg is dropped (`NO_COLOR`, or the bar) the `DIM` still carries the signal, so the cue
+/// rides the grayscale/weight ladder and survives (tui-style.md §5). **Pure** — unit-tested
+/// without a terminal.
+fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
+    if !recede {
+        return Style::default();
+    }
+    let base = Style::default().add_modifier(Modifier::DIM);
+    if selected && color {
+        // On the bar: no fg of our own (inherit the row's, which reads on the blue) and cancel
+        // the row's BOLD for this cell alone, so it reads quieter than its full-weight neighbours.
+        base.remove_modifier(Modifier::BOLD)
+    } else {
         // `DarkGray` (ANSI bright-black) is the chosen shade; if it ever reads too light, swap in
         // a custom `Color::Rgb(...)` here — this `fg` is the single knob.
-        Style::default()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::DIM)
-    } else {
-        Style::default()
+        base.fg(Color::DarkGray)
     }
 }
 
@@ -4442,33 +4462,65 @@ mod tests {
         // plain otherwise, the "assert the style differs" leg at the paint boundary. The fg + DIM
         // are complementary: with color the fg mutes, and under `NO_COLOR` (fg dropped) the DIM
         // alone still separates receded from full-weight.
-        let receded = recede_style(true);
+        let off_bar = Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::DIM);
+        let receded = recede_style(true, false, true);
         assert_eq!(
-            receded.fg,
-            Some(Color::DarkGray),
-            "a receded cell mutes to DarkGray"
+            receded, off_bar,
+            "an unselected receded cell is exactly DarkGray + DIM"
+        );
+        // Selection-aware leg: on the color selection bar the `DarkGray` would sink into
+        // `SELECTION_BG` and the row's BOLD would union over the DIM, so the cell drops its own
+        // fg (inherits the row's) and removes the BOLD — DIM alone carries the mute.
+        let on_bar = recede_style(true, true, true);
+        assert_eq!(
+            on_bar.fg, None,
+            "a receded cell on the bar sets no fg of its own (nothing sinks into the blue)"
         );
         assert!(
-            receded.add_modifier.contains(Modifier::DIM),
-            "a receded cell recedes (DIM)"
+            on_bar.add_modifier.contains(Modifier::DIM),
+            "the recede is still carried by DIM on the bar"
         );
-        let full = recede_style(false);
-        assert_eq!(full, Style::default(), "a full-weight cell keeps the base");
-        assert!(receded != full, "the two states render differently");
-        // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the two —
-        // full-weight carries no DIM, so the recede signal survives when the palette is gone.
         assert!(
-            receded.add_modifier != full.add_modifier,
-            "receded still differs from full-weight via DIM when the fg is dropped (NO_COLOR)"
+            on_bar.sub_modifier.contains(Modifier::BOLD),
+            "the row's BOLD is cancelled for this cell so the recede is not defeated"
         );
-        // A stale `Last Activity` cell and a far `Next` cell resolve to the *same*
-        // byte-equal style — one dim look for both columns, guaranteed by the shared helper (both
-        // read `recede_style(true)`), not two hand-written expected styles.
-        assert_eq!(
-            recede_style(true),
-            recede_style(true),
-            "both columns' receded style is the one shared source"
-        );
+        // NO_COLOR is selection-blind: the selection is `REVERSED` (no bar, no BOLD), so both
+        // selection states keep today's DarkGray + DIM byte-for-byte.
+        assert_eq!(recede_style(true, true, false), off_bar);
+        assert_eq!(recede_style(true, false, false), off_bar);
+        // A full-weight cell is untouched everywhere — no selection/color combination styles it.
+        for selected in [false, true] {
+            for color in [false, true] {
+                assert_eq!(
+                    recede_style(false, selected, color),
+                    Style::default(),
+                    "a full-weight cell keeps the base"
+                );
+                assert!(
+                    recede_style(true, selected, color) != recede_style(false, selected, color),
+                    "the two states render differently"
+                );
+                // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the
+                // two — full-weight carries no DIM, so the recede survives a gone palette.
+                assert!(
+                    recede_style(true, selected, color)
+                        .add_modifier
+                        .contains(Modifier::DIM),
+                    "receded still differs from full-weight via DIM when the fg is dropped"
+                );
+                // A stale `Last Activity` cell and a far `Next` cell resolve to the
+                // *same* byte-equal style at either selection state — one dim look for both
+                // columns, guaranteed by the shared helper (both read the same call), not two
+                // hand-written expected styles.
+                assert_eq!(
+                    recede_style(true, selected, color),
+                    recede_style(true, selected, color),
+                    "both columns' receded style is the one shared source"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4564,21 +4616,33 @@ mod tests {
             "the DarkGray stopped content reads bar+bold, not lost in the bar"
         );
 
-        // A **receded** cell on a selected row (the recede_style DIM patched over the row's
-        // bar+BOLD): the recede survives, just bolded — `DarkGray` fg + `SELECTION_BG` bar,
-        // and `add_modifier` carries BOTH `DIM` (recede) and `BOLD` (selection). This is the
-        // intended recede-plus-bold combo, not a lost recede.
-        let receded_selected = row_line_style(Badge::Idle, true, true).patch(recede_style(true));
+        // A **receded** cell on a selected row (recede_style patched over the row's bar+BOLD):
+        // it keeps the bar but sets **no** fg — a `DarkGray` would sink into the blue — and the
+        // row's BOLD is cancelled, so `DIM` alone mutes it and it reads quieter than its
+        // full-weight (bold) neighbours on the same bar.
+        let receded_selected =
+            row_line_style(Badge::Idle, true, true).patch(recede_style(true, true, true));
         assert_eq!(receded_selected.bg, Some(SELECTION_BG));
-        assert_eq!(receded_selected.fg, Some(Color::DarkGray));
+        assert_eq!(
+            receded_selected.fg, None,
+            "nothing sinks into the bar: the receded cell inherits the row's fg"
+        );
         assert!(
             receded_selected.add_modifier.contains(Modifier::DIM),
             "the recede survives on a selected row"
         );
         assert!(
-            receded_selected.add_modifier.contains(Modifier::BOLD),
-            "the selected row bolds the receded cell too"
+            !receded_selected.add_modifier.contains(Modifier::BOLD),
+            "the row's BOLD is dropped so the recede is not defeated"
         );
+
+        // Its unselected twin, side by side: no bar, and the recede is carried the old way —
+        // `DarkGray` fg + DIM, unchanged by this scheme.
+        let receded_unselected =
+            row_line_style(Badge::Idle, false, true).patch(recede_style(true, false, true));
+        assert_eq!(receded_unselected.bg, None);
+        assert_eq!(receded_unselected.fg, Some(Color::DarkGray));
+        assert!(receded_unselected.add_modifier.contains(Modifier::DIM));
 
         // An idle row: selected takes the bar with no fg, unselected adds no fg.
         assert_eq!(
@@ -4934,22 +4998,26 @@ mod tests {
 
     #[test]
     fn a_stale_activity_and_a_far_next_render_the_same_recede() {
-        // One row carrying BOTH a stale `Last
-        // Activity` age (37m ago) and a far `Next` countdown (59m out) renders the two cells with
-        // the *same* resolved style — same DarkGray fg and same DIM — because both route through
-        // the one shared `recede_style`. Asserted over one realistic fixture (both bands live on
-        // the same frame), reading the two cells' painted attributes, not two hand-written styles.
+        // Asserted over one realistic fixture (both bands live on the same frame), reading the
+        // two cells' painted attributes, not two hand-written styles. The receded service sits at
+        // index 1 so it is *not* the cursor's row; the selected-row parity is its own test
+        // (`a_selected_receded_cell_stays_legible_on_the_selection_bar`).
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
-            vec![CardModel::seed("nightly", "interval 1h", false)],
+            vec![
+                CardModel::seed("printouts", "webhook", false),
+                CardModel::seed("nightly", "interval 1h", false),
+            ],
         );
-        m.cards[0].badge = Badge::Idle;
+        for c in &mut m.cards {
+            c.badge = Badge::Idle;
+        }
         let (w, h) = (120u16, 12u16);
         let now = m.started + Duration::from_secs(37 * 60);
-        m.cards[0].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
+        m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
+        m.cards[1].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
         let terminal = render_list_buf_at(&m, now, w, h, true);
         let buf = terminal.backend().buffer();
 
@@ -4973,6 +5041,144 @@ mod tests {
         // And it is genuinely the receded look, not two coincidentally-plain cells.
         assert_eq!(cell_fg(buf, next_x, y), Some(Color::DarkGray));
         assert!(cell_mod(buf, next_x, y).contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn a_selected_receded_cell_stays_legible_on_the_selection_bar() {
+        // A `DarkGray` recede sank into the
+        // steel-blue `SELECTION_BG` (and the row's BOLD unioned over its DIM), so on the *selected*
+        // row a receded cell drops the fg and the bold and mutes by DIM alone. One realistic mixed
+        // frame: two Idle services, both stale **and** far, at distinct magnitudes per row (the
+        // card's own `20m 43s ago` + a 59m `Next` on the selected row, an hour-band `1h 5m ago` +
+        // `2h` on the unselected one) so every needle resolves unambiguously, with a non-ASCII and
+        // a long name so the columns are measured against realistic widths, not `foo`.
+        use crate::model::{CardModel, DashboardModel};
+        fn model() -> DashboardModel {
+            let mut m = DashboardModel::seed(
+                "lunchbox-promo.conf",
+                Instant::now(),
+                vec![
+                    CardModel::seed("stäubchen-north", "webhook", false),
+                    CardModel::seed("nightly-backup-and-report-rotation", "manual", false),
+                ],
+            );
+            for c in &mut m.cards {
+                c.badge = Badge::Idle;
+            }
+            m.select_initial(); // row 0 — the unicode-named service
+            m
+        }
+
+        let (w, h) = (120u16, 12u16);
+        let mut m = model();
+        let now = m.started + Duration::from_secs(2 * 3600);
+        m.cards[0].last_activity_at = Some(now - Duration::from_secs(20 * 60 + 43)); // 20m 43s ago
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
+        m.cards[1].last_activity_at = Some(now - Duration::from_secs(65 * 60)); // 1h 5m ago
+        m.cards[1].next_fire_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
+
+        let terminal = render_list_buf_at(&m, now, w, h, true);
+        let buf = terminal.backend().buffer();
+        let sel_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("stäubchen"))
+            .expect("the selected service row renders");
+        let unsel_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly-backup"))
+            .expect("the unselected service row renders");
+
+        // The selected row's two receded cells: on the bar, no fg of their own (nothing sinks
+        // into the blue), DIM present, and the row's BOLD cancelled.
+        let sel_live_x = text_col(buf, sel_y, w, "20m 43s").expect("the 20m 43s age cell");
+        let sel_next_x = text_col(buf, sel_y, w, "59m").expect("the 59m countdown cell");
+        for (x, what) in [(sel_live_x, "liveness"), (sel_next_x, "next")] {
+            assert_eq!(
+                cell_bg(buf, x, sel_y),
+                Some(SELECTION_BG),
+                "the selected {what} cell sits on the bar: {:?}",
+                row_text(buf, sel_y, w)
+            );
+            assert_eq!(
+                cell_fg(buf, x, sel_y),
+                Some(Color::Reset),
+                "the selected {what} cell keeps the row's fg, not a DarkGray lost in the bar: {:?}",
+                row_text(buf, sel_y, w)
+            );
+            assert!(
+                cell_mod(buf, x, sel_y).contains(Modifier::DIM),
+                "the selected {what} cell still recedes (DIM): {:?}",
+                row_text(buf, sel_y, w)
+            );
+            assert!(
+                !cell_mod(buf, x, sel_y).contains(Modifier::BOLD),
+                "the row's BOLD is dropped on the receded {what} cell: {:?}",
+                row_text(buf, sel_y, w)
+            );
+        }
+
+        // …and they are provably *quieter* than a full-weight neighbour on that same bar: the
+        // selected row's Trigger cell carries no per-cell style, so it reads the row's bold.
+        let trigger_x = text_col(buf, sel_y, w, "webhook").expect("the trigger cell");
+        assert!(
+            cell_mod(buf, trigger_x, sel_y).contains(Modifier::BOLD),
+            "a full-weight cell on the selected row stays bold: {:?}",
+            row_text(buf, sel_y, w)
+        );
+        assert!(
+            !cell_mod(buf, trigger_x, sel_y).contains(Modifier::DIM),
+            "a full-weight cell on the selected row carries no DIM: {:?}",
+            row_text(buf, sel_y, w)
+        );
+
+        // Parity on the bar: both receded columns resolve to the same painted look, read off the
+        // buffer over this one fixture — the shared `recede_style` survives the new selection bit.
+        assert_eq!(
+            cell_fg(buf, sel_live_x, sel_y),
+            cell_fg(buf, sel_next_x, sel_y),
+            "both receded columns paint the same fg on the bar"
+        );
+        assert_eq!(
+            cell_mod(buf, sel_live_x, sel_y),
+            cell_mod(buf, sel_next_x, sel_y),
+            "both receded columns paint the same modifiers on the bar"
+        );
+
+        // The unselected row's receded cells are unchanged — DarkGray +
+        // DIM, no bar.
+        let un_live_x = text_col(buf, unsel_y, w, "1h 5m").expect("the 1h 5m age cell");
+        let un_next_x = text_col(buf, unsel_y, w, "2h").expect("the 2h countdown cell");
+        for (x, what) in [(un_live_x, "liveness"), (un_next_x, "next")] {
+            assert_eq!(
+                cell_fg(buf, x, unsel_y),
+                Some(Color::DarkGray),
+                "the unselected {what} cell keeps the DarkGray mute: {:?}",
+                row_text(buf, unsel_y, w)
+            );
+            assert!(cell_mod(buf, x, unsel_y).contains(Modifier::DIM));
+            assert_eq!(
+                cell_bg(buf, x, unsel_y),
+                Some(Color::Reset),
+                "an unselected row carries no bar"
+            );
+        }
+
+        // Under NO_COLOR the selection is REVERSED (no bar, no BOLD), so the recede is
+        // selection-blind — the selected row's cells keep today's DarkGray + DIM.
+        let plain = render_list_buf_at(&m, now, w, h, false);
+        let buf = plain.backend().buffer();
+        let sel_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("stäubchen"))
+            .expect("the selected service row renders");
+        let sel_live_x = text_col(buf, sel_y, w, "20m 43s").expect("the 20m 43s age cell");
+        assert_eq!(
+            cell_fg(buf, sel_live_x, sel_y),
+            Some(Color::DarkGray),
+            "NO_COLOR keeps the DarkGray recede on the selected row"
+        );
+        assert!(cell_mod(buf, sel_live_x, sel_y).contains(Modifier::DIM));
+        assert!(
+            cell_mod(buf, sel_live_x, sel_y).contains(Modifier::REVERSED),
+            "the NO_COLOR selection still reverses the row"
+        );
     }
 
     #[test]
