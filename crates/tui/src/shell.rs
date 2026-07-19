@@ -17,6 +17,7 @@ use std::io::{self, Stdout};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 use afkd_engine::logclock::LogClock;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::terminal::{
@@ -253,6 +254,13 @@ pub struct Shell {
     /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
     /// same seam the log-line stamping reads.
     clock: Arc<dyn LogClock>,
+    /// The lowered keymap that drives dispatch (keybindings slice 2): every keypress is
+    /// looked up here for the active scope instead of matching a literal `KeyCode`. Set once
+    /// at [`enter`](Shell::enter) from the loaded [`Config`](afkd_config::Config); a config
+    /// with no `keys { }` block yields [`Keymap::default`], so dispatch stays byte-identical
+    /// to the hardcoded tables. Held on `Shell` (like `color`/`clock`) so every
+    /// [`poll_control`](Shell::poll_control) call site stays unchanged.
+    keymap: Keymap,
 }
 
 /// The list header's leading prefix for a **default-build** model: `afkd <version> · `,
@@ -456,8 +464,9 @@ fn service_col_width(content: u16, term_w: u16) -> u16 {
 impl Shell {
     /// Enter raw mode and the alternate screen, restoring on drop. `clock` is the civil
     /// clock the run-tree's ticking TOOK is measured against (production passes the real
-    /// `SystemLogClock`).
-    pub fn enter(clock: Arc<dyn LogClock>) -> io::Result<Self> {
+    /// `SystemLogClock`). `keymap` is the lowered keymap dispatch reads (keybindings slice
+    /// 2); production passes the loaded config's, or the default when no config loaded.
+    pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap) -> io::Result<Self> {
         // Install the panic hook before raw mode, so even a panic during `Terminal`
         // construction below restores the terminal and prints visibly.
         let panic_guard = PanicGuard::install();
@@ -472,6 +481,7 @@ impl Shell {
             anchor: Instant::now(),
             heartbeat_bucket: 0,
             clock,
+            keymap,
         })
     }
 
@@ -675,7 +685,14 @@ impl Shell {
         }
         match event::read()? {
             Event::Key(key) => Ok(translate_key(
-                is_confirm, is_help, is_typing, is_log, is_info, is_tree, key,
+                &self.keymap,
+                is_confirm,
+                is_help,
+                is_typing,
+                is_log,
+                is_info,
+                is_tree,
+                key,
             )),
             // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
             _ => Ok(Control::Continue),
@@ -2228,6 +2245,7 @@ fn quantized_render_clock(
 /// the model by the caller.
 #[allow(clippy::too_many_arguments)]
 fn translate_key(
+    keymap: &Keymap,
     is_confirm: bool,
     is_help: bool,
     is_typing: bool,
@@ -2239,228 +2257,242 @@ fn translate_key(
     if is_confirm {
         // The confirm modal captures the whole surface: only y/n/Esc act; every other key is
         // inert (a stray key must never confirm a fire or force — a hard gate).
-        translate_confirm_key(key)
+        translate_confirm_key(keymap, key)
     } else if is_help {
         // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
-        translate_help_key(key)
+        translate_help_key(keymap, key)
     } else if is_log || is_tree {
         // The combined run view owns the whole key surface while open (ADR-0071); like the
         // info view it is a list-only affordance, so `is_typing` cannot be set here. The
         // pane-focus flags (`is_tree` = tree pane focused, else the log pane) route nav to the
         // focused pane — their disjunction is "the run view is open".
-        translate_split_key(is_tree, key)
+        translate_split_key(keymap, is_tree, key)
     } else if is_info {
         // The info view likewise owns its key surface while open (ADR-0030); it is a
         // list-only affordance, so `is_typing` cannot be set here either.
-        translate_info_key(key)
+        translate_info_key(keymap, key)
     } else if is_typing {
+        // Filter *typing* is the one non-rebindable surface (keybindings slice 2): every
+        // printable key is literal input, so it takes no keymap.
         translate_filter_key(key)
     } else {
-        translate_list_key(key)
+        translate_list_key(keymap, key)
     }
 }
 
-/// Confirm modal keys (ADR-0026): `y` accepts the pending action, `n`/`Esc` cancel.
-/// **Every other key is inert** — a stray key must never confirm a fire or force, so the
-/// modal is a hard gate. Capturing: nothing passes through to another surface.
-fn translate_confirm_key(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('y') => Control::ConfirmAccepted,
-        KeyCode::Char('n') | KeyCode::Esc => Control::ConfirmCancelled,
+/// Bridge a crossterm [`KeyEvent`] to a config [`KeyChord`], or `None` for a key with no
+/// binding vocabulary (F-keys, Home/End/Insert/Delete, …) — an inert key. `config` must not
+/// know crossterm, so this crossterm→chord translation lives here in the shell. The `ctrl`
+/// modifier carries through; the spacebar maps to the named `space` key (the table spells it
+/// that way — a literal space glyph is not `ascii_graphic`), and every other printable char
+/// passes through as-is (crossterm already delivers the shifted glyph, e.g. `H`).
+fn chord_of(key: KeyEvent) -> Option<KeyChord> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let token = match key.code {
+        KeyCode::Char(' ') => KeyToken::Named(NamedKey::Space),
+        KeyCode::Char(c) => KeyToken::Char(c),
+        KeyCode::Enter => KeyToken::Named(NamedKey::Enter),
+        KeyCode::Esc => KeyToken::Named(NamedKey::Esc),
+        KeyCode::Tab => KeyToken::Named(NamedKey::Tab),
+        KeyCode::Backspace => KeyToken::Named(NamedKey::Backspace),
+        KeyCode::Up => KeyToken::Named(NamedKey::Up),
+        KeyCode::Down => KeyToken::Named(NamedKey::Down),
+        KeyCode::Left => KeyToken::Named(NamedKey::Left),
+        KeyCode::Right => KeyToken::Named(NamedKey::Right),
+        KeyCode::PageUp => KeyToken::Named(NamedKey::PageUp),
+        KeyCode::PageDown => KeyToken::Named(NamedKey::PageDown),
+        _ => return None,
+    };
+    Some(KeyChord { ctrl, key: token })
+}
+
+/// The [`Control`] a resolved `global` action emits, live in every base view
+/// (quit/reload/help). The `_` arm can only fire if slice 1's table grew a `global` action
+/// the shell forgot to wire — the retained per-key default assertions would redden.
+fn global_control(action: &str) -> Control {
+    match action {
+        "quit" => Control::Quit,
+        "reload" => Control::Reload,
+        "help" => Control::Intent(UiIntent::HelpToggle),
         _ => Control::Continue,
     }
 }
 
-/// Help-overlay keys: `?` toggles it back off and `Esc` closes it; everything else is
-/// captured (returns [`Control::Continue`]) so a key meant to dismiss help never falls
-/// through to the base view. The toggles ride the [`UiIntent`] path so they reuse
-/// `apply_intent`'s plumbing.
-fn translate_help_key(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
-        KeyCode::Esc => Control::Intent(UiIntent::HelpClose),
-        _ => Control::Continue,
-    }
-}
-
-/// Info-view keys (ADR-0030): `i`/`Esc` back to the list, `q`/Ctrl-C quit, `Ctrl-R`
-/// reload, `?` help. Everything else is inert — the info view is a static detail page
-/// with no scroll surface, so it binds nothing but the exit-toggle, quit, reload and
-/// help. Emits pure [`UiIntent`]s the caller applies to the model.
-fn translate_info_key(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
-        // Ctrl-R reloads the config globally, live in every base view.
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
-        KeyCode::Char('q') => Control::Quit,
-        // Back to the list: both the toggle key and Esc.
-        KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
-        KeyCode::Esc => Control::Intent(UiIntent::InfoExit),
-        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
-        _ => Control::Continue,
-    }
-}
-
-/// Combined run-view keys (ADR-0071): the surface-wide keys first — `q`/Ctrl-C quit, `Ctrl-R`
-/// reload, `Tab` switch focus, `z` zoom/maximize the focused pane, `o`/`Esc` back to the list,
-/// `?` help — then the nav keys route
-/// to the **focused** pane ([`translate_tree_nav`] when `tree_focused`, else
-/// [`translate_log_nav`]). Splitting the shared keys out here (rather than duplicating them in
-/// each pane map) is what lets the nav maps be pure per-pane vocab. Emits pure [`UiIntent`]s
-/// the caller applies to the model.
-fn translate_split_key(tree_focused: bool, key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
-        // Ctrl-R reloads the config globally, live in every base view.
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
-        // `Tab` flips which pane the nav keys drive (ADR-0071).
-        KeyCode::Tab => Control::Intent(UiIntent::RunFocusToggle),
-        // `z` (tmux-style) maximizes the focused pane to full height / returns to the split
-        // (ADR-0071 slice B), under either focus.
-        KeyCode::Char('z') => Control::Intent(UiIntent::RunZoomToggle),
-        // `s` scopes the log pane to the tree cursor's node / un-scopes to the whole service
-        // (ADR-0071 slice C), a shared cross-pane key reachable under either focus — so
-        // un-scope is always available without Tabbing.
-        KeyCode::Char('s') => Control::Intent(UiIntent::RunScopeToggle),
-        KeyCode::Char('q') => Control::Quit,
-        // `o` (the open key) and `Esc` both back out to the list — the run view is one view,
-        // so leaving it returns whole (the old node→log `o`-drill is retired).
-        KeyCode::Char('o') | KeyCode::Esc => Control::Intent(UiIntent::TreeExit),
-        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
-        // Everything else drives the focused pane. The pane guards in the model make an intent
-        // a no-op unless its pane is focused, so a stray key can never cross panes.
-        _ => {
-            if tree_focused {
-                translate_tree_nav(key)
-            } else {
-                translate_log_nav(key)
-            }
-        }
-    }
-}
-
-/// The **tree pane's** nav keys (ADR-0071): `k`/`↑` and `j`/`↓` move the cursor,
-/// `Enter`/`Space` toggle collapse, `h`/`←` collapse (else step to parent), `l`/`→` expand
-/// (else step to first child), `g` top, `f` toggle follow, `G` follow the frontier, `L`/`H`
-/// expand-all/collapse-all. Half-page paging (`Ctrl-U`/`Ctrl-D`) is **not** bound — the tree
-/// is short and navigable; that key belongs to the log pane's long scroll only. The
-/// surface-wide keys (quit/reload/`Tab`/back/help) are handled by [`translate_split_key`]
-/// before this — these are only the keys that drive the focused tree pane. Everything else is
-/// inert.
-fn translate_tree_nav(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::TreeCursorUp),
-        KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::TreeCursorDown),
-        KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::TreeToggleCollapse),
-        KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::TreeCollapse),
-        KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::TreeExpand),
-        KeyCode::Char('g') => Control::Intent(UiIntent::TreeFirst),
-        // `f` toggles follow; `G` jumps to the frontier and follows (ADR-0068), mirroring
-        // the log pane's `f`/`G`. The tree is a tail-able **stream**, so `G` engages follow
-        // here — unlike the static list, where `G` is the last row (`g` is uniformly first).
-        KeyCode::Char('f') => Control::Intent(UiIntent::TreeFollowToggle),
-        KeyCode::Char('G') => Control::Intent(UiIntent::TreeFollowFrontier),
-        // Expand-all / collapse-all (`L`/`H`, the shifted twin of `l`/`h` — Shift amplifies the
-        // one-node fold to every node, mirroring `g`/`G`). Matches the list view's bulk fold.
-        KeyCode::Char('L') => Control::Intent(UiIntent::TreeExpandAll),
-        KeyCode::Char('H') => Control::Intent(UiIntent::TreeCollapseAll),
-        _ => Control::Continue,
-    }
-}
-
-/// The **log pane's** nav keys (ADR-0071): `k`/`↑` and `j`/`↓` scroll a line,
-/// `Ctrl-U`/`Ctrl-D` half-page, `PageUp`/`PageDown` page, `g`/`G` top/bottom, `f` toggle
-/// follow. The surface-wide keys (quit/reload/`Tab`/back/help) are handled by
-/// [`translate_split_key`] before this. Note `i` is **not** bound (it does not scroll — the
-/// old `i`-scroll was the headline bug), and `h`/`l` stay **unbound** (the log wraps and never
-/// truncates, so it has no horizontal axis). Everything else is inert.
-fn translate_log_nav(key: KeyEvent) -> Control {
-    match key.code {
-        // Ctrl-U/Ctrl-D page half a viewport; checked before the bare-char arms below so
-        // their control-modified forms route to paging, not a bare `u`/`d`.
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::LogHalfPageUp)
-        }
-        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            Control::Intent(UiIntent::LogHalfPageDown)
-        }
-        // Scroll: k/up older, j/down newer (`i` deliberately does NOT scroll).
-        KeyCode::Char('k') | KeyCode::Up => Control::Intent(UiIntent::LogScrollUp),
-        KeyCode::Char('j') | KeyCode::Down => Control::Intent(UiIntent::LogScrollDown),
-        KeyCode::PageUp => Control::Intent(UiIntent::LogPageUp),
-        KeyCode::PageDown => Control::Intent(UiIntent::LogPageDown),
-        // `g` tops, `G` bottoms + follows: the log is a tail-able **stream**, so `G` engages
-        // follow (unlike the static list's `G` = last row). `g` is uniformly first/top.
-        KeyCode::Char('g') => Control::Intent(UiIntent::LogTop),
-        KeyCode::Char('G') => Control::Intent(UiIntent::LogBottom),
-        KeyCode::Char('f') => Control::Intent(UiIntent::LogFollowToggle),
-        _ => Control::Continue,
-    }
-}
-
-/// List-mode keys (not typing): quit (`q`/Ctrl-C), start/stop the selected service
-/// (`s`/`x`, ADR-0026), fire the selected idle service (`t`), restart the selected
-/// service (`r`) / reload the config
-/// (`Ctrl-R`, ADR-0028), selection movement (`↑`/`k`, `↓`/`j`), first/last (`g`/`G`),
-/// `Enter`/`Space` to toggle the selected group's collapse and `h`/`←`/`l`/`→` to
-/// collapse/expand it directionally, `L`/`H` to expand-all/collapse-all every group
-/// (ADR-0066), `/` to begin filtering, Esc to
-/// clear an active filter, and `?` for the help overlay. `s`/`x`/`r` are emitted
-/// unconditionally here (the app gates/resolves them by the selected service's state);
-/// `o` drills into the selected service's run tree — the default run view (ADR-0068
-/// amendment; the flat log is a drill-down from a tree node, the old `e` open retired) —
-/// and `i` opens its info/detail view (ADR-0030).
-///
-/// Quit is a single key (`q`/`Ctrl-C`). Reload is `Ctrl-R` (global, also live in the
-/// log/info tables); the bare `r` restarts the selected service — both list-mode only.
-fn translate_list_key(key: KeyEvent) -> Control {
-    match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Quit,
-        // Ctrl-R reloads the config (ADR-0028); checked before the bare `r` restart arm.
-        KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => Control::Reload,
-        // q = quit (raises the graceful drain).
-        KeyCode::Char('q') => Control::Quit,
-        // s = start, x = stop the selected service (distinct keys, ADR-0026).
-        KeyCode::Char('s') => Control::StartSelected,
-        KeyCode::Char('x') => Control::StopSelected,
-        // t = fire the selected service, forcing one run whatever its kind. The app
-        // gates it to an idle service; a `t` on a non-idle service is a silent no-op.
-        KeyCode::Char('t') => Control::FireSelected,
-        // r = restart the selected service (ADR-0028).
-        KeyCode::Char('r') => Control::RestartSelected,
-        // o = drill into the selected service's run tree — the default run view since the
-        // ADR-0068 amendment (the flat log is a drill-down reached from a tree node; the old
-        // peer `e` open is retired). Unconditional: `TreeOpen` needs no trace.
-        KeyCode::Char('o') => Control::Intent(UiIntent::TreeOpen),
-        // i = open the selected service's info/detail view (ADR-0030).
-        KeyCode::Char('i') => Control::Intent(UiIntent::InfoToggle),
-        KeyCode::Up | KeyCode::Char('k') => Control::Intent(UiIntent::SelectUp),
-        KeyCode::Down | KeyCode::Char('j') => Control::Intent(UiIntent::SelectDown),
-        // g/G jump to the first/last visible row. The list is a **static** table, so `G` is the
-        // last row here — unlike a tail-able stream (log/tree), where `G` engages follow at the
-        // live bottom. `g` is uniformly first/top across all three views.
-        KeyCode::Char('g') => Control::Intent(UiIntent::SelectFirst),
-        KeyCode::Char('G') => Control::Intent(UiIntent::SelectLast),
-        // Enter/Space is row-kind-dispatched by the model (`toggle_selected_collapse`): on a
-        // **group** header it toggles the group's collapse state (ADR-0066); on a **service**
-        // row it toggles that service's activity peek — the third expand level, showing its last
-        // few trace/narration lines inline beneath it.
-        KeyCode::Enter | KeyCode::Char(' ') => Control::Intent(UiIntent::ToggleCollapse),
-        // h/← collapse, l/→ expand the selected group (ADR-0066). On a service row these
-        // resolve to its parent group and the selection follows to the header — see
-        // `selected_group_target`; never a no-op on a leaf.
-        KeyCode::Char('h') | KeyCode::Left => Control::Intent(UiIntent::GroupCollapse),
-        KeyCode::Char('l') | KeyCode::Right => Control::Intent(UiIntent::GroupExpand),
-        // L/H bulk-fold every group (the shifted twin of `l`/`h` — Shift amplifies the one-group
-        // fold to all, mirroring `g`/`G`), matching the run tree's `L`/`H`. A hidden cursor
-        // re-settles onto the nearest visible row (see the handlers).
-        KeyCode::Char('L') => Control::Intent(UiIntent::GroupExpandAll),
-        KeyCode::Char('H') => Control::Intent(UiIntent::GroupCollapseAll),
-        KeyCode::Char('/') => Control::Intent(UiIntent::FilterBegin),
-        KeyCode::Char('?') => Control::Intent(UiIntent::HelpToggle),
+/// The [`Control`] a resolved `overview` (list) action emits. `s`/`x`/`r`/`t` are emitted
+/// neutrally (the app gates/resolves them by the selected service's state); the rest are
+/// pure [`UiIntent`]s the caller applies to the model.
+fn overview_control(action: &str) -> Control {
+    match action {
+        "service_start" => Control::StartSelected,
+        "service_stop" => Control::StopSelected,
+        "service_fire" => Control::FireSelected,
+        "service_restart" => Control::RestartSelected,
+        // A **service** row's Enter/Space toggles its activity peek; a **group** header
+        // toggles its collapse — the model dispatches on the selected row kind.
+        "service_peek" => Control::Intent(UiIntent::ToggleCollapse),
+        // `o` drills into the selected service's run tree — the default run view (ADR-0068
+        // amendment; the old peer `e` open is retired). Unconditional: `TreeOpen` needs no trace.
+        "show_output" => Control::Intent(UiIntent::TreeOpen),
+        "show_info" => Control::Intent(UiIntent::InfoToggle),
+        "group_collapse" => Control::Intent(UiIntent::GroupCollapse),
+        "group_expand" => Control::Intent(UiIntent::GroupExpand),
+        "group_collapse_all" => Control::Intent(UiIntent::GroupCollapseAll),
+        "group_expand_all" => Control::Intent(UiIntent::GroupExpandAll),
+        "up" => Control::Intent(UiIntent::SelectUp),
+        "down" => Control::Intent(UiIntent::SelectDown),
+        // The list is a **static** table, so `last` is the last row here — unlike a tail-able
+        // stream (log/tree), where the frontier engages follow. `first` is uniformly top.
+        "first" => Control::Intent(UiIntent::SelectFirst),
+        "last" => Control::Intent(UiIntent::SelectLast),
+        "filter" => Control::Intent(UiIntent::FilterBegin),
         // Esc with no typing in progress clears an Active filter (a no-op if Off).
-        KeyCode::Esc => Control::Intent(UiIntent::FilterClear),
+        "filter_clear" => Control::Intent(UiIntent::FilterClear),
         _ => Control::Continue,
+    }
+}
+
+/// The [`Control`] a resolved `output` frame action emits (ADR-0071): focus/zoom/scope are
+/// live whichever pane has focus; `back` leaves the whole run view for the list.
+fn output_frame_control(action: &str) -> Control {
+    match action {
+        "focus_next" => Control::Intent(UiIntent::RunFocusToggle),
+        "zoom" => Control::Intent(UiIntent::RunZoomToggle),
+        "scope" => Control::Intent(UiIntent::RunScopeToggle),
+        "back" => Control::Intent(UiIntent::TreeExit),
+        _ => Control::Continue,
+    }
+}
+
+/// The [`Control`] a resolved `output.tree` pane action emits (ADR-0071). The tree is a
+/// tail-able **stream**, so `follow_frontier` engages follow — unlike the static list.
+fn output_tree_control(action: &str) -> Control {
+    match action {
+        "up" => Control::Intent(UiIntent::TreeCursorUp),
+        "down" => Control::Intent(UiIntent::TreeCursorDown),
+        "toggle" => Control::Intent(UiIntent::TreeToggleCollapse),
+        "collapse" => Control::Intent(UiIntent::TreeCollapse),
+        "expand" => Control::Intent(UiIntent::TreeExpand),
+        "first" => Control::Intent(UiIntent::TreeFirst),
+        "follow" => Control::Intent(UiIntent::TreeFollowToggle),
+        "follow_frontier" => Control::Intent(UiIntent::TreeFollowFrontier),
+        "expand_all" => Control::Intent(UiIntent::TreeExpandAll),
+        "collapse_all" => Control::Intent(UiIntent::TreeCollapseAll),
+        _ => Control::Continue,
+    }
+}
+
+/// The [`Control`] a resolved `output.log` pane action emits (ADR-0071). `i` is deliberately
+/// unbound (it never scrolls — the headline bug fix); `h`/`l` are unbound (the log wraps and
+/// never truncates, so it has no horizontal axis).
+fn output_log_control(action: &str) -> Control {
+    match action {
+        "up" => Control::Intent(UiIntent::LogScrollUp),
+        "down" => Control::Intent(UiIntent::LogScrollDown),
+        "half_up" => Control::Intent(UiIntent::LogHalfPageUp),
+        "half_down" => Control::Intent(UiIntent::LogHalfPageDown),
+        "page_up" => Control::Intent(UiIntent::LogPageUp),
+        "page_down" => Control::Intent(UiIntent::LogPageDown),
+        "top" => Control::Intent(UiIntent::LogTop),
+        "bottom" => Control::Intent(UiIntent::LogBottom),
+        "follow" => Control::Intent(UiIntent::LogFollowToggle),
+        _ => Control::Continue,
+    }
+}
+
+/// Confirm modal keys (ADR-0026): `accept` accepts the pending action, `cancel` cancels
+/// (both drawn from the `confirm` scope). **Every other key is inert** — a stray key must
+/// never confirm a fire or force, so the modal is a hard gate. Capturing: `global` is *not*
+/// consulted (quit/reload/help must not leak through the overlay), and nothing passes to
+/// another surface.
+fn translate_confirm_key(keymap: &Keymap, key: KeyEvent) -> Control {
+    let Some(chord) = chord_of(key) else {
+        return Control::Continue;
+    };
+    match keymap.action_for(Scope::Confirm, chord) {
+        Some("accept") => Control::ConfirmAccepted,
+        Some("cancel") => Control::ConfirmCancelled,
+        _ => Control::Continue,
+    }
+}
+
+/// Help-overlay keys: the `global.help` chord toggles it back off and a built-in `Esc`
+/// closes it; everything else is captured (returns [`Control::Continue`]) so a key meant to
+/// dismiss help never falls through to the base view. Only `help` from the `global` scope is
+/// consulted — quit/reload stay inert while the overlay is up. The toggles ride the
+/// [`UiIntent`] path so they reuse `apply_intent`'s plumbing.
+fn translate_help_key(keymap: &Keymap, key: KeyEvent) -> Control {
+    let Some(chord) = chord_of(key) else {
+        return Control::Continue;
+    };
+    if keymap.action_for(Scope::Global, chord) == Some("help") {
+        Control::Intent(UiIntent::HelpToggle)
+    } else if key.code == KeyCode::Esc {
+        Control::Intent(UiIntent::HelpClose)
+    } else {
+        Control::Continue
+    }
+}
+
+/// Info-view keys (ADR-0030): the `global` keys (quit/reload/help) live in every base view,
+/// then the `info` scope's `back` returns to the list. Everything else is inert — the info
+/// view is a static detail page with no scroll surface. Emits pure [`UiIntent`]s / controls
+/// the caller applies. (`back` covers both `i` and `Esc`; both return to the list — the
+/// `info.back` action collapses the old `InfoToggle`/`InfoExit` split, which behaved
+/// identically in the info view: both run `exit_info_view`.)
+fn translate_info_key(keymap: &Keymap, key: KeyEvent) -> Control {
+    let Some(chord) = chord_of(key) else {
+        return Control::Continue;
+    };
+    if let Some(action) = keymap.action_for(Scope::Global, chord) {
+        return global_control(action);
+    }
+    match keymap.action_for(Scope::Info, chord) {
+        Some("back") => Control::Intent(UiIntent::InfoExit),
+        _ => Control::Continue,
+    }
+}
+
+/// Combined run-view keys (ADR-0071): the `global` keys first (quit/reload/help), then the
+/// `output` frame (focus/zoom/scope/back), then the **focused** pane
+/// ([`Scope::OutputTree`] when `tree_focused`, else [`Scope::OutputLog`]). Frame-before-pane
+/// preserves today's ordering; a valid keymap cannot collide the two, since the `output`
+/// frame folds into both pane contexts at load-validate time. The pane guards in the model
+/// make an intent a no-op unless its pane is focused, so a stray key can never cross panes.
+fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Control {
+    let Some(chord) = chord_of(key) else {
+        return Control::Continue;
+    };
+    if let Some(action) = keymap.action_for(Scope::Global, chord) {
+        return global_control(action);
+    }
+    if let Some(action) = keymap.action_for(Scope::Output, chord) {
+        return output_frame_control(action);
+    }
+    let (scope, resolve): (Scope, fn(&str) -> Control) = if tree_focused {
+        (Scope::OutputTree, output_tree_control)
+    } else {
+        (Scope::OutputLog, output_log_control)
+    };
+    match keymap.action_for(scope, chord) {
+        Some(action) => resolve(action),
+        None => Control::Continue,
+    }
+}
+
+/// List-mode keys (not typing): the `global` keys (quit/reload/help) live in every base
+/// view, then the `overview` scope (start/stop/fire/restart, movement, first/last, group
+/// fold, filter, info/output drill). Emits neutral controls (`s`/`x`/`r`/`t`, resolved
+/// app-side) and pure [`UiIntent`]s the caller applies to the model.
+fn translate_list_key(keymap: &Keymap, key: KeyEvent) -> Control {
+    let Some(chord) = chord_of(key) else {
+        return Control::Continue;
+    };
+    if let Some(action) = keymap.action_for(Scope::Global, chord) {
+        return global_control(action);
+    }
+    match keymap.action_for(Scope::Overview, chord) {
+        Some(action) => overview_control(action),
+        None => Control::Continue,
     }
 }
 
@@ -2500,41 +2532,102 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    /// Build a lowered keymap from a `keys`-only config source — the seam the rebind tests
+    /// drive dispatch through (mirrors `validate.rs`'s `keymap_of`). A config with no
+    /// `keys { }` block yields [`Keymap::default`], so the plain per-surface helpers below
+    /// press against the default table.
+    fn keymap_of(src: &str) -> Keymap {
+        afkd_config::ConfigLoader::builder()
+            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .unwrap_or_else(|e| panic!("`{src}` should validate: {e:?}"))
+            .keymap
+    }
+
     /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info/tree view.
+    /// log/info/tree view. Against the stock default keymap.
     fn list(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, false, key)
+        list_with(&Keymap::default(), key)
+    }
+
+    /// Translate in list mode against an arbitrary `keymap` (the rebind tests' seam).
+    fn list_with(keymap: &Keymap, key: KeyEvent) -> Control {
+        translate_key(keymap, false, false, false, false, false, false, key)
     }
 
     /// Translate while the model reports it is mid-filter-typing.
     fn typing(key: KeyEvent) -> Control {
-        translate_key(false, false, true, false, false, false, key)
+        translate_key(
+            &Keymap::default(),
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            key,
+        )
     }
 
-    /// Translate while the log view is open (ADR-0027).
+    /// Translate while the log view is open (ADR-0027). Against the stock default keymap.
     fn logview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, true, false, false, key)
+        logview_with(&Keymap::default(), key)
+    }
+
+    /// Translate while the log view is open against an arbitrary `keymap`.
+    fn logview_with(keymap: &Keymap, key: KeyEvent) -> Control {
+        translate_key(keymap, false, false, false, true, false, false, key)
     }
 
     /// Translate while the info view is open (ADR-0030).
     fn infoview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, true, false, key)
+        translate_key(
+            &Keymap::default(),
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            key,
+        )
     }
 
-    /// Translate while the run-tree view is open (ADR-0068).
+    /// Translate while the run-tree view is open (ADR-0068). Against the stock default keymap.
     fn treeview(key: KeyEvent) -> Control {
-        translate_key(false, false, false, false, false, true, key)
+        treeview_with(&Keymap::default(), key)
     }
 
-    /// Translate while the `?` help overlay is open: the capturing surface.
+    /// Translate while the run-tree view is open against an arbitrary `keymap`.
+    fn treeview_with(keymap: &Keymap, key: KeyEvent) -> Control {
+        translate_key(keymap, false, false, false, false, false, true, key)
+    }
+
+    /// Translate while the `?` help overlay is open: the capturing surface. Against the
+    /// stock default keymap.
     fn help(key: KeyEvent) -> Control {
-        translate_key(false, true, false, false, false, false, key)
+        help_with(&Keymap::default(), key)
+    }
+
+    /// Translate while the `?` help overlay is open against an arbitrary `keymap`.
+    fn help_with(keymap: &Keymap, key: KeyEvent) -> Control {
+        translate_key(keymap, false, true, false, false, false, false, key)
     }
 
     /// Translate while the confirm modal is up (ADR-0026): the capturing surface,
     /// checked first of all.
     fn confirm(key: KeyEvent) -> Control {
-        translate_key(true, false, false, false, false, false, key)
+        translate_key(
+            &Keymap::default(),
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            key,
+        )
     }
 
     #[test]
@@ -2641,7 +2734,16 @@ mod tests {
         // info/tree/typing flags also set, a `y` routes to the modal's confirm — the modal
         // is the top-precedence capturing overlay (Decision 2).
         assert_eq!(
-            translate_key(true, true, true, true, true, true, key('y')),
+            translate_key(
+                &Keymap::default(),
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                key('y')
+            ),
             Control::ConfirmAccepted,
         );
     }
@@ -3063,8 +3165,10 @@ mod tests {
     #[test]
     fn info_view_keys_map_to_info_intents() {
         // ADR-0030 info-view key table: `i`/`Esc` exit, `q`/Ctrl-C quit, `Ctrl-R` reload,
-        // `?` help; the old `Q` is inert.
-        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoToggle));
+        // `?` help; the old `Q` is inert. Both `i` and `Esc` emit `InfoExit`: the keymap's
+        // single `info.back` action (bound `i esc`) collapses the old `InfoToggle`/`InfoExit`
+        // split, which behaved identically in the info view (both run `exit_info_view`).
+        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoExit));
         assert_eq!(
             infoview(code(KeyCode::Esc)),
             Control::Intent(UiIntent::InfoExit)
@@ -3084,12 +3188,147 @@ mod tests {
 
     #[test]
     fn translate_key_routes_to_info_when_in_the_info_view() {
-        // With `is_info` set, `i`/`Esc` route through the info table (not the list table).
-        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoToggle));
+        // With `is_info` set, `i`/`Esc` route through the info table (not the list table) —
+        // both back out to the list via the `info.back` action (`InfoExit`).
+        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoExit));
         assert_eq!(
             infoview(code(KeyCode::Esc)),
             Control::Intent(UiIntent::InfoExit)
         );
+    }
+
+    #[test]
+    fn chord_of_maps_the_subtle_keys() {
+        // The two subtle crossterm→chord cases (keybindings slice 2): the spacebar is the
+        // NAMED `space` key (the table spells it that way — a literal space glyph is not
+        // ascii-graphic), and a shifted letter arrives as its shifted glyph (`H`, matching
+        // the `group_collapse_all` binding).
+        assert_eq!(
+            chord_of(key(' ')),
+            Some(afkd_config::KeyChord {
+                ctrl: false,
+                key: KeyToken::Named(NamedKey::Space),
+            })
+        );
+        assert_eq!(
+            chord_of(key('H')),
+            Some(afkd_config::KeyChord {
+                ctrl: false,
+                key: KeyToken::Char('H'),
+            })
+        );
+        assert_eq!(
+            chord_of(ctrl('u')),
+            Some(afkd_config::KeyChord {
+                ctrl: true,
+                key: KeyToken::Char('u'),
+            })
+        );
+        // A key with no binding vocabulary (an F-key) has no chord — it is inert everywhere.
+        assert_eq!(chord_of(code(KeyCode::F(5))), None);
+    }
+
+    #[test]
+    fn a_rebound_key_takes_effect_and_the_old_key_goes_dead() {
+        // AC: a `keys {}` rebind takes effect — the new key drives the action, and the old
+        // key no longer does (it is bound nowhere else in the view). Two surfaces: the
+        // overview `service_stop` (default `x`, rebound to `d`) and the log pane's `half_up`
+        // (default `ctrl-u`, rebound to `u`).
+        let km = keymap_of("keys { overview { service_stop d }\noutput { log { half_up u } } }");
+
+        // Overview: the new `d` stops; the old `x` is now inert (unbound in the overview).
+        assert_eq!(list_with(&km, key('d')), Control::StopSelected);
+        assert_eq!(list_with(&km, key('x')), Control::Continue);
+        // The rest of the overview keymap is untouched — `s` still starts, `t` still fires.
+        assert_eq!(list_with(&km, key('s')), Control::StartSelected);
+        assert_eq!(list_with(&km, key('t')), Control::FireSelected);
+
+        // Log pane: the new `u` half-pages up; the old `ctrl-u` is now inert there (it was
+        // rebound away, and no other log action claims it).
+        assert_eq!(
+            logview_with(&km, key('u')),
+            Control::Intent(UiIntent::LogHalfPageUp)
+        );
+        assert_eq!(logview_with(&km, ctrl('u')), Control::Continue);
+        // `ctrl-d` (half_down) is untouched and still half-pages down.
+        assert_eq!(
+            logview_with(&km, ctrl('d')),
+            Control::Intent(UiIntent::LogHalfPageDown)
+        );
+    }
+
+    #[test]
+    fn an_unbound_key_is_inert_in_every_view() {
+        // AC: a key bound in no scope for the active view is inert. `\` is bound nowhere in
+        // the default table, so it falls through to `Continue` in each keymap-driven surface.
+        assert_eq!(list(key('\\')), Control::Continue);
+        assert_eq!(logview(key('\\')), Control::Continue);
+        assert_eq!(treeview(key('\\')), Control::Continue);
+        assert_eq!(infoview(key('\\')), Control::Continue);
+        assert_eq!(help(key('\\')), Control::Continue);
+        assert_eq!(confirm(key('\\')), Control::Continue);
+        // An F-key (no chord vocabulary at all) is likewise inert everywhere.
+        assert_eq!(list(code(KeyCode::F(2))), Control::Continue);
+        assert_eq!(treeview(code(KeyCode::F(2))), Control::Continue);
+    }
+
+    #[test]
+    fn a_rebound_global_help_key_toggles_help_and_esc_still_closes() {
+        // AC: rebinding `global.help` moves the help toggle to the new key; the old `?` no
+        // longer toggles it, and the built-in `Esc` still closes the overlay (its dismissal
+        // is not keymap-governed).
+        let km = keymap_of("keys { global { help ctrl-h } }");
+        // From the list, the new `ctrl-h` toggles help; the old `?` is now inert.
+        assert_eq!(
+            list_with(&km, ctrl('h')),
+            Control::Intent(UiIntent::HelpToggle)
+        );
+        assert_eq!(list_with(&km, key('?')), Control::Continue);
+        // Inside the capturing overlay, the new key toggles it back off, `Esc` closes it, and
+        // the old `?` is inert.
+        assert_eq!(
+            help_with(&km, ctrl('h')),
+            Control::Intent(UiIntent::HelpToggle)
+        );
+        assert_eq!(
+            help_with(&km, code(KeyCode::Esc)),
+            Control::Intent(UiIntent::HelpClose)
+        );
+        assert_eq!(help_with(&km, key('?')), Control::Continue);
+    }
+
+    #[test]
+    fn a_rebound_confirm_key_accepts_and_a_global_key_stays_captured() {
+        // AC: the confirm modal is keymap-driven too. Rebinding `confirm.accept` to `a` makes
+        // `a` accept and the old `y` inert; the modal stays a hard gate — a `global` key
+        // (`q`/quit) never leaks through the capturing overlay.
+        let km = keymap_of("keys { confirm { accept a } }");
+        let confirm_with = |k| translate_key(&km, true, false, false, false, false, false, k);
+        assert_eq!(confirm_with(key('a')), Control::ConfirmAccepted);
+        assert_eq!(confirm_with(key('y')), Control::Continue);
+        // `n`/`Esc` still cancel (the `cancel` action is untouched).
+        assert_eq!(confirm_with(key('n')), Control::ConfirmCancelled);
+        assert_eq!(confirm_with(code(KeyCode::Esc)), Control::ConfirmCancelled);
+        // `q` is captured — the modal does not consult `global`, so quit cannot skip it.
+        assert_eq!(confirm_with(key('q')), Control::Continue);
+    }
+
+    #[test]
+    fn a_rebound_tree_key_drives_the_tree_pane() {
+        // AC: the tree pane is keymap-driven. Rebinding `output.tree.toggle` (default
+        // `enter space`) to `x` makes `x` toggle the node; the old `Enter` is now inert in the
+        // tree. The `output` frame (`Tab` focus) and `global` (`q` quit) still resolve.
+        let km = keymap_of("keys { output { tree { toggle x } } }");
+        assert_eq!(
+            treeview_with(&km, key('x')),
+            Control::Intent(UiIntent::TreeToggleCollapse)
+        );
+        assert_eq!(treeview_with(&km, code(KeyCode::Enter)), Control::Continue);
+        assert_eq!(
+            treeview_with(&km, code(KeyCode::Tab)),
+            Control::Intent(UiIntent::RunFocusToggle)
+        );
+        assert_eq!(treeview_with(&km, key('q')), Control::Quit);
     }
 
     #[test]
@@ -9718,13 +9957,20 @@ mod tests {
     fn z_in_the_split_view_toggles_zoom_under_either_focus() {
         // AC (ADR-0071 slice B): `z` maps to `RunZoomToggle` in the run view under either
         // focus, and is inert in the list / info views (which never bind it).
+        let km = Keymap::default();
         for tree_focused in [true, false] {
             assert!(matches!(
-                translate_split_key(tree_focused, key('z')),
+                translate_split_key(&km, tree_focused, key('z')),
                 Control::Intent(UiIntent::RunZoomToggle)
             ));
         }
-        assert!(matches!(translate_list_key(key('z')), Control::Continue));
-        assert!(matches!(translate_info_key(key('z')), Control::Continue));
+        assert!(matches!(
+            translate_list_key(&km, key('z')),
+            Control::Continue
+        ));
+        assert!(matches!(
+            translate_info_key(&km, key('z')),
+            Control::Continue
+        ));
     }
 }

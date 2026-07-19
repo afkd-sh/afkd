@@ -345,6 +345,17 @@ impl Keymap {
             .map(|(_, chords)| chords.as_slice())
             .unwrap_or(&[])
     }
+
+    /// The action `chord` fires in `scope`, or `None` when the chord is unbound there.
+    /// The dispatch half of slice 2 — the reverse of [`chords`], keyed by the pressed
+    /// chord. Same O(n) linear scan; a merged keymap holds no collision, so at most one
+    /// action in a scope owns a given chord.
+    pub fn action_for(&self, scope: Scope, chord: KeyChord) -> Option<&'static str> {
+        self.bindings
+            .iter()
+            .find(|((s, _), chords)| *s == scope && chords.contains(&chord))
+            .map(|((_, a), _)| *a)
+    }
 }
 
 /// The atoms a binding entry carries (a scalar is one atom, a list many, a bare
@@ -691,6 +702,33 @@ mod tests {
             keymap.chords(Scope::OutputLog, "half_up"),
             &[chord("ctrl-u")]
         );
+    }
+
+    /// `action_for` is the exact inverse of the table: every chord of every
+    /// `(scope, action, binding)` row resolves back to that action in its scope, and an
+    /// unbound chord resolves to `None`.
+    #[test]
+    fn action_for_round_trips_the_table() {
+        let keymap = Keymap::default();
+        for &(scope, action, binding) in DEFAULT_KEYS {
+            for atom in binding.split_whitespace() {
+                assert_eq!(
+                    keymap.action_for(scope, chord(atom)),
+                    Some(action),
+                    "{}.{action} chord `{atom}`",
+                    scope.dsl_name()
+                );
+            }
+        }
+        // A chord bound in no scope resolves to nothing (`z` is unbound in the overview).
+        assert_eq!(keymap.action_for(Scope::Overview, chord("z")), None);
+        // A chord bound in one scope is not falsely found in another: `ctrl-u` half-pages
+        // the log but is unbound in the overview.
+        assert_eq!(
+            keymap.action_for(Scope::OutputLog, chord("ctrl-u")),
+            Some("half_up")
+        );
+        assert_eq!(keymap.action_for(Scope::Overview, chord("ctrl-u")), None);
     }
 
     /// `parse_chord` accepts named keys, single ASCII chars, and `ctrl-<key>`

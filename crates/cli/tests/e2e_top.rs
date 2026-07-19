@@ -180,6 +180,68 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// Keybindings slice 2, end-to-end: a `keys { }` rebind in the client's own `afkd.conf`
+/// **actually drives dispatch**. The config binds `overview.service_stop` to `d` (moving it
+/// off the stock `x`); the client reads that block into its `Keymap` at boot
+/// ([`Shell::enter`]) and `translate_key` resolves the pressed key through it. So pressing
+/// `d` — a key that does *nothing* under the default keymap — stops the service over the
+/// wire, and the row settles `Stopped`. This is the whole slice-2 chain observed on a real
+/// PTY client: config → lowered keymap → `chord_of` → `action_for(overview, d)` →
+/// `StopSelected` → wire `Stop`. (The old-key-is-dead and unbound-inert halves are unit-proven
+/// in `shell.rs`; a negative "x did nothing" wait is inherently racy, so this observes the
+/// positive rebind.) The daemon reads the same `keys` block harmlessly (it ignores the keymap).
+#[test]
+fn top_dispatches_through_a_rebound_keymap_from_config() {
+    let dir = dir_with_config(
+        r#"
+        keys { overview { service_stop d } }
+        service svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the client never rendered the svc row as Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `d` is the rebound stop key — inert under the default keymap, but the client loaded the
+    // `keys {}` block, so it sends a wire `Stop` and the row settles `Stopped`.
+    tui.send(b"d");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopped")),
+        "the svc row never settled Stopped after the rebound `d`; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// ADR-0070 Proof-3: the `Next` countdown, end-to-end over the wire, **re-arming live after a
 /// fire**. A daemon runs one autostart `interval { every 5s }` scheduler `svc`; the client
 /// attaches and the snapshot seeds a **bare** next-fire countdown (`\d+s`, no leading `~` —

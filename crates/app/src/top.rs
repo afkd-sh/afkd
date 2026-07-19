@@ -495,7 +495,11 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
             crate::home_dir().as_deref(),
         );
     }
-    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new())) {
+    // The keymap that drives dispatch (keybindings slice 2): the loaded config's, or the
+    // stock default when no config loaded (a best-effort `top` load failure ⇒ today's keys).
+    // `resolve_target` already took its `&Config` above, so moving `config` here is clean.
+    let keymap = config.map(|c| c.keymap).unwrap_or_default();
+    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new()), keymap) {
         Ok(shell) => shell,
         Err(_) => {
             eprintln!("afkd top requires a terminal");
