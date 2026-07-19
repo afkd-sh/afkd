@@ -36,6 +36,7 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
 use crate::layout::{
     self, card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
+    TREE_BODY_BAR,
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
@@ -1757,23 +1758,54 @@ fn peek_line_style(empty: bool, _color: bool) -> Style {
     }
 }
 
+/// A grouped member's [`peek_gutter`](crate::layout::peek_gutter) leads with a `TREE_GUIDE_BAR`
+/// (`│  `) / `TREE_GUIDE_BLANK` run — a *service-level* tree line owned by the list hierarchy —
+/// then the peek's own [`TREE_BODY_BAR`] (`▏ `) and content. The seam between the two is
+/// exactly that first `▏ ` body bar, so `split_once` peels the guide off the front:
+///   - a **non-empty** guide ⇒ two spans: the guide at [`row_style(false, ..)`](row_style) —
+///     the *same* plain style a normal unselected service row's gutter reads, so the `│` column
+///     runs unbroken and the two can't drift into a second colour map — then the body
+///     (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder).
+///   - otherwise (a **top-level** `group none` peek whose gutter leads straight with `▏ `, or a
+///     degenerate line with no body bar) ⇒ one span, today's single dim run — byte-identical, so
+///     nothing changes for a guideless peek.
+///
+/// `split_once` takes the **first** `▏ ` — always the gutter's body bar, ahead of any connector
+/// or label — so a label that itself embeds a `▏ ` can't move the seam. **Pure**.
+fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static>> {
+    match prefix.split_once(TREE_BODY_BAR) {
+        Some((guide, body)) if !guide.is_empty() => vec![
+            Span::styled(guide.to_string(), row_style(false, color)),
+            Span::styled(
+                format!("{TREE_BODY_BAR}{body}"),
+                peek_line_style(empty, color),
+            ),
+        ],
+        _ => vec![Span::styled(
+            prefix.to_string(),
+            peek_line_style(empty, color),
+        )],
+    }
+}
+
 /// Split a **real** peek's pre-rendered full-width line ([`peek_row_line`](crate::treeview))
-/// into two spans so its rightmost `ST` glyph carries the tree's status hue: the dim
-/// label+OUT/TOOK prefix in [`peek_line_style`], then the `ST` glyph via the shared
-/// [`status_cell`] (the exact `status_style` the run tree paints — green/red-bold/yellow/
-/// dark-gray, degrading to bold/dim under `NO_COLOR`), so the peek and tree cannot drift into
-/// two colour maps. The line provably ends with `status_glyph(status, false)` (`rail_line`
-/// right-flushes `ST` last with no trailing pad), so `strip_suffix` is exact; `unwrap_or`
-/// degrades to today's flat-but-correct render if that invariant ever breaks. A peek is never
-/// a recovered rollup nor the selected row, so `recovered`/`selected` are `false` — matching
-/// `peek_row_line` and the tree's rule (selection changes weight, never hue). **Pure**.
+/// into spans so its rightmost `ST` glyph carries the tree's status hue and its leading group
+/// guide keeps full weight: the group guide + dim label/OUT/TOOK prefix via
+/// [`peek_prefix_spans`], then the `ST` glyph via the shared [`status_cell`] (the exact
+/// `status_style` the run tree paints — green/red-bold/yellow/dark-gray, degrading to bold/dim
+/// under `NO_COLOR`), so the peek and tree cannot drift into two colour maps. The line provably
+/// ends with `status_glyph(status, false)` (`rail_line` right-flushes `ST` last with no trailing
+/// pad), so `strip_suffix` is exact; `unwrap_or` degrades to today's flat-but-correct render if
+/// that invariant ever breaks. A peek is never a recovered rollup nor the selected row, so
+/// `recovered`/`selected` are `false` — matching `peek_row_line` and the tree's rule (selection
+/// changes weight, never hue). Two spans for a top-level/guideless peek, three for a grouped one
+/// (guide, body, ST). **Pure**.
 fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'static> {
     let glyph = status_glyph(status, false);
     let prefix = service.strip_suffix(glyph).unwrap_or(service);
-    Line::from(vec![
-        Span::styled(prefix.to_string(), peek_line_style(false, color)),
-        status_cell(status, false, false, color),
-    ])
+    let mut spans = peek_prefix_spans(prefix, false, color);
+    spans.push(status_cell(status, false, false, color));
+    Line::from(spans)
 }
 
 /// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
@@ -1846,12 +1878,18 @@ fn row_cell(row: &Row, col: Column, color: bool) -> Cell<'_> {
             // A group cell carries its icon-prefixed name raw (no orphan sigil), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`).
             RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
-            // An **empty** peek carries its plain `gutter + empty` word within the Service column,
-            // unweighted. A **real** peek's Service cell is emptied: its full-width line
-            // right-flushes past the Service column boundary (a `Table` cell clips to its column),
-            // so `render_peek_rails` overpaints the pre-rendered `service` line into the row's
-            // full-content-width rect.
-            RowKind::Peek { status: None } => Cell::from(row.service.as_str()),
+            // An **empty** peek carries its `gutter + empty` word within the Service column: the
+            // leading group guide keeps full weight ([`peek_prefix_spans`]) while the `▏ empty`
+            // body run rides the dim+italic peek style, so the group `│` reads unbroken even when a
+            // member's only expanded row is the placeholder. A **real** peek's Service cell is
+            // emptied: its full-width line right-flushes past the Service column boundary (a
+            // `Table` cell clips to its column), so `render_peek_rails` overpaints the pre-rendered
+            // `service` line into the row's full-content-width rect.
+            RowKind::Peek { status: None } => Cell::from(Line::from(peek_prefix_spans(
+                row.service.as_str(),
+                true,
+                color,
+            ))),
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
         Column::Trigger => Cell::from(row.trigger.as_str()),
@@ -1887,10 +1925,12 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, color),
         RowKind::Group { .. } => row_style(selected, color),
-        // A peek row is never the selected row (the cursor skips it), so it always takes the
-        // dim unselected style — the ambient glance reads quieter than the services above it.
-        // The `None` placeholder adds italic so it reads as an absence, not a status word.
-        RowKind::Peek { status } => peek_line_style(status.is_none(), color),
+        // A peek row is never the selected row (the cursor skips it), so it takes the neutral
+        // unselected base — the dim/italic now lives on the peek **body** span
+        // ([`peek_prefix_spans`]) so the leading group guide can read at full weight, not on the
+        // whole line. A real peek's cells are overpainted (Service emptied), so this base is
+        // invisible for it; the `None` placeholder carries its dim+italic in the Service cell span.
+        RowKind::Peek { .. } => row_style(false, color),
     };
     TableRow::new(cols.iter().map(|c| row_cell(row, *c, color))).style(line_style)
 }
@@ -6301,10 +6341,13 @@ mod tests {
             let service = format!("{prefix}{glyph}");
             for color in [false, true] {
                 let line = peek_row_spans(&service, status, color);
+                // This prefix leads straight with `▏ ` (an empty guide — a top-level/
+                // guideless peek), so `peek_prefix_spans` skips the guide branch and returns the
+                // single dim run: exactly 2 spans (dim prefix + ST), byte-identical to before.
                 assert_eq!(
                     line.spans.len(),
                     2,
-                    "the peek row splits into a dim prefix + the ST cell"
+                    "a guideless peek row splits into a dim prefix + the ST cell"
                 );
                 assert_eq!(
                     line.spans.last().unwrap(),
@@ -6326,6 +6369,224 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn peek_row_spans_keeps_the_group_guide_undimmed() {
+        // A **grouped** member's peek splits into three spans — the leading
+        // group-continuation guide at full weight, the peek body dim, the ST glyph its status
+        // hue — so the `│` list-tree column reads unbroken across the peeked service. The
+        // fixture mirrors a real grouped gutter: `TREE_GUIDE_BAR` + a 1-cell icon reserve
+        // (guide run), then `▏ ` body bar + connector + label + right-flushed rail, ending with
+        // the status glyph. The connector run itself embeds an earlier `▏ `-free label, but the
+        // guide is peeled at the **first** body bar regardless.
+        use crate::layout::TREE_GUIDE_BAR;
+        let guide = format!("{TREE_GUIDE_BAR} "); // `│  ` + a 1-cell (icon_width 2) reserve
+        for status in [NodeStatus::Ok, NodeStatus::Failed, NodeStatus::Running] {
+            let g = status_glyph(status, false);
+            let body = format!("{TREE_BODY_BAR}└─ 🤖 selfdev_builder …   0 ln  1.9s  ");
+            let service = format!("{guide}{body}{g}");
+            for color in [false, true] {
+                let line = peek_row_spans(&service, status, color);
+                assert_eq!(
+                    line.spans.len(),
+                    3,
+                    "a grouped peek splits into guide + dim body + ST (color={color})"
+                );
+                // Span 0 — the group guide, at the plain unselected row style (no DIM), so it
+                // reads the same weight as the sibling service rows' gutter above and below.
+                let guide_span = &line.spans[0];
+                assert_eq!(
+                    guide_span.content.as_ref(),
+                    guide.as_str(),
+                    "the guide run is peeled off ahead of the first `▏ ` body bar"
+                );
+                assert_eq!(
+                    guide_span.style,
+                    row_style(false, color),
+                    "the group guide rides the plain unselected row style (color={color})"
+                );
+                assert!(
+                    !guide_span.style.add_modifier.contains(Modifier::DIM),
+                    "the group guide is NOT dimmed (color={color})"
+                );
+                // Span 1 — the peek body (from `▏ ` on), dim.
+                let body_span = &line.spans[1];
+                assert!(
+                    body_span.content.starts_with(TREE_BODY_BAR),
+                    "the body span begins at the `▏ ` body bar: {:?}",
+                    body_span.content
+                );
+                assert_eq!(
+                    body_span.style,
+                    peek_line_style(false, color),
+                    "the peek body rides the dim peek style (color={color})"
+                );
+                // Span 2 — the ST glyph, the shared status cell (unchanged hue).
+                assert_eq!(
+                    line.spans.last().unwrap(),
+                    &status_cell(status, false, false, color),
+                    "the ST span is the shared status_cell for {status:?} (color={color})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_peeked_non_last_grouped_member_keeps_the_guide_bright() {
+        // Peek a **non-last** grouped member (drawn with a
+        // `├─` connector, so a `│` group guide continues down its peek rows) and scan the
+        // buffer — the `│` continuation column reads at the *same* (non-dim) weight on the peek
+        // rows as on the sibling service rows immediately above and below. The column is
+        // unbroken; only the peek body recedes.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle;
+        }
+        // Give the **first** member (`deploy`, drawn with `├─` so a `│` guide continues below it)
+        // an activity node to peek.
+        m.apply_trace(
+            "deploy",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "tools/bcx".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        m.select_initial(); // row 0 — the `web.conf` header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
+        while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy`
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        // The continuation column runs straight down through the group's members: the connector's
+        // first cell reads `├` on the peeked `deploy` service row, `│` on its peek rows below, and
+        // `└` on the last sibling `nightly` — all the same column, all the same weight when the
+        // column reads unbroken. Anchor the column on `deploy`'s `├─` connector.
+        let deploy_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("deploy"))
+            .expect("the peeked member row renders");
+        let sibling_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("nightly"))
+            .expect("the last sibling member row renders");
+        let guide_x = first_glyph_col(buf, deploy_y, w, "├").expect("the `├` connector renders");
+        // The peek rows sit between the peeked service and the sibling below: rows carrying the
+        // body bar `▏` under `deploy`.
+        let peek_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
+            .expect("the peek row renders");
+        // The guide column carries a `│` continuation on the peek row (the group tree runs through
+        // it while `nightly` still follows below).
+        assert!(
+            glyph(buf, guide_x, peek_y).contains('│'),
+            "the peek row carries the `│` continuation at the guide column: {:?}",
+            row_text(buf, peek_y, w)
+        );
+        // The sibling connectors are not dim; the peek's guide must match them — the unbroken
+        // column reads one weight top to bottom.
+        assert!(
+            !cell_mod(buf, guide_x, deploy_y).contains(Modifier::DIM),
+            "the peeked service row's `├` connector is full weight"
+        );
+        assert!(
+            !cell_mod(buf, guide_x, sibling_y).contains(Modifier::DIM),
+            "the sibling service row's `└` connector is full weight"
+        );
+        assert!(
+            !cell_mod(buf, guide_x, peek_y).contains(Modifier::DIM),
+            "the peek row's `│` guide is NOT dimmed — the column reads unbroken: {:?}",
+            row_text(buf, peek_y, w)
+        );
+        // The peek body still recedes: the `/` of `tools/bcx` is dim.
+        let bx = first_glyph_col(buf, peek_y, w, "/").expect("the `/` of tools/bcx renders");
+        assert!(
+            cell_mod(buf, bx, peek_y).contains(Modifier::DIM),
+            "the peek body still reads dim: {:?}",
+            row_text(buf, peek_y, w)
+        );
+    }
+
+    #[test]
+    fn a_grouped_empty_peek_keeps_the_guide_bright() {
+        // A grouped **non-last** member with no captured activity shows the `empty`
+        // placeholder under a `│` group guide. The guide reads plain (neither DIM nor ITALIC),
+        // while the placeholder body still reads its deliberate-absence dim+italic — the italic
+        // falls on the body, not the guide.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy", "manual", false), // no trace → empty peek
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle;
+        }
+        m.select_initial();
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
+        while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy` → empty placeholder
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let py = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("empty"))
+            .expect("the empty placeholder renders");
+        let text = row_text(buf, py, w);
+        // The `│` guide on the placeholder row is plain: neither dim nor italic.
+        let guide_x = first_glyph_col(buf, py, w, "│").expect("the `│` guide renders");
+        assert!(
+            !cell_mod(buf, guide_x, py).contains(Modifier::DIM),
+            "the empty peek's `│` guide is NOT dimmed: {text:?}"
+        );
+        assert!(
+            !cell_mod(buf, guide_x, py).contains(Modifier::ITALIC),
+            "the empty peek's `│` guide is NOT italicised: {text:?}"
+        );
+        // The placeholder body keeps its deliberate-absence dim+italic (the `e` of `empty`).
+        let ex = first_glyph_col(buf, py, w, "e").expect("the `e` of empty renders");
+        assert!(
+            cell_mod(buf, ex, py).contains(Modifier::DIM),
+            "the `empty` placeholder body stays dim: {text:?}"
+        );
+        assert!(
+            cell_mod(buf, ex, py).contains(Modifier::ITALIC),
+            "the `empty` placeholder body stays italic: {text:?}"
+        );
     }
 
     #[test]
