@@ -1176,10 +1176,10 @@ fn footer(
             }
             hints.extend([
                 Hint::key("Ctrl+R", "reload"),
-                Hint::key("o", "tree"),
+                Hint::key("o", "output"),
                 Hint::key("i", "info"),
                 // `Enter` (also `Space`) opens this service's activity peek (the third expand
-                // level) — a service-inspection gesture alongside `o tree`/`i info`. Named only
+                // level) — a service-inspection gesture alongside `o output`/`i info`. Named only
                 // on a service row; a group header's footer advertises its own collapse verb
                 // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
                 // Enter/Space only — the hint teaches it.
@@ -1202,7 +1202,7 @@ fn footer(
         }) => {
             let mut hints = vec![
                 Hint::key("Ctrl+R", "reload"),
-                Hint::key("o", "tree"),
+                Hint::key("o", "output"),
                 Hint::key("i", "info"),
                 Hint::key("/", "find"),
                 Hint::key("?", "help"),
@@ -3261,10 +3261,10 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // ADR-0030/ADR-0068: `[i] info` rides alongside `[o] tree` (the default run view) in
+        // ADR-0030/ADR-0068: `[i] info` rides alongside `[o] output` (the default run view) in
         // the contextual footer.
         assert!(
-            v.footer_text().contains("o tree"),
+            v.footer_text().contains("o output"),
             "got {:?}",
             v.footer_text()
         );
@@ -3444,7 +3444,7 @@ mod tests {
         assert!(v.footer_text().contains("x stop"));
         assert!(!v.footer_text().contains("s start"));
         assert!(!v.footer_text().contains("(s)"));
-        assert!(v.footer_text().contains("o tree"));
+        assert!(v.footer_text().contains("o output"));
         assert!(v.footer_text().contains("/ find"));
         assert!(v.footer_text().contains("q quit"));
     }
@@ -3931,9 +3931,9 @@ mod tests {
         let ev = view(&empty, empty.started);
         assert_eq!(ev.selected, None);
         assert!(ev.footer_text().contains("q quit"));
-        // ADR-0030/ADR-0068: the no-selection footer also advertises `[o] tree` and `[i] info`.
+        // ADR-0030/ADR-0068: the no-selection footer also advertises `[o] output` and `[i] info`.
         assert!(
-            ev.footer_text().contains("o tree"),
+            ev.footer_text().contains("o output"),
             "got {:?}",
             ev.footer_text()
         );

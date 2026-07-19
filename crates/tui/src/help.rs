@@ -49,7 +49,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("t", "Trigger an idle service"),
             Hint::key("r", "Restart service"),
             Hint::key("Ctrl+R", "Reload config"),
-            Hint::key("o", "Run tree"),
+            Hint::key("o", "Output"),
             Hint::key("i", "Info view"),
             Hint::key("/", "Find (filter)"),
             Hint::key("Esc", "Clear filter"),
@@ -69,7 +69,7 @@ pub fn help_lines(view: &ViewMode, quitting: bool) -> Vec<Hint> {
             Hint::key("PgUp/PgDn", "Page up / down"),
             Hint::key("g/G", "Top / bottom"),
             Hint::key("f", "Toggle follow"),
-            Hint::key("o/Esc", "Back to the run tree"),
+            Hint::key("o/Esc", "Back to output"),
             Hint::key("q", "Quit"),
             Hint::key("?", "Close help"),
         ],
@@ -127,6 +127,9 @@ mod tests {
             "Half page",
             "Ctrl+R",
             "Esc",
+            // The `o` key opens the run tree — a service's live output/activity — so the legend
+            // names it "Output" (was "Run tree"), reading against `i info` as live↔static.
+            "Output",
             "Info view",
             "?",
             "!",
@@ -159,6 +162,11 @@ mod tests {
         assert!(
             !list.contains('['),
             "no bracket survives the legend: {list}"
+        );
+        // The `o` key's old "Run tree" label is fully retired in favour of "Output".
+        assert!(
+            !list.contains("Run tree"),
+            "the o-key label is 'Output', not 'Run tree': {list}"
         );
         for h in help_lines(&ViewMode::List, false) {
             match h {

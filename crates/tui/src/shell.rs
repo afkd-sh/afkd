@@ -3078,7 +3078,7 @@ mod tests {
         // Every hint lands intact on exactly one row — no row breaks inside a hint.
         for hint in [
             "Ctrl+R reload",
-            "o tree",
+            "o output",
             "i info",
             "/ find",
             "? help",

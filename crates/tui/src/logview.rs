@@ -111,7 +111,7 @@ pub fn log_view(
 /// The log-view footer (ADR-0027): the keybindings with a follow indicator (`●` lit
 /// when following). The footer is purely the key legend so it stays stable across
 /// states (a fault is already hinted in the title-bar badge). `back_to_tree` names the
-/// `o`/`Esc` route: `tree` when the log was drilled into from the run tree (ADR-0068
+/// `o`/`Esc` route: `output` when the log was drilled into from the run tree (ADR-0068
 /// amendment, the default path), else the plain `back` to the list.
 pub(crate) fn footer(following: bool, back_to_tree: bool) -> Vec<Hint> {
     // Only `f` is the key, so only it whitens; the live `●`/`○` follow glyph stays in the
@@ -121,7 +121,7 @@ pub(crate) fn footer(following: bool, back_to_tree: bool) -> Vec<Hint> {
     } else {
         "follow ○"
     };
-    let back = if back_to_tree { "tree" } else { "back" };
+    let back = if back_to_tree { "output" } else { "back" };
     vec![
         Hint::key("o/Esc", back),
         Hint::key("k/j or ↑↓", "scroll"),
@@ -741,11 +741,11 @@ mod tests {
 
     #[test]
     fn footer_names_the_back_route_by_provenance() {
-        // The back hint advertises where `o`/`Esc` returns to — the run **tree** when the
-        // log was drilled into from it, else the plain `back` to the list.
+        // The back hint advertises where `o`/`Esc` returns to — the service **output** (run
+        // tree) when the log was drilled into from it, else the plain `back` to the list.
         assert!(
-            footer(false, true).contains(&Hint::key("o/Esc", "tree")),
-            "drilled from the tree names the tree route",
+            footer(false, true).contains(&Hint::key("o/Esc", "output")),
+            "drilled from the tree names the output route",
         );
         assert!(
             !footer(false, true).contains(&Hint::key("o/Esc", "back")),
