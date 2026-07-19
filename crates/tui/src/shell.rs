@@ -264,15 +264,19 @@ pub struct Shell {
 #[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 
-/// The selected list row's background bar (ADR-look experiment): a subtle dark gray
-/// ([`Color::Indexed`] 237, `#3a3a3a`-class — the fzf/lazygit idiom) painted under the whole
+/// The selected list row's background bar (ADR-look experiment): a steel selection-blue
+/// ([`Color::Indexed`] 24, `#005f87`-class — the fzf/lazygit idiom) painted under the whole
 /// selected row so the eye lands on a filled block rather than hunting for "the brightest
-/// row". Chosen **darker than every status fg** (White/Green/Red/DarkGray/default) so each
-/// per-cell tint — including the DarkGray `Stopped` de-emphasis — stays legible on top; the
-/// bar carries selection, the fg keeps carrying status. Under `NO_COLOR` there is no palette,
+/// row". A *hue* (not a gray) so the bar reads as "selection" against both pure black and a
+/// themed-dark background (`#1e1e1e`/`#282828`) where the old `Indexed(237)` gray vanished.
+/// Still chosen **darker in luminance than every status fg** (White/Green/Red/DarkGray/default)
+/// so each per-cell tint — including the DarkGray `Stopped` de-emphasis — stays legible on top;
+/// the bar carries selection, the fg keeps carrying status. [`row_style`] also lays
+/// [`Modifier::BOLD`] over the selected line as a **theme-independent** second cue, so selection
+/// survives even where a terminal renders the bar faintly. Under `NO_COLOR` there is no palette,
 /// so [`row_style`] falls back to [`Modifier::REVERSED`] instead (theme-adaptive). A single
 /// const: trivially retunable, and the whole scheme is reversible by design.
-const SELECTION_BG: Color = Color::Indexed(237);
+const SELECTION_BG: Color = Color::Indexed(24);
 
 /// The two body lines of the disconnected overlay (ADR-0060), drawn as a centered popup
 /// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
@@ -1758,19 +1762,24 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 /// The row-level style by selection (point 1): the selected row carries a filled
-/// **background bar** ([`SELECTION_BG`]) under color, and [`Modifier::REVERSED`] under
-/// `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom. An unselected row is
-/// **plain** (no DIM: the dim only existed to make the old white row pop; with a bar the
-/// rest of the board returns to full brightness and reads more legibly). Crucially the
-/// selected row keeps its foreground: no forced White, so the per-cell `badge_style` and the
-/// whole-row status tint survive on top of the bar. **Pure** — unit-tested without a
-/// terminal.
+/// **background bar** ([`SELECTION_BG`]) **plus** [`Modifier::BOLD`] under color, and
+/// [`Modifier::REVERSED`] under `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom.
+/// The BOLD is a **theme-independent** second cue: weight is palette-agnostic, so selection
+/// still reads even where a terminal renders the bar faintly, and it unions cleanly over the
+/// per-cell styles (`badge_style`/`group_name_style` already bold, `recede_style` stays receded
+/// just bolded). An unselected row is **plain** (no DIM: the dim only existed to make the old
+/// white row pop; with a bar the rest of the board returns to full brightness and reads more
+/// legibly). Crucially the selected row keeps its foreground: no forced White, so the per-cell
+/// `badge_style` and the whole-row status tint survive on top of the bar. **Pure** — unit-tested
+/// without a terminal.
 fn row_style(selected: bool, color: bool) -> Style {
     if !selected {
         return Style::default();
     }
     if color {
-        Style::default().bg(SELECTION_BG)
+        Style::default()
+            .bg(SELECTION_BG)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().add_modifier(Modifier::REVERSED)
     }
@@ -2086,7 +2095,10 @@ fn tree_content_width(term_w: u16) -> usize {
 /// full-weight one keeps the base (ADR-0030). One function so the two columns' dim look is a
 /// single source and cannot drift. `DarkGray` is the same de-emphasis color the `Stopped` badge
 /// uses, so it stays in the existing muted vocabulary and stays legible over the selection bar
-/// (`SELECTION_BG` is deliberately darker than `DarkGray`). The two legs are **complementary**:
+/// (`SELECTION_BG` is the steel selection-blue `Indexed(24)`, deliberately darker in luminance
+/// than `DarkGray`, so a receded `DarkGray` fg still reads on top of it). On a *selected* receded
+/// cell the row's [`Modifier::BOLD`] unions with this `DIM` — an intended recede-plus-bold, not a
+/// bad combo: the `DarkGray` fg keeps carrying the recede, just bolded. The two legs are **complementary**:
 /// with color the `DarkGray` fg carries the recede, and under `NO_COLOR` — where the fg is
 /// dropped — the `DIM` still carries the signal, so the cue rides the grayscale/weight ladder and
 /// survives (tui-style.md §5). **Pure** — unit-tested without a terminal.
@@ -3792,11 +3804,13 @@ mod tests {
 
     #[test]
     fn a_group_header_name_is_bold_but_a_service_name_is_not() {
-        // A group/config-file header's NAME renders bold (a section-header weight) while the
-        // services under it keep their base weight. Observed on a real `TestBackend` over a
-        // realistic config-file group, for both colour values (bold is a modifier, so
-        // `NO_COLOR`-safe). Here the selection sits on a *member*, so the group header is
-        // unselected — proving the bold is the group's own weight, not the selection's.
+        // A group/config-file header's NAME renders bold (a section-header weight) while an
+        // *unselected* service under it keeps its base weight. Observed on a real `TestBackend`
+        // over a realistic config-file group, for both colour values (bold is a modifier, so
+        // `NO_COLOR`-safe). Here the selection sits on the first *member*, so the group header is
+        // unselected — proving the bold is the group's own weight, not the selection's — and the
+        // base-weight assertion reads the *second, unselected* member (a selected row now also
+        // bolds as its second cue, so the plain-service proof must avoid the cursor row).
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -3832,12 +3846,12 @@ mod tests {
                 "the group header name is not dim (color={color})",
             );
             let my = (0..h)
-                .find(|&y| row_text(buf, y, w).contains("deploy_lunchbox"))
-                .expect("the member row renders");
-            let mx = text_col(buf, my, w, "deploy").expect("the member name on its row");
+                .find(|&y| row_text(buf, y, w).contains("nightly_backup"))
+                .expect("the unselected member row renders");
+            let mx = text_col(buf, my, w, "nightly").expect("the member name on its row");
             assert!(
                 !cell_mod(buf, mx, my).contains(Modifier::BOLD),
-                "the service row name keeps its base weight, not bold (color={color})",
+                "an unselected service row name keeps its base weight, not bold (color={color})",
             );
         }
     }
@@ -4083,12 +4097,15 @@ mod tests {
             assert_eq!(unsel, Style::default(), "unselected is plain");
         }
 
-        // Selected + color → a background bar (`SELECTION_BG`), no forced fg, no BOLD/DIM —
-        // the status tint survives on top.
+        // Selected + color → a background bar (`SELECTION_BG`) + BOLD (the theme-independent
+        // second cue), no forced fg, no DIM — the status tint survives on top.
         let sel = row_style(true, true);
         assert_eq!(sel.bg, Some(SELECTION_BG), "selected carries the bar bg");
         assert_eq!(sel.fg, None, "selected forces no fg (status tint survives)");
-        assert!(!sel.add_modifier.contains(Modifier::BOLD));
+        assert!(
+            sel.add_modifier.contains(Modifier::BOLD),
+            "selected bolds as the palette-independent second cue"
+        );
         assert!(!sel.add_modifier.contains(Modifier::DIM));
 
         // Selected + NO_COLOR → REVERSED (no palette to fill), still no bg, no fg.
@@ -4194,9 +4211,9 @@ mod tests {
         assert_eq!(crash_badge.fg, Some(Color::Red));
         assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
 
-        // Selection stays distinct on the now-neutral crashed row: the background **bar**
-        // carries it, independent of the fg — and crucially the fg stays unmasked. A selected
-        // crashed row takes the `SELECTION_BG` bar with **no** forced fg (the old scheme
+        // Selection stays distinct on the now-neutral crashed row: the background **bar** +
+        // BOLD carry it, independent of the fg — and crucially the fg stays unmasked. A selected
+        // crashed row takes the `SELECTION_BG` bar + BOLD with **no** forced fg (the old scheme
         // flattened it to White); an unselected one is plain (no DIM) with no fg.
         let sel_crashed = row_line_style(Badge::Crashed, true, true);
         assert_eq!(sel_crashed.bg, Some(SELECTION_BG));
@@ -4204,7 +4221,10 @@ mod tests {
             sel_crashed.fg, None,
             "the bar leaves the crashed fg unmasked"
         );
-        assert!(!sel_crashed.add_modifier.contains(Modifier::BOLD));
+        assert!(
+            sel_crashed.add_modifier.contains(Modifier::BOLD),
+            "the selected crashed row bolds as the second cue"
+        );
         let unsel_crashed = row_line_style(Badge::Crashed, false, true);
         assert_eq!(
             unsel_crashed,
@@ -4213,13 +4233,34 @@ mod tests {
         );
 
         // A selected **stopped** row proves the tint survives the bar: DarkGray fg reads
-        // *over* `SELECTION_BG`, where the old White-fg selection would have flattened it.
+        // *over* `SELECTION_BG` (the steel-blue `Indexed(24)`, darker in luminance than DarkGray),
+        // where the old White-fg selection would have flattened it — now additionally bolded.
         let sel_stopped = row_line_style(Badge::Stopped, true, true);
         assert_eq!(sel_stopped.bg, Some(SELECTION_BG));
         assert_eq!(
             sel_stopped.fg,
             Some(Color::DarkGray),
             "the stopped tint survives the selection bar"
+        );
+        assert!(
+            sel_stopped.add_modifier.contains(Modifier::BOLD),
+            "the DarkGray stopped content reads bar+bold, not lost in the bar"
+        );
+
+        // A **receded** cell on a selected row (the recede_style DIM patched over the row's
+        // bar+BOLD): the recede survives, just bolded — `DarkGray` fg + `SELECTION_BG` bar,
+        // and `add_modifier` carries BOTH `DIM` (recede) and `BOLD` (selection). This is the
+        // intended recede-plus-bold combo, not a lost recede.
+        let receded_selected = row_line_style(Badge::Idle, true, true).patch(recede_style(true));
+        assert_eq!(receded_selected.bg, Some(SELECTION_BG));
+        assert_eq!(receded_selected.fg, Some(Color::DarkGray));
+        assert!(
+            receded_selected.add_modifier.contains(Modifier::DIM),
+            "the recede survives on a selected row"
+        );
+        assert!(
+            receded_selected.add_modifier.contains(Modifier::BOLD),
+            "the selected row bolds the receded cell too"
         );
 
         // An idle row: selected takes the bar with no fg, unselected adds no fg.
@@ -5772,6 +5813,10 @@ mod tests {
             Some(SELECTION_BG),
             "the selected row carries the background bar"
         );
+        assert!(
+            cell_mod(buf, sx, sy).contains(Modifier::BOLD),
+            "the selected row bolds as the palette-independent second cue"
+        );
         let (ux, uy) = name_cell(buf, w, h, "crashy");
         assert_eq!(
             cell_bg(buf, ux, uy),
@@ -5816,6 +5861,10 @@ mod tests {
             cell_fg(buf, px, py),
             Some(Color::DarkGray),
             "the stopped tint survives the bar (fg not forced white)"
+        );
+        assert!(
+            cell_mod(buf, px, py).contains(Modifier::BOLD),
+            "the selected stopped row reads bar+bold, its DarkGray content not lost"
         );
 
         // Move onto the **crashed** `crashy` row: its red `✕` badge cell keeps its fg on the
