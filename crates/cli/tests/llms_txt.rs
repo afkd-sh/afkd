@@ -72,6 +72,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "cleanup",
             "env",
             "autostart",
+            "persist_runs",
             "sandbox",
             "instances",
             "icon",

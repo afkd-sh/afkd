@@ -433,6 +433,7 @@ service noop {
 | `cleanup`    | `{ <steps> }`       | no       | empty                         |
 | `env`        | `{ <bindings> }`    | no       | empty                         |
 | `autostart`  | boolean             | no       | `true`                        |
+| `persist_runs` | boolean           | no       | `true`                        |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
 | `icon`       | string (interpolable) | no     | 🔹                            |
@@ -446,6 +447,11 @@ is a load error, because a relative path has no well-defined anchor.
 
 `autostart false` boots the service `Stopped`: it exists, its trigger is un-armed,
 and it waits for the `s` key.
+
+`persist_runs false` deletes a **successful** fire's `runs/<service>/<stamp>/` dir at
+fire end, but **keeps a faulted one** for debugging. The dir is still created and
+`$AFKD_SCRATCH_DIR` is writable during the fire; only the successful run is reaped, so
+a high-frequency probe stops flooding the runs tree. Default `true` keeps every run.
 
 `instances N` materializes N independent copies named `name (1)` … `name (N)`, each
 with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.

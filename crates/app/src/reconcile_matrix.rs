@@ -1303,6 +1303,7 @@ mod gen {
         /// Index into [`WORK_DIRS`].
         pub work_dir: usize,
         pub autostart: bool,
+        pub persist_runs: bool,
         pub trigger: GenTrigger,
         /// The environment bindings' **values**; binding `k` is named `E<k>` at render, so
         /// `validate_env_block`'s per-block name uniqueness holds structurally. Non-empty
@@ -1828,6 +1829,7 @@ mod gen {
                 let mut body = vec![
                     Stmt::Leaf(format!("{work_dir_key} \"{}\"", WORK_DIRS[svc.work_dir])),
                     Stmt::Leaf(format!("autostart {}", svc.autostart)),
+                    Stmt::Leaf(format!("persist_runs {}", svc.persist_runs)),
                     Stmt::Block(
                         format!("trigger {kind}"),
                         vec![Stmt::Leaf(format!(
@@ -2181,6 +2183,7 @@ mod gen {
         pub const TRIGGER_SETTING_RESPELLED: &str = "trigger_setting_respelled";
         pub const WORK_DIR: &str = "work_dir";
         pub const AUTOSTART: &str = "autostart";
+        pub const PERSIST_RUNS: &str = "persist_runs";
         pub const ENV_VALUE: &str = "env_value";
         pub const ENV_ADDED: &str = "env_added";
         pub const ENV_REMOVED: &str = "env_removed";
@@ -2198,11 +2201,11 @@ mod gen {
     ///
     /// `OPS.len()` is the divisor for draws-per-op: `props::arb_mutation` draws **uniformly**
     /// over this table, so at the repo-wide `DEFAULT_PROPTEST_CASES` of 1024 each op is
-    /// expected **≈48 times** (`1024 / 21 = 48.8` — an expectation per run, not a guarantee).
+    /// expected **≈47 times** (`1024 / 22 = 46.5` — an expectation per run, not a guarantee).
     /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
     /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub const OPS: [&str; 21] = [
+    pub const OPS: [&str; 22] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -2213,6 +2216,7 @@ mod gen {
         ops::TRIGGER_SETTING_RESPELLED,
         ops::WORK_DIR,
         ops::AUTOSTART,
+        ops::PERSIST_RUNS,
         ops::ENV_VALUE,
         ops::ENV_ADDED,
         ops::ENV_REMOVED,
@@ -2254,6 +2258,9 @@ mod gen {
         /// def, so flipping it is `changed` — but it is initial-state-only, so it is never
         /// `stale` (ADR-0028 amendment). See [`Mutation::expect_stale`].
         Autostart(usize),
+        /// Flips `persist_runs`. Unlike [`Mutation::Autostart`], a running instance reads it on
+        /// every fire, so its two oracles agree: it is `changed` **and** `stale`.
+        PersistRuns(usize),
         EnvValue(usize),
         EnvAdded(usize),
         EnvRemoved(usize),
@@ -2288,6 +2295,7 @@ mod gen {
                 Mutation::TriggerSettingRespelled(_) => ops::TRIGGER_SETTING_RESPELLED,
                 Mutation::WorkDir(_) => ops::WORK_DIR,
                 Mutation::Autostart(_) => ops::AUTOSTART,
+                Mutation::PersistRuns(_) => ops::PERSIST_RUNS,
                 Mutation::EnvValue(_) => ops::ENV_VALUE,
                 Mutation::EnvAdded(_) => ops::ENV_ADDED,
                 Mutation::EnvRemoved(_) => ops::ENV_REMOVED,
@@ -2317,6 +2325,7 @@ mod gen {
                 Mutation::TriggerSettingRespelled(i),
                 Mutation::WorkDir(i),
                 Mutation::Autostart(i),
+                Mutation::PersistRuns(i),
                 Mutation::EnvValue(i),
                 Mutation::EnvAdded(i),
                 Mutation::EnvRemoved(i),
@@ -2346,6 +2355,7 @@ mod gen {
                 | Mutation::TriggerSettingRespelled(i)
                 | Mutation::WorkDir(i)
                 | Mutation::Autostart(i)
+                | Mutation::PersistRuns(i)
                 | Mutation::EnvValue(i)
                 | Mutation::EnvAdded(i)
                 | Mutation::EnvRemoved(i)
@@ -2406,6 +2416,9 @@ mod gen {
                     out.services[i].work_dir = (cfg.services[i].work_dir + 1) % WORK_DIRS.len()
                 }
                 Mutation::Autostart(i) => out.services[i].autostart = !cfg.services[i].autostart,
+                Mutation::PersistRuns(i) => {
+                    out.services[i].persist_runs = !cfg.services[i].persist_runs
+                }
 
                 // Invariant 2 leaves a binding to edit and one to drop. An added binding is
                 // named `E<len>` at render, which no existing binding can already spell.
@@ -2485,6 +2498,7 @@ mod gen {
                 | Mutation::TriggerSetting(i)
                 | Mutation::WorkDir(i)
                 | Mutation::Autostart(i)
+                | Mutation::PersistRuns(i)
                 | Mutation::EnvValue(i)
                 | Mutation::EnvAdded(i)
                 | Mutation::EnvRemoved(i)
@@ -2524,6 +2538,9 @@ mod gen {
                 // definition differs (`changed`) while the running instance does not
                 // (ADR-0028 amendment).
                 Mutation::Autostart(_) => vec![],
+                // `persist_runs` governs every fire, not just boot: a running instance reads it
+                // each time, so a flip is stale exactly as it is changed.
+                Mutation::PersistRuns(_) => self.expect(cfg),
                 Mutation::ServiceBody(_)
                 | Mutation::AgentSetting(_)
                 | Mutation::WorkflowBody(_)
@@ -2820,6 +2837,7 @@ mod surface {
             root,
             trigger: trig,
             autostart,
+            persist_runs,
             env,
             sandbox,
             init,
@@ -2841,6 +2859,7 @@ mod surface {
             excused(line, SPAN),
             by(root, &[ops::WORK_DIR]),
             by(autostart, &[ops::AUTOSTART]),
+            by(persist_runs, &[ops::PERSIST_RUNS]),
             by(sandbox, &[ops::SANDBOX_KEY]),
             excused(
                 group,
@@ -3266,6 +3285,7 @@ mod props {
         (
             0..gen::WORK_DIRS.len(),
             any::<bool>(),
+            any::<bool>(),
             arb_trigger(),
             // The bindings' *values*; binding `k` is named `E<k>` at render, so uniqueness is
             // structural. `normalize` pushes one when the draw is empty.
@@ -3273,16 +3293,17 @@ mod props {
             proptest::option::of(IDX),
             arb_body(),
         )
-            .prop_map(|(work_dir, autostart, trigger, env, sandbox_key, body)| {
-                GenService {
+            .prop_map(
+                |(work_dir, autostart, persist_runs, trigger, env, sandbox_key, body)| GenService {
                     work_dir,
                     autostart,
+                    persist_runs,
                     trigger,
                     env,
                     sandbox_key,
                     body,
-                }
-            })
+                },
+            )
     }
 
     fn arb_config() -> impl Strategy<Value = GenConfig> {
@@ -3406,11 +3427,11 @@ mod props {
         arb_style().prop_map(|st| Style { rotate: true, ..st })
     }
 
-    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 21 arms: **uniform** by
+    /// Drawn off [`Mutation::all_ops`] rather than a `prop_oneof!` of 22 arms: **uniform** by
     /// construction rather than by a weighting nobody rechecks, and no arm can be forgotten.
     ///
-    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈48 draws per op** at the
-    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 21 = 48.8`), an expectation each
+    /// Uniform gives `E[draws per op] = cases / OPS.len()` — **≈47 draws per op** at the
+    /// repo-wide `DEFAULT_PROPTEST_CASES` of 1024 (`1024 / 22 = 46.5`), an expectation each
     /// run varies around, not a per-run count.
     fn arb_mutation() -> impl Strategy<Value = Mutation> {
         (0..gen::OPS.len(), IDX).prop_map(|(op, i)| Mutation::all_ops(i).swap_remove(op))
@@ -3495,6 +3516,7 @@ mod props {
                 GenService {
                     work_dir: 0,
                     autostart: true,
+                    persist_runs: true,
                     trigger: GenTrigger {
                         kind: 0,
                         value: 0,
@@ -3507,6 +3529,7 @@ mod props {
                 GenService {
                     work_dir: 2,
                     autostart: false,
+                    persist_runs: false,
                     trigger: GenTrigger {
                         kind: 1,
                         value: 2,
@@ -4075,7 +4098,7 @@ mod props {
     /// strategy never draws, and an op drawn without being listed.
     ///
     /// Then the *distribution*, because set equality alone would pass on an op drawn once in
-    /// 1024. The ≈48 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
+    /// 1024. The ≈47 written on `gen::OPS` and `arb_mutation` is only the truth if the draw is
     /// uniform, so no op may fall below half the expected count or rise above double it. The
     /// band is wide on purpose: the exact counts (31…60 today) belong to
     /// `TestRunner::deterministic`'s seed, while "no op is starved or hogged" is the property
@@ -4103,7 +4126,7 @@ mod props {
     }
 
     /// **Acceptance: the draws-per-op number is the truth.** `gen::OPS` and `Mutation::all_ops`
-    /// must agree (`arb_mutation` indexes one by the other), and the ≈48 written on both
+    /// must agree (`arb_mutation` indexes one by the other), and the ≈47 written on both
     /// `gen::OPS` and `arb_mutation` must be what the configured case count actually yields.
     ///
     /// `proptest_config()` is read rather than the constant, so a module-local `cases:` bump
@@ -4117,8 +4140,8 @@ mod props {
             gen::OPS,
             "`all_ops` must list every op, in `OPS` order"
         );
-        assert_eq!(gen::OPS.len(), 21);
-        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 48);
+        assert_eq!(gen::OPS.len(), 22);
+        assert_eq!(proptest_config().cases as usize / gen::OPS.len(), 46);
     }
 
     /// **Acceptance: no op silently no-ops.** `Mutation::apply`'s contract is that *every* arm

@@ -2011,7 +2011,12 @@ fn build_service(
     // sandbox registry is injected. A config that names no skills is unaffected
     // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
     // for the ADR-0044 executable collection — one construction, two consumers.
-    .with_skill_prep(skill_prep);
+    .with_skill_prep(skill_prep)
+    // Honour the service's `persist_runs` opt-out (default `true`): with `false`, a
+    // successful keyless fire deletes its own run dir at teardown, keeping a faulted one.
+    // A run-time-teardown concern that lives only on the runner (unrelated to the
+    // `SupervisedService.autostart` boot flag).
+    .with_persist_runs(service.persist_runs);
 
     // The base context the supervisor's `init`/`cleanup` runs (ADR-0012 §2/§4)
     // derive from — built the SAME way the trigger's base is (the service root as

@@ -21,7 +21,7 @@
 //! lives here, only the per-run setup the pure interpreter cannot do itself.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
@@ -114,6 +114,15 @@ pub struct ServiceRunner {
     /// and are not stored here.
     on_trigger: Vec<Step>,
     scratch: ScratchPolicy,
+    /// Whether a **successful** keyless fire keeps its per-run `<stamp>/` scratch dir
+    /// (the `persist_runs` service key). `true` by default (every fire persists, today's
+    /// behaviour); `false` makes [`Self::run_once_facts`] delete the dir it minted once
+    /// the fire ends in success, while a **faulted** fire is always kept for debugging.
+    /// Read on every fire — the wiring re-points it per service via
+    /// [`Self::with_persist_runs`]. Gated on the keyless [`ScratchPolicy::PerRunSubdir`]
+    /// path: the runner reaps only the dir it created itself (the vendor `CallerPrepared`
+    /// path mints and owns its own dir).
+    persist_runs: bool,
     /// The named confinement policies an `in_sandbox NAME` scoping step resolves
     /// against (ADR-0015 §2). Assembled **key-blind** by the wiring (each entry
     /// pairs a top-level `sandbox` name with its opaque [`SandboxPolicy`]); the
@@ -240,6 +249,9 @@ impl ServiceRunner {
             agents,
             on_trigger,
             scratch,
+            // Absent ⇒ keep every run, byte-for-byte today's behaviour; the wiring flips
+            // it via `with_persist_runs` for a service that opted out.
+            persist_runs: true,
             sandboxes: Vec::new(),
             service_env,
             skill_prep: SkillPrep::default(),
@@ -268,6 +280,16 @@ impl ServiceRunner {
     /// skill staging is a no-op.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
+        self
+    }
+
+    /// Set whether a **successful** keyless fire keeps its per-run scratch dir (the
+    /// `persist_runs` service key). The default (unset ⇒ `true`) persists every run as
+    /// today; passing `false` makes [`Self::run_once_facts`] delete a successful fire's
+    /// own `<stamp>/` dir at teardown while keeping a **faulted** one. The wiring passes
+    /// `service.persist_runs` here.
+    pub fn with_persist_runs(mut self, persist_runs: bool) -> Self {
+        self.persist_runs = persist_runs;
         self
     }
 
@@ -521,6 +543,25 @@ impl ServiceRunner {
             token: ctx.run_token.as_str().to_string(),
         })
     }
+
+    /// Delete a `persist_runs false` service's run dir at fire end — the symmetric bookend
+    /// to the `create_dir_all` in [`Self::context_for`]. A no-op unless all three hold:
+    /// the service opted out (`!persist_runs`), this is the keyless
+    /// [`ScratchPolicy::PerRunSubdir`] path (so `run_dir` is the `<stamp>/` subdir the
+    /// runner itself minted — never the vendor's `CallerPrepared` dir), and the fire
+    /// **succeeded** ([`Signal::Proceed`]/[`Signal::Break`]). A **faulted** fire is kept so
+    /// a failure stays debuggable. Best-effort like the create it mirrors: a delete error
+    /// is swallowed, leaving at worst today's kept dir. Only `run_dir` (the per-run
+    /// `<stamp>/`) is removed, never the `runs/<service>/` root.
+    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path) {
+        if self.persist_runs
+            || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. })
+            || !matches!(outcome, Signal::Proceed | Signal::Break)
+        {
+            return;
+        }
+        let _ = std::fs::remove_dir_all(run_dir);
+    }
 }
 
 /// Deregisters this fire's `(service, token)` from the shared [`ActiveRuns`] registry
@@ -588,25 +629,36 @@ impl StepsRunner for ServiceRunner {
         // terminal signal. `duration` stays ZERO here — the ReportingRunner
         // wrapping this runner stamps the authoritative fire span (ADR-0024).
         let ctx = self.context_for(base);
-        let _run_log = self.install_run_log(&ctx);
-        let _trace = self.install_trace(&ctx);
-        // Register this fire's run token so a Force on a wedged stop can resolve and
-        // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
-        // wedge never drops it — leaving the token for Force, by design.
-        let _active_run = self.install_active_run(&ctx);
-        Interpreter::new(
-            &*self.worker,
-            &self.commands,
-            &self.fs,
-            &self.worktrees,
-            &self.workflows,
-            &self.agents,
-            self.process_groups.as_ref(),
-            &self.clock,
-            &self.sandboxes,
-            &self.skill_prep,
-        )
-        .run_collecting(&self.on_trigger, &ctx)
+        // The dir this fire minted (`context_for` created it on the `PerRunSubdir` path):
+        // captured before the guard block so `reap_run_dir` can delete it once the fire
+        // ends, symmetric to that create.
+        let run_dir = ctx.scratch_dir.clone();
+        // Interpret inside an inner scope so the `run.log`/`trace.jsonl`/active-run guards
+        // drop — closing those files — BEFORE any `persist_runs false` reap removes the
+        // dir out from under them.
+        let facts = {
+            let _run_log = self.install_run_log(&ctx);
+            let _trace = self.install_trace(&ctx);
+            // Register this fire's run token so a Force on a wedged stop can resolve and
+            // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
+            // wedge never drops it — leaving the token for Force, by design.
+            let _active_run = self.install_active_run(&ctx);
+            Interpreter::new(
+                &*self.worker,
+                &self.commands,
+                &self.fs,
+                &self.worktrees,
+                &self.workflows,
+                &self.agents,
+                self.process_groups.as_ref(),
+                &self.clock,
+                &self.sandboxes,
+                &self.skill_prep,
+            )
+            .run_collecting(&self.on_trigger, &ctx)
+        };
+        self.reap_run_dir(&facts.outcome, &run_dir);
+        facts
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
@@ -721,6 +773,168 @@ mod tests {
         // The per-run scratch dir was created under the base scratch root, named by the
         // §5 grammar (keyless: `<yymmdd>-<hhmmss>`, no counter).
         assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
+    }
+
+    // ---- `persist_runs` run-dir reaping (the create-then-delete-on-success seam) ----
+
+    /// Build a keyless `PerRunSubdir` runner over `body` with the fixed naming clock, so
+    /// its one fire lands under `scratch/<FIXED_NAME>` — the shared scaffold for the
+    /// `persist_runs` reaping tests below.
+    fn reaping_runner(dir: &TempDir, body: Vec<Step>) -> ServiceRunner {
+        ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: body,
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("probe"),
+        )
+        .with_naming_clock(fixed_clock())
+    }
+
+    fn run_cmd(cmd: &str) -> Step {
+        Step::RunCmd {
+            cmd: cmd.into(),
+            timeout: None,
+            detached: false,
+        }
+    }
+
+    /// The default (unset ⇒ `persist_runs true`) keeps a successful fire's run
+    /// dir — byte-for-byte today's behaviour. Explicit `with_persist_runs(true)` is the
+    /// same. This pins the omitting-it half at the teardown seam, not just at parse.
+    #[test]
+    fn persist_runs_default_and_explicit_true_keep_a_successful_run_dir() {
+        for explicit in [None, Some(true)] {
+            let dir = TempDir::new().unwrap();
+            let mut runner = reaping_runner(&dir, vec![run_cmd("true")]);
+            if let Some(p) = explicit {
+                runner = runner.with_persist_runs(p);
+            }
+            assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+            assert!(
+                dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+                "persist_runs {explicit:?}: a successful run dir is kept",
+            );
+        }
+    }
+
+    /// `persist_runs false` + a **successful** fire deletes that fire's run dir at
+    /// teardown; only the per-run `<stamp>/` subdir goes — the `scratch/` root remains.
+    #[test]
+    fn persist_runs_false_reaps_a_successful_run_dir() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        assert!(
+            !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+            "a successful opted-out fire's run dir is deleted",
+        );
+        assert!(
+            dir.path().join("scratch").exists(),
+            "only the per-run subdir is reaped, never the runs root",
+        );
+    }
+
+    /// `persist_runs false` + a **faulted** fire (a nonzero `run_cmd`) keeps the run
+    /// dir, so a failure stays debuggable even for an opted-out service.
+    #[test]
+    fn persist_runs_false_keeps_a_faulted_run_dir() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, vec![run_cmd("false")]).with_persist_runs(false);
+        assert!(
+            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
+            "a nonzero run_cmd faults the fire",
+        );
+        assert!(
+            dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+            "a faulted opted-out fire's run dir is kept for debugging",
+        );
+    }
+
+    /// During a `persist_runs false` fire, `$AFKD_SCRATCH_DIR` is a real writable
+    /// path — a step that writes into it succeeds. The body writes a proof file, then
+    /// faults (so the kept dir can be inspected); the proof lands inside the run dir.
+    #[test]
+    fn persist_runs_false_scratch_is_writable_during_the_fire() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(
+            &dir,
+            vec![
+                run_cmd(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#),
+                run_cmd("false"),
+            ],
+        )
+        .with_persist_runs(false);
+        assert!(
+            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
+            "the trailing false faults the fire, keeping the dir",
+        );
+        let run_dir = dir.path().join(format!("scratch/{FIXED_NAME}"));
+        assert!(run_dir.exists(), "a faulted fire keeps its dir");
+        assert_eq!(
+            std::fs::read_to_string(run_dir.join("proof")).unwrap(),
+            "x",
+            "$AFKD_SCRATCH_DIR was a real writable path during the opted-out fire",
+        );
+    }
+
+    /// Wrapping a `persist_runs false` runner in the supervisor's `ReportingRunner`,
+    /// a successful fire still emits the Busy→Idle fire-boundary events (`fire_started`
+    /// then `fire_ok`) the live TUI stream rides — and the run dir is reaped after them.
+    /// The delete lands *after* `run_once_facts` returns, so it never disturbs those
+    /// events.
+    #[test]
+    fn persist_runs_false_still_fires_busy_to_idle_under_the_reporting_runner() {
+        use afkd_engine::report::{ReportHandle, Reporter};
+        use afkd_engine::supervisor::{ReportingRunner, SupervisedService};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Rec(Mutex<Vec<String>>);
+        impl Reporter for Rec {
+            fn service_armed(&self, _: &str) {}
+            fn service_paused(&self, _: &str, _: bool) {}
+            fn service_stopping(&self, _: &str) {}
+            fn fire_started(&self, service: &str) {
+                self.0.lock().unwrap().push(format!("started:{service}"));
+            }
+            fn step_entered(&self, _: &str, _: &str) {}
+            fn fire_ok(&self, service: &str, _: std::time::Duration) {
+                self.0.lock().unwrap().push(format!("ok:{service}"));
+            }
+            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
+            fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
+            fn service_error(&self, _: &str, _: &str) {}
+            fn service_crashed(&self, _: &str, _: &str) {}
+        }
+
+        let dir = TempDir::new().unwrap();
+        let inner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        let rec = Arc::new(Rec::default());
+        let runner = ReportingRunner::new(
+            Arc::new(inner),
+            ReportHandle::new(rec.clone(), "probe"),
+            SupervisedService::stdio_sink(),
+            afkd_engine::control::ControlHandle::noop(),
+            "probe".into(),
+            SupervisedService::noop_trace(),
+        );
+
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec!["started:probe".to_string(), "ok:probe".to_string()],
+            "the opted-out fire still rides Busy→Idle through the reporting runner",
+        );
+        assert!(
+            !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+            "the run dir is reaped after the fire-boundary events, not before",
+        );
     }
 
     /// ADR-0068: the keyless `PerRunSubdir` path writes a `trace.jsonl` beside `run.log`

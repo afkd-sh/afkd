@@ -149,6 +149,7 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
     "cleanup",
     "env",
     "autostart",
+    "persist_runs",
     "sandbox",
     "instances",
     "icon",
@@ -487,6 +488,11 @@ pub(crate) struct RawService {
     /// Whether the service is armed and running at process boot (`autostart`,
     /// ADR-0043); defaults to `true` (an absent key ⇒ today's always-armed service).
     pub autostart: bool,
+    /// Whether a successful fire's `runs/<service>/<stamp>/` dir is kept
+    /// (`persist_runs`); defaults to `true` (an absent key ⇒ today's always-persisted
+    /// run). When `false`, a **successful** keyless fire deletes its own run dir at
+    /// teardown; a **faulted** fire keeps it for debugging.
+    pub persist_runs: bool,
     /// How many byte-identical copies this service materializes (`instances N`,
     /// ADR-0047); defaults to `1` (an absent key ⇒ today's single service, no
     /// suffix). The parsed count is unbounded here — the `1..=MAX_INSTANCES` range
@@ -1029,6 +1035,8 @@ impl<'t> Productions<'t> {
         let mut cleanup: Vec<Step> = Vec::new();
         // ADR-0043: absent ⇒ `true`, byte-for-byte today's always-armed service.
         let mut autostart = true;
+        // absent ⇒ `true`, byte-for-byte today's always-persisted run dir.
+        let mut persist_runs = true;
         // ADR-0047: absent ⇒ `1`, a single service with no `(N)` suffix.
         let mut instances = 1;
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
@@ -1148,6 +1156,24 @@ impl<'t> Productions<'t> {
                             }
                         }
                     }
+                    // A per-fire run-dir retention flag, read through the shared
+                    // `parse_bool` exactly like `autostart` above: a bare or quoted
+                    // value is accepted, a truly-absent operand is a hard
+                    // `InvalidServiceProp`.
+                    "persist_runs" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        match raw.as_deref().and_then(crate::settings::parse_bool) {
+                            Some(b) => persist_runs = b,
+                            None => {
+                                return Err(ConfigError::InvalidServiceProp {
+                                    prop: "persist_runs",
+                                    value: raw.unwrap_or_default(),
+                                    line: tok.line,
+                                })
+                            }
+                        }
+                    }
                     // ADR-0015 §2: the whole-service `sandbox NAME` sugar — a NAME
                     // read through `read_opt_value`, so a bare or quoted value is
                     // accepted; only a truly-absent operand (newline/`;`/`}`/EOF)
@@ -1256,6 +1282,7 @@ impl<'t> Productions<'t> {
             work_dir_line: saw_work_dir,
             trigger,
             autostart,
+            persist_runs,
             instances,
             env,
             sandbox,
@@ -4745,6 +4772,89 @@ mod tests {
                     prop, value: got, ..
                 } => {
                     assert_eq!(prop, "autostart");
+                    assert_eq!(got, value, "for source {src:?}");
+                }
+                other => panic!("expected InvalidServiceProp for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    // ---- service `persist_runs` property ---------------------------------------
+
+    /// A service with no `persist_runs` key defaults to `true` — byte-for-byte
+    /// today's always-persisted run.
+    #[test]
+    fn service_without_persist_runs_defaults_true() {
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
+        assert!(cfg.services[0].persist_runs);
+    }
+
+    /// An explicit `persist_runs true` (and every other accepted-true token of the
+    /// shared `parse_bool` vocabulary) parses to `true`.
+    #[test]
+    fn persist_runs_true_parses_true() {
+        for token in ["true", "yes", "1", "on"] {
+            let src = format!(
+                r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            assert!(load(&src).unwrap().services[0].persist_runs, "for {token}");
+        }
+    }
+
+    /// Every accepted-false token parses to `false`.
+    #[test]
+    fn persist_runs_false_parses_false() {
+        for token in ["false", "no", "0", "off"] {
+            let src = format!(
+                r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            assert!(!load(&src).unwrap().services[0].persist_runs, "for {token}");
+        }
+    }
+
+    /// The `persist_runs` bool may be written bare or quoted; both parse to the same
+    /// value — `persist_runs no` == `persist_runs "no"`.
+    #[test]
+    fn persist_runs_accepts_bare_or_quoted_bool() {
+        for (token, want) in [
+            ("yes", true),
+            ("true", true),
+            ("no", false),
+            ("false", false),
+        ] {
+            let bare = format!(
+                r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            let quoted = format!(
+                r#"service s {{ persist_runs "{token}"; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            let bare_v = load(&bare).unwrap().services[0].persist_runs;
+            let quoted_v = load(&quoted).unwrap().services[0].persist_runs;
+            assert_eq!(bare_v, want, "bare {token}");
+            assert_eq!(quoted_v, bare_v, "quoted {token} must equal bare");
+        }
+    }
+
+    /// A non-boolean value and a bare `persist_runs` with no value are each a hard load
+    /// error (`InvalidServiceProp` naming the `persist_runs` prop), never a silent
+    /// default — matching the `autostart` idiom.
+    #[test]
+    fn persist_runs_bad_value_is_a_load_error() {
+        for (src, value) in [
+            (
+                r#"service s { persist_runs maybe trigger interval { } run { run_cmd "true" } }"#,
+                "maybe",
+            ),
+            (
+                "service s { persist_runs\n trigger interval { } run { run_cmd \"true\" } }",
+                "",
+            ),
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidServiceProp {
+                    prop, value: got, ..
+                } => {
+                    assert_eq!(prop, "persist_runs");
                     assert_eq!(got, value, "for source {src:?}");
                 }
                 other => panic!("expected InvalidServiceProp for {src:?}, got {other:?}"),

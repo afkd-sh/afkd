@@ -641,6 +641,20 @@ pub struct Service {
     /// byte-for-byte today's service — following the per-field additive idiom of
     /// `init`/`cleanup`.
     pub autostart: bool,
+    /// Whether a **successful** keyless fire keeps its `runs/<service>/<stamp>/` run
+    /// dir. `true` (the default, and the value of an absent key) persists every fire
+    /// exactly as today; `false` deletes a successful fire's own run dir at teardown
+    /// while keeping a **faulted** one for debugging.
+    ///
+    /// Unlike [`Self::autostart`], this is **not** initial-state-only: a running
+    /// instance reads it on every fire, so a reload that flips it is a real
+    /// definition change (it is semantic, and marks the running service stale so the
+    /// next fire honours the new value).
+    ///
+    /// Note: `persist_runs` is a newly added public `Service` field.
+    /// It defaults to `true` — a service with no `persist_runs` key is byte-for-byte
+    /// today's service — following the per-field additive idiom of `init`/`cleanup`.
+    pub persist_runs: bool,
     /// The service-level environment baseline (ADR-0023): bindings merged onto
     /// every spawn this service makes, beneath any enclosing `in_env` scope. Empty
     /// by default — a service with no `env` block is byte-for-byte today's service.
