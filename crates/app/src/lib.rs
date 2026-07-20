@@ -2158,8 +2158,10 @@ fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
 ///    afkd-owned committed content — ADR-0019 §4).
 /// 2. `<home>/.afkd/skills` — the user's tier, machine-local, where `<home>` is the
 ///    [`home_dir`] anchor (`$AFKD_HOME` if set, else `$HOME`; ADR-0020 §9). The
-///    bootstrap only ensures it exists; the user drops overrides here and they win
-///    over the bundled default. Omitted if no home anchor is set.
+///    bootstrap does **not** create it (ADR-0062 §13) — it exists only once the user
+///    (or `afkd unpack-skills`) puts something there, and an absent root is simply
+///    skipped, exactly like root 1. Overrides dropped here win over the bundled
+///    default. Omitted if no home anchor is set.
 ///
 /// Beneath both, the compiled-in bundled skills are attached as the **lowest-precedence
 /// virtual root** (ADR-0062 amendment): [`bootstrap::embedded_skills`] is consulted only
@@ -4842,9 +4844,18 @@ mod tests {
         // any physical root resolves from the compiled-in embed — the lowest-precedence
         // virtual root wired by `skill_prep_for`. Its source is `Bundled` (no on-disk
         // dir), which is what per-run staging extracts straight from the binary.
+        //
+        // The user tier is **absent**, not merely empty (ADR-0062 §13: the bootstrap
+        // does not create it), so this also pins that root 2 is silently skipped when
+        // missing — no error, no warning — exactly like the never-created root 1.
         use afkd_engine::skills::SkillSource;
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
+        bootstrap_into(tmp.path()).expect("bootstrap the temp home");
+        assert!(
+            !tmp.path().join(".afkd").join("skills").exists(),
+            "the user tier is absent even after a bootstrap"
+        );
 
         let prior = swap_home(Some(tmp.path().to_str().expect("utf8 temp path")));
         let cfg =
@@ -4870,9 +4881,10 @@ mod tests {
     #[test]
     fn skill_prep_precedence_override_shadows_the_embed() {
         // ADR-0062 amendment: an override in root 2 (`~/.afkd/skills`) always wins over
-        // the bundled embed. Plant a `trello` skill under the user tier and assert
-        // `skill_prep_for` resolves it from the OVERRIDE (a physical `Root`), not the
-        // embed.
+        // the bundled embed. Plant a `trello` skill under the user tier — hand-created,
+        // which since ADR-0062 §13 is the only way that tier comes to exist — and
+        // assert `skill_prep_for` resolves it from the OVERRIDE (a physical `Root`),
+        // not the embed.
         use afkd_engine::skills::SkillSource;
         let _guard = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -5958,11 +5970,11 @@ from . import helper
     use std::os::unix::fs::PermissionsExt;
 
     /// The seeded `.afkd` paths beneath a bootstrapped home, for assertions
-    /// (ADR-0062 amendment: the config and the user `skills/` tier — the persistent
-    /// `skills_system` reconcile tier is retired).
+    /// (ADR-0062 amendment: the config — the persistent `skills_system` reconcile
+    /// tier is retired, and the user `skills/` tier is not created either, §13).
     struct AfkdPaths {
         afkd: PathBuf,
-        /// The user tier `~/.afkd/skills` (only ensured to exist).
+        /// The user tier `~/.afkd/skills` — never created by the bootstrap.
         skills: PathBuf,
         config: PathBuf,
     }
@@ -5979,22 +5991,19 @@ from . import helper
     }
 
     #[test]
-    fn bootstrap_into_fresh_home_seeds_config_and_ensures_empty_skills() {
-        // ADR-0062 amendment: a fresh home gets the tree, the embedded config template,
-        // and the `skills/` tier ensured-but-empty — and NO `skills_system` tier or
-        // marker (that reconcile apparatus is retired; bundled skills are sourced from
-        // the binary at run time).
+    fn bootstrap_into_fresh_home_seeds_config_and_no_skills_tier() {
+        // ADR-0062 §13: a fresh home gets the `.afkd` tree and the embedded config
+        // template — but NOT the user `skills/` tier (a permanently-empty dir until
+        // something puts content there), and no `skills_system` tier or marker (that
+        // reconcile apparatus is retired; bundled skills come from the binary).
         let home = tempfile::TempDir::new().expect("tempdir");
         bootstrap_into(home.path()).expect("fresh bootstrap succeeds");
 
         let p = afkd_paths(home.path());
         assert!(p.afkd.is_dir(), "the ~/.afkd/ tree exists");
-        assert!(p.skills.is_dir(), "the ~/.afkd/skills/ tier exists");
-        // The skills tier is only ensured — never seeded — so it is empty.
-        assert_eq!(
-            std::fs::read_dir(&p.skills).expect("read skills/").count(),
-            0,
-            "the skills tier is ensured-but-empty on a fresh home"
+        assert!(
+            !p.skills.exists(),
+            "the ~/.afkd/skills/ tier is not created by the bootstrap"
         );
         // No system tier is created any more.
         assert!(
@@ -6015,9 +6024,9 @@ from . import helper
 
     #[test]
     fn bootstrap_into_is_idempotent() {
-        // ADR-0062 amendment: a second bootstrap on a seeded home is a no-op — the
-        // config is untouched and the `skills/` tier stays empty (nothing is seeded
-        // into it, ever).
+        // ADR-0062 amendment/§13: a second bootstrap on a seeded home is a no-op —
+        // the config is untouched and the `skills/` tier stays absent (it is never
+        // created, let alone seeded).
         let home = tempfile::TempDir::new().expect("tempdir");
         bootstrap_into(home.path()).expect("first bootstrap");
 
@@ -6032,11 +6041,31 @@ from . import helper
             config_before,
             "the config is untouched on a second bootstrap"
         );
-        assert_eq!(
-            std::fs::read_dir(&p.skills).expect("read skills/").count(),
-            0,
-            "the skills tier stays empty across bootstraps"
+        assert!(
+            !p.skills.exists(),
+            "the skills tier stays absent across bootstraps"
         );
+    }
+
+    #[test]
+    fn bootstrap_does_not_recreate_a_deleted_skills_tier() {
+        // ADR-0062 §13: the user's `rm -rf ~/.afkd/skills` sticks. Bootstrap, plant a
+        // tier the way `afkd unpack-skills`/the user would, delete it, bootstrap
+        // again — it stays gone (and the config is still there, proving the second
+        // bootstrap really ran rather than the assertion passing vacuously).
+        let home = tempfile::TempDir::new().expect("tempdir");
+        bootstrap_into(home.path()).expect("first bootstrap");
+
+        let p = afkd_paths(home.path());
+        std::fs::create_dir_all(p.skills.join("mine")).expect("plant a tier");
+        std::fs::remove_dir_all(&p.skills).expect("the user deletes the tier");
+
+        bootstrap_into(home.path()).expect("second bootstrap");
+        assert!(
+            !p.skills.exists(),
+            "a deleted skills tier is not silently recreated"
+        );
+        assert!(p.config.is_file(), "the bootstrap did run (config present)");
     }
 
     #[test]
@@ -6060,8 +6089,9 @@ from . import helper
     #[test]
     fn bootstrap_never_writes_the_user_skills_tier() {
         // ADR-0062 §3: bootstrap never seeds or overwrites the override tier
-        // (`~/.afkd/skills`). A user file planted there is byte-identical after a
-        // reconcile, and bootstrap adds nothing else under it (only the planted dir).
+        // (`~/.afkd/skills`) — a hand-made tier is now the only way it comes to exist
+        // (§13). A user file planted there is byte-identical afterwards, and bootstrap
+        // adds nothing else under it (only the planted dir).
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
         let mine = p.skills.join("mine");
@@ -6092,7 +6122,7 @@ from . import helper
     fn bootstrap_io_failure_surfaces_the_offending_path() {
         // ADR-0020 §3: a genuine I/O failure aborts with a structured `BootstrapError`
         // carrying the path. Here the home's `.afkd` slot is blocked by a *file*, so
-        // `create_dir_all(<home>/.afkd/skills)` fails with a path-bearing error.
+        // `create_dir_all(<home>/.afkd)` fails with a path-bearing error.
         let home = tempfile::TempDir::new().expect("tempdir");
         std::fs::write(home.path().join(".afkd"), "i am a file, not a dir")
             .expect("block .afkd with a file");
@@ -6223,8 +6253,8 @@ from . import helper
 
     #[test]
     fn unpack_skills_accepts_an_existing_empty_tier() {
-        // An empty `~/.afkd/skills` (as the bootstrap leaves it) is a valid target —
-        // git-clone semantics only refuse a NON-empty dir.
+        // An empty `~/.afkd/skills` (one the user made, or left behind after clearing
+        // it out) is a valid target — git-clone semantics only refuse a NON-empty dir.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
         std::fs::create_dir_all(home.path().join(".afkd").join("skills"))

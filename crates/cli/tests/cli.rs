@@ -314,9 +314,9 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a fire lands).
     let fired = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
-    // The first has fully bootstrapped under its own lock, creating `~/.afkd/skills`.
     let skills = home.path().join(".afkd").join("skills");
-    let _ = std::fs::remove_dir_all(&skills);
+    std::fs::create_dir_all(&skills).expect("plant the tier by hand");
+    std::fs::remove_dir_all(&skills).expect("remove it again");
     // The second must refuse immediately rather than start a rival supervisor.
     let second = spawn_bare(&home, &[]);
     let second_out = reap(second, Duration::from_secs(10));
@@ -1692,12 +1692,12 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
 }
 
 #[test]
-fn run_bootstraps_a_fresh_home_seeding_config_and_empty_skills() {
-    // ADR-0020 §3/§4, ADR-0062 amendment: a bare `afkd` against a temp `$HOME` with no
-    // pre-existing `~/.afkd` seeds the embedded config template and ensures an empty
-    // `skills/` tier BEFORE loading (and before the supervisor arms) — and creates NO
-    // `skills_system` tier (that reconcile apparatus is retired; bundled skills are
-    // sourced from the binary). We pin HOME at a fresh temp dir (never the developer's
+fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
+    // ADR-0020 §3/§4, ADR-0062 amendment/§13: a bare `afkd` against a temp `$HOME` with
+    // no pre-existing `~/.afkd` seeds the embedded config template BEFORE loading (and
+    // before the supervisor arms) — and creates NEITHER the user `skills/` tier (§13:
+    // it would only ever be empty) NOR a `skills_system` tier (that reconcile
+    // apparatus is retired; bundled skills are sourced from the binary). We pin HOME at a fresh temp dir (never the developer's
     // real `$HOME`) and give no `[PATH]`, so the run bootstraps, then loads the
     // just-seeded default config. We spawn it, wait for the config to appear, then kill
     // it (the seeding precedes any load or supervise).
@@ -1731,7 +1731,11 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_empty_skills() {
     }
 
     assert!(seeded, "run seeded the config into a fresh home");
-    assert!(skills.is_dir(), "the skills/ tier was ensured");
+    assert!(
+        !skills.exists(),
+        "the skills/ tier is not created (ADR-0062 §13) — the seeded config above \
+         proves the bootstrap ran, so this is not vacuous"
+    );
     assert!(
         !home.path().join(".afkd").join("skills_system").exists(),
         "the retired skills_system tier is not created"
@@ -1774,7 +1778,11 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
         seeded,
         "run seeded `$AFKD_HOME/.afkd` even with `$HOME` removed (the §9 escape hatch)"
     );
-    assert!(skills.is_dir(), "the skills/ tier was ensured");
+    assert!(
+        !skills.exists(),
+        "the skills/ tier is not created (ADR-0062 §13) — the seeded config above \
+         proves the bootstrap ran, so this is not vacuous"
+    );
     assert!(
         !home.path().join(".afkd").join("skills_system").exists(),
         "the retired skills_system tier is not created"

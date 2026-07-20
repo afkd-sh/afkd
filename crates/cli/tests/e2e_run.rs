@@ -1347,13 +1347,13 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     );
 }
 
-/// The first-run bootstrap ensures the user `skills` tier and never touches it on a
-/// real `run` (ADR-0062 amendment), through `main.rs`'s `bootstrap_home`: after a
-/// graceful quit the override tier `~/.afkd/skills` is present, a user file pre-planted
-/// there survives untouched, and NO persistent `~/.afkd/skills_system` tier is created
-/// (bundled skills are sourced from the binary, not reconciled to disk).
+/// The first-run bootstrap never touches the user `skills` tier on a real `run`
+/// (ADR-0062 amendment), through `main.rs`'s `bootstrap_home`: after a graceful quit a
+/// user file pre-planted under `~/.afkd/skills` survives untouched in the tier the user
+/// made, and NO persistent `~/.afkd/skills_system` tier is created (bundled skills are
+/// sourced from the binary, not reconciled to disk).
 #[test]
-fn run_ensures_the_skills_tier_and_spares_a_user_file() {
+fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
     let dir = dir_with_config(
         r#"
         service worker {
@@ -1387,14 +1387,54 @@ fn run_ensures_the_skills_tier_and_spares_a_user_file() {
         "no persistent skills_system tier is created"
     );
 
-    // The override tier is present and the user's file is byte-identical.
+    // The tier the USER made is still there and their file is byte-identical.
     assert!(
         dir.path().join(".afkd").join("skills").is_dir(),
-        "the override tier exists"
+        "the hand-made override tier survives"
     );
     assert_eq!(
         std::fs::read_to_string(&user_file).expect("read user override"),
         "do not touch",
         "the user override survives the run untouched"
+    );
+}
+
+/// The counterpart with **nothing** planted (ADR-0062 §13): a real `run` through
+/// `main.rs`'s `bootstrap_home` leaves `~/.afkd/skills` **absent**. The service names
+/// the bundled `trello` skill, so this also proves resolution tolerates the missing
+/// user root — the run reaches its fire and drains cleanly rather than erroring on the
+/// absent tier. The completed fire (the `DONE` sentinel `run_observing` waits for) and
+/// the exit-0 drain are what make the negative assertion non-vacuous: bootstrap
+/// demonstrably ran.
+#[test]
+fn run_does_not_create_the_skills_tier() {
+    let dir = dir_with_config(
+        r#"
+        agent a { worker claude { skills trello } }
+        service worker {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+    let skills = dir.path().join(".afkd").join("skills");
+    assert!(!skills.exists(), "the home starts with no skills tier");
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    assert!(
+        !skills.exists(),
+        "a real run does not create `~/.afkd/skills`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !dir.path().join(".afkd").join("skills_system").exists(),
+        "no persistent skills_system tier is created"
     );
 }

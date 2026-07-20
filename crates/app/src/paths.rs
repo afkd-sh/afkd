@@ -125,7 +125,9 @@ pub(crate) const DAEMON_LOG_OLD_FILENAME: &str = "daemon.log.old";
 /// the `.afkd/skills` path. Plain `~/.afkd`, no XDG vocabulary (owner
 /// instruction).
 ///
-/// The bootstrap only *ensures it exists*, never seeds or overwrites it. Bundled
+/// The bootstrap does **not** create it (ADR-0062 §13), and never seeds or
+/// overwrites it — it exists only once `afkd unpack-skills` or the user puts
+/// content there, and resolution skips it while absent. Bundled
 /// skills are sourced from the binary at run time (a virtual lowest-precedence
 /// root, ADR-0062 amendment) and an override placed here always wins; `afkd
 /// unpack-skills` writes the full bundled set into this tier on demand.

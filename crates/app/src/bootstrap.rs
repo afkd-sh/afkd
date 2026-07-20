@@ -6,8 +6,10 @@
 //! beside it. On every `run`, [`bootstrap_home`] seeds `~/.afkd/`:
 //!
 //! - the config is **fill-missing** (written only when absent, never overwritten);
-//! - the user `~/.afkd/skills` tier (search root 2) is only *ensured to exist* —
-//!   afkd never seeds or overwrites it, so a user override there is safe.
+//! - the user `~/.afkd/skills` tier (search root 2) is **not created** — afkd never
+//!   creates, seeds, or overwrites it, so a user override there is safe. It exists
+//!   only once something puts content in it (`afkd unpack-skills`, or the user by
+//!   hand), and resolution simply skips it while it is absent.
 //!
 //! **Bundled skills are sourced from the binary (ADR-0062 amendment).** The persistent
 //! `~/.afkd/skills_system` reconcile tier is retired: bundled skills reach a run by
@@ -15,10 +17,10 @@
 //! lowest-precedence search root, wired through [`EmbeddedSkills`]). A user who wants
 //! to own the whole set runs `afkd unpack-skills`, which extracts every bundled skill
 //! into `~/.afkd/skills`. So this module no longer reconciles/prunes a system tier;
-//! it just ensures the override tier exists, seeds the config, and provides the embed.
+//! it just seeds the config and provides the embed.
 //!
 //! This module owns that bootstrap concern; the home-path vocabulary it seeds against
-//! (`home_dir`, `AFKD_HOME_SUBDIR`, `CONFIG_FILENAME`, `SKILLS_SUBDIR_LEAF`) is the
+//! (`home_dir`, `AFKD_HOME_SUBDIR`, `CONFIG_FILENAME`) is the
 //! separate config-path concern that lives in the sibling `crate::paths` module.
 
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ use std::sync::Arc;
 
 use afkd_engine::skills::BundledSkills;
 
-use crate::paths::{home_dir, AFKD_HOME_SUBDIR, CONFIG_FILENAME, SKILLS_SUBDIR_LEAF};
+use crate::paths::{home_dir, AFKD_HOME_SUBDIR, CONFIG_FILENAME};
 
 /// The repo's bundled `skills/` tree, **compiled into the binary** (ADR-0020 §4).
 /// `afkd-app` is `crates/app`, so the repo `skills/` is two levels up; this captures
@@ -82,9 +84,9 @@ pub enum BootstrapError {
 }
 
 /// Seed afkd's user home `~/.afkd/` on every `run` (ADR-0020 §3, ADR-0062
-/// amendment): ensure the tree and write the embedded config template if absent
-/// (never overwriting an existing config or the user's `skills` tier). It is
-/// idempotent — a second run on a seeded home writes nothing.
+/// amendment): ensure `~/.afkd/` itself and write the embedded config template if
+/// absent (never overwriting an existing config, and never creating the user's
+/// `skills` tier). It is idempotent — a second run on a seeded home writes nothing.
 ///
 /// This is the `run`-only step (ADR-0020 §3 "why run only"): `validate`/`doctor`
 /// are read-only diagnostics and never call it. `run` calls it **unconditionally**,
@@ -103,24 +105,24 @@ pub fn bootstrap_home() -> Result<(), BootstrapError> {
 /// `home` (so unit tests drive it against a `TempDir` rather than the process
 /// `$HOME`).
 ///
-/// In order (ADR-0020 §3, ADR-0062 amendment):
-/// 1. `create_dir_all` for `<home>/.afkd/` and the user tier `<home>/.afkd/skills/`.
-///    The `skills` tier is only *ensured to exist* here — it is never seeded (bundled
-///    skills are sourced from the binary at run time, ADR-0062 amendment).
+/// In order (ADR-0020 §3, ADR-0062 amendment, ADR-0062 §13):
+/// 1. `create_dir_all` for `<home>/.afkd/` **only**.
 /// 2. Seed `<home>/.afkd/afkd.conf` with the embedded [`CONFIG_TEMPLATE`] iff
 ///    it does **not** already exist (an existing file — edited/empty/malformed — is
 ///    left untouched).
 ///
-/// No skills are materialized here: the persistent `skills_system` reconcile tier is
-/// retired (ADR-0062 amendment). Bundled skills reach a run by being extracted from
-/// the embed into the per-run scratch, and `afkd unpack-skills` writes the full set
-/// into `~/.afkd/skills` on demand.
+/// The user tier `<home>/.afkd/skills/` is **not** created (ADR-0062 §13): it is made
+/// by whatever puts content in it — `afkd unpack-skills`, or the user dropping an
+/// override by hand — never by the bootstrap, which would only ever leave it empty.
+///
+/// No skills are materialized here either: the persistent `skills_system` reconcile
+/// tier is retired (ADR-0062 amendment). Bundled skills reach a run by being extracted
+/// from the embed into the per-run scratch, and `afkd unpack-skills` writes the full
+/// set into `~/.afkd/skills` on demand.
 pub(crate) fn bootstrap_into(home: &Path) -> Result<(), BootstrapError> {
     let afkd_home = home.join(AFKD_HOME_SUBDIR);
-    let skills_root = afkd_home.join(SKILLS_SUBDIR_LEAF);
-    // 1. Ensure the user skills tier (create_dir_all is a no-op when present). It is
-    //    only ensured — never seeded or overwritten.
-    create_dir_all(&skills_root)?;
+    // 1. Ensure the home tree itself (create_dir_all is a no-op when present).
+    create_dir_all(&afkd_home)?;
 
     // 2. Seed the config only when absent — never clobber the user's file.
     let config_path = afkd_home.join(CONFIG_FILENAME);
