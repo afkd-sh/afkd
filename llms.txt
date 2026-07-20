@@ -435,7 +435,6 @@ service noop {
 | `autostart`  | boolean             | no       | `true`                        |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
-| `group`      | string (interpolable), or `none` | no | defining `.conf` basename |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
 A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
@@ -455,21 +454,17 @@ with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
 wrapped in an outermost `in_sandbox NAME`. It introduces no new confinement
 mechanism — see §8.
 
-`group NAME` sets the dashboard bucket a service renders under. Omitting the key
-defaults it to the basename of the `.conf` file the service was defined in — a
-service in the root file groups under `afkd.conf`, one in an `include`d fragment
-under that fragment's name. The value is interpolable, so `group "@{PREFIX}-x"`
-and a `group` inside a foreach loop both substitute. A custom `group` that names the
-same string as another service's file-derived default simply merges into one
-bucket — no error, no warning.
-
-The bare word `group none` opts a service **out** of every bucket: it renders at
-the **top level** of the `afkd top` tree — no group header, no `├─`/`└─` connector,
-drawn as a peer of the group headers in config order (a `group none` service written
-between two grouped ones sits between their headers). It is a parse-time keyword, so
-a quoted `group "none"` is a literal group *named* `none`, and an interpolation that
-resolves to `none` (`group "@{X}"`) stays a literal group — interpolation can never
-produce the top-level sentinel.
+A service's dashboard bucket in the `afkd top` tree is **its namespace** (the
+`ns::` prefix on `service ns::name`): a namespaced `service ops::backup` groups
+under **ops**, and a bare, non-namespaced `service backup` renders at the **top
+level** — no group header, no `├─`/`└─` connector, drawn as a peer of the group
+headers in config order. There is no separate bucket key; "no bucket" is spelled by
+not namespacing. The namespace is part of the service's **qualified identity**
+(`ns::name`), so re-namespacing a running service is an identity change, not an
+edit: on reload the old qualified name **orphans** (🪦, keeps running detached
+from config, its `runs/old-ns::name` history abandoned) and the new one is
+**added** under its new namespace with a fresh run-history — not an in-place
+stale mark.
 
 `icon STRING` sets the service's `afkd top` icon, rendered as `<icon> <name>` in
 the service cell (a 2-cell icon is what pushes member names past their group's
@@ -477,10 +472,11 @@ name, so the tree indents). Omitting it defaults to 🔹, which shows as its war
 twin 🔸 while the service has had a failed fire **or** crashed since it started
 (clearing when the fault does — the fail counter resets and the crash re-arms on
 restart); a custom icon is left alone. The value is any string,
-not just an emoji, and is interpolable like `group`. It is measured with
+not just an emoji, and is interpolable. It is measured with
 `unicode-width`: a value with a control char, one measuring zero cells, or one
-wider than 8 display cells is a load error. Unlike `group`, an icon is cosmetic —
-recolouring a running service is a metadata change, not a re-identification.
+wider than 8 display cells is a load error. Unlike the namespace, an icon is
+cosmetic — recolouring a running service is a metadata change, not a
+re-identification.
 
 > **Removed spellings.** `work_dir` was once `root`, `run` was once `on_trigger`,
 > and the per-fire body was once `steps`. All three old names were removed outright
@@ -544,8 +540,7 @@ startup, use `init`.
 block is silently ignored rather than rejected. Check your spelling of `every`.
 
 ```conf
-service heartbeat {
-  group "monitoring"
+service monitoring::heartbeat {
   trigger interval { every 30m }
   run { run_cmd "echo still alive" }
 }

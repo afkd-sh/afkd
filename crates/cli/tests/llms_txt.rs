@@ -74,7 +74,6 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "autostart",
             "sandbox",
             "instances",
-            "group",
             "icon",
         ],
     ),

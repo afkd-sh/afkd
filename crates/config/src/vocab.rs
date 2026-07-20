@@ -95,7 +95,7 @@ mod tests {
         for expected in [
             "workflow",       // definition kind
             "afkd_reload",    // step keyword
-            "group",          // service key
+            "icon",           // service key
             "worker",         // agent key
             "detached",       // run_cmd key
             "create_parents", // create_dir key

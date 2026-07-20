@@ -55,7 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{Item, RawConst, RawForEach, RawGroup, RawMap};
+use crate::grammar::{Item, RawConst, RawForEach, RawMap};
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
 use crate::raw::{Located, RawConfig};
 use crate::report::Finding;
@@ -469,12 +469,6 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             if let Some(name) = &mut svc.sandbox {
                 interp(name, binding);
             }
-            // Only a `Named` group interpolates; the `none` sentinel and an absent key
-            // are inert (ADR-0066 amendment) — a `map`/`foreach` binding can never
-            // produce the top-level sentinel.
-            if let RawGroup::Named(g) = &mut svc.group {
-                interp(g, binding);
-            }
             if let Some(i) = &mut svc.icon {
                 interp(i, binding);
             }
@@ -838,25 +832,6 @@ mod tests {
             panic!("expected a run_cmd");
         };
         assert_eq!(cmd, "deploy api");
-    }
-
-    #[test]
-    fn foreach_substitutes_the_loop_variable_into_a_group() {
-        // ADR-0066: `group` is walked by the loop pass, so a `group "@{repo}-svc"`
-        // inside a `foreach` body carries the expanded loop variable, not the literal.
-        let cfg = load(
-            "map repos {\n  blog x\n  api y\n}\n\
-             foreach repo hook in repos {\n  \
-               service \"@{repo}\" {\n    \
-                 group \"@{repo}-svc\"\n    \
-                 trigger interval { every 1h }\n    \
-                 run { run_cmd \"true\" }\n  \
-               }\n\
-             }",
-        )
-        .unwrap();
-        assert_eq!(service(&cfg, "blog").group, "blog-svc");
-        assert_eq!(service(&cfg, "api").group, "api-svc");
     }
 
     #[test]

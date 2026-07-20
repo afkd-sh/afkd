@@ -304,11 +304,15 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `autostart`    | `yes`/`no` (bool)              | run at boot; defaults to `true`. `false` seeds the service `Stopped` — it exists but does not fire until manually started (`s`) |
 | `instances`    | `N` (1–10)                     | materialize N independent copies `name (1)…(N)`; each copy's `env` gets `AFKD_INSTANCE` (1-based) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars) |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
-| `group`        | `"<name>"`                     | optional dashboard bucket; interpolable. Absent ⇒ the basename of the defining `.conf` file (`afkd.conf` for a root service, the fragment's name for an `include`d one). A custom name that matches another service's file-derived default merges into one group |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`, so an ambiguous-width or VS16 glyph (e.g. `⚙️`) may render one cell off from the reserved column on a terminal that disagrees with the crate; the default 🔹 is VS16-free |
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 [Workflow steps](#workflow-steps)). All are optional.
+
+A service's **dashboard bucket in the `afkd top` tree view is its namespace**: a
+namespaced `service ops::backup` groups under `ops`, and a bare, non-namespaced
+`service backup` renders at the top level, in no bucket. There is no separate
+bucket key.
 
 ```conf
 service rebuild_docs {

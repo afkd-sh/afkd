@@ -698,16 +698,18 @@ pub struct Service {
     /// that runs it on every exit path (including graceful drain under the run
     /// `StopToken`) is ADR-0012 Slices B/C — not yet executed by the engine.
     pub cleanup: Vec<Step>,
-    /// The dashboard **group** this service renders under (ADR-0066): the bucket the
-    /// collapsible tree view groups it into. **Resolved and never empty** — lowering
-    /// fills the default (the basename of the defining `.conf` file, e.g.
-    /// `afkd.conf` for a root service) when the `group NAME` key is absent, so no
-    /// downstream consumer ever has to know the defaulting rule; a custom `group`
-    /// merges with the file-derived one under the same name.
+    /// The dashboard **group** this service renders under: the bucket the collapsible
+    /// tree view groups it into. Since ADR-0072 step 6 removed the `group` key, this
+    /// **is the service's namespace** — a namespaced `service ops::backup` carries
+    /// `ops`, and a bare, non-namespaced service carries the empty string, which the
+    /// tree renders at the top level, in no bucket (ADR-0066 peer-row render). No
+    /// downstream consumer has to know the derivation: it reads the field.
     ///
-    /// Note: `group` is a newly added public `Service` field (ADR-0066). It is
-    /// **semantic identity**, not a span — a regrouped running service is genuinely
-    /// stale on reload (see [`crate::semantic::StripSpans`]).
+    /// It is **part of the service's qualified identity** (`ns::name`), not a span —
+    /// re-namespacing a running service is an identity change, so on reload the old
+    /// qualified name orphans (🪦, its run-history abandoned) and the new one is added
+    /// under its new namespace, rather than the same service marking stale in place
+    /// (see [`crate::semantic::StripSpans`]).
     pub group: String,
     /// The service's `afkd top` icon, rendered as `<icon> <name>` in the service cell.
     /// Defaults to 🔹 (U+1F539) when the service names none. Unlike [`Self::group`] this

@@ -567,10 +567,10 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
         snapshot.contains(r#""trigger_detail":"interval · every 100ms""#),
         "the snapshot carries the expanded trigger detail from config: {snapshot}"
     );
-    // ADR-0066: the service `group` rides the wire too, defaulting to the basename of
-    // the defining `.conf` — here the seeded `<home>/.afkd/afkd.conf`.
+    // ADR-0072: the service `group` (its namespace) rides the wire too. Service `a` is bare
+    // (un-namespaced), so its group is the empty string — the top-level, no-bucket render.
     assert!(
-        snapshot.contains(r#""group":"afkd.conf""#),
+        snapshot.contains(r#""group":"""#),
         "the snapshot carries the config-derived service group: {snapshot}"
     );
 

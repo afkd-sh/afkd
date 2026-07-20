@@ -250,9 +250,9 @@ pub struct CardModel {
     /// config (ADR-0024 §0.5) — the sandbox/net indicator source, never probed.
     // retained for ADR-0026 sandbox/net indicator (control seam slice consumes it)
     pub confined: bool,
-    /// The service's dashboard group (ADR-0066), seeded from the snapshot — defaults to
-    /// the basename of the defining `.conf`. Empty until stamped by
-    /// `seed_from_snapshot`; the collapsible tree view (a later slice) buckets on it.
+    /// The service's dashboard group — its namespace (ADR-0072), seeded from the
+    /// snapshot. Empty for a bare, non-namespaced service, which the collapsible tree
+    /// view renders at the top level; a namespaced service buckets under it.
     pub group: String,
     /// The service's icon (ADR none — the service `icon` key), rendered `<icon> <name>`
     /// in the service cell. Empty until stamped by `seed_from_snapshot` or a `Changed`;
@@ -680,7 +680,7 @@ pub enum UiIntent {
 pub enum VisibleRow<'a> {
     /// A group header: its name, how many members it holds under the active filter, and
     /// whether it is collapsed. A group name is never empty — an empty-group service
-    /// (`group none`) is a [`VisibleRow::Service`] top-level row, not a header.
+    /// (bare, un-namespaced) is a [`VisibleRow::Service`] top-level row, not a header.
     Group {
         /// The group name (always non-empty).
         name: &'a str,
@@ -691,7 +691,7 @@ pub enum VisibleRow<'a> {
     },
     /// A service row. Usually nested under a group; `last` marks the final visible member
     /// of its group, so the renderer draws a `└─` connector instead of `├─`. When
-    /// `top_level` (a `group none` service, ADR-0066 amendment) it has no parent group, so it
+    /// `top_level` (an un-namespaced service, ADR-0066 amendment) it has no parent group, so it
     /// carries no connector but is indented by the group header's chevron lead-in
     /// (`layout::TREE_TOP_LEVEL_INDENT`) so its icon shares the group-icon column; `last` is
     /// then moot.
@@ -700,7 +700,7 @@ pub enum VisibleRow<'a> {
         card: &'a CardModel,
         /// Whether this is the last visible member of its group. Ignored when `top_level`.
         last: bool,
-        /// Whether this service is in **no** bucket (`group none`): drawn at the top level as a
+        /// Whether this service is in **no** bucket (bare, un-namespaced): drawn at the top level as a
         /// peer of the group headers — no connector, but indented to the group-icon column.
         top_level: bool,
     },
@@ -720,7 +720,7 @@ pub enum VisibleRow<'a> {
         /// activity). The layout width-budgets the label, appends the rail, and renders the
         /// `None` case as the dim+**italic** placeholder.
         line: Option<&'a treeview::PeekLine>,
-        /// Whether the parent service is a top-level (`group none`) row (no connector): the
+        /// Whether the parent service is a top-level (bare, un-namespaced) row (no connector): the
         /// peek then indents by just the body bar, not a group guide + body bar.
         top_level: bool,
         /// Whether the parent service is the **last** visible member of its group — so the
@@ -1265,7 +1265,7 @@ pub struct UiState {
     /// collapsed — and because a re-attach reseeds the model wholesale, a reconnect boots
     /// fully collapsed too (a group the user expanded is re-collapsed on reseed; a reload
     /// fold never touches the set, so an expand survives it — within-session persistence).
-    /// A top-level (`group none`) service has no group name and never enters the set — its
+    /// A top-level (bare, un-namespaced) service has no group name and never enters the set — its
     /// collapse keys are inert. Mutated only through
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
     /// [`is_collapsed`](UiState::is_collapsed).
@@ -1617,7 +1617,7 @@ impl DashboardModel {
     /// collapse-by-default (ADR-0066) is the leading **group header** — its members are
     /// hidden, so there is no member row to land on, and a group header is itself
     /// actionable (a group hotkey fans to its members, and `l` expands it). A model whose
-    /// leading row is a top-level `group none` service boots on that service instead —
+    /// leading row is a top-level un-namespaced service boots on that service instead —
     /// still an actionable row. Called from [`seed`](Self::seed), which is also the
     /// reconnect reseed path, so a re-attach boots the same way. `g`/[`SelectFirst`]
     /// (UiIntent::SelectFirst) also targets row 0.
@@ -1810,9 +1810,9 @@ impl DashboardModel {
     /// header per group, followed — unless the group is collapsed — by one
     /// [`VisibleRow::Service`] per member, in config order. Groups appear in **first-member
     /// config order** (no sorting); members keep config order within a group. An
-    /// **empty-group** card (`group none`, ADR-0066 amendment) is instead a **top-level
+    /// **empty-group** card (un-namespaced, ADR-0066 amendment) is instead a **top-level
     /// peer row** — a bare [`VisibleRow::Service`] with `top_level: true` and no header
-    /// above it, taking its place in the same first-appearance sequence (so a `group none`
+    /// above it, taking its place in the same first-appearance sequence (so an un-namespaced
     /// service written between two project files sits between their headers). The `/`
     /// filter applies via [`visible_cards`], matching **service and group names**
     /// (ADR-0064): a group with no matching member and a non-matching name does not appear.
@@ -1847,7 +1847,7 @@ impl DashboardModel {
 
     /// Bucket `cards` (config order) into the interleaved group/top-level row sequence
     /// shared by [`visible_rows`](Self::visible_rows) (the view) and a filtered view's
-    /// force-expand. A top-level (`group none`)
+    /// force-expand. A top-level (bare, un-namespaced)
     /// service takes its own first-appearance slot among the group headers; a named group is
     /// find-or-created (skipping `Top` entries); an empty-group card pushes its own `Top`
     /// entry. When `all_expanded` is set (measurement, or a filtered view force-expanding
@@ -1955,7 +1955,7 @@ impl DashboardModel {
     }
 
     /// Fold the **visible** members of the group named `name` into a [`GroupRollup`]
-    /// (ADR-0066/ADR-0064). A group name is never empty — a `group none` service is a
+    /// (ADR-0066/ADR-0064). A group name is never empty — an un-namespaced service is a
     /// top-level row, not a member of any group, so it contributes to no rollup.
     /// Re-derived from the model
     /// by name rather than carried on [`VisibleRow::Group`] (which stays `Copy`, holding
@@ -2042,7 +2042,7 @@ impl DashboardModel {
 
     /// The cards an operator key acts on given the current selection (ADR-0064) — the seam
     /// that turns "the selected row" into "the cards a group op targets". A selected
-    /// **service** row is its one card (including a top-level `group none` row — its own
+    /// **service** row is its one card (including a top-level un-namespaced row — its own
     /// target); a selected **group** header is every member of that group, re-derived by name
     /// exactly as [`group_rollup`](Self::group_rollup) does (so it holds for a **collapsed**
     /// group — collapse hides rows, never [`visible_cards`](Self::visible_cards)); an empty
@@ -2571,7 +2571,7 @@ impl DashboardModel {
     }
 
     /// The stable identity of the selected row before a bulk fold, as `(group, service)`:
-    /// a group header ⇒ `(Some(name), None)`; a top-level (`group none`) service ⇒
+    /// a group header ⇒ `(Some(name), None)`; a top-level (bare, un-namespaced) service ⇒
     /// `(None, Some(name))`; a grouped service ⇒ `(Some(group), Some(name))`; an empty set ⇒
     /// `(None, None)`. Owned strings so the `visible_rows()` borrow ends before the fold
     /// mutates `self.ui`. See [`settle_after_group_fold`](Self::settle_after_group_fold).
@@ -5932,7 +5932,7 @@ mod tests {
 
     #[test]
     fn empty_group_cards_render_as_top_level_rows() {
-        // ADR-0066 amendment: a card with an empty group (`group none`) is a top-level peer
+        // ADR-0066 amendment: a card with an empty group (bare, un-namespaced) is a top-level peer
         // row — a bare `VisibleRow::Service { top_level: true }` with NO header above it, and
         // no synthetic `(ungrouped)` group anywhere in the tree.
         let mut m = grouped();
@@ -5959,7 +5959,7 @@ mod tests {
 
     #[test]
     fn top_level_row_sits_between_two_group_headers_in_config_order() {
-        // ADR-0066 amendment: a `group none` service takes its own first-appearance slot, so
+        // ADR-0066 amendment: an un-namespaced service takes its own first-appearance slot, so
         // one written BETWEEN two grouped services lands between their headers — not hoisted
         // to the top or sunk to the bottom.
         let mut m = DashboardModel::seed(
@@ -6230,7 +6230,7 @@ mod tests {
         assert_eq!(m.visible_rows().len(), before, "the peek closed");
     }
 
-    /// A single top-level (`group none`) service, for the activity-peek tests — row 0 is the
+    /// A single top-level (bare, un-namespaced) service, for the activity-peek tests — row 0 is the
     /// service itself (no group header), so `select_initial` lands on it and `ToggleCollapse`
     /// peeks it.
     fn peekable() -> DashboardModel {
@@ -6768,8 +6768,8 @@ mod tests {
     #[test]
     fn groups_open_collapsed_by_default() {
         // A freshly seeded dashboard renders every group collapsed — only the group
-        // headers (and any top-level `group none` row) appear, no grouped member. Drift 1:
-        // there is no synthetic ungrouped bucket; a `group none` service is a visible
+        // headers (and any top-level un-namespaced row) appear, no grouped member. Drift 1:
+        // there is no synthetic ungrouped bucket; an un-namespaced service is a visible
         // top-level row.
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -6783,7 +6783,7 @@ mod tests {
         );
         m.cards[0].group = "web.conf".to_string();
         m.cards[1].group = "web.conf".to_string();
-        m.cards[2].group = String::new(); // group none — a top-level row
+        m.cards[2].group = String::new(); // empty group — a top-level row
         m.cards[3].group = "workers.conf".to_string();
         m.select_initial();
         let rows = m.visible_rows();

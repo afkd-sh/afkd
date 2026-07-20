@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{RawGroup, RawMap, RawService};
+use crate::grammar::{RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
@@ -605,20 +605,13 @@ fn lower_services(
             });
             continue;
         };
-        // Derive the dashboard group. An explicit `group NAME` wins verbatim, and the
-        // bare-word `group none` sentinel lowers to the empty top-level group (ADR-0066
-        // amendment — `""` renders as a peer of the group headers, in no bucket). With
-        // no explicit `group`, ADR-0072 step 5 makes a namespaced service group under
-        // its namespace (`service ops::backup` → group `ops`); a non-namespaced service
-        // falls back to the basename of its defining `.conf` file (ADR-0066). Read
-        // `svc.namespace`/`svc.file` immutably here, before `svc.name`/`svc.file` are
-        // moved into the `Located` wrapper below.
-        let group = match svc.group {
-            RawGroup::Named(g) => g,
-            RawGroup::None => String::new(),
-            RawGroup::Absent if !svc.namespace.is_empty() => svc.namespace.clone(),
-            RawGroup::Absent => basename_of(&svc.file),
-        };
+        // The dashboard group *is* the service's namespace (ADR-0072 step 6 removed the
+        // `group` key). A namespaced service (`service ops::backup`) groups under its
+        // namespace `ops`; a bare, non-namespaced service carries the empty namespace,
+        // which renders at the top level as a peer of the group headers, in no bucket
+        // (ADR-0066 peer-row render). Read `svc.namespace` immutably here, before
+        // `svc.name` is moved into the `Located` wrapper below.
+        let group = svc.namespace.clone();
         // Default the icon to 🔹 when the service names none; an explicit `icon STRING`
         // wins verbatim but is checked for the layout-hostile shapes (control chars,
         // zero-width, wider than the cap) with the fault located at the service's origin
@@ -664,15 +657,6 @@ fn lower_services(
         });
     }
     services
-}
-
-/// The basename of a service's defining `.conf` file, used as the default dashboard
-/// group (ADR-0066). A `PathBuf::new()` placeholder — a file that never got spliced,
-/// unreachable on any real load — yields the empty string rather than panicking.
-fn basename_of(p: &Path) -> String {
-    p.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// Judge an **explicit** service icon against the three layout-safety rules, returning
@@ -3246,8 +3230,8 @@ mod tests {
         assert!(cfg.bind.unwrap().password_none);
     }
 
-    /// Quotedness is load-bearing (the `group none` rule, one seam on): a quoted
-    /// `password "none"` is a literal six-letter password, not the sentinel.
+    /// Quotedness is load-bearing here (the sole DSL seam where it decides meaning): a
+    /// quoted `password "none"` is a literal six-letter password, not the sentinel.
     #[test]
     fn quoted_password_none_is_a_literal() {
         let cfg = load("bind {\n  listen \"127.0.0.1:8787\"\n  password \"none\"\n}\n").unwrap();

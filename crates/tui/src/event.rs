@@ -171,7 +171,7 @@ pub enum ServiceEvent {
         confined: bool,
         /// The dashboard group (ADR-0066) — buckets the new card on first render. Carrying
         /// the real group (not `""`) is what keeps a reload-added service under its true
-        /// header instead of hoisting it to the top level (the `group none` opt-out, ADR-0066
+        /// header instead of hoisting it to the top level (the un-namespaced opt-out, ADR-0066
         /// amendment).
         group: String,
         /// The service icon — paints the service cell (parity with `Changed`; without it the

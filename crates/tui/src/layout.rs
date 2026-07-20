@@ -77,7 +77,7 @@ pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
 /// sibling of [`TREE_CHEVRON_COLLAPSED`], shared by both trees.
 pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 
-/// The indent a **top-level** (`group none`) list row spends before its icon: the chevron
+/// The indent a **top-level** (bare, un-namespaced) list row spends before its icon: the chevron
 /// lead-in a group header spends before *its* icon (`⊟`/`⊞` + a space, two cells), rendered
 /// as pure blank because a top-level service has no subtree to collapse. Keeping the two
 /// widths equal is what puts an ungrouped service's 🔹 in the same column as a group's 📜, so
@@ -591,7 +591,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
                 // visible member of the group, `├─ ` otherwise. It is part of the flex Service
                 // cell, which grows to fill the leftover width, so it never clips. A **top-level**
-                // (`group none`) row has no parent group, so it carries no connector — but it does
+                // (bare, un-namespaced) row has no parent group, so it carries no connector — but it does
                 // carry [`TREE_TOP_LEVEL_INDENT`], the blank the chevron lead-in occupies on a
                 // group header, so its icon lands in the group-icon column: a peer of the group
                 // headers reads as one shared top column (ADR-0066 amendment).
@@ -719,7 +719,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
 ///
 /// `connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""` for the
 /// pinned header). It is *not* a "top-level means empty" rule: the list resolves a top-level
-/// (`group none`) row to [`TREE_TOP_LEVEL_INDENT`] instead, so only the header renders flush at
+/// (bare, un-namespaced) row to [`TREE_TOP_LEVEL_INDENT`] instead, so only the header renders flush at
 /// column 0. Everything else — the REAL badge (even during a drain, ADR-0026),
 /// the three-clock badge elapsed, the `Last Activity`/`Next` cells, and the orphan/stale
 /// markers (suppressed while quitting) — is derived here from the card + render `now`.
@@ -1071,16 +1071,13 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     }
 }
 
-/// The icon for a group header (ADR-0066): 📜 for a **file-derived** group, 📦 for a
-/// **custom** one. A file-derived group's name is a `.conf` file, and that file *is* a
-/// declaration — a script, not a directory — so 📜 ("the document that declared them")
-/// fits better than 📁 ("a folder of things"). The client cannot see the config layer's
-/// resolution, so it infers: the config layer defaults an otherwise-ungrouped service's
-/// `group` to the basename of its defining file, so a name ending in `.conf` is
-/// file-derived — this is the sole reason the `.conf` suffix is kept on the default group
-/// name, rather than stripped. A group name is never empty (a `group none` service is a
-/// top-level row, not a header), so the 📦 branch is reached only by a custom, non-`.conf`
-/// group name. Both emoji have
+/// The icon for a group header (ADR-0066): 📜 for a group whose name ends in `.conf`, 📦
+/// for any other. Since ADR-0072 step 6 made the namespace the sole bucket, every real
+/// production group name is a bare namespace identifier (never a `.conf` basename), so in
+/// practice every header renders 📦; the 📜 branch survives only for the layout unit-test
+/// fixtures that stamp a `.conf` group name directly. A group name is never empty (a
+/// bare, non-namespaced service is a top-level row, not a header), so a header always
+/// carries a non-empty name. Both emoji have
 /// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so the
 /// group cell measures the icon with `unicode-width` and gets a stable width.
 /// Shared with the shell so the inference lives in one place.
@@ -1096,7 +1093,7 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
 /// drawn so the peek's `▏` body bar descends from the parent service's **icon** — under the
 /// icon's last cell, where every other tree guide hangs off its node. For a **grouped** member
 /// it leads with the group guide — a `│  ` continuation while a sibling member follows below
-/// (`!last`), else three blanks — while a **top-level** (`group none`) service leads with the
+/// (`!last`), else three blanks — while a **top-level** (bare, un-namespaced) service leads with the
 /// same [`TREE_TOP_LEVEL_INDENT`] its service row carries (no group column exists to continue,
 /// but the peek must descend from the *indented* icon). After the guide it reserves the parent's icon
 /// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
@@ -1507,7 +1504,7 @@ mod tests {
         );
         // Stamp a real group so the seed renders as one `📜 afkd.conf` header over its two
         // members. A bare `CardModel::seed` leaves `group` empty, which now means the top
-        // level (`group none`) — an unstamped seed would drop the leading header these tests
+        // level (bare, un-namespaced) — an unstamped seed would drop the leading header these tests
         // pin. Production cards always carry a group.
         for card in &mut m.cards {
             card.group = "afkd.conf".to_string();
@@ -2526,7 +2523,7 @@ mod tests {
     #[test]
     fn group_icon_is_scroll_for_conf_and_package_otherwise() {
         // A file-derived group (`.conf` suffix) renders 📜; a custom group renders 📦.
-        // An empty-group (`group none`) card produces NO group cell — it is a top-level row
+        // An empty-group (bare, un-namespaced) card produces NO group cell — it is a top-level row
         // (ADR-0066 amendment), so only the two real groups appear as headers.
         let mut m = grouped();
         m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
@@ -2548,7 +2545,7 @@ mod tests {
 
     #[test]
     fn top_level_row_icon_aligns_under_the_group_header_icon() {
-        // ADR-0066 amendment: a `group none` card renders as a peer of the group headers, so its
+        // ADR-0066 amendment: an un-namespaced card renders as a peer of the group headers, so its
         // icon shares the group-icon column — no `├─`/`└─` connector, but the chevron lead-in's
         // width spent as blank. A grouped member stays one step in at its 3-cell connector, so
         // the hierarchy reads top column → nested. Its row kind stays `Service`, so it takes the
@@ -2939,7 +2936,7 @@ mod tests {
         );
     }
 
-    /// A one-card model whose single service is a top-level (`group none`) row, so the
+    /// A one-card model whose single service is a top-level (bare, un-namespaced) row, so the
     /// service row is `v.rows[0]` — the fixture for the `Next`-cell tests, which set the
     /// card's badge / `next_fire_at` / `is_poller` by hand (the same posture as the
     /// `in_flight_since` tests above).
@@ -3596,7 +3593,7 @@ mod tests {
             .collect();
         let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         let v = view(&m, m.started);
-        // 40 empty-group (`group none`) services each render as a top-level row, with no
+        // 40 empty-group (bare, un-namespaced) services each render as a top-level row, with no
         // group header — so 40 rows, one per service.
         assert_eq!(v.rows.len(), 40);
         let sr = service_rows(&v);
@@ -5593,7 +5590,7 @@ mod tests {
         assert_eq!(format_two_units(3, 'd', 0, 'h'), "3d");
     }
 
-    /// Open the activity peek on a single top-level (`group none`) service carrying one trace
+    /// Open the activity peek on a single top-level (bare, un-namespaced) service carrying one trace
     /// node labelled `label`, returning the model ready to lay out.
     fn peeked_service(label: &str) -> DashboardModel {
         peeked_service_detail(label, "")
@@ -6213,7 +6210,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             now,
-            // Empty group ⇒ top-level (`group none`), so the list row carries no tree connector
+            // Empty group ⇒ top-level (bare, un-namespaced), so the list row carries no tree connector
             // — only the top-level indent, which is the single permitted difference below.
             vec![CardModel::seed("宽字符服务_afkd_selfdev", "trello", false)],
         );

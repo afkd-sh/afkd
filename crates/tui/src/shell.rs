@@ -1966,7 +1966,7 @@ fn peek_line_style(empty: bool, _color: bool) -> Style {
 ///     the *same* plain style a normal unselected service row's gutter reads, so the `│` column
 ///     runs unbroken and the two can't drift into a second colour map — then the body
 ///     (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder).
-///   - otherwise (a **top-level** `group none` peek whose gutter leads straight with `▏ `, or a
+///   - otherwise (a **top-level** un-namespaced peek whose gutter leads straight with `▏ `, or a
 ///     degenerate line with no body bar) ⇒ one span, today's single dim run — byte-identical, so
 ///     nothing changes for a guideless peek.
 ///
@@ -1999,7 +1999,7 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 ///
 ///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (reset fg / plain)
 ///     then the content (raw, inherits the line).
-///   - a **top-level** `group none` row (a blank indent, so no `├─`/`└─` to match) ⇒ one raw
+///   - a **top-level** un-namespaced row (a blank indent, so no `├─`/`└─` to match) ⇒ one raw
 ///     span carrying the indent, styled as one piece — an emoji icon never starts with
 ///     `├─`/`└─`, so there is no false split.
 ///
@@ -4242,7 +4242,7 @@ mod tests {
             );
         }
 
-        // A top-level (`group none`) row has no connector — one raw span, byte-identical to
+        // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
         // today's single-string cell; an emoji icon never opens a false split.
         let flat = service_prefix_spans("🔹   harbour_dev", true);
         assert_eq!(flat.len(), 1, "a connector-less row stays one span");
@@ -7202,7 +7202,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)], // top-level (group none)
+            vec![CardModel::seed("svc", "manual", false)], // top-level (un-namespaced)
         );
         m.apply_trace(
             "svc",
@@ -9423,7 +9423,7 @@ mod tests {
         );
 
         // The selected `svc` row reserves no gutter of its own: its content starts at the
-        // top-level tree indent (`svc` is a `group none` card, so its icon aligns with the group
+        // top-level tree indent (`svc` is an un-namespaced card, so its icon aligns with the group
         // headers' — tree structure, not a selection gutter), and column 0 still carries the
         // selection bar — `REVERSED` at this `color=false` render — proving the bar reaches
         // column 0 regardless.
@@ -9503,7 +9503,7 @@ mod tests {
         // must start their Service content in the exact same column. `multi_service_model`
         // selects row 0 (`alpha`); `bravo`/`charlie` are unselected. Scan each row's first
         // non-blank column and assert they coincide — at the top-level tree indent every one of
-        // these `group none` rows carries, with no *extra* per-row indent for the bar.
+        // these un-namespaced rows carries, with no *extra* per-row indent for the bar.
         use crate::layout::TREE_TOP_LEVEL_INDENT;
         use unicode_width::UnicodeWidthStr;
         let (w, h) = (100u16, 24u16);
@@ -10376,7 +10376,7 @@ mod tests {
         );
     }
 
-    /// The drain paint fixture: three **top-level** (`group none`) services with adversarial
+    /// The drain paint fixture: three **top-level** (bare, un-namespaced) services with adversarial
     /// names — a wide-unicode one, a long ASCII one, a short one — each folded to a real
     /// `Stopping` (from `ServiceEvent::Draining`, as the engine does when it drains every
     /// running service). `quitting` picks whether the model also took the drain edge; the two
@@ -10468,7 +10468,7 @@ mod tests {
             cell_mod(quit_buf, qx, qy).contains(Modifier::BOLD),
             "the drain frame's selected row bolds as the palette-independent second cue"
         );
-        // The drain row starts at the top-level tree indent its `group none` card carries — and
+        // The drain row starts at the top-level tree indent its un-namespaced card carries — and
         // nothing further in, so no stray *selection* gutter column reappears (selection is
         // style-only).
         use crate::layout::TREE_TOP_LEVEL_INDENT;

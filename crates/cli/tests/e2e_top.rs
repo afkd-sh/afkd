@@ -87,9 +87,9 @@ fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(".afkd").join("sock")
 }
 
-/// Attach `afkd top` and expand the leading file-derived group header so its member rows
+/// Attach `afkd top` and expand the leading namespace group header so its member rows
 /// render. Groups default **collapsed** (ADR-0066) and boot selects the header, so the
-/// client opens on a `⊞ 📜 afkd.conf` header with its members hidden — most render/control
+/// client opens on a `⊞ 📦 grp` header with its members hidden — most render/control
 /// cases need the members visible. Waiting for the collapsed chevron confirms the attach
 /// rendered, then `l` (GroupExpand) on the boot-selected header opens it. A case that drives
 /// a per-service key (`o`/`i`/`t`, or a footer that names the selected service) follows
@@ -116,7 +116,7 @@ fn attach_and_expand(dir: &std::path::Path) -> CapturedTui {
 fn top_attaches_seeds_and_round_trips_a_control() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -195,7 +195,7 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
     let dir = dir_with_config(
         r#"
         keys { overview { service_stop d } }
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -255,7 +255,7 @@ fn top_footer_and_help_show_the_rebound_key() {
     let dir = dir_with_config(
         r#"
         keys { overview { service_stop d } }
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -345,7 +345,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // row's line *ends with* the bare countdown token, while the age cell ends `… ago`.)
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 5s }
           run { run_cmd "true" }
         }
@@ -419,7 +419,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
 fn top_renders_the_next_countdown_in_the_two_unit_form() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 2m }
           run { run_cmd "true" }
         }
@@ -504,7 +504,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
 fn top_split_shows_header_tree_and_log_and_tab_switches_focus() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run {
             run_cmd "echo SIB''LINGOUT"
@@ -583,7 +583,7 @@ fn top_split_shows_header_tree_and_log_and_tab_switches_focus() {
 fn top_zoom_maximizes_the_focused_pane_and_toggles_back() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run {
             run_cmd "echo SIB''LINGOUT"
@@ -687,7 +687,7 @@ fn top_zoom_maximizes_the_focused_pane_and_toggles_back() {
 fn top_scope_follows_the_tree_cursor_across_nodes() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run {
             run_cmd "echo A''OUT"
@@ -795,7 +795,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
     }
     let config = format!(
         r#"
-        service svc {{
+        service grp::svc {{
           trigger interval {{ every 300ms }}
           run {{
 {run}          }}
@@ -872,7 +872,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
 fn top_default_icon_flips_to_warning_on_a_failed_fire() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run { run_cmd "false" }
         }
@@ -946,7 +946,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_fire() {
 fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           run { run_cmd "sleep 1; false" }
         }
@@ -1044,7 +1044,7 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           run { run_cmd "echo ALIVE''MARK" }
         }
@@ -1124,7 +1124,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
 fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           run { run_cmd "echo COLD''OUT; false" }
         }
@@ -1148,7 +1148,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     firing.send(b"j");
     firing.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
-    let runs = dir.path().join(".afkd").join("runs").join("svc");
+    let runs = dir.path().join(".afkd").join("runs").join("grp::svc");
     let run_log_has_mark = || {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1234,7 +1234,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
 fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           init { if not is_dir ".afkd" { run_cmd "echo NEVER" } }
           run { run_cmd "echo FIRELEAF''MARK; false" }
@@ -1249,7 +1249,7 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     );
 
     // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
-    let runs = dir.path().join(".afkd").join("runs").join("svc");
+    let runs = dir.path().join(".afkd").join("runs").join("grp::svc");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1329,7 +1329,7 @@ fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
 
     let dir = dir_with_config(
         r#"
-        service busy {
+        service grp::busy {
           trigger none
           run { run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo" }
         }
@@ -1372,7 +1372,7 @@ fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
 
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential).
-    let runs = dir.path().join(".afkd").join("runs").join("busy");
+    let runs = dir.path().join(".afkd").join("runs").join("grp::busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1579,7 +1579,7 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
 fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run { run_cmd "echo FAI''LOUT; false" }
         }
@@ -1648,8 +1648,8 @@ fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
 }
 
 /// A **group** operator key fans out to every member over the real socket (ADR-0064): a
-/// daemon with two autostart `interval { every 1h }` services (both default to the
-/// `afkd.conf` group, both settle `Idle`); the client attaches, selects the group header
+/// daemon with two autostart `interval { every 1h }` services (both in the `grp` namespace,
+/// both settle `Idle`); the client attaches, selects the group header
 /// (`g` → `SelectFirst`, which lands on row 0), and a single `x` sends **two** `Stop`
 /// commands — one per member — over the one connection. Both rows settle `Stopped`,
 /// proving N commands reach the daemon from one keypress. `q` detaches (exit 0); the
@@ -1658,11 +1658,11 @@ fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
 fn top_group_key_fans_out_to_every_member() {
     let dir = dir_with_config(
         r#"
-        service alpha {
+        service grp::alpha {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service beta {
+        service grp::beta {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -1676,7 +1676,7 @@ fn top_group_key_fans_out_to_every_member() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // Both members settle `Idle` under the (now-expanded) `afkd.conf` group header.
+    // Both members settle `Idle` under the (now-expanded) `grp` namespace group header.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("alpha")
             && s.contains("beta")
@@ -1726,18 +1726,15 @@ fn top_group_key_fans_out_to_every_member() {
 fn top_l_and_h_bulk_fold_every_group() {
     let dir = dir_with_config(
         r#"
-        service one {
-          group "alpha"
+        service alpha::one {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service two {
-          group "alpha"
+        service alpha::two {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service three {
-          group "beta"
+        service beta::three {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -1828,7 +1825,7 @@ fn top_l_and_h_bulk_fold_every_group() {
 fn top_two_clients_concurrently_control_a_service() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -1905,7 +1902,7 @@ fn top_two_clients_concurrently_control_a_service() {
 fn top_with_no_daemon_exits_one_with_a_pointer() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -1940,7 +1937,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
     let dir = dir_with_config(
         r#"
         top { password "s3cret" }
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -1982,7 +1979,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 fn top_tcp_without_a_stored_password_never_prompts() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2023,7 +2020,7 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 fn top_ctrl_r_reloads_the_daemon_config() {
     let dir = dir_with_config(
         r#"
-        service a {
+        service grp::a {
           init { run_cmd "touch a.marker" }
           trigger interval { every 1h }
           run { run_cmd "true" }
@@ -2050,12 +2047,12 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service a {
+        service grp::a {
           init { run_cmd "touch a.marker" }
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service b {
+        service grp::b {
           init { run_cmd "touch b.marker" }
           trigger interval { every 2h }
           run { run_cmd "true" }
@@ -2111,11 +2108,11 @@ fn top_ctrl_r_reloads_the_daemon_config() {
 fn top_ctrl_r_orphans_a_removed_running_service() {
     let dir = dir_with_config(
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2143,7 +2140,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2190,11 +2187,11 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
 fn top_late_attach_snapshots_an_orphan() {
     let dir = dir_with_config(
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2223,7 +2220,7 @@ fn top_late_attach_snapshots_an_orphan() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2272,11 +2269,11 @@ fn top_late_attach_snapshots_an_orphan() {
 fn top_ctrl_r_marks_a_changed_running_service_stale() {
     let dir = dir_with_config(
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2303,11 +2300,11 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "echo adopted" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2360,11 +2357,11 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 fn top_late_attach_snapshots_a_stale_service() {
     let dir = dir_with_config(
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2392,11 +2389,11 @@ fn top_late_attach_snapshots_a_stale_service() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service victim {
+        service grp::victim {
           trigger interval { every 1h }
           run { run_cmd "echo adopted" }
         }
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2447,11 +2444,11 @@ fn top_late_attach_snapshots_a_stale_service() {
 fn top_ctrl_r_drops_a_removed_stopped_service() {
     let dir = dir_with_config(
         r#"
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service ghost {
+        service grp::ghost {
           autostart false
           trigger interval { every 1h }
           run { run_cmd "true" }
@@ -2477,7 +2474,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service keep {
+        service grp::keep {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2552,18 +2549,18 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     detach_and_drain(tui, daemon2);
 }
 
-/// A daemon runs one autostart `interval { every 1h }` service `svc` under `group alpha`;
-/// the client attaches and renders `svc` beneath the `alpha` header. The on-disk config is
-/// rewritten to `group omega`, and `Ctrl-R` is sent: the reconcile carries `svc`'s fresh
-/// metadata across the split (`changed`), so the client's row moves under the `omega`
-/// header. A **second** client attaching *after* the reload also sees `omega` — proving the
-/// daemon's late-attach snapshot table was fixed, not just the live broadcast.
+/// `Ctrl-R` **re-namespacing** a running service is a genuine identity change over the wire
+/// (ADR-0072: the namespace is semantic identity). A daemon runs one autostart `interval {
+/// every 1h }` service `alpha::svc`; the client attaches and renders it beneath the `alpha`
+/// header. The on-disk config is rewritten to `omega::svc` — a **different** qualified name —
+/// and `Ctrl-R` is sent: the reconcile does not silently move the row, it **orphans** the
+/// vanished `alpha::svc` (the 🪦 marker lights, the old row survives because the process keeps
+/// running) and **adds** `omega::svc` under a fresh `omega` header.
 #[test]
-fn top_ctrl_r_regroups_a_running_service() {
+fn top_ctrl_r_re_namespaces_a_running_service() {
     let dir = dir_with_config(
         r#"
-        service svc {
-          group "alpha"
+        service alpha::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2577,67 +2574,52 @@ fn top_ctrl_r_regroups_a_running_service() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // `svc` settles Idle beneath its (now-expanded) `alpha` group header.
+    // `alpha::svc` settles Idle beneath its (now-expanded) `alpha` namespace header.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha")
-            && s.contains("svc")
-            && s.contains("Idle")),
-        "the client never rendered `svc` Idle under the `alpha` group; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("alpha::svc") && s.contains("Idle")),
+        "the client never rendered `alpha::svc` Idle under the `alpha` group; last screen:\n{}",
         tui.screen()
     );
 
-    // Rewrite the config to move `svc` into `group omega`, then reload. The regroup makes
-    // `svc` stale (group is semantic identity), so the reconcile ships its fresh metadata.
+    // Rewrite the config to re-namespace `svc` from `alpha` to `omega`, then reload. The
+    // namespace is part of the service's qualified identity, so this is not a metadata tweak
+    // to one service — it removes `alpha::svc` and introduces `omega::svc`.
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service svc {
-          group "omega"
+        service omega::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
         "#,
     )
-    .expect("rewrite config to regroup svc");
+    .expect("rewrite config to re-namespace svc");
 
     tui.send(b"\x12");
-    // The changed service's metadata crosses the reload: `alpha` is gone and the new `omega`
-    // header appears (a reload-added group, so collapsed by default — ADR-0066).
+    // The re-namespace crosses the reload: the new `omega` header appears and the vanished
+    // `alpha::svc` lights the 🪦 orphan marker (it keeps running, so its row survives).
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("omega") && !s.contains("alpha")),
-        "Ctrl-R never moved `svc` off the `alpha` group; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("omega") && s.contains("🪦")),
+        "Ctrl-R never re-namespaced svc (no omega header + 🪦 orphan); last screen:\n{}",
         tui.screen()
     );
-    // `omega` boots collapsed; expand it (the selection sits on the leading header) to reveal
-    // the moved `svc` row under it.
-    tui.send(b"l");
+    // Expand every group to reveal the re-added `omega::svc` connector-indented under its new
+    // header — the added half of the identity change.
+    tui.send(b"L");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("omega")
-            && s.contains("svc")
-            && !s.contains("alpha")),
-        "Ctrl-R never moved `svc` under its new `omega` group; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.lines().any(
+            |l| l.contains("omega::svc") && (l.contains("├─") || l.contains("└─"))
+        )),
+        "the re-added `omega::svc` never rendered under the `omega` header; last screen:\n{}",
         tui.screen()
     );
 
-    // A second client attaching AFTER the reload snapshots the merged metadata: it too shows
-    // `svc` under `omega`, never the stale `alpha` — the daemon's late-attach table was fixed.
-    let late = attach_and_expand(dir.path());
-    assert!(
-        late.wait_until(BUDGET, |s| s.contains("omega")
-            && s.contains("svc")
-            && !s.contains("alpha")),
-        "a late-attaching client snapshotted the stale `alpha` group; last screen:\n{}",
-        late.screen()
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
     );
-
-    for client in [tui, late] {
-        client.send(b"q");
-        assert_eq!(
-            client.wait_exit(BUDGET).status.code(),
-            Some(0),
-            "the client detaches with exit 0"
-        );
-    }
     signal_child(&daemon, libc::SIGINT);
     assert_eq!(
         wait_or_kill(daemon, BUDGET).status.code(),
@@ -2646,22 +2628,21 @@ fn top_ctrl_r_regroups_a_running_service() {
     );
 }
 
-/// ADR-0066 amendment over the wire: a `group none` service renders at the **top level**
-/// of the tree — no header above it, no `├─`/`└─` connector, its icon in the same column as
-/// a group header's folder icon — a peer of the group headers. Its grouped sibling still renders under its own `📦 chores`
-/// header. The top-level row is a real, actionable service: selecting it and sending `x`
-/// stops only it, leaving the grouped sibling `Idle` (it is its own target, not a group).
+/// ADR-0066 (as amended by ADR-0072) over the wire: a bare, un-namespaced service renders at
+/// the **top level** of the tree — no header above it, no `├─`/`└─` connector, its icon in the
+/// same column as a group header's folder icon — a peer of the group headers. Its namespaced
+/// sibling still renders under its own `📦 chores` header. The top-level row is a real,
+/// actionable service: selecting it and sending `x` stops only it, leaving the grouped sibling
+/// `Idle` (it is its own target, not a group).
 #[test]
-fn top_group_none_renders_a_service_at_the_top_level() {
+fn top_bare_service_renders_at_the_top_level() {
     let dir = dir_with_config(
         r#"
-        service groomed {
-          group "chores"
+        service chores::groomed {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
         service nightly {
-          group none
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2676,7 +2657,7 @@ fn top_group_none_renders_a_service_at_the_top_level() {
 
     let tui = attach_and_expand(dir.path());
     // `groomed` settles under its (now-expanded) `chores` header; `nightly` settles at the
-    // top level (a `group none` row is always visible — it has no header to collapse).
+    // top level (a bare, un-namespaced row is always visible — it has no header to collapse).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("chores")
             && s.contains("groomed")
@@ -2761,17 +2742,17 @@ fn top_group_none_renders_a_service_at_the_top_level() {
     detach_and_drain(tui, daemon);
 }
 
-/// ADR-0066 amendment regression: a reload that **adds** a service must land it under its
-/// `.conf` group header, **not** at the top level. The `ServiceEvent::Added` event carries
-/// the added service's real group, so an empty group (top level) only ever comes from the
-/// `group none` sentinel — never a reconcile gap. A daemon runs `alpha` under the default
-/// `afkd.conf` group; the config is rewritten to add `bravo`; `Ctrl-R` adds it, and the
-/// client renders `bravo` connector-indented under the same header — never at the top level.
+/// ADR-0066/ADR-0072 regression: a reload that **adds** a namespaced service must land it under
+/// its namespace header, **not** at the top level. The `ServiceEvent::Added` event carries the
+/// added service's real group (its namespace), so an empty group (top level) only ever comes
+/// from a **bare, un-namespaced** service — never a reconcile gap. A daemon runs `grp::alpha`;
+/// the config is rewritten to add `grp::bravo`; `Ctrl-R` adds it, and the client renders `bravo`
+/// connector-indented under the same `grp` header — never at the top level.
 #[test]
 fn top_reload_added_service_lands_under_its_header_not_top_level() {
     let dir = dir_with_config(
         r#"
-        service alpha {
+        service grp::alpha {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2785,7 +2766,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // `alpha` settles under its (now-expanded) file-derived `afkd.conf` header (a connectored
+    // `alpha` settles under its (now-expanded) `grp` namespace header (a connectored
     // member).
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -2795,15 +2776,15 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
         tui.screen()
     );
 
-    // Add `bravo` (default group ⇒ the `afkd.conf` basename) and reload.
+    // Add `bravo` (same `grp` namespace ⇒ the same bucket) and reload.
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
         r#"
-        service alpha {
+        service grp::alpha {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service bravo {
+        service grp::bravo {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2812,8 +2793,8 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
     .expect("rewrite config to add bravo");
 
     tui.send(b"\x12");
-    // The reload-added `bravo` lands under the `afkd.conf` header, connector-indented — the
-    // `Added` event carried its real group, so it is never hoisted to the top level. The
+    // The reload-added `bravo` lands under the `grp` header, connector-indented — the
+    // `Added` event carried its real group (namespace), so it is never hoisted to the top level. The
     // header stays expanded across the reload fold (within-session persistence, ADR-0066),
     // so `bravo` shows connectored without a fresh expand.
     assert!(
@@ -2841,7 +2822,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 fn top_ctrl_r_flashes_a_malformed_config_fault() {
     let dir = dir_with_config(
         r#"
-        service a {
+        service grp::a {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -2864,7 +2845,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     // Rewrite the config to a malformed tree, then reload: the build fails, last-good stays.
     std::fs::write(
         dir.path().join(".afkd").join("afkd.conf"),
-        "service a { this is not valid afkd config",
+        "service grp::a { this is not valid afkd config",
     )
     .expect("rewrite config to a malformed tree");
 
@@ -2906,7 +2887,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 fn top_survives_a_daemon_restart_and_resumes() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3009,16 +2990,17 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
         "the first daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    // All three services are quoted (so un-namespaced) ⇒ top-level rows with no group header
+    // to expand; the board renders on attach.
+    let tui = spawn_captured(dir.path(), &["top"]);
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("デプロイ-svc") && s.contains("Idle")),
-        "the client never rendered the expanded board; last screen:\n{}",
+        "the client never rendered the board; last screen:\n{}",
         tui.screen()
     );
 
-    // Move the cursor off the boot selection (the group header) onto a service row, so the
-    // bar under test sits on real content.
-    tui.send(b"j");
+    // Move the cursor off the boot selection (the first top-level row) onto the middle service
+    // row, so the bar under test sits on real content.
     tui.send(b"j");
     let before = tui
         .wait_for_selection(BUDGET, |rows| {
@@ -3064,7 +3046,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     );
 
     // A second daemon rebinds the same-HOME socket; the reseed brings back a fresh board
-    // (collapsed, `selected = 0`) that carries a bar again.
+    // (`selected = 0`) that carries a bar again.
     let daemon2 = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -3072,7 +3054,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     );
     assert!(
         tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
-            && s.contains('⊞')),
+            && s.contains("デプロイ-svc")),
         "the client never re-attached; last screen:\n{}",
         tui.screen()
     );
@@ -3092,8 +3074,8 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
 /// navigable — info, the run view, scrolling and filtering are all cursor-driven while the
 /// *control* verbs are refused — so the bar must keep tracking the cursor.
 ///
-/// Both services are `group none` so their rows sit at the top level, on-grid without expanding
-/// (a captured TUI's groups start collapsed), and both names are adversarial (wide-CJK, and a
+/// Both services are bare (un-namespaced) so their rows sit at the top level, on-grid without
+/// expanding (a captured TUI's groups start collapsed), and both names are adversarial (wide-CJK, and a
 /// combining-accented long one) so the captured bar row is a real multi-cell row. Selection is
 /// style-only, so this reads the vt100 attributes via `selection_bar_rows()`, not the text.
 #[test]
@@ -3101,7 +3083,6 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
     let dir = dir_with_config(
         r#"
         service "デプロイ-svc" {
-          group none
           trigger interval { every 100ms }
           run {
             run_cmd "touch drain.sentinel"
@@ -3109,7 +3090,6 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
           }
         }
         service "café-née-sync-service" {
-          group none
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3187,7 +3167,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
 fn one_service_config() -> tempfile::TempDir {
     dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3338,11 +3318,11 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
 fn top_renders_both_service_rows() {
     let dir = dir_with_config(
         r#"
-        service alpha {
+        service grp::alpha {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service beta {
+        service grp::beta {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3369,7 +3349,7 @@ fn top_renders_both_service_rows() {
 fn top_start_key_starts_a_stopped_service() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           autostart false
           trigger interval { every 1h }
           run { run_cmd "true" }
@@ -3408,7 +3388,7 @@ fn top_start_key_starts_a_stopped_service() {
 fn top_restart_key_restarts_a_service() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           init { run_cmd "touch armed.marker" }
           trigger interval { every 1h }
           run { run_cmd "true" }
@@ -3453,7 +3433,7 @@ fn top_restart_key_restarts_a_service() {
 fn top_trigger_key_fires_a_none_service_once() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           run { run_cmd "echo fired >> fires.log" }
         }
@@ -3517,7 +3497,7 @@ fn top_trigger_key_fires_a_none_service_once() {
 /// The group-`t` fire-confirm Proof (ADR-0026): a `t` on a group of >1 idle member
 /// no longer fires on the first press — it opens a confirm modal naming exactly the services it
 /// is about to fire, and only `y` releases the fan-out. Two `none`-trigger services share the
-/// default group; `g` selects the header, `t` raises the modal (`Fire 2 services`, both names)
+/// `grp` namespace; `g` selects the header, `t` raises the modal (`Fire 2 services`, both names)
 /// and **neither** log exists yet (the first `t` wrote nothing); `y` fires both and the daemon
 /// runs each once (both logs appear). Proves the gate lives shell-side — an unconfirmed
 /// multi-service fire never reaches the wire — end to end. Detaches cleanly (exit 0) and the
@@ -3526,11 +3506,11 @@ fn top_trigger_key_fires_a_none_service_once() {
 fn top_group_t_confirms_then_fires_every_member() {
     let dir = dir_with_config(
         r#"
-        service svc_one {
+        service grp::svc_one {
           trigger none
           run { run_cmd "echo fired >> svc_one.log" }
         }
-        service svc_two {
+        service grp::svc_two {
           trigger none
           run { run_cmd "echo fired >> svc_two.log" }
         }
@@ -3608,7 +3588,7 @@ fn top_force_stops_a_wedged_stopping_service() {
 
     let dir = dir_with_config(
         r#"
-        service wedged {
+        service grp::wedged {
           trigger none
           run { run_cmd "cat wedge.fifo" }
         }
@@ -3734,7 +3714,7 @@ fn top_force_stops_a_wedged_stopping_service() {
 fn top_activity_column_survives_narrow() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3810,7 +3790,7 @@ fn top_activity_column_survives_narrow() {
 fn top_run_view_opens_both_panes_even_when_empty() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3871,7 +3851,7 @@ fn top_run_view_opens_both_panes_even_when_empty() {
 fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3929,7 +3909,7 @@ fn top_open_peek_renders_a_fired_nodes_activity_in_band() {
         workflow pulse {
           run_cmd "echo peek-node-abc"
         }
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run { run_workflow pulse }
         }
@@ -3988,7 +3968,7 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
           run_workflow inner
           if run_cmd "false" { run_cmd "unreached" }
         }
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_workflow outer }
         }
@@ -4043,7 +4023,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
         workflow greet {
           run_cmd "false"
         }
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run { run_workflow greet }
         }
@@ -4103,7 +4083,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
         workflow silent {
           run_cmd "true"
         }
-        service svc {
+        service grp::svc {
           trigger interval { every 200ms }
           run { run_workflow silent }
         }
@@ -4147,7 +4127,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
 fn top_reattach_mid_drain_still_reads_quitting() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 100ms }
           run {
             run_cmd "touch drain.sentinel"
@@ -4220,9 +4200,8 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
     let dir = dir_with_config(
         r#"
         service stäubchen-north {
-          # Top-level (no group header to collapse over it), so the drained service's badge
-          # row is on the grid beside the header the moment the client attaches.
-          group none
+          # Bare, un-namespaced ⇒ top-level (no group header to collapse over it), so the
+          # drained service's badge row is on the grid the moment the client attaches.
           trigger interval { every 100ms }
           run {
             run_cmd "touch drain.sentinel"
@@ -4338,16 +4317,15 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
 /// The fixture is the adversarial one: the service is wedged in `Stopping`, which off-drain is
 /// the single state that advertises the *most* refused keys (`x force-stop` fills its
 /// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside), and it carries a non-ASCII name so
-/// the footer's prefix is measured in cells rather than bytes. `group none` puts it on the
-/// grid — and under the cursor — the moment the client attaches.
+/// the footer's prefix is measured in cells rather than bytes. Being bare (un-namespaced) puts
+/// it on the grid — and under the cursor — the moment the client attaches.
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let dir = dir_with_config(
         r#"
         service stäubchen-north {
-          # Top-level, so the cursor lands on the service row (not a collapsed group header)
-          # and the footer under test is the service-row one.
-          group none
+          # Bare, un-namespaced ⇒ top-level, so the cursor lands on the service row (not a
+          # collapsed group header) and the footer under test is the service-row one.
           trigger interval { every 100ms }
           run {
             run_cmd "touch drain.sentinel"
@@ -4499,7 +4477,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
 fn top_stop_from_another_services_dsl_waits_for_the_fire() {
     let dir = dir_with_config(
         r#"
-        service worker {
+        service grp::worker {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f worker.firing" {
@@ -4509,14 +4487,14 @@ fn top_stop_from_another_services_dsl_waits_for_the_fire() {
           }
         }
 
-        service stopper {
+        service grp::stopper {
           trigger interval { every 150ms }
           run {
             if run_cmd "test ! -f stopper.started" {
               run_cmd "touch stopper.started"
               run_cmd "until [ -f worker.firing ]; do sleep 0.05; done"
               run_cmd "touch stopper.stopping"
-              afkd_stop worker { wait true }
+              afkd_stop grp::worker { wait true }
               run_cmd "touch stopper.returned"
             }
           }
@@ -4599,7 +4577,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_fire() {
 fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
     let dir = dir_with_config(
         r#"
-        service worker {
+        service grp::worker {
           trigger interval { every 100ms }
           run {
             if run_cmd "test ! -f worker.firing" {
@@ -4652,12 +4630,12 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
 /// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_
 /// renders_the_service_detail`): `i` is a client-**local** `UiIntent::InfoToggle` that flips
 /// into the detail pane — the labelled rows (`Total run time`, `Diagnostics (swallowed)`)
-/// that only this view surfaces, under an `afkd › svc` title. A second `i` toggles back.
+/// that only this view surfaces, under an `afkd › grp::svc` title. A second `i` toggles back.
 #[test]
 fn top_info_view_opens_and_renders_the_service_detail() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -4683,7 +4661,7 @@ fn top_info_view_opens_and_renders_the_service_detail() {
     // the list never renders.
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+        tui.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
             && s.contains("Total run time")
             && s.contains("Diagnostics (swallowed)")),
         "the info view never rendered its detail rows; last screen:\n{}",
@@ -4714,7 +4692,7 @@ fn top_info_view_opens_and_renders_the_service_detail() {
 fn top_info_view_lays_out_the_structured_trigger_block() {
     let dir = dir_with_config(
         r#"
-        service watcher {
+        service grp::watcher {
           trigger fswatch {
             paths    "watched"
             events   modify
@@ -4745,7 +4723,7 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › watcher")
+            s.contains("afkd › grp::watcher")
                 // The trigger config is laid out per-key: each setting is its own row, with the
                 // config key prettified to a sentence-case label.
                 && s.contains("Paths")
@@ -4774,7 +4752,7 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
 fn top_info_view_shows_the_in_flight_run_not_none() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger none
           run { run_cmd "sleep 2" }
         }
@@ -4801,7 +4779,7 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
     tui.send(b"t");
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › svc")
+        tui.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
             && s.contains("Last run")
             && s.contains("(running,")
             && s.contains("(running)")
@@ -4850,7 +4828,7 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
 fn top_late_attach_shows_the_true_state_dwell() {
     let dir = dir_with_config(
         r#"
-        service svc {
+        service grp::svc {
           trigger interval { every 1h }
           autostart false
           run { run_cmd "true" }
@@ -4898,7 +4876,7 @@ fn top_late_attach_shows_the_true_state_dwell() {
     // the anchor at the attach instant, once the client itself has been up 5s.
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd \u{203a} svc")
+            s.contains("afkd \u{203a} grp::svc")
                 && s.contains("Stopped since")
                 && match (ago_secs(s, "State"), ago_secs(s, "Started")) {
                     (Some(state), Some(started)) => state >= started + dwell.as_secs() - 1,
@@ -4941,7 +4919,7 @@ fn top_folds_a_run_tree_from_the_wire() {
           run_cmd "true"
           run_cmd "true"
         }
-        service svc {
+        service grp::svc {
           trigger interval { every 100ms }
           run { run_workflow wf }
         }
@@ -4993,7 +4971,7 @@ fn top_folds_a_run_tree_from_the_wire() {
         };
         if let Frame::Trace(t) = frame {
             let (service, event) = trace_to_engine(t);
-            if service == "svc" {
+            if service == "grp::svc" {
                 tree.apply(event);
             }
         }
@@ -5057,11 +5035,11 @@ fn top_folds_a_run_tree_from_the_wire() {
 fn top_snapshot_carries_a_next_fire_for_an_armed_interval_but_not_a_parked_one() {
     let dir = dir_with_config(
         r#"
-        service armed {
+        service grp::armed {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
-        service parked {
+        service grp::parked {
           autostart no
           trigger interval { every 1h }
           run { run_cmd "true" }
@@ -5144,7 +5122,7 @@ fn read_snapshot_next_ms(socket: &std::path::Path) -> (Option<u64>, Option<u64>)
                     .unwrap_or_else(|| panic!("service `{name}` in the snapshot: {snapshot}"))
                     .next_ms
             };
-            (next_of("armed"), next_of("parked"))
+            (next_of("grp::armed"), next_of("grp::parked"))
         }
         other => panic!("expected a snapshot, got {other:?} from {snapshot}"),
     }
@@ -5187,7 +5165,7 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
         r#"
         agent poster { worker claude { } }
         workflow wf { run_agent poster }
-        service svc {
+        service grp::svc {
           trigger interval { every 300ms }
           run { run_workflow wf }
         }

@@ -294,7 +294,7 @@ prints that transcript to your terminal as before.
 Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
 under the cursor, mirroring how `g` / `G` jump to the first / last service.
 
-A service declared `group none` renders at the top level of the tree, in no bucket;
+A **bare, non-namespaced** service renders at the top level of the tree, in no bucket;
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
 peeks it, exactly like a grouped service.
 

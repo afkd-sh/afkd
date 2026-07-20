@@ -215,7 +215,7 @@ pub fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option
 }
 
 /// The `Group` row value (ADR-0066): the card's dashboard group, or `top-level` for an
-/// empty group (a `group none` service is a top-level row, not a bucket header — the same
+/// empty group (an un-namespaced service is a top-level row, not a bucket header — the same
 /// empty == top-level convention the tree view folds on).
 fn group_label(card: &CardModel) -> String {
     if card.group.is_empty() {

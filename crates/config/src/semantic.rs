@@ -184,10 +184,13 @@ impl StripSpans for Service {
             init,
             on_trigger,
             cleanup,
-            // Not a span: `group` is semantic identity (ADR-0066). A regrouped running
-            // service is genuinely stale, so it is left intact — kept, not zeroed.
+            // Not a span: `group` (the service's namespace, ADR-0072) is part of the
+            // service's qualified identity (`ns::name`). Re-namespacing changes the
+            // qualified name, so the reconcile sees an orphan + a fresh add — not a
+            // same-named service diverging — meaning `group` can never differ across a
+            // reconcile.
             group: _,
-            // A span-equivalent: unlike `group`, `icon` is **cosmetic, not identity**. A
+            // A span-equivalent: unlike the namespace, `icon` is **cosmetic, not identity**. A
             // recoloured running service is the same definition, not a stale one, so it is
             // zeroed — a changed icon then rides a `Changed` metadata drift (via
             // `wire_meta`), never an orphan+re-add.
@@ -469,9 +472,8 @@ mod tests {
           break
         }
 
-        service svc {
+        service workers::svc {
           work_dir "/repo"
-          group "workers"
           trigger interval { every 1m }
           sandbox strict
           env { TOKEN "t" }
@@ -533,7 +535,8 @@ mod tests {
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
         assert_eq!(stripped.services[0].root, PathBuf::from("/repo"));
         assert_eq!(stripped.services[0].sandbox.as_deref(), Some("strict"));
-        // `group` is semantic identity (ADR-0066), not a span, so it survives stripping.
+        // `group` (the service's namespace, ADR-0072) is semantic identity, not a span,
+        // so it survives stripping.
         assert_eq!(stripped.services[0].group, "workers");
     }
 

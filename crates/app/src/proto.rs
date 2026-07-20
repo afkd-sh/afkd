@@ -519,9 +519,9 @@ pub struct ServiceState {
     /// so an older daemon's snapshot (no field) still decodes to `0` (§3 forward-compat).
     #[serde(default)]
     pub busy_ms: u64,
-    /// The service's dashboard group (ADR-0066), defaulting to the basename of its
-    /// defining `.conf`. `#[serde(default)]` so an older daemon's snapshot (no field)
-    /// still decodes to `""` (§3 forward-compat).
+    /// The service's dashboard group — its namespace (ADR-0072); empty for a bare,
+    /// non-namespaced service, which renders at the top level. `#[serde(default)]` so an
+    /// older daemon's snapshot (no field) still decodes to `""` (§3 forward-compat).
     #[serde(default)]
     pub group: String,
     /// The service's `afkd top` icon, rendered as `<icon> <name>`. `#[serde(default)]`

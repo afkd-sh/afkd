@@ -561,7 +561,7 @@ fn headless_reload(
                 .collect();
             // Surviving services whose **wire metadata** drifted: build each one's fresh
             // `ServiceState` via the SAME path, keyed on the four wire fields differing
-            // (not on the reconcile's `stale`/`changed` verdict), so a regroup or a
+            // (not on the reconcile's `stale`/`changed` verdict), so an icon or a
             // cadence change updates the client's card while an autostart-only flip — which
             // moves `state` but no wire field — does not spuriously push. `cor.config` is
             // still the OLD config here (moved into the config-of-record below), so its
@@ -1396,16 +1396,17 @@ mod tests {
     }
 
     #[test]
-    fn reload_summary_names_changed_for_a_group_edit() {
-        // A metadata-only edit (a service's `group`) drifts through `result.changed`
+    fn reload_summary_names_changed_for_a_metadata_edit() {
+        // A metadata-only edit (a service's `work_dir`) drifts through `result.changed`
         // — not add/remove — so the summary must name `changed`, not report "0 changes".
-        // Tie a real reconcile drift to the message: two one-service configs differing
-        // only in `group`, reconciled, feed the five verdict lengths into `reload_summary`.
+        // Tie a real reconcile drift to the message: two one-service configs differing only
+        // in `work_dir` (a non-identity field), reconciled, feed the five verdict lengths
+        // into `reload_summary`.
         let old = load_src(
-            r#"service s { group "g1"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
+            r#"service s { work_dir "/a"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let new = load_src(
-            r#"service s { group "g2"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
+            r#"service s { work_dir "/b"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
         );
         let cor = ConfigOfRecord {
             config: old,
