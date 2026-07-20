@@ -2936,9 +2936,9 @@ fn top_survives_a_daemon_restart_and_resumes() {
 /// The selection bar **survives the whole restart window**. A daemon's drain edge broadcasts
 /// `Meta::Quitting`, which the client folds — and then the socket drops and the client redraws
 /// that frozen, still-`Quitting` board for however long the restart takes (a self-update: many
-/// seconds). The render-side selection gate suppresses the bar only while quitting *and
-/// connected*, so the operator keeps their cursor on the last-known board instead of watching
-/// the highlight blank for the restart's duration.
+/// seconds). Quitting suppresses the bar in no connectivity state, so the operator keeps their
+/// cursor on the last-known board instead of watching the highlight blank for the restart's
+/// duration.
 ///
 /// Selection is style-only, so this reads the vt100 attributes via `selection_bar_rows()`
 /// rather than the screen text. The board is deliberately rich: three services whose names are
@@ -3045,6 +3045,101 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
         });
 
     detach_and_drain(tui, daemon2);
+}
+
+/// The selection bar on a **connected** drain — the situation on a real `afkd top`: a daemon wedged in Phase-2 drain by an in-flight fire (which a stuck service can
+/// hold for an hour) with a client attached to it, live. The board is fully populated and still
+/// navigable — info, the run view, scrolling and filtering are all cursor-driven while the
+/// *control* verbs are refused — so the bar must keep tracking the cursor.
+///
+/// Both services are `group none` so their rows sit at the top level, on-grid without expanding
+/// (a captured TUI's groups start collapsed), and both names are adversarial (wide-CJK, and a
+/// combining-accented long one) so the captured bar row is a real multi-cell row. Selection is
+/// style-only, so this reads the vt100 attributes via `selection_bar_rows()`, not the text.
+#[test]
+fn top_keeps_the_selection_bar_on_a_connected_drain() {
+    let dir = dir_with_config(
+        r#"
+        service "デプロイ-svc" {
+          group none
+          trigger interval { every 100ms }
+          run {
+            run_cmd "touch drain.sentinel"
+            run_cmd "sleep 300"
+          }
+        }
+        service "café-née-sync-service" {
+          group none
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    // The fire is in flight (its first step touched the sentinel; the second blocks), so the
+    // drain below lingers in Phase 2 for the whole window.
+    assert!(
+        wait_for(&dir.path().join("drain.sentinel"), BUDGET),
+        "the blocking fire never started"
+    );
+
+    // SIGTERM puts the daemon into its drain; the client attaches to it mid-drain.
+    signal_child(&daemon, libc::SIGTERM);
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Quitting")
+            && s.contains("デプロイ-svc")
+            && !s.to_lowercase().contains("reconnecting")),
+        "the client never rendered a CONNECTED quitting board; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The boot selection is the first top-level row, and it carries the bar — the assertion
+    // that fails on the unfixed tree, where a connected drain blanked it.
+    let before = tui
+        .wait_for_selection(BUDGET, |rows| {
+            rows.len() == 1 && rows[0].contains("デプロイ-svc")
+        })
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the connected drain draws no selection bar on the first row; bars={rows:?}, \
+                 screen:\n{}",
+                tui.screen()
+            )
+        });
+
+    // …and moving the cursor moves the bar, mid-drain.
+    tui.send(b"j");
+    tui.wait_for_selection(BUDGET, |rows| {
+        rows.len() == 1 && rows[0].contains("café-née-sync-service")
+    })
+    .unwrap_or_else(|rows| {
+        panic!(
+            "the bar never followed the cursor on the draining board: before={before:?} \
+             bars={rows:?}, screen:\n{}",
+            tui.screen()
+        )
+    });
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0, leaving the daemon draining"
+    );
+    // A second interrupt forces the wedged fire down so the daemon exits (forced → 130) and
+    // neither it nor its `sleep 300` child leaks.
+    signal_child(&daemon, libc::SIGTERM);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(130),
+        "a second interrupt forces the drain and the daemon exits 130"
+    );
 }
 
 /// A single autostart `interval { every 1h }` service — settles `Idle`, never fires — the

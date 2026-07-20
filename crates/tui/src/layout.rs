@@ -680,26 +680,14 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         .max()
         .unwrap_or(0);
 
-    // No selection while quitting *and connected*: that is a live teardown, so the drain
-    // frame drops the selection bar, returning the row to the plain base (the selection
-    // affordance is for an action already made inert by the input-side `!is_quitting()`
-    // gates). A quitting-and-disconnected board is the other situation the flag conflates:
-    // an `afkd top` client watching its daemon restart, still redrawing *last-known* state
-    // it is reading. There the overlay (ADR-0060) already carries the "not live" signal and
-    // dropping the cursor would only lose the operator's place. Render-side only —
-    // `selected_index()` itself is untouched.
-    let selected = if rows.is_empty() || (model.is_quitting() && !model.is_disconnected()) {
-        None
-    } else {
-        Some(model.selected_index())
-    };
-
-    // The footer describes the row the **cursor** is on, which during a live drain is not the
-    // row the selection *bar* highlights (there is none — see above). The two diverge on
-    // purpose: the drain keeps the normal contextual legend, so the footer still has to name a
-    // row, while the bar stays dropped (a change revisits that seam).
-    let cursor = (!rows.is_empty()).then(|| model.selected_index());
-    let footer = footer(model, &rows, cursor, now, keys);
+    // The bar tracks the cursor in every state, quitting included: a drain still navigates,
+    // opens info/the run view, scrolls and filters, and can run for as long as a wedged
+    // service holds it, so losing the cursor loses the operator's place. That the drain's
+    // *control* verbs are inert is signalled by the footer and help legend dropping them
+    // (`keys.quitting`), not by deleting the cursor. Render-side only — `selected_index()`
+    // itself is untouched, and it already clamps to a selectable row.
+    let selected = (!rows.is_empty()).then(|| model.selected_index());
+    let footer = footer(model, &rows, selected, now, keys);
 
     ListView {
         header,
@@ -5167,30 +5155,41 @@ mod tests {
     }
 
     #[test]
-    fn quitting_renders_no_selection() {
-        // AC-B1: the drain frame draws no selection — `selected` is `None` even on a
-        // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
-        // This is also the local `-i` quit case: only `await_reconnect` ever marks a model
-        // disconnected, so a local model quitting is always connected.
+    fn quitting_keeps_the_selection_bar() {
+        // A live drain still navigates, so the bar keeps tracking the cursor. This is also
+        // the local `-i` quit case: only `await_reconnect` ever marks a model disconnected,
+        // so a local model quitting is always connected.
         let mut m = model();
-        // Sanity: the same model shows a selection while not quitting (the boot selection is
-        // the first service row, row 1, under the `afkd.conf` header).
+        // The boot selection is the first service row, row 1, under the `afkd.conf` header.
         assert_eq!(view(&m, m.started).selected, Some(1));
         m.begin_quitting();
-        assert_eq!(view(&m, m.started).selected, None);
+        assert_eq!(
+            view(&m, m.started).selected,
+            Some(m.selected_index()),
+            "a connected drain keeps the bar on the cursor row"
+        );
+        assert_eq!(view(&m, m.started).selected, Some(1));
+        // …and moving the cursor moves the bar, mid-drain.
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        assert_eq!(
+            view(&m, m.started).selected,
+            Some(m.selected_index()),
+            "the bar follows a mid-drain cursor move"
+        );
+        assert_eq!(view(&m, m.started).selected, Some(2));
     }
 
     #[test]
-    fn quitting_while_disconnected_keeps_the_selection() {
+    fn quitting_keeps_the_selection_in_either_connectivity_state() {
         // An `afkd top` client folds the daemon's drain edge, then loses the socket and
-        // redraws the frozen board for the whole restart. The same board must flip from
-        // suppressed to highlighted purely on connectedness.
+        // redraws the frozen board for the whole restart. The bar no longer flips on
+        // connectedness at all — it is there on both legs.
         let mut m = model();
         m.begin_quitting();
         assert_eq!(
             view(&m, m.started).selected,
-            None,
-            "quitting and still connected: the live drain frame drops the bar"
+            Some(m.selected_index()),
+            "quitting and still connected: the live drain frame keeps the bar"
         );
         m.mark_disconnected();
         assert_eq!(

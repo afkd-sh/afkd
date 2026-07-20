@@ -10376,19 +10376,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn quitting_frame_draws_no_selection() {
-        // AC-B1 render proof: with `selected == None` the drain frame paints no selection bar,
-        // and the would-be selected row (`alpha`, row 0) carries no bright modifier / bar — it
-        // renders at the plain base like every other draining row, and no stray gutter remains
-        // (the rows still start at their tree indent, nothing further in).
-        let (w, h) = (100u16, 24u16);
-        let mut m = multi_service_model();
-        m.begin_quitting();
-        // The engine drains every running service on `q`: each card takes a real
-        // `Stopping` (folded from `ServiceEvent::Draining`), the drain frame this test
-        // renders.
-        for svc in ["alpha", "bravo", "charlie"] {
+    /// The drain paint fixture: three **top-level** (`group none`) services with adversarial
+    /// names — a wide-unicode one, a long ASCII one, a short one — each folded to a real
+    /// `Stopping` (from `ServiceEvent::Draining`, as the engine does when it drains every
+    /// running service). `quitting` picks whether the model also took the drain edge; the two
+    /// frames are otherwise byte-identical, which is what makes the parity comparison below a
+    /// statement about quitting alone.
+    fn drain_paint_model(quitting: bool) -> crate::model::DashboardModel {
+        use crate::model::{CardModel, DashboardModel};
+        let names = [
+            "深夜_リリース",
+            "nightly_docs_regeneration_and_upload",
+            "charlie",
+        ];
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed(names[0], "manual", false),
+                CardModel::seed(names[1], "interval·1h", false),
+                CardModel::seed(names[2], "daily·09:00", false),
+            ],
+        );
+        m.select_initial(); // row 0 — the wide-unicode service
+        if quitting {
+            m.begin_quitting();
+        }
+        for svc in names {
             m.apply(
                 crate::event::ServiceEvent::Draining {
                     service: svc.into(),
@@ -10396,43 +10410,91 @@ mod tests {
                 m.started,
             );
         }
-        let terminal = render_list_buf(&m, w, h, true);
-        let buf = terminal.backend().buffer();
+        m
+    }
 
-        // The would-be selected row's leading name glyph is dim base, not the selected
-        // bold/White. The `alpha` row is the one whose flattened text carries "alpha"; its
-        // first `a` glyph is the name cell.
-        let ay = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("alpha"))
-            .expect("the alpha row renders");
+    #[test]
+    fn quitting_frame_still_paints_the_selection_bar() {
+        // Render proof for the connected drain: the selection bar survives `q`, so an operator
+        // navigating a long drain (a wedged service can hold one for an hour) keeps their
+        // place. Asserted **by parity** — the same drained board rendered not-quitting and
+        // quitting must paint the selected row's `(bg, modifier)` identically — so the
+        // assertion can't rot into a hand-copied style constant.
+        let (w, h) = (100u16, 24u16);
+        let live = drain_paint_model(false);
+        let mut quitting = drain_paint_model(true);
+        assert!(
+            quitting.is_quitting() && !quitting.is_disconnected(),
+            "the fixture is the connected-drain case this change targets"
+        );
+
+        // Rows are anchored on their **Trigger** text, not their name: the wide-unicode name
+        // renders one glyph per two columns (so its flattened row text carries padding spaces)
+        // and the long ASCII one is truncated to the Service column — the trigger is neither.
+        // The bar is a whole-line background, so a row's first painted column carries it.
+        let row_cell = |buf: &ratatui::buffer::Buffer, trigger: &str| {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(trigger))
+                .unwrap_or_else(|| panic!("the {trigger} row renders"));
+            let x = (0..w)
+                .find(|&x| glyph(buf, x, y) != " ")
+                .expect("the row has content");
+            (x, y)
+        };
+        // The wide-unicode service is the selected (boot) row; the long ASCII one is where the
+        // cursor moves to below.
+        let (wide, long) = ("manual", "interval·1h");
+
+        let live_term = render_list_buf(&live, w, h, true);
+        let live_buf = live_term.backend().buffer();
+        let (lx, ly) = row_cell(live_buf, wide);
+
+        let quit_term = render_list_buf(&quitting, w, h, true);
+        let quit_buf = quit_term.backend().buffer();
+        let (qx, qy) = row_cell(quit_buf, wide);
+
+        assert_eq!(
+            (cell_bg(quit_buf, qx, qy), cell_mod(quit_buf, qx, qy)),
+            (cell_bg(live_buf, lx, ly), cell_mod(live_buf, lx, ly)),
+            "quitting paints the selected row exactly as the live board does"
+        );
+        // …and that shared paint is really the bar, not two equally-blank rows.
+        assert_eq!(
+            cell_bg(quit_buf, qx, qy),
+            Some(SELECTION_BG),
+            "the drain frame draws the selection bar"
+        );
+        assert!(
+            cell_mod(quit_buf, qx, qy).contains(Modifier::BOLD),
+            "the drain frame's selected row bolds as the palette-independent second cue"
+        );
         // The drain row starts at the top-level tree indent its `group none` card carries — and
-        // nothing further in, so no leftover *selection* gutter survives the drain.
+        // nothing further in, so no stray *selection* gutter column reappears (selection is
+        // style-only).
         use crate::layout::TREE_TOP_LEVEL_INDENT;
         use unicode_width::UnicodeWidthStr;
         assert_eq!(
-            (0..w).find(|&x| glyph(buf, x, ay) != " "),
-            Some(UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16),
+            qx,
+            UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT) as u16,
             "the drain frame's rows start at the tree indent (no leftover selection gutter)"
         );
-        let ax = (0..w)
-            .find(|&x| glyph(buf, x, ay) == "a")
-            .expect("the alpha name renders");
-        let cell = buf.cell((ax, ay)).unwrap();
-        assert!(
-            !cell.modifier.contains(Modifier::BOLD),
-            "the unselected row is not bold"
-        );
-        assert_ne!(
-            cell.fg,
-            Color::White,
-            "the unselected row carries no selection brightening"
-        );
-        // The selection bar vanishes on quit too: the would-be-selected row carries the
-        // default bg, not `SELECTION_BG`.
+
+        // Moving the cursor mid-drain moves the bar: the long ASCII row takes it, the
+        // wide-unicode row it left returns to the plain base.
+        quitting.apply_intent(UiIntent::SelectDown);
+        let moved_term = render_list_buf(&quitting, w, h, true);
+        let moved_buf = moved_term.backend().buffer();
+        let (mx, my) = row_cell(moved_buf, long);
         assert_eq!(
-            cell.bg,
-            Color::Reset,
-            "the drain frame draws no selection bar"
+            cell_bg(moved_buf, mx, my),
+            Some(SELECTION_BG),
+            "the bar follows a mid-drain cursor move"
+        );
+        let (px, py) = row_cell(moved_buf, wide);
+        assert_eq!(
+            cell_bg(moved_buf, px, py),
+            Some(Color::Reset),
+            "the row the cursor left carries no bar"
         );
     }
 
