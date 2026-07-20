@@ -64,6 +64,13 @@ pub struct Config {
 pub struct BindSetting {
     /// The block body, opaque to the core and read by the wiring layer.
     pub settings: SettingsTree,
+    /// The block wrote a bare-word `password none`: the endpoint deliberately opts out
+    /// of its shared secret and binds **unauthenticated** (ADR-0060 §6 amendment). The
+    /// one key the core peeks at, because quotedness is load-bearing — a quoted
+    /// `password "none"` or an `@`-reference expanding to `none` leaves this `false`
+    /// and reads as a literal password. When set, `settings` carries **no** `password`
+    /// entry at all, so nothing downstream can confuse the sentinel with a value.
+    pub password_none: bool,
     /// Source line of the `bind` keyword (for the duplicate diagnostic).
     pub line: usize,
 }

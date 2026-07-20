@@ -182,17 +182,33 @@ enum AuthPolicy {
     LocalTrust,
     /// A shared password gates TCP; the connection's `Hello` password must [`ct_eq`] this.
     Password(Arc<str>),
+    /// An **unauthenticated** TCP endpoint: the `bind` block opted out with `password
+    /// none` (§6 amendment). Any carried password is ignored and never compared — the
+    /// trust boundary is the network, and the welcome says so with [`Auth::Open`].
+    Open,
+}
+
+/// How a resolved [`TcpEndpoint`] authenticates. Explicit rather than an
+/// `Option<Arc<str>>`, so "the operator opted out" can never be read as "the password
+/// was absent" — the two are the whole difference between §6's fail-closed default and
+/// its one deliberate escape hatch.
+#[derive(Debug)]
+pub(crate) enum TcpAuth {
+    /// The shared secret every `Hello` must match (constant-time).
+    Password(Arc<str>),
+    /// The bind wrote `password none`: bind unauthenticated.
+    Open,
 }
 
 /// A resolved TCP endpoint the host binds when afkd.conf carries a `bind { listen … password
-/// … }` block (§5/§6): the parsed listen address and the required shared secret. Built by
+/// … }` block (§5/§6): the parsed listen address and how it authenticates. Built by
 /// [`parse_tcp_endpoint`] in the wiring layer, so the config core stays address-blind.
 #[derive(Debug)]
 pub(crate) struct TcpEndpoint {
     /// The address to bind the TCP listener on.
     pub listen: SocketAddr,
-    /// The shared secret every TCP client's `Hello` must match (constant-time).
-    pub password: Arc<str>,
+    /// The shared secret, or the explicit opt-out.
+    pub auth: TcpAuth,
 }
 
 /// Parse the opaque `bind { … }` block into a [`TcpEndpoint`], or a `path:line`-stamped
@@ -200,9 +216,12 @@ pub(crate) struct TcpEndpoint {
 /// config core stores the block verbatim; the address grammar and the fail-closed
 /// "TCP **requires** a password" rule (§6) live here, in the wiring layer.
 ///
-/// Fail-closed: a `bind` with no `listen`, an unparseable one, or a missing/empty
-/// `password` returns `Err` — the caller warns and stays UDS-only, so an unauthenticated
-/// TCP endpoint is never exposed.
+/// Fail-closed, with **one** explicit escape hatch: a `bind` with no `listen`, an
+/// unparseable one, or a missing/empty `password` returns `Err` — the caller warns and
+/// stays UDS-only — unless the block wrote the bare-word `password none` sentinel
+/// (`BindSetting::password_none`, §6 amendment), which resolves to [`TcpAuth::Open`].
+/// Only that deliberate spelling opens an unauthenticated endpoint; a typo, a
+/// half-written edit, or an `@`-reference that expands to `none` still fails closed.
 pub(crate) fn parse_tcp_endpoint(
     bind: &BindSetting,
     config_path: &Path,
@@ -229,7 +248,15 @@ pub(crate) fn parse_tcp_endpoint(
             format!("`{listen}` is not a valid `host:port` address"),
         )
     })?;
-    // TCP requires a password (§6). An empty or absent one is fail-closed — no TCP.
+    // The explicit opt-out, decided at parse time so quotedness is load-bearing: this is
+    // set only by a bare-word `password none`, never by a quoted or interpolated value.
+    if bind.password_none {
+        return Ok(TcpEndpoint {
+            listen,
+            auth: TcpAuth::Open,
+        });
+    }
+    // Otherwise TCP requires a password (§6). An empty or absent one is fail-closed — no TCP.
     let password = settings.opt_scalar("password").unwrap_or_default();
     if password.is_empty() {
         return Err(stamp(
@@ -240,7 +267,7 @@ pub(crate) fn parse_tcp_endpoint(
     }
     Ok(TcpEndpoint {
         listen,
-        password: Arc::from(password),
+        auth: TcpAuth::Password(Arc::from(password)),
     })
 }
 
@@ -421,6 +448,8 @@ impl SocketHost {
         listener.set_nonblocking(true)?;
 
         let boot = Instant::now();
+        // Kept for the TCP bind narration below — `daemon_log` itself moves into `Inner`.
+        let tcp_log = daemon_log.clone();
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
             services: seed.to_vec(),
@@ -468,8 +497,9 @@ impl SocketHost {
             }
         }
 
-        // The optional TCP accept loop: password-gated. A bad address / bind error degrades
-        // to UDS-only with a warning, never aborts the daemon (observability plumbing).
+        // The optional TCP accept loop: password-gated, unless the bind opted out (§6
+        // amendment). A bad address / bind error degrades to UDS-only with a warning, never
+        // aborts the daemon (observability plumbing).
         #[cfg(test)]
         let mut tcp_addr = None;
         if let Some(ep) = tcp {
@@ -486,7 +516,31 @@ impl SocketHost {
                     let stop = Arc::clone(&stop);
                     let control = control.clone();
                     let reload = Arc::clone(&reload);
-                    let auth = AuthPolicy::Password(ep.password);
+                    let auth = match ep.auth {
+                        TcpAuth::Password(password) => AuthPolicy::Password(password),
+                        TcpAuth::Open => AuthPolicy::Open,
+                    };
+                    // Say what was bound, and — for an open endpoint — that anyone who can
+                    // reach the address can attach. The stderr line names a non-loopback
+                    // address specifically: this is the layer that *has* the parsed
+                    // `SocketAddr`, so the static config warning stays address-blind.
+                    let open = matches!(auth, AuthPolicy::Open);
+                    if let Some(daemon) = &tcp_log {
+                        daemon.tcp_bound(ep.listen, open);
+                    }
+                    if open {
+                        eprintln!(
+                            "afkd: TCP endpoint {} is bound UNAUTHENTICATED (`bind {{ password none }}`); \
+                             anyone who can reach {} can attach{}",
+                            ep.listen,
+                            ep.listen,
+                            if ep.listen.ip().is_loopback() {
+                                ""
+                            } else {
+                                " — this address is not loopback"
+                            }
+                        );
+                    }
                     if let Ok(handle) = std::thread::Builder::new()
                         .name("afkd-host-tcp".into())
                         .spawn(move || {
@@ -1456,27 +1510,46 @@ fn handle_connection(
     }
 
     // 2. Authenticate (§6). UDS trusts the local boundary and ignores any carried password
-    //    (welcomes `auth: none`); TCP requires the shared secret, constant-time matched. A
-    //    mismatch is refused with one generic message — no missing-vs-wrong oracle.
+    //    (welcomes `auth: none`); an opted-out TCP endpoint likewise ignores it, and says so
+    //    with `auth: open`. Otherwise TCP requires the shared secret, constant-time matched.
+    //    A *wrong* password is refused with one generic message — no missing-vs-wrong
+    //    oracle — but a wholly **absent** one earns a `Challenge` instead, so a client that
+    //    dialled first can prompt and redial rather than being told its (unsent) secret was
+    //    wrong. The challenge leaks nothing: the client already knew it sent nothing.
     let auth_used = match &auth {
         AuthPolicy::LocalTrust => Auth::None,
-        AuthPolicy::Password(expected) => {
-            if ct_eq(password.unwrap_or_default().as_bytes(), expected.as_bytes()) {
-                Auth::Password
-            } else {
+        AuthPolicy::Open => Auth::Open,
+        AuthPolicy::Password(expected) => match &password {
+            None => {
                 if let Some(daemon) = &daemon {
-                    daemon.client(None, "refused", Some("authentication failed"));
+                    daemon.client(
+                        None,
+                        "challenged",
+                        Some("this endpoint requires a password"),
+                    );
                 }
-                refuse(&mut write_half, "authentication failed");
+                challenge(&mut write_half);
                 return;
             }
-        }
+            Some(sent) => {
+                if ct_eq(sent.as_bytes(), expected.as_bytes()) {
+                    Auth::Password
+                } else {
+                    if let Some(daemon) = &daemon {
+                        daemon.client(None, "refused", Some("authentication failed"));
+                    }
+                    refuse(&mut write_half, "authentication failed");
+                    return;
+                }
+            }
+        },
     };
     // The auth label for the attach record, computed before `auth_used` moves into the
     // `Welcome` frame below.
     let auth_label = match auth_used {
         Auth::None => "none",
         Auth::Password => "password",
+        Auth::Open => "open",
         // Unreachable in practice — the daemon computes `auth_used` locally from
         // `AuthPolicy`, never from a decode — but the match must stay exhaustive.
         Auth::Unknown => "unknown",
@@ -1679,6 +1752,21 @@ fn refuse(stream: &mut ServerStream, message: &str) {
     let _ = stream.flush();
 }
 
+/// Write a `Challenge` line to a password-less `Hello` on a gated endpoint (§6
+/// amendment), best-effort, then let the caller drop the stream to close it. The
+/// [`refuse`] sibling for the one case that is not a refusal: nothing was wrong with the
+/// client, it simply has a password to send and has not been asked yet.
+fn challenge(stream: &mut ServerStream) {
+    let line = format!(
+        "{}\n",
+        proto::to_line(&Handshake::Challenge {
+            proto: PROTO_VERSION,
+        })
+    );
+    let _ = stream.write_all(line.as_bytes());
+    let _ = stream.flush();
+}
+
 /// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
 /// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
 /// acted on to record. `reload` is labelled here too (it is logged as a control command
@@ -1799,6 +1887,33 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
+        started_tcp_auth(TcpAuth::Password(Arc::from(password)), seed)
+    }
+
+    /// The [`started_tcp`] twin for an endpoint whose `bind` opted out with `password
+    /// none` (§6 amendment): the same host, bound **unauthenticated**.
+    fn started_tcp_open(
+        seed: &[&str],
+    ) -> (
+        SocketHost,
+        SocketAddr,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        started_tcp_auth(TcpAuth::Open, seed)
+    }
+
+    /// The shared body of [`started_tcp`]/[`started_tcp_open`], parameterised on how the
+    /// TCP endpoint authenticates.
+    fn started_tcp_auth(
+        auth: TcpAuth,
+        seed: &[&str],
+    ) -> (
+        SocketHost,
+        SocketAddr,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
@@ -1828,7 +1943,7 @@ mod tests {
             .collect();
         let tcp = TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
-            password: Arc::from(password),
+            auth,
         };
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &states, Some(tcp), None).unwrap();
@@ -1837,7 +1952,8 @@ mod tests {
     }
 
     /// A `BindSetting` whose block carries the given scalar entries (`listen`/`password`),
-    /// each stamped with a source line — for the `parse_tcp_endpoint` unit tests.
+    /// each stamped with a source line — for the `parse_tcp_endpoint` unit tests. The
+    /// bare-word `password none` sentinel is off; [`bind_block_open`] is its twin.
     fn bind_block(entries: &[(&str, &str, usize)]) -> afkd_config::BindSetting {
         use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
         let entries = entries
@@ -1851,7 +1967,18 @@ mod tests {
             .collect();
         afkd_config::BindSetting {
             settings: SettingsTree::from_entries(entries),
+            password_none: false,
             line: 1,
+        }
+    }
+
+    /// [`bind_block`] with the bare-word `password none` sentinel set — the shape the
+    /// grammar produces for `bind { listen "…"; password none }`: the flag on, and **no**
+    /// `password` entry in the tree at all.
+    fn bind_block_open(entries: &[(&str, &str, usize)]) -> afkd_config::BindSetting {
+        afkd_config::BindSetting {
+            password_none: true,
+            ..bind_block(entries)
         }
     }
 
@@ -4155,7 +4282,24 @@ mod tests {
         let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
             .expect("a well-formed bind block parses");
         assert_eq!(ep.listen, "0.0.0.0:8787".parse().unwrap());
-        assert_eq!(&*ep.password, "s3cret");
+        assert!(matches!(&ep.auth, TcpAuth::Password(p) if &**p == "s3cret"));
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_opts_out_on_the_sentinel() {
+        // §6 amendment: the parse-time `password none` flag resolves to `TcpAuth::Open`,
+        // and the `listen` parse stays fault-first — an opted-out bind with an unparseable
+        // address is still rejected, so the escape hatch widens the *auth* rule only.
+        let bind = bind_block_open(&[("listen", "198.51.100.4:7777", 2)]);
+        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect("an opted-out bind block parses");
+        assert_eq!(ep.listen, "198.51.100.4:7777".parse().unwrap());
+        assert!(matches!(ep.auth, TcpAuth::Open));
+
+        let bind = bind_block_open(&[("listen", "not-an-address", 4)]);
+        let err = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect_err("a bad listen is rejected even when the password is opted out");
+        assert!(err.contains("/tmp/afkd.conf:4"), "{err}");
     }
 
     #[test]
@@ -4247,16 +4391,71 @@ mod tests {
     }
 
     #[test]
-    fn tcp_rejects_a_missing_password() {
-        // A TCP Hello with NO password (the local-trust shape) is refused on the TCP endpoint
-        // — TCP requires the secret, with the same generic message as a wrong one.
+    fn tcp_challenges_a_missing_password() {
+        // §6 amendment: a TCP Hello with NO password (the local-trust shape) still does not
+        // attach, but it earns a `Challenge` rather than a `Reject` — the client dialled
+        // first to learn whether this endpoint is gated at all, and can now prompt and
+        // redial. No snapshot follows; the connection is closed. The *wrong*-password path
+        // above keeps the generic `Reject`, so the pair is no missing-vs-wrong oracle for
+        // the secret: a challenge tells the client only what it already knew.
         let (host, addr, _rx, _dir) = started_tcp("hunter2", &["web"]);
         let mut client = TestClient::connect_tcp(addr);
         client.hello(PROTO_VERSION); // no password
-        let reject: Handshake = client.read();
+        let reply: Handshake = client.read();
         assert!(
-            matches!(reject, Handshake::Reject { .. }),
-            "a missing password is refused on TCP, got {reject:?}"
+            matches!(reply, Handshake::Challenge { proto } if proto == PROTO_VERSION),
+            "a missing password is challenged on a gated TCP endpoint, got {reply:?}"
+        );
+        assert!(
+            client.read_line().is_none(),
+            "no snapshot follows a challenge"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_open_tcp_endpoint_welcomes_with_auth_open() {
+        // §6 amendment, two-sided: an endpoint whose `bind` opted out welcomes a
+        // password-less `Hello` with `auth: open` — deliberately NOT `none`, so a client
+        // can tell an unauthenticated TCP attach from the local UDS trust boundary — and
+        // the snapshot follows as on any welcomed connection.
+        let (host, addr, _rx, _dir) = started_tcp_open(&["web"]);
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello(PROTO_VERSION);
+        let welcome: Handshake = client.read();
+        assert!(
+            matches!(
+                welcome,
+                Handshake::Welcome {
+                    auth: Auth::Open,
+                    ..
+                }
+            ),
+            "an opted-out endpoint welcomes `auth: open`, got {welcome:?}"
+        );
+        let snapshot: Frame = client.read();
+        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+        drop(host);
+    }
+
+    #[test]
+    fn an_open_tcp_endpoint_ignores_a_supplied_password() {
+        // The carried secret is ignored, never compared: an opted-out endpoint has no
+        // expected value to compare it *to*, so any password — including one that would be
+        // wrong against a gated endpoint — is welcomed, and welcomed as `open`.
+        let (host, addr, _rx, _dir) = started_tcp_open(&["web"]);
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "hunter2");
+        let welcome: Handshake = client.read();
+        assert!(
+            matches!(
+                welcome,
+                Handshake::Welcome {
+                    auth: Auth::Open,
+                    ..
+                }
+            ),
+            "a carried password does not change an open endpoint's welcome, got {welcome:?}"
         );
         drop(host);
     }

@@ -138,7 +138,11 @@ impl StripSpans for RunsDirSetting {
 
 impl StripSpans for BindSetting {
     fn strip_spans(&mut self) {
-        let BindSetting { settings, line } = self;
+        let BindSetting {
+            settings,
+            password_none: _,
+            line,
+        } = self;
         *line = 0;
         settings.strip_spans();
     }

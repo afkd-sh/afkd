@@ -159,6 +159,16 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
 /// 2026-07-15). Recognized only as a `TokKind::Word` — a quoted `group "none"` is
 /// a literal group named `none`.
 pub(crate) const GROUP_NONE: &str = "none";
+/// The bare-word `password` sentinel that opts a `bind { … }` TCP endpoint **out**
+/// of its shared secret, leaving it deliberately unauthenticated (ADR-0060 §6
+/// amendment, 2026-07-20). Recognized only as a lone `TokKind::Word` — a quoted
+/// `password "none"` (or an `@`-reference that expands to `none`) is a literal
+/// password of that text, so an interpolation can never produce the sentinel. The
+/// second DSL seam where quotedness is load-bearing, after [`GROUP_NONE`].
+pub(crate) const PASSWORD_NONE: &str = "none";
+/// The `bind { … }` key the [`PASSWORD_NONE`] sentinel attaches to, as the
+/// `(key, word)` pair [`Parser::parse_settings_block_sentinel`] takes.
+pub(crate) const BIND_PASSWORD_SENTINEL: (&str, &str) = ("password", PASSWORD_NONE);
 /// Properties of an `agent` block. The agent level is a fixed-key core block; vendor settings nest inside its `worker` block, so any
 /// other key here is a recorded unknown property, not a setting.
 pub(crate) const AGENT_KEYS: &[&str] = &["timeout", "worker"];
@@ -956,12 +966,19 @@ impl<'t> Productions<'t> {
                 // `password`/`endpoint` are read by the wiring layer — so an empty
                 // block is well-formed and any key parses. A missing `{` faults
                 // through `expect_open_brace` as the existing shape fault.
+                // The one key config-core *does* peek at inside a `bind` body: the bare-word
+                // `password none` opt-out (ADR-0060 §6 amendment). It is a parse-time
+                // decision — like `group none` — so a quoted `"none"` or an `@`-reference
+                // stays a literal password and the wiring layer's fail-closed rule is
+                // untouched for every other shape.
                 "bind" => {
                     self.cur.bump();
                     let open = expect_open_brace(&mut self.cur, tok.line)?;
-                    let settings = self.parse_settings_block(open)?;
+                    let (settings, password_none) =
+                        self.parse_settings_block_sentinel(open, Some(BIND_PASSWORD_SENTINEL))?;
                     Ok(Some(Item::Bind(BindSetting {
                         settings,
+                        password_none,
                         line: tok.line,
                     })))
                 }
@@ -1516,6 +1533,23 @@ impl<'t> Productions<'t> {
     /// depth so deeply nested blocks fault cleanly instead of overflowing the
     /// stack.
     fn parse_settings_block(&mut self, open: usize) -> Result<SettingsTree, ConfigError> {
+        self.parse_settings_block_sentinel(open, None)
+            .map(|(settings, _)| settings)
+    }
+
+    /// [`Self::parse_settings_block`], with an optional bare-word `sentinel` the
+    /// block's **top level** may carry: a `(key, word)` pair whose entry — written as
+    /// exactly `KEY WORD` and nothing else — is consumed without pushing an entry, and
+    /// reported as the `true` half of the return. Only `bind` opts in (with
+    /// [`BIND_PASSWORD_SENTINEL`]); every other caller passes `None` and the entry
+    /// loop is byte-for-byte today's. Because the recursion into a nested block runs
+    /// through [`Self::parse_settings_value`] → [`Self::parse_settings_block`], the
+    /// sentinel never leaks into a sub-block.
+    fn parse_settings_block_sentinel(
+        &mut self,
+        open: usize,
+        sentinel: Option<(&str, &str)>,
+    ) -> Result<(SettingsTree, bool), ConfigError> {
         self.depth += 1;
         if self.depth > MAX_NESTING_DEPTH {
             self.depth -= 1;
@@ -1524,14 +1558,20 @@ impl<'t> Productions<'t> {
                 limit: MAX_NESTING_DEPTH,
             });
         }
-        let result = self.parse_settings_block_body(open);
+        let result = self.parse_settings_block_body(open, sentinel);
         self.depth -= 1;
         result
     }
 
-    /// The body of [`Self::parse_settings_block`], without the depth bookkeeping.
-    fn parse_settings_block_body(&mut self, open: usize) -> Result<SettingsTree, ConfigError> {
+    /// The body of [`Self::parse_settings_block_sentinel`], without the depth
+    /// bookkeeping.
+    fn parse_settings_block_body(
+        &mut self,
+        open: usize,
+        sentinel: Option<(&str, &str)>,
+    ) -> Result<(SettingsTree, bool), ConfigError> {
         let mut entries: Vec<SettingsEntry> = Vec::new();
+        let mut saw_sentinel = false;
         let mut first = true;
         loop {
             self.require_separator(&mut first)?;
@@ -1542,6 +1582,16 @@ impl<'t> Productions<'t> {
                 TokKind::RBrace => {
                     self.cur.bump();
                     break;
+                }
+                TokKind::Word(w)
+                    if sentinel.is_some_and(|(k, s)| k == w && self.at_sentinel(s)) =>
+                {
+                    // `KEY WORD` and nothing else: consume both and push no entry, so
+                    // `opt_scalar(KEY)` reads `None` downstream and the sentinel can never
+                    // be mistaken for a literal value of that text.
+                    self.cur.bump();
+                    self.cur.bump();
+                    saw_sentinel = true;
                 }
                 TokKind::Word(w) => {
                     let key = w.clone();
@@ -1563,7 +1613,20 @@ impl<'t> Productions<'t> {
         // Stamp the block's opening-brace line so a provider's missing-required-key
         // diagnostic (`require_present`) points at the block, not `0` (the §5 line-0
         // fix). `open` is the settings block's `{` line.
-        Ok(SettingsTree::from_entries_at(entries, open))
+        Ok((SettingsTree::from_entries_at(entries, open), saw_sentinel))
+    }
+
+    /// Whether the token **after** the current entry key is exactly the bare word
+    /// `word` followed by an entry terminator — the `KEY WORD` shape a block-level
+    /// sentinel takes. A quoted `"word"`, a longer atom run (`KEY word extra`), a
+    /// nested block (`KEY word { … }`), or any other value falls through to the
+    /// generic value read untouched.
+    fn at_sentinel(&self, word: &str) -> bool {
+        matches!(self.cur.peek_at(1).map(|t| &t.kind), Some(TokKind::Word(w)) if w == word)
+            && matches!(
+                self.cur.peek_at(2).map(|t| &t.kind),
+                None | Some(TokKind::Newline | TokKind::Semi | TokKind::RBrace)
+            )
     }
 
     /// Read the run of consecutive value atoms (`Word`/`Str`/`Prompt`) up to a

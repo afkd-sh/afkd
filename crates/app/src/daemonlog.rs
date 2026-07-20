@@ -31,6 +31,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -181,6 +182,18 @@ impl DaemonLog {
     /// The control socket bound at `path` (`afkd top` can attach).
     pub(crate) fn socket_bound(&self, path: &Path) {
         self.event(&format!("socket bound: path={}", path.display()));
+    }
+
+    /// The optional TCP endpoint bound at `addr`, and whether it is `open` — i.e. the
+    /// `bind` block opted out of its password with `password none` (ADR-0060 §6
+    /// amendment) and anyone who can reach the address can attach. The machine-readable
+    /// half of the startup narration, so the operator record says which of the two an
+    /// endpoint was.
+    pub(crate) fn tcp_bound(&self, addr: SocketAddr, open: bool) {
+        self.event(&format!(
+            "tcp endpoint bound: addr={addr} auth={}",
+            if open { "open" } else { "password" }
+        ));
     }
 
     /// The control socket could not be bound (degraded to no socket) — `afkd top` cannot
@@ -382,6 +395,8 @@ mod tests {
         log.started("1.2.3", 4242, Path::new("/home/u/.afkd/afkd.conf"));
         log.loaded(&["web", "worker"], &["idle"]);
         log.socket_bound(Path::new("/home/u/.afkd/sock"));
+        log.tcp_bound("198.51.100.4:7777".parse().unwrap(), true);
+        log.tcp_bound("127.0.0.1:8787".parse().unwrap(), false);
         log.signal("SIGTERM");
         log.reload("Config reloaded - no changes");
         log.service("web", "crashed", Some("exit 1"));
@@ -392,6 +407,10 @@ mod tests {
         assert!(body.contains("started: version=1.2.3 pid=4242 config=/home/u/.afkd/afkd.conf"));
         assert!(body.contains("loaded: armed=web,worker parked=idle"));
         assert!(body.contains("socket bound: path=/home/u/.afkd/sock"));
+        // ADR-0060 §6 amendment: the record distinguishes an opted-out endpoint from a
+        // gated one, so the operator log says which of the two was bound.
+        assert!(body.contains("tcp endpoint bound: addr=198.51.100.4:7777 auth=open"));
+        assert!(body.contains("tcp endpoint bound: addr=127.0.0.1:8787 auth=password"));
         assert!(body.contains("signal: SIGTERM"));
         assert!(body.contains("reload: Config reloaded - no changes"));
         assert!(body.contains("service web: crashed (exit 1)"));

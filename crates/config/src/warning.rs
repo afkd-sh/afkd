@@ -179,6 +179,22 @@ pub enum ConfigWarning {
         /// `include`s (like [`ConfigWarning::MapNamedReserved`]'s `file`).
         file: PathBuf,
     },
+    /// A `bind { … }` block opted **out** of its shared secret with a bare-word
+    /// `password none` (ADR-0060 §6 amendment): the TCP endpoint binds
+    /// unauthenticated, so anyone who can reach `listen` can attach and watch every
+    /// run. **Non-fatal by design** — the opt-out is exactly what the sentinel is for,
+    /// and afkd binds a `listen` as-is rather than second-guessing the operator's
+    /// network — but it must never be silent, so it warns on every load. Address-blind:
+    /// config-core parses no address (§5), so a non-loopback `listen` is named by the
+    /// daemon's startup line, not here. Emitted statically off `raw.binds` by
+    /// [`crate::validate`], reported against the `bind` block line.
+    UnauthenticatedBind {
+        /// Line of the `bind` keyword.
+        line: usize,
+        /// The source file the `bind` block was written in, stamped through `include`s
+        /// (like [`ConfigWarning::MapNamedReserved`]'s `file`).
+        file: PathBuf,
+    },
 }
 
 /// A reserved `@{…}` namespace a top-level `map` can shadow (ADR-0061 §5,
@@ -279,7 +295,8 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
             | ConfigWarning::WeakWebhookId { file, line, .. }
             | ConfigWarning::MapNamedReserved { file, line, .. }
-            | ConfigWarning::KeySteal { file, line, .. } => {
+            | ConfigWarning::KeySteal { file, line, .. }
+            | ConfigWarning::UnauthenticatedBind { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -300,7 +317,8 @@ impl ConfigWarning {
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
             | ConfigWarning::WeakWebhookId { file, .. }
             | ConfigWarning::MapNamedReserved { file, .. }
-            | ConfigWarning::KeySteal { file, .. } => *file = source,
+            | ConfigWarning::KeySteal { file, .. }
+            | ConfigWarning::UnauthenticatedBind { file, .. } => *file = source,
         }
         self
     }
@@ -349,6 +367,11 @@ impl ConfigWarning {
                 scope,
                 ..
             } => format!("key `{key}` rebound from `{loser}` to `{winner}` in `{scope}`"),
+            ConfigWarning::UnauthenticatedBind { .. } => {
+                "TCP bind opts out of its password with `password none` — the endpoint is \
+                 unauthenticated"
+                    .to_string()
+            }
         }
     }
 
@@ -389,6 +412,11 @@ impl ConfigWarning {
             },
             ConfigWarning::KeySteal { .. } => {
                 "both bind the key; the last block wins — drop or rebind one".to_string()
+            }
+            ConfigWarning::UnauthenticatedBind { .. } => {
+                "anyone who can reach `listen` can attach; keep it on a trusted network \
+                 (afkd speaks plaintext)"
+                    .to_string()
             }
         }
     }
@@ -534,6 +562,17 @@ impl std::fmt::Display for ConfigWarning {
             // `overview`  → both bind the key; the last block wins — drop or rebind one`
             // — the same body→fix shape as the other single-line warnings.
             ConfigWarning::KeySteal { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // An open bind reads `<file>:<line>  TCP bind opts out of its password with
+            // `password none` — the endpoint is unauthenticated  → anyone who can reach
+            // `listen` can attach; …` — the same body→fix shape as the other single-line
+            // warnings.
+            ConfigWarning::UnauthenticatedBind { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -880,6 +919,38 @@ mod tests {
             "afkd.conf:3  key `x` rebound from `service_stop` to `service_start` in `overview`  \
              → both bind the key; the last block wins — drop or rebind one",
         );
+    }
+
+    /// The open-endpoint warning (ADR-0060 §6 amendment) names the sentinel in its body
+    /// and the blast radius in its fix — including that afkd speaks plaintext, so the
+    /// reader is not left thinking the transport protects what the password no longer
+    /// does. Pins `card_body()`/`card_fix()` and the `Display` render, and re-stamps the
+    /// file, mirroring the `KeySteal` pair.
+    #[test]
+    fn unauthenticated_bind_renders() {
+        let w = ConfigWarning::UnauthenticatedBind {
+            line: 12,
+            file: PathBuf::from("/home/u/.afkd/afkd.conf"),
+        };
+        assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:12");
+        assert_eq!(
+            w.card_body(),
+            "TCP bind opts out of its password with `password none` — the endpoint is \
+             unauthenticated"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "anyone who can reach `listen` can attach; keep it on a trusted network \
+             (afkd speaks plaintext)"
+        );
+        assert_eq!(
+            w.to_string(),
+            "/home/u/.afkd/afkd.conf:12  TCP bind opts out of its password with `password none` \
+             — the endpoint is unauthenticated  → anyone who can reach `listen` can attach; \
+             keep it on a trusted network (afkd speaks plaintext)",
+        );
+        let restamped = w.with_source_file(PathBuf::from("other.conf"));
+        assert_eq!(restamped.location(), "other.conf:12");
     }
 
     /// The key-steal warning stamps its own source file at emit time (unlike the

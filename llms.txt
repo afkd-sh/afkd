@@ -309,8 +309,17 @@ than any service. The config core recognizes the blocks but no key inside them; 
 wiring reads a small vocabulary — the `bind` host block takes `listen`
 (`host:port`) and `password`, and the `top` client block takes `endpoint`
 (`ip:port`) and `password` for attaching to a remote daemon over TCP. A local
-`afkd top` over the per-home socket needs neither. This is a config manual, not an
-operations guide — for the transport, see ADR-0060.
+`afkd top` over the per-home socket needs neither.
+
+A TCP `bind` requires a `password`: a missing or empty one leaves the TCP endpoint
+disabled. The one way out is the bare word `password none`, which binds the endpoint
+deliberately **unauthenticated** — anyone who can reach `listen` can attach, so keep
+it on a trusted network, and note that afkd speaks plaintext either way (the password
+never protected the transport, only the attach). It warns on every load, and the
+daemon says so at startup. Only that exact bare spelling opts out: a quoted
+`password "none"` is a literal six-letter password, and so is an `@`-reference that
+expands to `none`, so an interpolation can never open an endpoint by accident. This is
+a config manual, not an operations guide — for the transport, see ADR-0060.
 
 ### `keys`
 

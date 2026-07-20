@@ -544,6 +544,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     for line in key_steal_lines(warnings) {
         write_severity_line(out, &line)?;
     }
+    for line in open_bind_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
     Ok(())
 }
 
@@ -731,6 +734,18 @@ pub(crate) fn key_steal_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
         .filter(|w| matches!(w, ConfigWarning::KeySteal { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each open-TCP-endpoint warning ([`ConfigWarning::UnauthenticatedBind`],
+/// ADR-0060 §6 amendment) as a standalone `  ⚠ <message>` line, for the warnings-only
+/// `✓` path — so a `bind { password none }` config validates *and* says out loud that
+/// its endpoint is unauthenticated. Mirrors [`key_steal_lines`].
+pub(crate) fn open_bind_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::UnauthenticatedBind { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1785,6 +1800,28 @@ mod tests {
         );
         // A slice with no key steal contributes nothing (an unrelated warning is inert).
         assert!(key_steal_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    #[test]
+    fn open_bind_lines_renders_the_variant() {
+        // An `UnauthenticatedBind` renders as one self-contained `  ⚠ …` line whose text
+        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
+        // glyph — the warnings-only `✓` path (ADR-0060 §6 amendment).
+        let open = ConfigWarning::UnauthenticatedBind {
+            line: 12,
+            file: std::path::PathBuf::from("/home/u/.afkd/afkd.conf"),
+        };
+        assert_eq!(
+            open_bind_lines(&[open]),
+            vec![
+                "  ⚠ /home/u/.afkd/afkd.conf:12  TCP bind opts out of its password with \
+                 `password none` — the endpoint is unauthenticated  → anyone who can reach \
+                 `listen` can attach; keep it on a trusted network (afkd speaks plaintext)"
+                    .to_string()
+            ]
+        );
+        // A slice with no open bind contributes nothing (an unrelated warning is inert).
+        assert!(open_bind_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]

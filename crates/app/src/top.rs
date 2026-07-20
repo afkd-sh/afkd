@@ -122,8 +122,15 @@ impl Write for ClientStream {
 enum Target {
     /// The local unix-domain socket at this path — no password (local trust, §6).
     Uds(PathBuf),
-    /// A remote TCP endpoint and the password to authenticate with (§6).
-    Tcp { addr: String, password: String },
+    /// A remote TCP endpoint and the password to authenticate with, if the client has
+    /// one yet (§6). `None` is the dial-first state: no `top { password }` was stored, so
+    /// the client asks the daemon whether the endpoint is gated at all before prompting —
+    /// an open or misconfigured endpoint is never prompted for. Filled in from the prompt
+    /// after a [`Handshake::Challenge`], and reused unchanged by every reconnect.
+    Tcp {
+        addr: String,
+        password: Option<String>,
+    },
 }
 
 impl Target {
@@ -232,6 +239,12 @@ struct Attached {
 struct AttachError {
     message: String,
     retryable: bool,
+    /// The daemon answered a password-less `Hello` with a [`Handshake::Challenge`]: the
+    /// endpoint is gated and the client has no password yet (§6 amendment). Fatal like any
+    /// other completed-handshake refusal — retrying the same password-less dial cannot fix
+    /// it — but the one fault [`run_top`] answers by prompting and dialling once more,
+    /// rather than by exiting. `false` on every other constructor.
+    challenged: bool,
 }
 
 impl AttachError {
@@ -251,6 +264,7 @@ impl AttachError {
         AttachError {
             message,
             retryable: true,
+            challenged: false,
         }
     }
 
@@ -259,6 +273,7 @@ impl AttachError {
         AttachError {
             message: message.into(),
             retryable: true,
+            challenged: false,
         }
     }
 
@@ -268,6 +283,18 @@ impl AttachError {
         AttachError {
             message: message.into(),
             retryable: false,
+            challenged: false,
+        }
+    }
+
+    /// The endpoint is password-gated and this dial carried none (§6 amendment). Fatal to
+    /// the *attach*, but [`run_top`] reads `challenged` and answers with a prompt + one
+    /// redial; the reconnect loop, whose target by then carries the password, never sees it.
+    fn challenged() -> Self {
+        AttachError {
+            message: "the daemon requires a password".to_string(),
+            retryable: false,
+            challenged: true,
         }
     }
 }
@@ -275,9 +302,11 @@ impl AttachError {
 /// Classify the handshake reply into the proto-recheck decision (ADR-0060 §3), pure and
 /// testable. A `Welcome` re-runs [`proto::check_proto`] (an incompatible integer is
 /// **fatal** — a self-updated daemon may have bumped it); an explicit `Reject` or an
-/// unexpected reply is fatal; a read fault (EOF / malformed / timeout mid-handshake) is
-/// **retryable** — the daemon is mid-restart, not incompatible. On success it yields the
-/// daemon's version (off the `Welcome`), which the header renders in place of the client's.
+/// unexpected reply is fatal; a `Challenge` is fatal-but-`challenged`, which [`run_top`]
+/// answers with a password prompt and one redial (§6 amendment); a read fault (EOF /
+/// malformed / timeout mid-handshake) is **retryable** — the daemon is mid-restart, not
+/// incompatible. On success it yields the daemon's version (off the `Welcome`), which the
+/// header renders in place of the client's.
 fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, AttachError> {
     match reply {
         Ok(Handshake::Welcome { proto, daemon, .. }) => proto::check_proto(proto)
@@ -286,6 +315,7 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
         Ok(Handshake::Reject { message, .. }) => Err(AttachError::fatal(format!(
             "daemon refused connection: {message}"
         ))),
+        Ok(Handshake::Challenge { .. }) => Err(AttachError::challenged()),
         Ok(_) => Err(AttachError::fatal(
             "unexpected handshake reply from the daemon",
         )),
@@ -334,7 +364,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
             // "reconnecting" banner would never appear. Best-effort — a failed setsockopt
             // just leaves the connection at today's no-keepalive behaviour.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
-            (ClientStream::Tcp(stream), Some(password.clone()))
+            (ClientStream::Tcp(stream), password.clone())
         }
     };
     // A short read timeout for the handshake only — a stuck daemon must not hang the
@@ -444,21 +474,15 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // means no configured endpoint/password, not a fatal — `top` is not a config-run mode.
     let config = default_config_path().ok().and_then(|p| crate::load(p).ok());
     let spec = resolve_target(endpoint, config.as_ref());
-    let target = match spec.addr {
-        // A TCP target: the stored `top { password }`, else an interactive no-echo prompt (§6).
-        Some(addr) => {
-            let password = match spec.stored_password {
-                Some(password) => password,
-                None => match prompt_password() {
-                    Ok(password) => password,
-                    Err(_) => {
-                        eprintln!("afkd top: could not read the password");
-                        return Ok(Outcome::Failure);
-                    }
-                },
-            };
-            Target::Tcp { addr, password }
-        }
+    let mut target = match spec.addr {
+        // A TCP target dials **first**, with the stored `top { password }` if there is one
+        // and nothing otherwise (§6 amendment): only the daemon knows whether the endpoint
+        // is gated, so prompting up front would extract a secret that an open endpoint — or
+        // an unreachable one — never wants. The prompt happens below, on a `Challenge`.
+        Some(addr) => Target::Tcp {
+            addr,
+            password: spec.stored_password,
+        },
         // No address ⇒ the default local UDS (HOME-unset propagates through this one `?`).
         None => Target::Uds(socket_path()?),
     };
@@ -466,8 +490,29 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // Initial attach — before any raw-mode entry, so a no-daemon refusal is plain stderr.
     // The *initial* miss keeps ADR-0060 §1's start-a-daemon exit 1; only a mid-session
     // loss reconnects (decision: "no daemon yet" is not the same state as "went away").
+    // A `Challenge` is the one miss answered rather than reported: prompt for the password,
+    // fold it into the target (so every later reconnect carries it), and dial once more.
     let first = match attach(&target) {
         Ok(attached) => attached,
+        Err(err) if err.challenged => {
+            let entered = match prompt_password() {
+                Ok(password) => password,
+                Err(_) => {
+                    eprintln!("afkd top: could not read the password");
+                    return Ok(Outcome::Failure);
+                }
+            };
+            if let Target::Tcp { password, .. } = &mut target {
+                *password = Some(entered);
+            }
+            match attach(&target) {
+                Ok(attached) => attached,
+                Err(err) => {
+                    eprintln!("afkd top: {}", err.message);
+                    return Ok(Outcome::Failure);
+                }
+            }
+        }
         Err(err) => {
             eprintln!("afkd top: {}", err.message);
             return Ok(Outcome::Failure);
@@ -2978,7 +3023,7 @@ mod tests {
         let services: Vec<ServiceState> = vec![];
         let tcp = Target::Tcp {
             addr: "198.51.100.4:7777".into(),
-            password: "pw".into(),
+            password: Some("pw".into()),
         };
         let model = seed_from_snapshot(&services, "9.9.9", &tcp, false, 0);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
@@ -4246,6 +4291,62 @@ mod tests {
     }
 
     #[test]
+    fn classify_handshake_reads_the_open_and_challenge_shapes() {
+        // §6 amendment. An `auth: open` welcome attaches like any other — an unauthenticated
+        // TCP endpoint is a real attach, it just says so on the wire.
+        assert_eq!(
+            classify_handshake(Ok(Handshake::Welcome {
+                proto: PROTO_VERSION,
+                daemon: "9.9.9".into(),
+                auth: proto::Auth::Open,
+            }))
+            .expect("an open welcome attaches"),
+            "9.9.9"
+        );
+        // A `Challenge` is fatal to the *attach* — redialling password-less cannot fix it —
+        // but flagged `challenged`, which is what `run_top` answers with a prompt + one
+        // redial instead of an exit.
+        let challenge = classify_handshake(Ok(Handshake::Challenge {
+            proto: PROTO_VERSION,
+        }))
+        .expect_err("a challenge is not an attach");
+        assert!(challenge.challenged, "the prompt-and-redial signal is set");
+        assert!(
+            !challenge.retryable,
+            "a challenge is not a transport fault to spin on"
+        );
+        assert_eq!(challenge.message, "the daemon requires a password");
+        // Every other classification leaves the flag clear, so nothing else can trip the
+        // prompt path.
+        for other in [
+            classify_handshake(Ok(Handshake::Reject {
+                proto: PROTO_VERSION,
+                message: "authentication failed".into(),
+            })),
+            classify_handshake(Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"))),
+        ] {
+            assert!(!other.expect_err("an error").challenged);
+        }
+    }
+
+    #[test]
+    fn classify_handshake_stops_fatally_on_an_unknown_reply() {
+        // The drift the `Handshake::Unknown` catch-all fixes: a newer daemon's additive
+        // handshake variant decodes to `Unknown` and lands here — **fatal**, with a clear
+        // reason — rather than failing to deserialize, landing on the `Err` arm, and being
+        // classified retryable (an old client spinning in the reconnect loop with a
+        // misleading "cannot read the handshake reply").
+        let unknown = classify_handshake(Ok(Handshake::Unknown))
+            .expect_err("an unrecognised reply is not an attach");
+        assert!(!unknown.retryable, "an unknown reply is fatal, not retried");
+        assert!(!unknown.challenged);
+        assert_eq!(
+            unknown.message,
+            "unexpected handshake reply from the daemon"
+        );
+    }
+
+    #[test]
     fn classify_snapshot_accepts_snapshot_and_rejects_others() {
         let services = vec![ServiceState {
             name: "svc".into(),
@@ -4401,6 +4502,29 @@ mod tests {
         std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
         tempfile::TempDir,
     ) {
+        started_tcp_host_auth(crate::host::TcpAuth::Password(Arc::from(password)))
+    }
+
+    /// The [`started_tcp_host`] twin for an endpoint whose `bind` opted out with `password
+    /// none` (§6 amendment): bound **unauthenticated**, seeding the same one service.
+    fn started_tcp_host_open() -> (
+        crate::host::SocketHost,
+        String,
+        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        started_tcp_host_auth(crate::host::TcpAuth::Open)
+    }
+
+    /// The shared body of the two, parameterised on how the endpoint authenticates.
+    fn started_tcp_host_auth(
+        auth: crate::host::TcpAuth,
+    ) -> (
+        crate::host::SocketHost,
+        String,
+        std::sync::mpsc::Receiver<afkd_engine::control::ControlRequest>,
+        tempfile::TempDir,
+    ) {
         use afkd_engine::control::control_channel;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -4428,7 +4552,7 @@ mod tests {
         }];
         let tcp = crate::host::TcpEndpoint {
             listen: "127.0.0.1:0".parse().unwrap(),
-            password: Arc::from(password),
+            auth,
         };
         let host =
             crate::host::SocketHost::start(&path, sender, Arc::new(|| {}), &seed, Some(tcp), None)
@@ -4444,7 +4568,7 @@ mod tests {
         let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
         let target = Target::Tcp {
             addr,
-            password: "hunter2".into(),
+            password: Some("hunter2".into()),
         };
         let attached = attach(&target).expect("the right password attaches");
         let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
@@ -4459,7 +4583,7 @@ mod tests {
         let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
         let target = Target::Tcp {
             addr,
-            password: "wrong".into(),
+            password: Some("wrong".into()),
         };
         let err = attach(&target).expect_err("a wrong password must not attach");
         assert!(!err.retryable, "bad auth is fatal, not retryable: {err:?}");
@@ -4472,6 +4596,48 @@ mod tests {
     }
 
     #[test]
+    fn attach_over_tcp_without_a_password_is_challenged_not_refused() {
+        // §6 amendment, two-sided: the dial-first client sends a password-less `Hello` to a
+        // gated endpoint and gets back a `Challenge` — flagged `challenged`, so `run_top`
+        // prompts and redials rather than exiting. Distinct from the wrong-password case
+        // above, which is still the generic `Reject`.
+        let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
+        let target = Target::Tcp {
+            addr: addr.clone(),
+            password: None,
+        };
+        let err = attach(&target).expect_err("a password-less dial does not attach");
+        assert!(err.challenged, "the endpoint asked for a password: {err:?}");
+        assert!(!err.retryable);
+        // …and the very same target, once the password is folded in, attaches — the exact
+        // sequence `run_top` performs after the prompt.
+        let target = Target::Tcp {
+            addr,
+            password: Some("hunter2".into()),
+        };
+        let attached = attach(&target).expect("the redial with the password attaches");
+        let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["web"]);
+        drop(host);
+    }
+
+    #[test]
+    fn attach_over_an_open_tcp_endpoint_needs_no_password() {
+        // §6 amendment, two-sided: an endpoint whose `bind` wrote `password none` attaches a
+        // password-less client straight through — the case where
+        // the eager prompt used to extract a secret nobody would ever check.
+        let (host, addr, _rx, _dir) = started_tcp_host_open();
+        let target = Target::Tcp {
+            addr,
+            password: None,
+        };
+        let attached = attach(&target).expect("an open endpoint attaches with no password");
+        let names: Vec<&str> = attached.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["web"], "the seed snapshot came over open TCP");
+        drop(host);
+    }
+
+    #[test]
     fn attach_over_tcp_arms_keepalive_on_the_streaming_socket() {
         // The never-reconnecting side: the client blocks on `read` with no timeout after the
         // handshake, so a vanished daemon must be surfaced by keepalive. Prove the connection
@@ -4479,7 +4645,7 @@ mod tests {
         let (host, addr, _rx, _dir) = started_tcp_host("hunter2");
         let target = Target::Tcp {
             addr,
-            password: "hunter2".into(),
+            password: Some("hunter2".into()),
         };
         let attached = attach(&target).expect("the right password attaches");
         let ClientStream::Tcp(stream) = attached.reader.get_ref() else {

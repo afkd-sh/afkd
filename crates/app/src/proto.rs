@@ -74,7 +74,8 @@ pub enum ProtoError {
 
 /// The phase-1 handshake, internally tagged on the `afkd` key (§3). The client
 /// opens with [`Hello`](Handshake::Hello); the server answers
-/// [`Welcome`](Handshake::Welcome) or [`Reject`](Handshake::Reject).
+/// [`Welcome`](Handshake::Welcome), [`Reject`](Handshake::Reject), or — for a
+/// password-less `Hello` on a gated endpoint — [`Challenge`](Handshake::Challenge).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "afkd", rename_all = "snake_case")]
 pub enum Handshake {
@@ -109,11 +110,34 @@ pub enum Handshake {
         /// Why the connection was refused.
         message: String,
     },
+
+    /// Server → client: this endpoint is password-gated and your `Hello` carried
+    /// **no** password — the auth challenge §3 reserved. Sent *only* for a
+    /// password-less `Hello`; a present-but-wrong password still gets the single
+    /// generic [`Reject`](Handshake::Reject), so the challenge is no
+    /// missing-vs-wrong oracle for the secret (the client learns only what it
+    /// already knew: that it sent nothing). It lets a client that dialled first
+    /// prompt and redial, instead of prompting up front and discarding the answer
+    /// on an open or UDS endpoint.
+    Challenge {
+        /// The protocol version the daemon speaks.
+        proto: u32,
+    },
+
+    /// An unrecognised `afkd` tag — a newer peer's additive handshake variant decodes
+    /// here rather than faulting the read (§3 skew rule), so an old client stops with
+    /// a clear "unexpected handshake reply" instead of misreading the reply as a
+    /// transport fault and spinning in the reconnect loop. The same posture
+    /// [`Auth::Unknown`] takes; serde permits `other` on an internally-tagged enum for
+    /// a fieldless variant.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The auth mechanism a connection used, as reported in the
 /// [`Welcome`](Handshake::Welcome) frame (§3). UDS connections are `None` (local
-/// trust); a password-gated TCP connection is `Password` (§6).
+/// trust); a password-gated TCP connection is `Password`, and one whose `bind` opted
+/// out with `password none` is `Open` (§6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Auth {
@@ -121,6 +145,11 @@ pub enum Auth {
     None,
     /// A shared password gated the connection (TCP).
     Password,
+    /// **No** password gated the connection and the trust boundary is the *network*,
+    /// not the local socket: the `bind` block opted out with `password none` (§6
+    /// amendment). Deliberately distinct from [`None`](Auth::None) — a client can tell
+    /// an unauthenticated TCP attach from the local UDS one.
+    Open,
     /// An unrecognised auth mechanism — a newer daemon's additive value decodes
     /// here rather than faulting the enclosing `Welcome` frame (§3 skew rule).
     #[serde(other)]
@@ -1137,7 +1166,7 @@ mod tests {
             welcome,
             r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"none"}"#
         );
-        for auth in [Auth::None, Auth::Password] {
+        for auth in [Auth::None, Auth::Password, Auth::Open] {
             let w = Handshake::Welcome {
                 proto: PROTO_VERSION,
                 daemon: "0.1.0".into(),
@@ -1153,6 +1182,42 @@ mod tests {
         let line = to_line(&reject);
         assert!(line.contains(r#""afkd":"reject""#));
         assert_eq!(from_line::<Handshake>(&line).unwrap(), reject);
+        // The `auth: open` spelling is pinned: it is what tells a client an
+        // unauthenticated TCP attach from the local UDS one (§6 amendment).
+        assert_eq!(
+            to_line(&Handshake::Welcome {
+                proto: PROTO_VERSION,
+                daemon: "0.1.0".into(),
+                auth: Auth::Open,
+            }),
+            r#"{"afkd":"welcome","proto":1,"daemon":"0.1.0","auth":"open"}"#
+        );
+        // The auth challenge (§3's reserved shape, §6 amendment) carries only the proto.
+        let challenge = Handshake::Challenge {
+            proto: PROTO_VERSION,
+        };
+        assert_eq!(to_line(&challenge), r#"{"afkd":"challenge","proto":1}"#);
+        assert_eq!(
+            from_line::<Handshake>(&to_line(&challenge)).unwrap(),
+            challenge
+        );
+    }
+
+    #[test]
+    fn an_unknown_handshake_tag_decodes_to_the_catch_all() {
+        // §3 skew rule, now true of the handshake family too: a newer daemon's additive
+        // `afkd` tag decodes to `Handshake::Unknown` rather than faulting the READ — which
+        // is what lets an old client stop with "unexpected handshake reply" instead of
+        // misclassifying the reply as a transport fault and spinning in the reconnect loop.
+        // Extra fields on the unknown tag are ignored, as everywhere else.
+        assert_eq!(
+            from_line::<Handshake>(r#"{"afkd":"biometric_challenge","proto":1,"nonce":"abc"}"#)
+                .unwrap(),
+            Handshake::Unknown
+        );
+        // A missing tag is still a read fault — the catch-all covers unknown tags, not
+        // malformed frames.
+        assert!(from_line::<Handshake>(r#"{"proto":1}"#).is_err());
     }
 
     #[test]

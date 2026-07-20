@@ -197,6 +197,50 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
 }
 
 #[test]
+fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
+    // ADR-0060 §6 amendment: a `bind { password none }` is legal and validates (exit 0,
+    // `✓ … valid`) but is never silent — one aligned `⚠` line naming the sentinel and the
+    // plaintext caveat. The `listen` here is a routable LAN address; the warning is address-blind, so naming the non-loopback address is the
+    // daemon's startup line's job, not this one's.
+    let dir = dir_with_config("bind {\n  listen \"198.51.100.4:7777\"\n  password none\n}\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "an opted-out bind is valid, not a fault");
+    assert!(
+        stderr.contains(
+            "TCP bind opts out of its password with `password none` — the endpoint is \
+             unauthenticated  → anyone who can reach `listen` can attach; keep it on a \
+             trusted network (afkd speaks plaintext)"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn a_gated_bind_validates_silently() {
+    // The mirror: a password-ful `bind` — and a quoted `password "none"`, which is a
+    // literal six-letter secret, not the sentinel — validate with NO warning line, so a
+    // gated endpoint's output is byte-for-byte what it was before the opt-out existed.
+    for src in [
+        "bind {\n  listen \"127.0.0.1:8787\"\n  password \"s3cret\"\n}\n",
+        "bind {\n  listen \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
+    ] {
+        let dir = dir_with_config(src);
+        let (stdout, stderr, code) = validate(dir.path());
+        assert_eq!(code, Some(0), "{src}: {stderr}");
+        assert!(
+            !stderr.contains("unauthenticated"),
+            "{src} must not warn: {stderr}"
+        );
+        assert!(stdout.contains(": valid"), "{stdout}");
+    }
+}
+
+#[test]
 fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     // The same warning surfaces on `doctor` — emitted to stderr before the
     // readiness pass — and never turns the exit into an error (a warning alone is not

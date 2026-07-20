@@ -1970,6 +1970,46 @@ fn top_tcp_endpoint_unreachable_exits_one() {
     );
 }
 
+/// The dial-first client never prompts up front (ADR-0060 §6 amendment). Same deterministic
+/// refused port as [`top_tcp_endpoint_unreachable_exits_one`], but with **no**
+/// `top { password }` stored and on a **PTY** — the two conditions under which the old eager
+/// prompt fired. Before this change the client would `eprint!("Password: ")` and block on a
+/// stdin that never answers (the harness would SIGKILL and panic); now it dials first, the
+/// connect to `127.0.0.1:1` is refused, and it exits 1 having asked for nothing — proof that
+/// a secret is no longer extracted before the daemon has said whether it wants one. No free
+/// port, no daemon, no flake.
+#[test]
+fn top_tcp_without_a_stored_password_never_prompts() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    // stdin and stdout on the PTY slave (so a prompt *could* render and a read *could*
+    // block); stderr is the pipe the prompt would land on.
+    let tui = spawn_captured(dir.path(), &["top", "127.0.0.1:1"]);
+    let out = tui.wait_exit(Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a refused dial exits 1 without prompting; output=\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Password"),
+        "the client must not ask for a password before the daemon asks for one; output=\n{stderr}"
+    );
+    assert!(
+        stderr.contains("no afkd daemon reachable at 127.0.0.1:1")
+            && stderr.contains("`bind` endpoint"),
+        "stderr still points at the daemon's bind endpoint; output=\n{stderr}"
+    );
+}
+
 /// `Ctrl-R` cold reload over the wire (the explicit AC): a daemon runs a service `a`; the
 /// client attaches, the on-disk config is rewritten to add a service `b`, and `Ctrl-R`
 /// (raw byte `0x12` / DC2) is sent. The client's `Ctrl-R` → wire `reload` command →

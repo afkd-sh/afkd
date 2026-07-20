@@ -180,6 +180,9 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
     let runs_dir = collapse_runs_dir(raw.runs_dirs, &mut errors);
+    // Computed before `collapse_bind` moves `raw.binds` — the `Located` wrapper is where
+    // the warning's source file comes from.
+    let open_bind = collect_open_bind_warning(&raw.binds);
     let bind = collapse_bind(raw.binds, &mut errors);
     let top = collapse_top(raw.tops, &mut errors);
 
@@ -199,6 +202,10 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // and pushed here so it rides both the run and `validate` paths — the operator
     // sees the shadow when running, not only under `afkd validate`.
     warnings.extend(collect_map_reserved_warnings(&raw.maps));
+    // ADR-0060 §6 amendment: a `bind` that opted out of its password with `password none`
+    // exposes an unauthenticated endpoint. Legal, but loud on every load — both the run
+    // and `validate` paths — never only under `afkd validate`.
+    warnings.extend(open_bind);
 
     // Lower every top-level `keys { … }` block onto the default keymap (keybindings
     // slice 1). Placed here deliberately: it pushes *both* `errors` (unknown
@@ -505,6 +512,25 @@ fn collect_map_reserved_warnings(maps: &[Located<RawMap>]) -> Vec<ConfigWarning>
             })
         })
         .collect()
+}
+
+/// The open-TCP-endpoint nudge (ADR-0060 §6 amendment): a `bind { … }` whose body
+/// carried the bare-word `password none` binds unauthenticated, which is legal and
+/// deliberate but must never be silent. Static and config-only — it reads the
+/// parse-time flag and nothing else, parsing no address and probing no environment.
+///
+/// Inspects `binds.first()` and nothing else, matching [`collapse_bind`]: a second
+/// block is already a hard `DuplicateBind` and the daemon never binds it, so warning
+/// about it would name an endpoint that will not exist.
+fn collect_open_bind_warning(binds: &[Located<BindSetting>]) -> Option<ConfigWarning> {
+    let located = binds.first()?;
+    located
+        .item
+        .password_none
+        .then(|| ConfigWarning::UnauthenticatedBind {
+            line: located.item.line,
+            file: located.file.clone(),
+        })
 }
 
 /// Lower each parsed service into a validated [`Service`], enforcing that every
@@ -2607,6 +2633,161 @@ mod tests {
             cfg.bind.unwrap().settings.scalar("password").unwrap(),
             "secret"
         );
+    }
+
+    // --- `bind { password none }`: the deliberate-open sentinel (ADR-0060 §6) --------
+
+    /// The bare-word `password none` is the opt-out sentinel: it sets
+    /// `BindSetting::password_none` and pushes **no** `password` entry, so nothing
+    /// downstream can read the sentinel back as a literal password of that text. The
+    /// rest of the block is untouched — a realistic `listen` on a routable address
+    /// still parses, and a sibling key after the sentinel still lands.
+    #[test]
+    fn bare_password_none_is_the_open_sentinel() {
+        let cfg =
+            load("bind {\n  listen \"198.51.100.4:7777\"\n  password none\n  whatever \"x\"\n}\n")
+                .unwrap();
+        let bind = cfg.bind.expect("the bind block is stored as Some");
+        assert!(bind.password_none, "the bare word is the sentinel");
+        assert_eq!(
+            bind.settings.opt_scalar("password"),
+            None,
+            "the sentinel pushes no entry, so it can never read as the literal `none`"
+        );
+        assert_eq!(bind.settings.scalar("listen").unwrap(), "198.51.100.4:7777");
+        assert_eq!(bind.settings.scalar("whatever").unwrap(), "x");
+        // The inline `;` separator spelling is the same sentinel.
+        let cfg = load("bind { listen \"127.0.0.1:8787\"; password none }\n").unwrap();
+        assert!(cfg.bind.unwrap().password_none);
+    }
+
+    /// Quotedness is load-bearing (the `group none` rule, one seam on): a quoted
+    /// `password "none"` is a literal six-letter password, not the sentinel.
+    #[test]
+    fn quoted_password_none_is_a_literal() {
+        let cfg = load("bind {\n  listen \"127.0.0.1:8787\"\n  password \"none\"\n}\n").unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(!bind.password_none, "a quoted value is never the sentinel");
+        assert_eq!(bind.settings.scalar("password").unwrap(), "none");
+    }
+
+    /// An interpolation can never *produce* the sentinel: the decision is made at parse
+    /// time, before the const/env substitution pass rewrites values. Both a `@CONST`
+    /// spelling of `none` and an `@{env:…}` one stay literal passwords.
+    #[test]
+    fn an_interpolated_none_is_a_literal_password() {
+        let cfg =
+            load("const PW \"none\"\nbind { listen \"127.0.0.1:8787\"\n password @PW }\n").unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(
+            !bind.password_none,
+            "a @const reference is not the sentinel"
+        );
+        assert_eq!(bind.settings.scalar("password").unwrap(), "none");
+
+        std::env::set_var("AFKD_TEST_OPEN_BIND_PW", "none");
+        let cfg = load(
+            "bind {\n  listen \"127.0.0.1:8787\"\n  password \"@{env:AFKD_TEST_OPEN_BIND_PW}\"\n}\n",
+        )
+        .unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(
+            !bind.password_none,
+            "an @{{env:…}} value is not the sentinel"
+        );
+        assert_eq!(bind.settings.scalar("password").unwrap(), "none");
+        std::env::remove_var("AFKD_TEST_OPEN_BIND_PW");
+    }
+
+    /// Only a *lone* bare `none` is the sentinel. A longer atom run, a nested block, and
+    /// a different bare word all fall through to the generic value read untouched — so a
+    /// half-written or mistyped edit can never silently open the endpoint.
+    #[test]
+    fn a_non_lone_bare_none_is_not_the_sentinel() {
+        // `password none extra` is a two-atom List value, not the sentinel.
+        let cfg = load("bind { listen \"127.0.0.1:8787\"\n password none extra }\n").unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(!bind.password_none);
+        assert!(
+            bind.settings.opt_scalar("password").is_none(),
+            "a two-atom value is a List, not a Scalar"
+        );
+        // A nested block after the word is likewise the generic path.
+        let cfg = load("bind { listen \"127.0.0.1:8787\"\n password none { a \"b\" } }\n").unwrap();
+        assert!(!cfg.bind.unwrap().password_none);
+        // A different bare word is an ordinary scalar password.
+        let cfg = load("bind { listen \"127.0.0.1:8787\"\n password hunter2 }\n").unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(!bind.password_none);
+        assert_eq!(bind.settings.scalar("password").unwrap(), "hunter2");
+    }
+
+    /// The sentinel is `bind`-only and top-level-only: the client `top { … }` block and a
+    /// **nested** block inside `bind` both read `password none` as an ordinary value, so
+    /// the parameter never leaks into the generic settings grammar every other block uses.
+    #[test]
+    fn the_sentinel_is_scoped_to_the_bind_block_top_level() {
+        let cfg = load("top { endpoint \"host:9000\"\n password none }\n").unwrap();
+        let top = cfg.top.expect("the top block is stored as Some");
+        assert_eq!(
+            top.settings.scalar("password").unwrap(),
+            "none",
+            "a client `password none` is a literal, not an opt-out"
+        );
+        let cfg = load("bind { listen \"127.0.0.1:8787\"\n nested { password none } }\n").unwrap();
+        let bind = cfg.bind.unwrap();
+        assert!(
+            !bind.password_none,
+            "a nested block does not opt the bind out"
+        );
+        let nested = bind.settings.block("nested").expect("the nested block");
+        assert_eq!(nested.scalar("password").unwrap(), "none");
+    }
+
+    /// The opt-out is legal and loads `✓`, but never silently: it raises exactly one
+    /// `UnauthenticatedBind` warning, located at the `bind` keyword line and stamped with
+    /// the source file. Address-blind by design — this fires for a loopback `listen` too;
+    /// naming a non-loopback address is the daemon's startup line, which has the parsed
+    /// `SocketAddr`.
+    #[test]
+    fn an_open_bind_warns() {
+        let (cfg, warnings) = load_with_warnings(
+            "service s { trigger interval { every 1h }\nrun { run_cmd \"true\" } }\n\
+             bind {\n  listen \"198.51.100.4:7777\"\n  password none\n}\n",
+        )
+        .unwrap();
+        assert!(cfg.bind.expect("the bind block loaded").password_none);
+        let open: Vec<&ConfigWarning> = warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::UnauthenticatedBind { .. }))
+            .collect();
+        assert_eq!(open.len(), 1, "exactly one warning, got {warnings:?}");
+        match open[0] {
+            ConfigWarning::UnauthenticatedBind { line, file } => {
+                assert_eq!(*line, 3, "located at the `bind` keyword line");
+                assert_eq!(file.to_string_lossy(), "afkd.conf");
+            }
+            other => panic!("expected UnauthenticatedBind, got {other:?}"),
+        }
+    }
+
+    /// The mirror: a password-ful `bind` — and a config with no `bind` at all — raise no
+    /// open-endpoint warning, so a gated endpoint's output is byte-for-byte unchanged.
+    #[test]
+    fn a_gated_bind_does_not_warn() {
+        for src in [
+            "bind {\n  listen \"127.0.0.1:8787\"\n  password \"s3cret\"\n}\n",
+            "bind {\n  listen \"127.0.0.1:8787\"\n}\n",
+            "workflow w { break }\n",
+        ] {
+            let (_cfg, warnings) = load_with_warnings(src).unwrap();
+            assert!(
+                !warnings
+                    .iter()
+                    .any(|w| matches!(w, ConfigWarning::UnauthenticatedBind { .. })),
+                "no open-bind warning for {src:?}, got {warnings:?}"
+            );
+        }
     }
 
     /// The `{ }` block is required: a bare `bind`/`top` with no brace faults through
