@@ -829,15 +829,37 @@ fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
 /// The accent style for the header status dot, by run state (the palette's header
 /// element). Plain when `color` is off — the dot **glyph** alone carries the state, as
 /// today — so the no-color title is unchanged.
+///
+/// A drain is a drain: the quitting accent is [`Badge::Stopping`]'s own style, asked for
+/// rather than hand-copied, so re-hueing the badge moves the header with it (the
+/// single-source discipline [`recede_style`] and [`status_cell`] follow). The header's quit
+/// glyph is sourced from the same badge in `list_view`.
 fn header_accent_style(run_state: RunState, color: bool) -> Style {
-    if !color {
-        return Style::default();
+    match run_state {
+        // Plain under `NO_COLOR` on both arms: `badge_style` already degrades to a bare
+        // `Style::default()` for `Stopping`, matching the running arm's contract.
+        RunState::Quitting => badge_style(Badge::Stopping, color),
+        RunState::Running if color => Style::default().fg(Color::Green),
+        RunState::Running => Style::default(),
     }
-    let fg = match run_state {
-        RunState::Running => Color::Green,
-        RunState::Quitting => Color::Cyan,
-    };
-    Style::default().fg(fg)
+}
+
+/// How far that accent reaches past the dot, into the header's left rest
+/// (` <state> <uptime> …`). A **total** match, because "which states paint their whole
+/// segment" is a decision every future [`RunState`] has to answer:
+///
+/// - `Quitting` tints the whole segment — glyph, word, uptime and the ` (<n> busy)` drain
+///   suffix read as one coloured run, the way the `Stopping` badge colours its whole cell.
+/// - `Running` stays deliberately calm: a green dot with plain text. Painting a healthy
+///   header green every tick would be noise, so the accent stops at the glyph.
+///
+/// Style only — the drawn strings are untouched, so `plan_header`'s pad math still describes
+/// the row the shell paints.
+fn header_rest_style(run_state: RunState, color: bool) -> Style {
+    match run_state {
+        RunState::Quitting => header_accent_style(run_state, color),
+        RunState::Running => Style::default(),
+    }
 }
 
 /// The style for the header's `top <version>` skew segment: **dim** when `color` is on,
@@ -914,7 +936,9 @@ fn render_list(
     // cluster lands on the pane edge exactly and can't overwrite the left (the `tree_row_line`
     // discipline). The shell only maps three style kinds onto the resolved strings: the skew
     // segment is dim (`skew_style`), the state dot carries the run-state accent
-    // (`header_accent_style`, colour path only), everything else renders plain.
+    // (`header_accent_style`, colour path only) and the left rest carries as much of it as
+    // that state warrants (`header_rest_style` — the whole drain segment while quitting,
+    // nothing while running), everything else renders plain.
     let area = frame.area();
     let plan = plan_header(&view.header, area.width as usize);
     let mut spans = vec![Span::raw(plan.prefix)];
@@ -925,7 +949,10 @@ fn render_list(
         plan.dot.to_string(),
         header_accent_style(run_state, color),
     ));
-    spans.push(Span::raw(plan.left_rest));
+    spans.push(Span::styled(
+        plan.left_rest,
+        header_rest_style(run_state, color),
+    ));
     spans.push(Span::raw(" ".repeat(plan.pad)));
     spans.push(Span::raw(plan.right));
     let title = Line::from(spans);
@@ -3570,9 +3597,246 @@ mod tests {
             header_accent_style(RunState::Running, true).fg,
             Some(Color::Green)
         );
+        // The drain accent is DERIVED from the `Stopping` badge on both the colour and the
+        // `NO_COLOR` path, so a badge re-hue moves the header with it (no literal here to
+        // agree with a literal there).
+        for color in [true, false] {
+            assert_eq!(
+                header_accent_style(RunState::Quitting, color),
+                badge_style(Badge::Stopping, color),
+                "the quitting accent is the Stopping badge's style (color = {color})"
+            );
+        }
         assert_eq!(
-            header_accent_style(RunState::Quitting, true).fg,
-            Some(Color::Cyan)
+            header_accent_style(RunState::Quitting, false),
+            Style::default(),
+            "…which is plain under NO_COLOR, like the running arm"
+        );
+        // The rest span is where the extent decision lives: quitting paints the whole
+        // segment, running deliberately stops at the dot.
+        assert_eq!(
+            header_rest_style(RunState::Quitting, true),
+            header_accent_style(RunState::Quitting, true)
+        );
+        assert_eq!(header_rest_style(RunState::Running, true), Style::default());
+        assert_eq!(
+            header_rest_style(RunState::Running, false),
+            Style::default()
+        );
+    }
+
+    /// A realistic quitting board for the header drain-look tests: a unicode-named service is
+    /// mid-fire and already `Stopping` — so the header carries a full ` (1 busy)` drain suffix
+    /// **and** the list carries a `■ Stopping` badge to read that header against — beside a
+    /// long hyphenated armed one and a paused one. Returned with a 3h+ `now` so the
+    /// label is a two-unit `Quitting 3h 10m (1 busy)` rather than a degenerate `0s`.
+    fn quitting_board() -> (crate::model::DashboardModel, Instant) {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "lunchbox-promo.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("stäubchen-north", "webhook", false),
+                CardModel::seed("nightly-backup-and-report-rotation", "manual", false),
+                CardModel::seed("weekly-report", "cron", false),
+            ],
+        );
+        for event in [
+            ServiceEvent::Armed {
+                service: "stäubchen-north".into(),
+            },
+            ServiceEvent::FireStarted {
+                service: "stäubchen-north".into(),
+            },
+            ServiceEvent::Stopping {
+                service: "stäubchen-north".into(),
+            },
+            ServiceEvent::Armed {
+                service: "nightly-backup-and-report-rotation".into(),
+            },
+            ServiceEvent::Paused {
+                service: "weekly-report".into(),
+                paused: true,
+            },
+        ] {
+            m.apply(event, m.started);
+        }
+        m.select_initial();
+        m.begin_quitting();
+        let now = m.started + Duration::from_secs(3 * 3600 + 10 * 60);
+        (m, now)
+    }
+
+    /// The header's drain segment as drawn: the `[start, end)` column range covering the dot
+    /// **and** the left rest, taken from [`plan_header`] over the very view being rendered —
+    /// never a re-typed string, so the assertion measures what the shell measured.
+    fn drain_segment_cols(view: &crate::layout::ListView, w: u16) -> (u16, u16) {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let p = plan_header(&view.header, w as usize);
+        let start = UnicodeWidthStr::width(p.prefix.as_str())
+            + p.skew.as_deref().map_or(0, UnicodeWidthStr::width);
+        let end = start
+            + UnicodeWidthChar::width(p.dot).unwrap_or(0)
+            + UnicodeWidthStr::width(p.left_rest.as_str());
+        (start as u16, end as u16)
+    }
+
+    #[test]
+    fn quitting_header_tints_the_whole_drain_segment() {
+        // The one segment that says "this daemon is tearing down" reads as a single
+        // coloured run — glyph, `Quitting`, the uptime, the inter-word spaces and the
+        // `(1 busy)` suffix all carry the `Stopping` badge's hue, not a lonely tinted dot.
+        let (w, h) = (120u16, 12u16);
+        let (m, now) = quitting_board();
+        let view = crate::layout::list_view(&m, now, stock());
+        let list = render_list_buf_at(&m, now, w, h, true);
+        let buf = list.backend().buffer();
+
+        let row0 = row_text(buf, 0, w);
+        assert!(
+            row0.contains("■ Quitting 3h 10m (1 busy)"),
+            "the header announces the drain: {row0:?}"
+        );
+        // The hue is the badge's, read off `badge_style` (with a pin on what that resolves
+        // to today) — no second literal to drift.
+        let hue = badge_style(Badge::Stopping, true).fg;
+        assert_eq!(hue, Some(Color::Yellow), "the drain hue today");
+
+        let (start, end) = drain_segment_cols(&view, w);
+        for x in start..end {
+            assert_eq!(
+                cell_fg(buf, x, 0),
+                hue,
+                "column {x} of the drain segment ({:?}) is untinted in {row0:?}",
+                glyph(buf, x, 0),
+            );
+        }
+        // The hue neither leaks left into the identity prefix nor swallows the pad and the
+        // right telemetry cluster.
+        assert_eq!(
+            cell_fg(buf, start - 1, 0),
+            Some(Color::Reset),
+            "the `afkd <ver> · ` prefix stays plain"
+        );
+        let right_col = (0..w)
+            .rev()
+            .find(|&x| !glyph(buf, x, 0).trim().is_empty())
+            .expect("the right telemetry cluster is drawn");
+        assert!(right_col >= end, "the right cluster sits past the segment");
+        assert_eq!(
+            cell_fg(buf, right_col, 0),
+            Some(Color::Reset),
+            "the telemetry cluster stays plain"
+        );
+    }
+
+    #[test]
+    fn the_header_drain_look_is_the_stopping_badges() {
+        // One fixture, one render — the header's drain glyph and the `Stopping` badge's
+        // are the *same* cell content in the *same* hue, so re-glyphing or re-hueing the
+        // badge (the single source) alone fails here rather than drifting silently.
+        let (w, h) = (120u16, 12u16);
+        let (m, now) = quitting_board();
+        let view = crate::layout::list_view(&m, now, stock());
+        let list = render_list_buf_at(&m, now, w, h, true);
+        let buf = list.backend().buffer();
+
+        let (dot_col, _) = drain_segment_cols(&view, w);
+        // The badge cell of the one `Stopping` service, found by scanning the body rows for
+        // the `■ Stopping` label rather than pinning a row/column.
+        let (badge_x, badge_y) = (2..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| glyph(buf, x, y) == "■" && row_text(buf, y, w).contains("■ Stopping"))
+            .expect("a drained service wears the Stopping badge");
+
+        assert_eq!(
+            glyph(buf, dot_col, 0),
+            glyph(buf, badge_x, badge_y),
+            "the header's drain glyph is the Stopping badge's"
+        );
+        assert_eq!(
+            cell_fg(buf, dot_col, 0),
+            cell_fg(buf, badge_x, badge_y),
+            "…in the Stopping badge's hue"
+        );
+    }
+
+    #[test]
+    fn running_header_tints_only_the_dot() {
+        // The calm default stays calm — a healthy header is a green dot with plain text.
+        // The whole-segment tint is bounded to the tearing-down state on purpose.
+        let (w, h) = (120u16, 12u16);
+        let (mut m, now) = quitting_board();
+        m.run_state = RunState::Running; // the same rich board, before `q`
+        let view = crate::layout::list_view(&m, now, stock());
+        let list = render_list_buf_at(&m, now, w, h, true);
+        let buf = list.backend().buffer();
+
+        let (start, end) = drain_segment_cols(&view, w);
+        assert_eq!(glyph(buf, start, 0), "●");
+        assert_eq!(
+            cell_fg(buf, start, 0),
+            Some(Color::Green),
+            "the running dot keeps its accent"
+        );
+        for x in start + 1..end {
+            assert_eq!(
+                cell_fg(buf, x, 0),
+                Some(Color::Reset),
+                "the running header's text stays plain at column {x} ({:?})",
+                glyph(buf, x, 0),
+            );
+        }
+    }
+
+    #[test]
+    fn no_color_quitting_header_keeps_the_glyph_and_the_widths() {
+        // A glyph is not a colour — under `NO_COLOR` the segment still reads `■ Quitting`,
+        // carries no hue at all, and the row the shell draws is exactly the row `plan_header`
+        // measured (the drawn-vs-measured tie, now over the `■`).
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let (w, h) = (120u16, 12u16);
+        let (m, now) = quitting_board();
+        let view = crate::layout::list_view(&m, now, stock());
+        let list = render_list_buf_at(&m, now, w, h, false);
+        let buf = list.backend().buffer();
+
+        let row0 = row_text(buf, 0, w);
+        assert!(
+            row0.contains("■ Quitting 3h 10m (1 busy)"),
+            "the glyph survives NO_COLOR: {row0:?}"
+        );
+        let (start, end) = drain_segment_cols(&view, w);
+        for x in start..end {
+            assert_eq!(
+                cell_fg(buf, x, 0),
+                Some(Color::Reset),
+                "no hue under NO_COLOR at column {x}"
+            );
+        }
+        // Drawn == measured: the plan's spans reassemble the row byte-for-byte and total the
+        // pane width.
+        let p = plan_header(&view.header, w as usize);
+        let drawn = format!(
+            "{}{}{}{}{}{}",
+            p.prefix,
+            p.skew.clone().unwrap_or_default(),
+            p.dot,
+            p.left_rest,
+            " ".repeat(p.pad),
+            p.right,
+        );
+        assert_eq!(drawn, row0, "the drawn row is the planned row");
+        assert_eq!(
+            UnicodeWidthStr::width(p.prefix.as_str())
+                + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
+                + UnicodeWidthChar::width(p.dot).unwrap_or(0)
+                + UnicodeWidthStr::width(p.left_rest.as_str())
+                + p.pad
+                + UnicodeWidthStr::width(p.right.as_str()),
+            w as usize,
+            "the measured spans fill the pane exactly"
         );
     }
 
@@ -6879,7 +7143,9 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, state, RunState::Running, color))
+            // The run state comes from the model, as the prod caller passes it — so a
+            // quitting board renders its drain header here too.
+            .draw(|frame| render_list(frame, &view, state, m.run_state, color))
             .unwrap();
         terminal
     }
@@ -8653,7 +8919,7 @@ mod tests {
         state.select(view.selected);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
-            .draw(|frame| render_list(frame, &view, &mut state, RunState::Running, color))
+            .draw(|frame| render_list(frame, &view, &mut state, m.run_state, color))
             .unwrap();
         terminal
     }

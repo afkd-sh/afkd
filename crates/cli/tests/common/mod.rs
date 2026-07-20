@@ -383,6 +383,25 @@ impl CapturedTui {
         set.into_iter().collect()
     }
 
+    /// Every visible cell of screen row `row`, left to right, as `(contents, fgcolor)` — the
+    /// grid-level read [`screen`](Self::screen) cannot give (it drops every attribute). Lets a
+    /// test assert a *styled run* end to end — e.g. that the header's whole drain segment
+    /// carries one hue, and that it is the same hue the `Stopping` badge paints on a service
+    /// row — instead of only its text.
+    pub fn row_cells(&self, row: u16) -> Vec<(String, vt100::Color)> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        (0..cols)
+            .map(|c| {
+                screen.cell(row, c).map_or_else(
+                    || (String::new(), vt100::Color::Default),
+                    |cell| (cell.contents(), cell.fgcolor()),
+                )
+            })
+            .collect()
+    }
+
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead, the same

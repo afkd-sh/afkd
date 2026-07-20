@@ -247,10 +247,12 @@ pub struct HeaderView {
     /// differs from [`version`](Self::version)); the shell paints it as a dim `top <ver> · `
     /// segment right after the version.
     pub top_version: Option<String>,
-    /// The state dot glyph (`●` for Running, `◓` for Quitting), measured with the
-    /// same `UnicodeWidthStr` the shell draws so the pad math sees the real width. The shell
-    /// tints it via `header_accent_style`.
-    pub dot: &'static str,
+    /// The state dot glyph (`●` for Running; while quitting it **is**
+    /// [`Badge::Stopping`]'s own glyph, sourced from it rather than copied, so the header's
+    /// drain look cannot drift from the list badge's). Measured with the same
+    /// `unicode_width` the shell draws so the pad math sees the real width. The shell tints
+    /// it via `header_accent_style`.
+    pub dot: char,
     /// The capitalized run-state word (`Running`/`Quitting`, ADR-0032), glued to
     /// the uptime so `● Running 9h 7m` reads "running for 9h 7m".
     pub uptime: String,
@@ -285,10 +287,11 @@ pub enum HeaderStatus {
 }
 
 /// The resolved title-bar layout the shell paints span-for-span: an identity prefix (plain),
-/// an optional skew segment (dim), the accent-tinted state dot, the plain left rest, a
-/// measured pad, and the plain right telemetry cluster. Every field is a drawn string, so the
-/// widths [`plan_header`] measured equal the widths the shell draws (the `tree_row_line`
-/// discipline — measure the very spans you draw).
+/// an optional skew segment (dim), the accent-tinted state dot, the left rest (plain while
+/// running, accent-tinted while quitting), a measured pad, and the plain right telemetry
+/// cluster. Every field is a drawn glyph or string, so the widths [`plan_header`] measured
+/// equal the widths the shell draws (the `tree_row_line` discipline — measure the very spans
+/// you draw).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderPlan {
     /// `afkd <version> · ` — the always-present identity prefix (plain).
@@ -296,8 +299,9 @@ pub struct HeaderPlan {
     /// `top <client> · ` on skew, else `None` (dim `skew_style`).
     pub skew: Option<String>,
     /// The state dot glyph (accent-tinted).
-    pub dot: &'static str,
-    /// ` <state> <uptime> · <N up> [· <M down>]` — leading space, plain.
+    pub dot: char,
+    /// ` <state> <uptime> · <N up> [· <M down>]` — leading space; plain while running,
+    /// accent-tinted end to end while quitting (the drain segment reads as one run).
     pub left_rest: String,
     /// The spaces between the two clusters (≥ [`HEADER_MIN_GAP`] when both fit; the clusters
     /// collide — triggering a shed — when the pad would drop below it).
@@ -317,7 +321,7 @@ pub const HEADER_MIN_GAP: usize = 1;
 /// last"). The pad is `width − left − right`, so the shell's right cluster lands on the pane
 /// edge exactly and cannot overwrite the left.
 pub fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
-    use unicode_width::UnicodeWidthStr;
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
     let prefix = format!("afkd {} · ", h.version);
     let skew = h.top_version.as_ref().map(|c| format!("top {c} · "));
@@ -325,7 +329,7 @@ pub fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     // so re-measure the left inside the loop where the tail can change.
     let fixed_left = UnicodeWidthStr::width(prefix.as_str())
         + skew.as_deref().map_or(0, UnicodeWidthStr::width)
-        + UnicodeWidthStr::width(h.dot);
+        + UnicodeWidthChar::width(h.dot).unwrap_or(0);
 
     // Walk the shed ladder. Each level drops one more segment; level 4 additionally collapses
     // the `up`/`down` tally. We stop at the first level that fits (or the last, then clip).
@@ -440,7 +444,9 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
     // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
-    // `●` is the same width-1 idle glyph the rows show; the quit dot is `◓`. The run-state word
+    // `●` is the same width-1 idle glyph the rows show; the quit dot is `Badge::Stopping`'s own
+    // glyph, asked for rather than copied — a drain is a drain, so the header and the list
+    // badge cannot drift apart (the shell sources the hue from that badge too). The run-state word
     // is a named status *value*, so it is **capitalized** (`Running`/`Quitting`) —
     // ADR-0032, the same rule as [`Badge::label`]. Uptime glues to the state word (`Running 9h
     // 7m`) and reuses the shared two-unit [`format_elapsed`] — no per-second jitter at the
@@ -458,11 +464,11 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // shell concern (its own `run_state` param), keeping data and style separate.
     let (dot, state_word, status) = match model.run_state {
         RunState::Quitting => (
-            "◓",
+            Badge::Stopping.glyph(),
             "Quitting",
             HeaderStatus::Draining(model.in_flight_count()),
         ),
-        RunState::Running => ("●", "Running", HeaderStatus::Counts { alive, total }),
+        RunState::Running => ('●', "Running", HeaderStatus::Counts { alive, total }),
     };
     let header = HeaderView {
         version: model.version.clone(),
@@ -1655,7 +1661,7 @@ mod tests {
         let now = m.started + Duration::from_secs(75);
         let v = view(&m, now);
         let h = &v.header;
-        assert_eq!(h.dot, "●");
+        assert_eq!(h.dot, '●');
         assert_eq!(h.state_word, "Running");
         assert_eq!(h.uptime, "1m 15s");
         assert_eq!(h.status, HeaderStatus::Counts { alive: 2, total: 2 });
@@ -1832,7 +1838,7 @@ mod tests {
         HeaderView {
             version: "0.1.238".into(),
             top_version: None,
-            dot: "●",
+            dot: '●',
             state_word: "Running",
             uptime: "9h 7m".into(),
             status: HeaderStatus::Counts {
@@ -1847,19 +1853,19 @@ mod tests {
 
     #[test]
     fn plan_header_splits_clusters_and_measures_the_pad() {
-        use unicode_width::UnicodeWidthStr;
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
         let h = header_fixture();
         let width = 100;
         let p = plan_header(&h, width);
         assert_eq!(p.prefix, "afkd 0.1.238 · ");
         assert_eq!(p.skew, None);
-        assert_eq!(p.dot, "●");
+        assert_eq!(p.dot, '●');
         assert_eq!(p.left_rest, " Running 9h 7m · 11 up · 2 down");
         assert_eq!(p.right, "15.8M tok · $25.33 · 198.51.100.4:7777");
         // The pad is measured so the drawn line fills the pane exactly: prefix + dot +
         // left-rest + pad + right == width, and the clusters never abut (pad ≥ the min gap).
         let left_w = UnicodeWidthStr::width(p.prefix.as_str())
-            + UnicodeWidthStr::width(p.dot)
+            + UnicodeWidthChar::width(p.dot).unwrap_or(0)
             + UnicodeWidthStr::width(p.left_rest.as_str());
         let right_w = UnicodeWidthStr::width(p.right.as_str());
         assert_eq!(
@@ -1872,6 +1878,32 @@ mod tests {
             "the clusters keep a ≥1 gap: {}",
             p.pad
         );
+    }
+
+    #[test]
+    fn plan_header_measures_the_quitting_dot() {
+        // The dot is a `char` (it is `Badge::Stopping`'s glyph while quitting), so `plan_header`
+        // measures it with `UnicodeWidthChar` — this pins that the swap didn't drop the dot out
+        // of the left total. Over a `Draining` fixture at a wide pane and at one narrow enough
+        // to force a shed, the drawn spans still sum to exactly the pane width.
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let h = HeaderView {
+            dot: Badge::Stopping.glyph(),
+            state_word: "Quitting",
+            status: HeaderStatus::Draining(3),
+            ..header_fixture()
+        };
+        for width in [100, 55] {
+            let p = plan_header(&h, width);
+            assert_eq!(p.dot, Badge::Stopping.glyph());
+            assert_eq!(p.left_rest, " Quitting 9h 7m (3 busy)");
+            let total = UnicodeWidthStr::width(p.prefix.as_str())
+                + UnicodeWidthChar::width(p.dot).unwrap_or(0)
+                + UnicodeWidthStr::width(p.left_rest.as_str())
+                + p.pad
+                + UnicodeWidthStr::width(p.right.as_str());
+            assert_eq!(total, width, "the measured spans fill the pane at {width}");
+        }
     }
 
     #[test]
@@ -4833,11 +4865,11 @@ mod tests {
         // The header still announces quitting + the one in-flight service. The run-state word
         // is capitalized (ADR-0032); the drain count rides the label as a compact `(1 busy)`
         // suffix, not the old lowercase `draining 1 in-flight` clause.
-        assert_eq!(v.header.dot, "◓");
+        assert_eq!(v.header.dot, '■');
         assert_eq!(v.header.state_word, "Quitting");
         assert_eq!(v.header.status, HeaderStatus::Draining(1));
         assert!(
-            header_text(&v).contains("◓ Quitting"),
+            header_text(&v).contains("■ Quitting"),
             "got {:?}",
             header_text(&v),
         );
@@ -4856,7 +4888,7 @@ mod tests {
     #[test]
     fn a_quit_drain_renders_the_byte_for_byte_quitting_strings() {
         // A `begin_quitting()` drain renders the `Quitting` header/footer byte-for-byte:
-        // header `◓ Quitting`, footer the bare drain line and nothing more. There is only
+        // header `■ Quitting`, footer the bare drain line and nothing more. There is only
         // the one quit flavour now — `afkd_quit` folds onto this same surface.
         let mut m = model();
         m.apply(
@@ -4873,10 +4905,10 @@ mod tests {
         );
         m.begin_quitting();
         let v = view(&m, m.started);
-        assert_eq!(v.header.dot, "◓");
+        assert_eq!(v.header.dot, '■');
         assert_eq!(v.header.state_word, "Quitting");
         assert!(
-            header_text(&v).contains("◓ Quitting"),
+            header_text(&v).contains("■ Quitting"),
             "got {:?}",
             header_text(&v),
         );
@@ -5120,6 +5152,19 @@ mod tests {
     }
 
     #[test]
+    fn the_quitting_dot_is_the_stopping_badges_own_glyph() {
+        // The header's drain glyph is SOURCED from `Badge::Stopping`, not a second copy of
+        // `■` — so re-glyphing the badge moves the header with it. (The literal pins above
+        // say what that is today; this one says where it comes from.) The running dot is
+        // deliberately *not* re-pointed at a badge: `●` there is an unrelated fact.
+        let m = quitting_with_a_stopping_in_flight_service();
+        assert_eq!(view(&m, m.started).header.dot, Badge::Stopping.glyph());
+        let mut running = model();
+        running.run_state = RunState::Running;
+        assert_eq!(view(&running, running.started).header.dot, '●');
+    }
+
+    #[test]
     fn quitting_header_counts_a_stopping_in_flight_service() {
         // AC-A2: a still-`Stopping` service with a live fire is one a forced shutdown would
         // interrupt, so the header counts it — the `(1 busy)` suffix, not `(0 busy)`/nothing.
@@ -5127,7 +5172,7 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(v.header.status, HeaderStatus::Draining(1));
         assert!(
-            header_text(&v).contains("◓ Quitting"),
+            header_text(&v).contains("■ Quitting"),
             "got {:?}",
             header_text(&v),
         );
@@ -5145,7 +5190,7 @@ mod tests {
 
     #[test]
     fn quitting_header_omits_the_busy_suffix_when_nothing_in_flight() {
-        // AC: a quit with 0 in-flight reads a calm `◓ Quitting <elapsed>` — no `(0 busy)`, no
+        // AC: a quit with 0 in-flight reads a calm `■ Quitting <elapsed>` — no `(0 busy)`, no
         // parens, no `·` health cluster, no leftover `in-flight` jargon. Mirrors the
         // `M down`-only-when-nonzero suppression on the running health slot.
         let mut m = model();
@@ -5153,7 +5198,7 @@ mod tests {
         let v = view(&m, m.started);
         assert_eq!(v.header.status, HeaderStatus::Draining(0));
         assert!(
-            header_text(&v).contains("◓ Quitting"),
+            header_text(&v).contains("■ Quitting"),
             "got {:?}",
             header_text(&v),
         );

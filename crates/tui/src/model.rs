@@ -1539,7 +1539,7 @@ pub struct DashboardModel {
     /// [`begin_quitting`](DashboardModel::begin_quitting) (`q`, ADR-0026): once
     /// quitting, each service renders its real per-card drain progress
     /// ([`stopping`](Badge::Stopping) until the engine confirms its stop, then
-    /// [`stopped`](Badge::Stopped)), the header shows `◓ quitting · draining N in-flight`,
+    /// [`stopped`](Badge::Stopped)), the header shows `■ Quitting <uptime> (N busy)`,
     /// and the footer becomes the drain line. Pure UI state; the actual drain is
     /// the existing supervisor shutdown machine, not anything this flag drives.
     pub run_state: RunState,

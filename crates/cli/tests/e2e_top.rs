@@ -4023,6 +4023,125 @@ fn top_reattach_mid_drain_still_reads_quitting() {
     );
 }
 
+/// The whole run — `■`, `Quitting`, the uptime, the inter-word spaces and the `(1 busy)`
+/// suffix — carries one hue, and that hue is the very one the `■ Stopping` badge paints on the
+/// service row below it (both sourced from `Badge::Stopping`, so neither can drift alone). The
+/// identity prefix left of the glyph and the telemetry cluster right of the segment stay
+/// uncoloured, so the tint neither leaks nor swallows the pad.
+#[test]
+fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
+    let dir = dir_with_config(
+        r#"
+        service stäubchen-north {
+          # Top-level (no group header to collapse over it), so the drained service's badge
+          # row is on the grid beside the header the moment the client attaches.
+          group none
+          trigger interval { every 100ms }
+          run {
+            run_cmd "touch drain.sentinel"
+            run_cmd "sleep 300"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for(&dir.path().join("drain.sentinel"), BUDGET),
+        "the blocking fire never started"
+    );
+    // SIGTERM leaves the daemon draining that wedged fire for the whole window, so the client
+    // paints a stable `Quitting … (1 busy)` header to read.
+    signal_child(&daemon, libc::SIGTERM);
+
+    let top = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        top.wait_until(BUDGET, |s| s.contains("■ Quitting")
+            && s.contains("(1 busy)")
+            && s.contains("■ Stopping")),
+        "the drain frame never rendered the header segment beside a Stopping badge; \
+         last screen:\n{}",
+        top.screen()
+    );
+
+    // The segment's extent, taken off the grid in **cells** (never byte offsets — the `■` and
+    // the service's `ä` are multi-byte): the `■` glyph through the closing `)` of the suffix.
+    let header = top.row_cells(0);
+    // A never-written cell reads `""`, so blanks must be restored for the failure message to
+    // show the row as the eye sees it.
+    let text: String = header
+        .iter()
+        .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+        .collect();
+    let start = header
+        .iter()
+        .position(|(c, _)| c == "■")
+        .expect("the header's drain glyph");
+    let end = header[start..]
+        .iter()
+        .position(|(c, _)| c == ")")
+        .map(|i| start + i + 1)
+        .expect("the `(1 busy)` suffix");
+    let hue = header[start].1;
+    assert_ne!(hue, vt100::Color::Default, "the drain glyph is tinted");
+    for (x, (cell, fg)) in header.iter().enumerate().take(end).skip(start) {
+        assert_eq!(
+            *fg,
+            hue,
+            "column {x} ({cell:?}) breaks the drain segment's hue in {:?}",
+            text.trim_end()
+        );
+    }
+    // Neither neighbour is swept up: the `afkd <ver> · ` prefix and the telemetry cluster.
+    assert_eq!(
+        header[start - 1].1,
+        vt100::Color::Default,
+        "the identity prefix stays plain"
+    );
+    let last = header
+        .iter()
+        .rposition(|(c, _)| !c.trim().is_empty())
+        .expect("the right telemetry cluster is drawn");
+    assert!(last >= end, "the telemetry cluster sits past the segment");
+    assert_eq!(
+        header[last].1,
+        vt100::Color::Default,
+        "the telemetry cluster stays plain"
+    );
+
+    // Parity, on one grid: the header's drain glyph and hue ARE the `Stopping` badge's.
+    let (badge_row, badge_col) = (1..40u16)
+        .find_map(|r| {
+            let cells = top.row_cells(r);
+            let row: String = cells
+                .iter()
+                .map(|(c, _)| if c.is_empty() { " " } else { c.as_str() })
+                .collect();
+            row.contains("■ Stopping")
+                .then(|| cells.iter().position(|(c, _)| c == "■").map(|c| (r, c)))
+                .flatten()
+        })
+        .expect("the drained service wears the Stopping badge");
+    let badge_cells = top.row_cells(badge_row);
+    let badge = &badge_cells[badge_col];
+    assert_eq!(header[start].0, badge.0, "same glyph as the badge");
+    assert_eq!(hue, badge.1, "same hue as the badge");
+
+    top.send(b"q");
+    assert_eq!(top.wait_exit(BUDGET).status.code(), Some(0));
+    // A second interrupt forces the wedged fire down so the daemon exits (forced → 130).
+    signal_child(&daemon, libc::SIGTERM);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(130),
+        "a second interrupt forces the drain and the daemon exits 130"
+    );
+}
+
 /// End to end: a cooperative stop from
 /// **another service's DSL**, with `wait true`, on a service whose fire blocks — and the stop
 /// waits for the fire, forever, rather than abandoning it. `worker` fires, touches
