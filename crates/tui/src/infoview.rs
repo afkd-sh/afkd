@@ -411,9 +411,25 @@ fn last_fire_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> S
 /// from the launch anchor (`started_tod`) plus the monotonic delta since `started`
 /// (ADR-0034). No clock read — `t` is the shell's `now` (or a stored per-card instant),
 /// handed in as data; the result wraps at midnight.
+///
+/// The projection is signed: a stored anchor can sit *before* `model.started` (a card
+/// seeded from the snapshot back-dates its state/activity instants to the daemon's real
+/// transition, which predates the attach), so `t < started` projects *backwards* rather
+/// than clamping to the launch minute — otherwise a service stopped two hours ago would
+/// render the self-contradicting `Stopped since <attach HH:MM> (2h ago)`. Wraps at
+/// midnight in both directions.
 fn time_of_day_secs(model: &DashboardModel, t: Instant) -> u32 {
-    let delta = t.saturating_duration_since(model.started).as_secs();
-    ((u64::from(model.started_tod) + delta) % u64::from(SECS_PER_DAY)) as u32
+    let day = u64::from(SECS_PER_DAY);
+    let tod = u64::from(model.started_tod);
+    if t >= model.started {
+        let delta = t.duration_since(model.started).as_secs();
+        ((tod + delta) % day) as u32
+    } else {
+        // Subtract modulo a day: add a whole day before taking the remainder so a
+        // pre-midnight anchor wraps to the previous day's clock instead of underflowing.
+        let delta = model.started.duration_since(t).as_secs() % day;
+        ((tod + day - delta) % day) as u32
+    }
 }
 
 /// Format a time of day (seconds since midnight) as `HH:MM:SS` (ADR-0034) — the second
@@ -997,6 +1013,80 @@ mod tests {
                 "badge {word}: a defined, non-empty phrase, got {state:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_back_dated_state_anchor_reads_true_dwell_and_a_pre_attach_wallclock() {
+        // After a fresh attach the State row reports the *true* dwell for **every** badge —
+        // the client back-dates `state_entered_at` from the snapshot's `state_ms`, so the
+        // anchor sits before `model.started`.
+        let entered = Instant::now();
+        let dwell = Duration::from_secs(6_780); // 1h 53m in the state before `top` connected
+                                                // Project the attach instant forward instead of rewinding `Instant::now()`, so a
+                                                // pre-attach anchor is representable on a freshly-booted machine's monotonic clock.
+        let started = entered + dwell;
+        let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
+        cards[0].state_entered_at = Some(entered);
+        let mut m = DashboardModel::seed("afkd.conf", started, cards);
+        // The attach lands at 00:20 — so the projection back to the anchor crosses midnight,
+        // the adversarial case for a modular subtraction (a mid-afternoon anchor would pass
+        // even with a plain unsigned wrap).
+        m.set_started_tod(20 * 60);
+        open_info(&mut m);
+        for (badge, want) in [
+            (Badge::Stopping, "Stopping for 1h 53m"),
+            (Badge::Starting, "Starting for 1h 53m"),
+            (Badge::Idle, "Idle for 1h 53m"),
+            (Badge::Busy, "Busy 1h 53m (running)"),
+            (Badge::Stopped, "Stopped since 22:27 (1h 53m ago)"),
+            (Badge::Crashed, "Crashed since 22:27 (1h 53m ago)"),
+        ] {
+            m.cards[0].badge = badge;
+            let v = info_view_stock(&m, started).unwrap();
+            assert_eq!(row_value(&v, "State"), want, "{badge:?} State row");
+        }
+        // The forward direction is untouched: an anchor *after* the attach still projects
+        // ahead of `started_tod` (00:20 + 5m).
+        m.cards[0].badge = Badge::Stopped;
+        m.cards[0].state_entered_at = Some(started + Duration::from_secs(300));
+        let v = info_view_stock(&m, started + Duration::from_secs(360)).unwrap();
+        assert_eq!(row_value(&v, "State"), "Stopped since 00:25 (1m ago)");
+    }
+
+    #[test]
+    fn the_badge_elapsed_and_the_state_row_read_one_dwell() {
+        // Parity (the `crates/app/src/parity.rs` posture — one fixture, two assertions): the
+        // list's badge elapsed and this view's `State` phrase render the **same**
+        // `state_entered_at`, so a back-dated attach anchor cannot come out right on one
+        // surface and wrong on the other.
+        let entered = Instant::now();
+        let dwell = Duration::from_secs(6_780);
+        let started = entered + dwell;
+        let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
+        cards[0].state_entered_at = Some(entered);
+        let mut m = DashboardModel::seed("afkd.conf", started, cards);
+        m.cards[0].badge = Badge::Stopping;
+
+        let list = crate::layout::list_view(&m, started, stock());
+        let badge_elapsed = list
+            .rows
+            .iter()
+            .find_map(|r| match &r.kind {
+                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
+                _ => None,
+            })
+            .expect("a Stopping row carries a badge elapsed");
+        open_info(&mut m);
+        let state = row_value(&info_view_stock(&m, started).unwrap(), "State");
+        assert_eq!(
+            state,
+            format!("Stopping for {badge_elapsed}"),
+            "both surfaces fold the one anchor through the one formatter"
+        );
+        assert_eq!(
+            badge_elapsed, "1h 53m",
+            "…and that shared value is the real pre-attach dwell"
+        );
     }
 
     #[test]

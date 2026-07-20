@@ -1418,6 +1418,16 @@ fn seed_from_snapshot(
             card.last_activity_at = svc
                 .last_activity_ms
                 .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
+            // Anchor the state dwell on the client's own monotonic clock from the wire's
+            // state age (`now − state_ms`), so a service that has been `Stopping` for an hour
+            // reads that hour on a fresh attach instead of counting up from 0 — the `busy_ms`
+            // treatment for the states with no fire clock. Placed after the direct badge set
+            // (not routed through `enter`, which would re-stamp it to `now`), so the back-date
+            // survives; `DashboardModel::seed` then fills the attach instant for a `None`,
+            // which is what an older daemon (no field) degrades to.
+            card.state_entered_at = svc
+                .state_ms
+                .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
             card
         })
         .collect();
@@ -1955,6 +1965,7 @@ mod tests {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1975,6 +1986,7 @@ mod tests {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -2586,6 +2598,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2686,6 +2699,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2722,6 +2736,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2742,6 +2757,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2820,6 +2836,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 busy_ms: 3_000,
                 last_activity_ms: Some(3_000),
+                state_ms: None,
                 ..uptime_seed_service()
             },
             ServiceState {
@@ -2828,6 +2845,7 @@ mod tests {
                 group: "afkd.conf".into(),
                 busy_ms: 0,
                 last_activity_ms: Some(120_000),
+                state_ms: None,
                 ..uptime_seed_service()
             },
         ];
@@ -2865,6 +2883,90 @@ mod tests {
             rollup.latest_activity,
             Some(builder_at),
             "the rollup reads the busy member's fresh time, not the stale idle one"
+        );
+    }
+
+    #[test]
+    fn seed_from_snapshot_back_dates_the_state_dwell() {
+        // The wire's state age re-anchors `state_entered_at` on the client's own
+        // monotonic clock, so a service that has been `Stopping` (or `Starting`) since long
+        // before the attach reads its true dwell rather than counting up from the attach
+        // instant. Three cases in one fixture: a long drain, a long arm, and a service the
+        // daemon has no stamp for (an older daemon — the field is absent), which must fall
+        // back to the attach instant, i.e. today's behaviour. `Busy` keeps taking its elapsed
+        // from `busy_ms` even with a much larger `state_ms`.
+        //
+        // The dwells stay minutes-scale on purpose: production does the subtraction against
+        // `Instant::now()`, which cannot name a moment before the machine booted.
+        let services = vec![
+            ServiceState {
+                name: "noodles_dev".into(),
+                state: "stopping".into(),
+                state_ms: Some(120_000),
+                ..uptime_seed_service()
+            },
+            ServiceState {
+                name: "slow-boot".into(),
+                state: "starting".into(),
+                state_ms: Some(90_000),
+                ..uptime_seed_service()
+            },
+            ServiceState {
+                name: "builder".into(),
+                state: "busy".into(),
+                busy_ms: 4_200,
+                state_ms: Some(120_000),
+                ..uptime_seed_service()
+            },
+            ServiceState {
+                name: "legacy".into(),
+                state: "stopping".into(),
+                state_ms: None,
+                ..uptime_seed_service()
+            },
+        ];
+        let before = Instant::now();
+        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let after = Instant::now();
+
+        // The two long-dwelling services anchor at `now − state_ms`, so their badge elapsed
+        // starts at the real age. Before the fix both landed on the attach instant.
+        for (idx, ms) in [(0, 120_000u64), (1, 90_000)] {
+            let entered = model.cards[idx]
+                .state_entered_at
+                .expect("a seeded card always carries the anchor");
+            let ceiling = after
+                .checked_sub(Duration::from_millis(ms))
+                .expect("a monotonic clock at least 2m past boot");
+            let floor = before
+                .checked_sub(Duration::from_millis(ms + 5_000))
+                .expect("a monotonic clock at least 2m past boot");
+            assert!(
+                entered >= floor && entered <= ceiling,
+                "{} anchors ~{ms}ms back, not at the attach instant",
+                model.cards[idx].name
+            );
+        }
+        // A busy card's fire clock still comes from `busy_ms` — the state age does not
+        // move it, even though it is far larger.
+        let builder = &model.cards[2];
+        assert!(
+            builder
+                .in_flight_since
+                .expect("the busy card is seeded from `busy_ms`")
+                >= before
+                    .checked_sub(Duration::from_millis(4_200))
+                    .expect("a monotonic clock at least 5s past boot"),
+            "the fire clock stays anchored at `busy_ms`, not at the state age"
+        );
+        // No `state_ms` on the wire (an older daemon) leaves the model's own seed to fill
+        // the anchor with the attach instant — exactly today's behaviour, no regression.
+        let legacy = model.cards[3]
+            .state_entered_at
+            .expect("`DashboardModel::seed` fills a missing anchor");
+        assert!(
+            legacy >= before && legacy <= after,
+            "an older daemon's card falls back to the attach instant"
         );
     }
 
@@ -2909,6 +3011,7 @@ mod tests {
                 stale: false,
                 next_ms: Some(40_000),
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: true,
                 tokens: 0,
                 cost: 0.0,
@@ -2929,6 +3032,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2997,6 +3101,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -3017,6 +3122,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -3062,6 +3168,7 @@ mod tests {
                 stale: true,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -3082,6 +3189,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -3119,6 +3227,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -3154,6 +3263,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -3272,6 +3382,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens,
             cost,
@@ -4150,6 +4261,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -4307,6 +4419,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,

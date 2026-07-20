@@ -545,6 +545,22 @@ pub struct ServiceState {
     /// no `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_ms: Option<u64>,
+    /// The **state-age milliseconds** — how long this service has been in its current
+    /// coarse [`state`](Self::state), recomputed fresh at snapshot time. Lets
+    /// `seed_from_snapshot` back-date the card's state anchor so a `Stopping`/`Starting`
+    /// badge's elapsed reads the *true* dwell on a fresh attach (and the info view's
+    /// `<Word> for <elapsed>` row with it), rather than counting up from the attach
+    /// instant — the `busy_ms` treatment, generalised to the states that have no fire
+    /// clock. `None` — omitted from the wire — for a service the daemon has no entry
+    /// for (or an older daemon with no field), in which case the client falls back to
+    /// the attach instant, i.e. today's behaviour. Carried as a remaining-style duration,
+    /// not an absolute instant (the `next_ms`/`last_activity_ms` posture), so
+    /// `afkd top <ip:port>` never imports the daemon's clock skew — the client re-anchors
+    /// it on its own monotonic clock. `#[serde(default, skip_serializing_if)]` so it is
+    /// absent when `None` and an older daemon's snapshot still decodes; additive, so no
+    /// `PROTO_VERSION` bump (ADR-0060 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_ms: Option<u64>,
     /// Whether this service's trigger is a **poller** (a loop that *checks* an upstream on
     /// a cadence — trello/gitea/gitlab/github) rather than a **scheduler** that fires at a
     /// promised time (interval/daily/…). **Render-unused** by the tui: the `~` sigil it once
@@ -1158,6 +1174,7 @@ mod tests {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1178,6 +1195,7 @@ mod tests {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1223,6 +1241,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1243,6 +1262,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1305,6 +1325,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 20_078,
                 cost: 0.05,
@@ -1342,6 +1363,13 @@ mod tests {
             !line.contains("last_activity_ms"),
             "an absent idle-since adds no key; got {line}"
         );
+        // A `None` state age is likewise omitted (`skip_serializing_if`), so a service the
+        // daemon holds no transition stamp for adds no key — the pinned shape above is
+        // unchanged (its `state_ms` is `None`).
+        assert!(
+            !line.contains("state_ms"),
+            "an absent state age adds no key; got {line}"
+        );
     }
 
     #[test]
@@ -1364,6 +1392,7 @@ mod tests {
                 stale: false,
                 next_ms: Some(3_600_000),
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1401,6 +1430,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: Some(300_000),
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1424,6 +1454,59 @@ mod tests {
             panic!("expected a snapshot frame");
         };
         assert_eq!(services[0].last_activity_ms, None);
+    }
+
+    #[test]
+    fn a_present_state_ms_serializes_and_round_trips() {
+        // The `None` case (omitted key) is pinned by `snapshot_wire_shape_is_pinned`.
+        let snapshot = Frame::Meta(Meta::Snapshot {
+            services: vec![ServiceState {
+                name: "noodles_dev".into(),
+                state: "stopping".into(),
+                trigger_label: "interval 1h".into(),
+                trigger_detail: "interval · every 1h".into(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                busy_ms: 0,
+                group: "web.conf".into(),
+                icon: String::new(),
+                orphan: false,
+                stale: false,
+                next_ms: None,
+                last_activity_ms: None,
+                state_ms: Some(6_780_000),
+                is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
+                poisoned: false,
+            }],
+            quitting: false,
+            uptime_ms: 0,
+        });
+        let line = to_line(&snapshot);
+        assert!(
+            line.contains(r#""state_ms":6780000"#),
+            "a present state age crosses as milliseconds; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
+        // The older-daemon decode direction: a snapshot line with no `state_ms` key decodes to
+        // `None`, so the client falls back to the attach instant — today's behaviour.
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping"}],"quitting":false,"uptime_ms":0}"#;
+        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
+        else {
+            panic!("expected a snapshot frame");
+        };
+        assert_eq!(services[0].state_ms, None);
+        // …and the older-*client* direction: a newer daemon's line carrying `state_ms` decodes
+        // cleanly on a client whose struct lacks it — the crate does not `deny_unknown_fields`,
+        // so an unknown key is ignored rather than faulting the frame (§3, both skew ways).
+        let newer = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping","state_ms":6780000,"unknown_future_field":7}],"quitting":false,"uptime_ms":0}"#;
+        let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(newer).unwrap()
+        else {
+            panic!("expected a snapshot frame");
+        };
+        assert_eq!(services[0].state_ms, Some(6_780_000));
     }
 
     #[test]
@@ -1456,6 +1539,7 @@ mod tests {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,

@@ -2395,6 +2395,41 @@ mod tests {
     }
 
     #[test]
+    fn a_back_dated_state_anchor_renders_an_hour_scale_badge_elapsed() {
+        // The render half of the `state_ms` fix: a card whose state anchor was back-dated from
+        // the attach snapshot (a service that had been draining for 1h 53m before `top`
+        // connected — what a client sees that attaches late) renders that whole dwell in
+        // the badge cell, not the seconds-scale value an attach-instant anchor produces. `now`
+        // is projected *forward* from the anchor rather than subtracted from `Instant::now()`,
+        // so the hour-scale dwell is representable on any machine's monotonic clock.
+        let entered = Instant::now();
+        let dwell = Duration::from_secs(6_780); // 1h 53m, the observed drain
+        let now = entered + dwell;
+        let mut m = model();
+        m.cards[0].state_entered_at = Some(entered);
+        for badge in [Badge::Stopping, Badge::Starting] {
+            m.cards[0].badge = badge;
+            m.cards[0].in_flight_since = None;
+            let v = view(&m, now);
+            let row = service_rows(&v)[0];
+            assert_eq!(
+                elapsed_of(row).as_deref(),
+                Some("1h 53m"),
+                "{badge:?} renders the true pre-attach dwell",
+            );
+        }
+        // The attach-instant anchor is what the bug rendered: seconds, counting from zero.
+        m.cards[0].badge = Badge::Stopping;
+        m.cards[0].state_entered_at = Some(now);
+        let v = view(&m, now + Duration::from_secs(1));
+        assert_eq!(
+            elapsed_of(service_rows(&v)[0]).as_deref(),
+            Some("1s"),
+            "the pre-fix anchor is what a seconds-scale badge elapsed looks like",
+        );
+    }
+
+    #[test]
     fn executing_icon_agrees_with_the_in_flight_fire() {
         // Parity (crates/app/src/parity.rs posture — one fixture, two assertions): the default
         // icon's size and the fire clock read the one `in_flight_since` truth, not a third notion

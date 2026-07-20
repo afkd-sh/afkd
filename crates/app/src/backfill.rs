@@ -303,6 +303,7 @@ mod tests {
             poisoned: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
         }
     }
 
@@ -536,6 +537,7 @@ mod tests {
         let mut model = model_with_card("web");
         let svc = ServiceState {
             last_activity_ms: Some(10_000),
+            state_ms: None,
             ..service_state("web", 0)
         };
         backfill_latest_runs(&mut model, &[svc], Some(home.path()));

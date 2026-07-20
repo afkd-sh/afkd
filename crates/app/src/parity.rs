@@ -449,6 +449,7 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
         poisoned: false,
         next_ms: None,
         last_activity_ms: None,
+        state_ms: None,
     }
 }
 

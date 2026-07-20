@@ -682,6 +682,10 @@ fn service_state(
         // Idle-since is live state, not a config seed: the daemon stamps it fresh from its
         // last-emit activity map and the snapshot crosses it. The seed carries `None`.
         last_activity_ms: None,
+        // The state's age is live state, not a config seed: the host stamps the entry into
+        // its `state_entered_at` map (at boot for the seed, at each transition after) and the
+        // snapshot crosses it fresh. The seed carries `None`.
+        state_ms: None,
         // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
         // decided here at the seed and rides the wire — the tui never learns a kind exists.
         is_poller: is_poller(&svc.trigger.kind),
@@ -1339,6 +1343,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -1361,6 +1366,7 @@ mod tests {
             busy_ms: 4200,
             next_ms: Some(1_800_000),
             last_activity_ms: None,
+            state_ms: None,
             ..base.clone()
         };
         assert_eq!(

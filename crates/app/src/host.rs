@@ -336,6 +336,14 @@ struct Inner {
     /// time. An entry for a reload-removed service is harmless residue (the snapshot only
     /// reads entries for services still in `services`).
     last_activity_at: HashMap<String, Instant>,
+    /// When each service **entered its current coarse state**, keyed by name — stamped at
+    /// boot for every seeded service (the seed's `starting`/`stopped` is entered when the
+    /// daemon starts) and thereafter in `emit`'s state fold, on a real *change* only, so a
+    /// repeated same-state emit never resets the dwell. The snapshot reads it to cross each
+    /// service's `state_ms`, so a late attach seeds the card's state anchor at the true
+    /// transition rather than at the attach instant — the `busy_ms` treatment for the
+    /// states with no fire clock. Pruned alongside a reload's dropped services.
+    state_entered_at: HashMap<String, Instant>,
     /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
     /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
     /// **duration** (`uptime_ms`) so the client can anchor the header `up` to the daemon's
@@ -412,13 +420,23 @@ impl SocketHost {
         fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
 
+        let boot = Instant::now();
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
             last_activity_at: HashMap::new(),
-            started_at: Instant::now(),
+            // The seed states (`starting` for an autostart service that has not armed yet,
+            // `stopped` for one that never will) are entered *now*, at boot — and the reporter
+            // never re-emits them, so without this stamp those two states would have no entry
+            // and a late attach would fall back to the attach instant for exactly the badge
+            // this field exists to fix.
+            state_entered_at: seed
+                .iter()
+                .map(|s| (s.name.clone(), boot))
+                .collect::<HashMap<_, _>>(),
+            started_at: boot,
             next_id: 0,
             quitting: false,
             daemon_log,
@@ -580,6 +598,11 @@ impl SocketHost {
         // correctly: overwrite a pre-existing (husk) entry's fields on a name match,
         // else push the full entry.
         for svc in added {
+            // An added service enters its seed state at the reload, so (re-)stamp its dwell:
+            // the upsert replaces any husk entry's coarse `state` wholesale.
+            inner
+                .state_entered_at
+                .insert(svc.name.clone(), Instant::now());
             match inner.services.iter_mut().find(|s| s.name == svc.name) {
                 Some(entry) => *entry = svc,
                 None => inner.services.push(svc),
@@ -588,7 +611,8 @@ impl SocketHost {
         // Merge each changed service's fresh **metadata** onto its snapshot entry so a
         // late attach reads the new group/trigger/sandbox rather than the boot seed —
         // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight fire)
-        // untouched. A name the seed never saw is pushed whole as a fallback.
+        // untouched — and, with the state, its `state_entered_at` dwell: a metadata merge is
+        // not a transition. A name the seed never saw is pushed whole as a fallback.
         for svc in changed {
             match inner.services.iter_mut().find(|s| s.name == svc.name) {
                 Some(entry) => {
@@ -608,6 +632,11 @@ impl SocketHost {
         // added/changed and dropped, so this retain runs after the upserts safely.
         if !dropped.is_empty() {
             inner.services.retain(|s| !dropped.contains(&s.name));
+            // …and its state-dwell stamp with it, so the map does not accumulate residue for
+            // names no snapshot will ever read again.
+            inner
+                .state_entered_at
+                .retain(|name, _| !dropped.contains(name));
         }
         // Fold the two reconcile verdicts that leave the service *running* into the
         // snapshot entry's durable `orphan` bit: an orphaned name lights it, an adopted
@@ -732,6 +761,20 @@ impl BroadcastReporter {
             }
         }
         if let Some(state) = state {
+            // Stamp the state-entry instant on a real *change* only (the `CardModel::enter`
+            // rule, ADR-0034): a no-op re-emit of the state a service is already in must not
+            // reset its dwell, or a long `Stopping` would read as freshly entered. Read before
+            // the fold below, which is what overwrites the state being compared against.
+            let changed = inner
+                .services
+                .iter()
+                .find(|s| s.name == service)
+                .is_none_or(|entry| entry.state != state);
+            if changed {
+                inner
+                    .state_entered_at
+                    .insert(service.to_string(), Instant::now());
+            }
             // Fold onto the matching entry's coarse state, leaving its immutable seed
             // metadata intact. A reload-added service the seed never saw is appended
             // with default metadata (name + state only) so its events still surface.
@@ -759,6 +802,10 @@ impl BroadcastReporter {
                     stale: false,
                     next_ms: None,
                     last_activity_ms: None,
+                    // The stamp for this first state went into `state_entered_at` just above
+                    // (the `None` find is a real change by construction); the snapshot crosses
+                    // it, so the stored entry keeps the seed's `None`.
+                    state_ms: None,
                     is_poller: false,
                     tokens: 0,
                     cost: 0.0,
@@ -1492,10 +1539,20 @@ fn handle_connection(
                     .last_activity_at
                     .get(&s.name)
                     .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
+                // Cross each service's state age fresh from its transition stamp (same `now`,
+                // one clock), so a late attach anchors the `Stopping`/`Starting` badge elapsed
+                // — and the info view's dwell row — at the real transition rather than at the
+                // attach instant. No entry (a name the boot seed and every emit missed) →
+                // `None` → the client falls back to the attach instant.
+                let state_ms = inner
+                    .state_entered_at
+                    .get(&s.name)
+                    .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
                 ServiceState {
                     busy_ms,
                     next_ms,
                     last_activity_ms,
+                    state_ms,
                     ..s.clone()
                 }
             })
@@ -1716,6 +1773,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1760,6 +1818,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -1989,6 +2048,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2001,6 +2061,21 @@ mod tests {
         let _welcome: Handshake = client.read();
         match client.read() {
             Frame::Meta(Meta::Snapshot { services, .. }) => {
+                // Every seed field round-trips verbatim except `state_ms`, which is live: the
+                // host stamps each seeded service's state-entry instant at boot, so the
+                // snapshot crosses a fresh age where the seed carried `None` (that stamp is
+                // what gives a still-`starting` service a true dwell on a late attach).
+                assert!(
+                    services[0].state_ms.is_some(),
+                    "the seed's state dwell is stamped at boot"
+                );
+                let services: Vec<ServiceState> = services
+                    .into_iter()
+                    .map(|s| ServiceState {
+                        state_ms: None,
+                        ..s
+                    })
+                    .collect();
                 assert_eq!(services, seed, "the full seed round-trips over the socket");
             }
             other => panic!("expected a snapshot, got {other:?}"),
@@ -2029,6 +2104,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2198,6 +2274,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2236,7 +2313,17 @@ mod tests {
                     .iter()
                     .find(|s| s.name == "worker")
                     .expect("the added service is in the snapshot");
-                assert_eq!(worker, &added, "the added metadata is not a blank husk");
+                // `state_ms` is live, stamped at the reload — normalise it out and assert it
+                // separately, exactly as the seed round-trip test does.
+                assert!(
+                    worker.state_ms.is_some(),
+                    "the added service's state dwell is stamped at the reload"
+                );
+                let worker = ServiceState {
+                    state_ms: None,
+                    ..worker.clone()
+                };
+                assert_eq!(worker, added, "the added metadata is not a blank husk");
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
@@ -2266,6 +2353,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2287,6 +2375,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2356,6 +2445,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -2433,6 +2523,7 @@ mod tests {
                 stale: false,
                 next_ms: None,
                 last_activity_ms: None,
+                state_ms: None,
                 is_poller: false,
                 tokens: 0,
                 cost: 0.0,
@@ -2737,6 +2828,204 @@ mod tests {
         drop(host);
     }
 
+    /// Connect a fresh client, read its attach snapshot, and return the named service's
+    /// `state_ms` — the state-age sibling of [`snapshot_next_ms`].
+    fn snapshot_state_ms(path: &Path, service: &str) -> Option<u64> {
+        let mut client = TestClient::connect(path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                services
+                    .iter()
+                    .find(|s| s.name == service)
+                    .unwrap_or_else(|| panic!("service {service} in the snapshot"))
+                    .state_ms
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_snapshot_crosses_each_services_state_age() {
+        // The daemon's state-entry map crosses onto the wire as each service's dwell: a
+        // service that entered `stopping` two minutes ago reads that age at attach, recomputed
+        // fresh like `busy_ms`/`next_ms`, so the client can back-date the badge elapsed rather
+        // than counting up from the attach instant. The rewind stays small deliberately: a
+        // monotonic `Instant` cannot name a moment before the machine booted, so the hour-scale
+        // case (the card's observed 1h53m) is exercised where no clock is involved — the wire
+        // round-trip in `proto.rs` and the render tests, which take `now` as a parameter.
+        let (host, path, _rx, _dir) = started(&["web", "quiet"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.service_stopping("web");
+        // Rewind the stamp instead of sleeping: the cross is `now − stamp`, so an old stamp
+        // is indistinguishable from a long-running drain and the test stays deterministic.
+        {
+            let mut inner = lock(&host.shared);
+            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
+            *at = at
+                .checked_sub(Duration::from_millis(120_000))
+                .expect("a monotonic clock at least 2m past boot");
+        }
+        let ms = snapshot_state_ms(&path, "web").expect("web has entered a state");
+        assert!(
+            (120_000..=125_000).contains(&ms),
+            "web's `stopping` dwell crosses as ~2m; got {ms}"
+        );
+        // The untouched service still carries its boot stamp — the seed state is entered at
+        // boot, so a never-transitioned service reports a real (small) age, not `None`.
+        let quiet = snapshot_state_ms(&path, "quiet").expect("quiet was stamped at boot");
+        assert!(
+            quiet < 60_000,
+            "quiet has been stopped since boot; got {quiet}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_seeded_starting_service_carries_a_state_age_with_no_events() {
+        // The `Starting` half of the fix: the reporter never emits `"starting"` — it is only
+        // ever a boot-seed state — so an emit-only stamp would leave a service that is *still*
+        // starting at attach with no entry, and the badge would restart from zero: exactly the
+        // bug. `SocketHost::start` therefore stamps every seeded name at boot, so the age is
+        // there with no event at all.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let seed = vec![ServiceState {
+            name: "slow-boot".into(),
+            state: "starting".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        }];
+        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
+        {
+            let mut inner = lock(&host.shared);
+            let at = inner
+                .state_entered_at
+                .get_mut("slow-boot")
+                .expect("the seeded name is stamped at boot");
+            *at = at
+                .checked_sub(Duration::from_millis(60_000))
+                .expect("a monotonic clock at least 60s past boot");
+        }
+        let ms = snapshot_state_ms(&path, "slow-boot").expect("a seeded state has an age");
+        assert!(
+            (60_000..=65_000).contains(&ms),
+            "the boot-seeded `starting` dwell crosses as ~60s; got {ms}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_repeated_same_state_emit_does_not_reset_the_state_age() {
+        // The stamp is change-only (the `CardModel::enter` rule): re-emitting the state a
+        // service is already in — an `armed` re-report on a settled fire, say — must not reset
+        // its dwell, or a long-running state would read as freshly entered on every beat. A
+        // genuine transition does reset it.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter));
+        observer.service_stopping("web");
+        {
+            let mut inner = lock(&host.shared);
+            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
+            *at = at
+                .checked_sub(Duration::from_millis(120_000))
+                .expect("a monotonic clock at least 2m past boot");
+        }
+        observer.service_stopping("web"); // the same state again — a no-op fold
+        let held = snapshot_state_ms(&path, "web").expect("web has entered a state");
+        assert!(
+            held >= 120_000,
+            "a no-op re-emit keeps the ~2m dwell; got {held}"
+        );
+
+        // A real transition re-stamps, so the dwell restarts.
+        observer.service_crashed("web", "boom");
+        let fresh = snapshot_state_ms(&path, "web").expect("web has entered a state");
+        assert!(
+            fresh < 60_000,
+            "a genuine transition restarts the dwell; got {fresh}"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_restamps_an_added_service_and_prunes_a_dropped_ones_state_age() {
+        // The reload seams: an added service enters its seed state at the reload, so its dwell
+        // is (re-)stamped there — otherwise the husk's boot stamp would report a service added
+        // seconds ago as running since boot. A dropped service's stamp is pruned with its
+        // registry entry, so the map does not accumulate residue.
+        let (host, _path, _rx, _dir) = started(&["web", "worker"]);
+        {
+            let mut inner = lock(&host.shared);
+            let at = inner.state_entered_at.get_mut("web").expect("web stamped");
+            *at = at
+                .checked_sub(Duration::from_millis(120_000))
+                .expect("a monotonic clock at least 2m past boot");
+        }
+        let added = ServiceState {
+            name: "web".into(),
+            state: "starting".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: "web.conf".into(),
+            icon: String::new(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        };
+        host.broadcast_reload_result(
+            "Config reloaded".into(),
+            vec![added],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["worker".into()],
+            Vec::new(),
+        );
+        let inner = lock(&host.shared);
+        let web = inner
+            .state_entered_at
+            .get("web")
+            .expect("web is re-stamped");
+        assert!(
+            Instant::now().saturating_duration_since(*web) < Duration::from_secs(60),
+            "the added service's dwell restarts at the reload, not at boot"
+        );
+        assert!(
+            !inner.state_entered_at.contains_key("worker"),
+            "a dropped service's stamp is pruned with its registry entry"
+        );
+        drop(inner);
+        drop(host);
+    }
+
     #[test]
     fn the_broadcast_sinks_stamp_the_last_activity_map() {
         // The daemon-side activity stamp (the twin of the client's `apply_log`/`apply_trace`):
@@ -3012,6 +3301,7 @@ mod tests {
             stale: false,
             next_ms: None,
             last_activity_ms: None,
+            state_ms: None,
             is_poller: false,
             tokens: 0,
             cost: 0.0,
@@ -3507,6 +3797,7 @@ mod tests {
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
             last_activity_at: HashMap::new(),
+            state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,
@@ -3557,6 +3848,7 @@ mod tests {
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
             last_activity_at: HashMap::new(),
+            state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,
@@ -3686,6 +3978,7 @@ mod tests {
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
             last_activity_at: HashMap::new(),
+            state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
             quitting: false,

@@ -1582,7 +1582,11 @@ impl DashboardModel {
         // missing anchor for a seeded card.
         for card in &mut cards {
             card.started_at = Some(started);
-            card.state_entered_at = Some(started);
+            // The state anchor is *filled*, not overwritten: a caller that already resolved a
+            // truer one keeps it (`top::seed_from_snapshot` back-dates it from the snapshot's
+            // `state_ms`, so a long-`Stopping` service's dwell survives the attach). The
+            // ADR-0034 invariant still holds — a card in a model always has the anchor.
+            card.state_entered_at.get_or_insert(started);
         }
         let mut model = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -8157,6 +8161,62 @@ mod tests {
             card(&m, "svc").state_entered_at,
             Some(t + Duration::from_secs(3)),
             "a no-op badge write does not reset the state-entered anchor"
+        );
+    }
+
+    #[test]
+    fn seed_fills_a_missing_state_anchor_but_keeps_a_back_dated_one() {
+        // `DashboardModel::seed` is the *fallback* layer for the state anchor, not its
+        // authority: a caller that already resolved a truer one — `top::seed_from_snapshot`
+        // back-dating from the snapshot's `state_ms`, so a service draining since long before
+        // the attach keeps its real dwell — keeps it, while a plain card still lands on the
+        // attach instant (the ADR-0034 invariant: a card in a model always has the anchor).
+        let started = Instant::now();
+        let entered = started - Duration::from_secs(6_780); // 1h 53m before the attach
+        let mut back_dated = CardModel::seed("drained", "interval 30s", false);
+        back_dated.state_entered_at = Some(entered);
+        let m = DashboardModel::seed(
+            "afkd.conf",
+            started,
+            vec![CardModel::seed("plain", "interval 30s", false), back_dated],
+        );
+        assert_eq!(
+            card(&m, "plain").state_entered_at,
+            Some(started),
+            "an unresolved anchor is filled with the attach instant"
+        );
+        assert_eq!(
+            card(&m, "drained").state_entered_at,
+            Some(entered),
+            "a back-dated anchor survives the seed"
+        );
+        // Both cards' launch anchor is stamped unconditionally, as before.
+        assert!(m.cards.iter().all(|c| c.started_at == Some(started)));
+    }
+
+    #[test]
+    fn a_live_transition_re_stamps_a_back_dated_state_anchor() {
+        // Back-dating is an *attach-time* seed, not a lock. Once the client is attached,
+        // a real transition stamps the anchor at the event instant as it always has — so a
+        // long-`Stopping` service that finally settles reads its new dwell from the settle,
+        // not from the stale pre-attach anchor.
+        let started = Instant::now();
+        let mut back_dated = CardModel::seed("svc", "interval 30s", false);
+        back_dated.state_entered_at = Some(started - Duration::from_secs(6_780));
+        let mut m = DashboardModel::seed("afkd.conf", started, vec![back_dated]);
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "svc".into(),
+                reason: "boom".into(),
+                poisoned: false,
+            },
+            started + Duration::from_secs(5),
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Crashed);
+        assert_eq!(
+            card(&m, "svc").state_entered_at,
+            Some(started + Duration::from_secs(5)),
+            "the live transition owns the anchor once the client is attached"
         );
     }
 

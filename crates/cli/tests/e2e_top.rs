@@ -4703,6 +4703,81 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
     );
 }
 
+/// The state dwell survives the attach, observed end to end. A daemon boots one
+/// `autostart false` service — seeded `Stopped` at boot, a state the reporter never re-emits
+/// — and sits there with **no client attached**; only then does `afkd top` connect. The info
+/// view's `State` row must report that whole pre-attach dwell, because the daemon crosses it
+/// as `state_ms` and the client back-dates the card's anchor from it. Before the fix the
+/// anchor was the attach instant, so the row read `(0s ago)`/`(1s ago)` no matter how long
+/// the service had actually been settled. This is the one place the wire field, the daemon's
+/// boot stamp, and the client's back-date all meet, over a real socket and a real PTY.
+#[test]
+fn top_late_attach_shows_the_true_state_dwell() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 1h }
+          autostart false
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    // The pre-attach dwell: the service is `Stopped` for this whole window with nobody
+    // watching, which is exactly the span an attach-instant anchor throws away.
+    let dwell = Duration::from_secs(5);
+    std::thread::sleep(dwell);
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
+        "the svc row never rendered Stopped; last screen:\n{}",
+        tui.screen()
+    );
+    // Step onto the member and open its info view — the `State` row is the surface that shows
+    // a dwell for a terminal badge (`<Word> since <HH:MM> (<elapsed> ago)`).
+    tui.send(b"j");
+    tui.send(b"i");
+    /// The `(<elapsed> ago)` on the row carrying `label`, in seconds. A minute-scale form
+    /// (`1m 4s ago`, a very slow runner) rounds down to whole minutes — the bound below only
+    /// cares that one row is *much* older than the other.
+    fn ago_secs(screen: &str, label: &str) -> Option<u64> {
+        let line = screen.lines().find(|l| l.contains(label))?;
+        let (_, rest) = line.rsplit_once('(')?;
+        let (elapsed, _) = rest.split_once(" ago)")?;
+        match elapsed.split_once("m ") {
+            Some((mins, _)) => mins.trim().parse::<u64>().ok().map(|m| m * 60),
+            None => elapsed.trim().strip_suffix('s')?.parse().ok(),
+        }
+    }
+    // The load-bearing comparison is against the **client's own age**, not a bare number: the
+    // `Started` row is anchored at the attach instant (the model seed stamps it), so it reads
+    // exactly how long this client has been up. The `State` dwell must run a whole pre-attach
+    // window ahead of it. Comparing the two rows is what makes the assertion immune to when
+    // the screen happened to be scraped — a bare `>= 5s` on the dwell alone passes even with
+    // the anchor at the attach instant, once the client itself has been up 5s.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd \u{203a} svc")
+                && s.contains("Stopped since")
+                && match (ago_secs(s, "State"), ago_secs(s, "Started")) {
+                    (Some(state), Some(started)) => state >= started + dwell.as_secs() - 1,
+                    _ => false,
+                }
+        }),
+        "the `State` dwell never ran ahead of the client's own age — it restarted at the \
+         attach instant; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// **Observed end-to-end** (AC#8, ADR-0068): the whole trace chain — engine emit → the
 /// `lib.rs` mount → `BroadcastTraceSink` → the wire → the client fold — proven over a real
 /// spawned daemon and the real control socket. A service fires a two-step workflow on an
