@@ -31,14 +31,15 @@ scheduling, serialization, logging, and teardown.
 ```text
 afkd [PATH]            supervise the config headlessly (the server/daemon path)
 afkd [PATH] --log-format json   the same run, one JSON object per log line
+afkd [PATH] --managed  the same run, declared to be under a process manager
 afkd top [<ip:port>]   attach the dashboard; a local attach seeds each service's tree/peek/log from its latest persisted run
 afkd validate [PATH]   parse + type-check the config offline, then exit
 afkd doctor [PATH]     validate, then probe whether this host can run it
 afkd status            report whether a daemon is up for this home, per-service
 afkd unpack-skills     write every bundled skill into <afkd-home>/.afkd/skills
 afkd trace <svc>/<run> render a completed run's tree offline from its trace.jsonl
-afkd --version
-afkd --help
+afkd --version         (or -V)
+afkd --help            (or -h)
 ```
 
 **A bare `afkd` is the headless daemon** — it supervises the config with no
@@ -53,6 +54,12 @@ The daemon tees its own transcript to `<afkd-home>/.afkd/daemon.log`, rotated on
 each start (ADR-0065). `--log-format json` (ADR-0059) switches both that console
 stream and the file to one JSON object per line; the default is `console`, and the
 flag is run-only (`validate`/`doctor`/`status`/`top`/`unpack-skills`/`trace` reject it).
+
+`--managed` (ADR-0058) is the other run-only flag: it declares that this daemon was
+launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so
+the daemon may sweep its own cgroup empty as its last act at exit. It is off for every
+dev, test, and manual run, and is never inherited, which is exactly what keeps the
+sweep from firing for a transient `afkd`. Never write it into a hand-run command.
 
 When `PATH` is omitted, afkd reads `~/.afkd/afkd.conf` — resolved under
 `$AFKD_HOME` when that is set, else `$HOME`. The run path creates and seeds that
@@ -133,7 +140,16 @@ A comma is not a separator and is rejected.
 **Comments.** `#` to end of line.
 
 **Durations.** An integer plus a unit: `ms`, `s`, `m`, `h`. So `500ms`, `30s`,
-`15m`, `1h`. There is no day unit.
+`15m`, `1h`. There is no day unit. A **polling** duration may instead be a
+`<lo>..<hi>` **range** — `every 2m..3m`, `poll_interval 30s..90s` — which is
+resampled uniformly on every read, so repeated cycles jitter instead of marching in
+lockstep. The range form is read by `interval`'s `every` and by the `poll_interval`
+of every work-tracker trigger (`trello` and the three forge vendors, review kinds
+included). Every other duration setting takes a fixed one: `fswatch`'s `debounce`
+rejects a range outright, while an agent's `timeout` parses leniently and falls back
+to its 1h default on anything it cannot read — so write a fixed duration there and do
+not rely on a diagnostic. An inverted or zero-width range (`3m..2m`, `2m..2m`) is a
+load error.
 
 **Booleans.** `yes` `true` `1` `on` are true; `no` `false` `0` `off` are false.
 They are case-sensitive bare words, so `True` and `"true"` are not booleans where a
@@ -279,6 +295,7 @@ foreach name dir host in sites {
 | `foreach k v… in NAME { … }` | stamp a definition (or steps) once per `map` row     |
 | `top { … }`               | client-side settings for the `afkd top` dashboard       |
 | `bind { … }`              | host-side settings: expose the daemon over TCP          |
+| `keys { … }`              | rebind the dashboard's keys, as a patch on the defaults |
 | `runs_dir <path>`         | process-wide: the root every service's run tree lives  |
 
 `runs_dir` is the process-wide setting. It takes a
@@ -294,6 +311,107 @@ wiring reads a small vocabulary — the `bind` host block takes `listen`
 (`ip:port`) and `password` for attaching to a remote daemon over TCP. A local
 `afkd top` over the per-home socket needs neither. This is a config manual, not an
 operations guide — for the transport, see ADR-0060.
+
+### `keys`
+
+A `keys { … }` block rebinds the `afkd top` dashboard's keyboard. It is always a
+**patch** on the stock keymap: it lists only what it changes, everything else keeps
+its default. Several blocks (in one file or across an include tree) merge in load
+order, last definition wins per action.
+
+The body nests by **scope** — the view a binding is live in. There are five scope
+blocks, and `output` has two sub-blocks of its own, `tree` and `log`:
+
+| Scope block          | Live in                                                  |
+|----------------------|----------------------------------------------------------|
+| `global { … }`       | every view                                               |
+| `overview { … }`     | the service list                                         |
+| `output { … }`       | the split run view's frame, whichever pane has focus      |
+| `output { tree { … } }` | the run-tree pane, while it has focus                  |
+| `output { log { … } }`  | the log pane, while it has focus                       |
+| `info { … }`         | the service info view                                    |
+| `confirm { … }`      | the confirm modal                                        |
+
+Inside a scope, a statement is `<action> <chord>…`. The action name must be one the
+scope actually has (the table below is the allowlist — an unknown one is a load
+error, pointing at `examples/keys.conf`). The values are **alternative** chords: `quit q
+ctrl-c` means either fires it. An action written with **no** value unbinds it.
+
+A chord is one key press: a named key (`up`, `down`, `left`, `right`, `enter`,
+`space`, `esc`, `tab`, `pageup`, `pagedown`, `backspace`), or a single printable
+ASCII character — case-sensitive, so `G` and `g` are different keys. Either may
+carry a `ctrl-` prefix (`ctrl-u`). Multi-key **sequences** are not supported: a
+space-containing atom like `"g g"` is a load error rather than a vim-style chord.
+
+The legal actions, with their stock bindings:
+
+| Scope         | Action                | Default        | Effect                      |
+|---------------|-----------------------|----------------|-----------------------------|
+| `global`      | `quit`                | `q` `ctrl-c`   | quit the dashboard          |
+| `global`      | `reload`              | `ctrl-r`       | reload the config           |
+| `global`      | `help`                | `?`            | the help overlay            |
+| `overview`    | `service_start`       | `s`            | start the selected service  |
+| `overview`    | `service_stop`        | `x`            | stop it                     |
+| `overview`    | `service_fire`        | `t`            | fire it now                 |
+| `overview`    | `service_restart`     | `r`            | restart it                  |
+| `overview`    | `service_peek`        | `enter` `space`| peek its recent activity, or fold a group |
+| `overview`    | `show_output`         | `o`            | open the split run view     |
+| `overview`    | `show_info`           | `i`            | open the info view          |
+| `overview`    | `group_collapse`      | `h` `left`     | collapse the group          |
+| `overview`    | `group_expand`        | `l` `right`    | expand it                   |
+| `overview`    | `group_collapse_all`  | `H`            | collapse every group        |
+| `overview`    | `group_expand_all`    | `L`            | expand every group          |
+| `overview`    | `up` / `down`         | `k` `up` / `j` `down` | move the selection   |
+| `overview`    | `first` / `last`      | `g` / `G`      | jump to the ends            |
+| `overview`    | `filter`              | `/`            | start filter typing         |
+| `overview`    | `filter_clear`        | `esc`          | clear an active filter      |
+| `output`      | `focus_next`          | `tab`          | switch focus between the panes |
+| `output`      | `zoom`                | `z`            | zoom the focused pane, or back to the split |
+| `output`      | `scope`               | `s`            | scope the log to the tree cursor's node, or back to all |
+| `output`      | `back`                | `o` `esc`      | leave the run view          |
+| `output.tree` | `up` / `down`         | `k` `up` / `j` `down` | move the tree cursor |
+| `output.tree` | `toggle`              | `enter` `space`| fold/unfold the node under the cursor |
+| `output.tree` | `collapse` / `expand` | `h` `left` / `l` `right` | fold the node, or step to its parent/child |
+| `output.tree` | `first`               | `g`            | jump to the top of the tree |
+| `output.tree` | `follow`              | `f`            | toggle tree follow          |
+| `output.tree` | `follow_frontier`     | `G`            | jump to the live frontier   |
+| `output.tree` | `expand_all` / `collapse_all` | `L` / `H` | fold/unfold every node  |
+| `output.log`  | `up` / `down`         | `k` `up` / `j` `down` | scroll a line        |
+| `output.log`  | `half_up` / `half_down` | `ctrl-u` / `ctrl-d` | scroll a half page   |
+| `output.log`  | `page_up` / `page_down` | `pageup` / `pagedown` | scroll a page      |
+| `output.log`  | `top` / `bottom`      | `g` / `G`      | jump to the ends            |
+| `output.log`  | `follow`              | `f`            | toggle log follow (tail)    |
+| `info`        | `back`                | `i` `esc`      | leave the info view         |
+| `confirm`     | `accept` / `cancel`   | `y` / `n` `esc`| answer the modal            |
+
+Two bindings **collide** when one chord fires two different actions in a single
+context, and that is a hard load error. Contexts are the grain, not scopes: an
+`output` frame action is live in both panes, so it collides with either — while the
+tree and log panes never share one, which is why the stock map can bind `k` under
+both. Taking a chord that the *default* map gave to another action is legal and
+merely warns (a "steal"): that is the ordinary shape of a rebind.
+
+```conf
+keys {
+  global { quit ctrl-q }          # `q` no longer quits
+  overview {
+    filter s                      # takes `s` from `service_start` — a warned steal
+    service_start ctrl-s
+    service_fire F t              # two alternatives; either fires the service
+    show_info                     # no value at all: `i` now opens nothing
+  }
+  output {
+    zoom w
+    tree { follow_frontier ctrl-g }
+    log  { half_up ctrl-b ; half_down ctrl-f }
+  }
+}
+
+service noop {
+  trigger none { }
+  run { run_cmd "true" }
+}
+```
 
 ### `service`
 
@@ -577,6 +695,9 @@ finishes, or fails.
 | `base_url`       | API base                 | no       | the public Trello API  |
 | `pick_from`      | list name                | no       | empty                  |
 | `require_member` | `self` or a username     | no       | unset                  |
+| `require_label`  | one label name           | no       | unset                  |
+| `without_label`  | one or more label names  | no       | empty                  |
+| `discuss_with`   | `anyone` or a member list | no      | unset                  |
 | `max_attempts`   | integer                  | no       | `1`                    |
 | `poll_interval`  | duration                 | no       | `10s`                  |
 | `on_claim`       | `{ <actions> }`          | no       | none                   |
@@ -591,6 +712,7 @@ The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
 | `mark_complete`                       | mark the card complete                        |
 | `archive`                             | archive the card                              |
 | `add_label "<name>"`                  | add a label by name, creating it if absent    |
+| `remove_label "<name>"`               | remove a label by name; idempotent, never creates one |
 | `add_member "<name>"`                 | add a member; `self` names the authenticated member |
 | `remove_member "<name>"`              | remove a member; `self` names the authenticated member; idempotent |
 | `comment "<text>"`                    | post a comment on the card; may carry `@{run:…}` facts |
@@ -611,6 +733,28 @@ it, the poll claims the **first eligible** card — the first one that member is
 already on — so an unassigned card at the top does not block the rest. `self` means
 the member the credentials authenticate as.
 
+**Intake gates.** `require_member`, `require_label`, `without_label`, and
+`discuss_with` are four independent filters over the cards in `pick_from`, and they
+**compose**: a card is claimed only if it passes every one that is set, and each of
+them turns the poll into the same first-eligible scan. `require_label` names one
+label a card must carry; `without_label` names one or more it must *not*, matched by
+label name and **deny-wins** (an excluded label skips the card even when
+`require_label` also matches).
+
+`discuss_with` is different in kind: it gates on the card's **comment tail** rather
+than on the card itself, for a grooming loop where afkd answers and then waits. On
+**first sight** — afkd has never commented on the card — it is eligible
+unconditionally: assignment is the opt-in, so a freshly-assigned card grooms on the
+next poll even with no comments at all, or with only a disallowed author's. **Once
+afkd has spoken**, its own last comment is the boundary, and the card is eligible
+only when a comment posted *after* it is from an allowed, non-self author — so afkd
+never claims a card it already had the last word on. The sole reserved operand
+`anyone` accepts any author but afkd itself; otherwise it takes a list of Trello
+usernames (`discuss_with alice bob`). afkd's own identity is struck from that list
+however it is named, so `discuss_with self` allows nobody. `anyone` is reserved, so a
+mixed `discuss_with anyone alice` reads as two *usernames* and the literal `anyone`
+will not resolve.
+
 ```conf
 service board {
   work_dir "/srv/widgets"
@@ -620,11 +764,15 @@ service board {
     token          "REPLACE_ME"
     pick_from      "Up for Grabs"
     require_member self
+    require_label  "ready"
+    without_label  "blocked" "needs-triage"
+    discuss_with   anyone
     max_attempts   2
-    poll_interval  30s
+    poll_interval  30s..90s
 
     on_claim { move_to "In Progress" { at top }; add_member self }
-    on_done  { move_to "Review" { at top }; mark_complete; comment "Done in @{run:duration}." }
+    on_done  { move_to "Review" { at top }; mark_complete; remove_label "ready"
+               comment "Done in @{run:duration}." }
     on_fail  { move_to "Backlog" { at bottom }; add_label "needs-triage" }
   }
   run { run_cmd "./work-the-card.sh" }
@@ -1009,17 +1157,38 @@ it. The only worker kind is `claude`.
 
 | `worker claude` key | Value                                                            |
 |---------------------|------------------------------------------------------------------|
-| `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`; an unknown one warns but is forwarded |
+| `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`, `opusplan`; an unknown one warns but is forwarded |
 | `effort`            | one of `low`, `medium`, `high`, `xhigh`, `max`                    |
 | `permission_mode`   | one of `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan` |
 | `tools`             | the tool universe the agent loads at all                          |
 | `allowed_tools`     | permission rules that enable a tool                               |
 | `disallowed_tools`  | permission rules that block a tool                                |
+| `session`           | a key naming the conversation this agent's calls continue          |
 | `skills`            | space-separated reusable capabilities, e.g. `code/review gitea`   |
 
 `effort` and `permission_mode` are closed enums and reject an unknown value.
 `model` is not: an unrecognized model earns a warning and is forwarded verbatim, so
 a brand-new model works before afkd learns its name.
+
+**Sessions.** By default every `run_agent` call is a **cold** start: the agent gets
+the prompt and no memory of the last fire. `session "<key>"` (ADR-0067) changes that
+— calls whose key resolves the same continue **one** conversation, so the agent keeps
+its context across fires. The key is free text, folded together with the service and
+agent names into a stable id, so two services sharing a key still get their own
+conversation. A constant key (`session "groomer"`) is one long-lived conversation for
+that agent; there is no expiry, so choose it deliberately.
+
+The key may interpolate `@{run:thread}` — **the** case that makes sessions useful:
+it resolves to the identity of the unit the trigger claimed (the Trello card, the
+issue, the merge request), so a `session "groom-@{run:thread}"` gives each card its
+own conversation, resumed every time that card comes back around. `@{run:thread}` is
+**resolved** only inside a `session` value — written in any other worker setting it
+is forwarded to the worker verbatim and never substituted. The claim rule, by
+contrast, is key-blind: under a trigger that claims no unit, a `@{run:thread}`
+anywhere in a worker block is a hard load error, since a claim-less trigger has no
+thread. It is *not* one of the `@{run:…}` facts a `comment` may carry (those are
+`@{run:duration}`, `@{run:cost}`, and `@{run:turns}`, and they resolve at run *end* —
+a different mechanism that a `session` key may not use).
 
 `skills` is written **inside** the `worker` block but is not a vendor setting — the
 grammar lifts it into a typed field of the agent. It is the one key there that is
@@ -1245,11 +1414,12 @@ DSL.
    never set. You get a baffling downstream complaint about the *second* key, or,
    in a block with no key whitelist like `interval`, nothing at all. Put every
    setting on its own line, or separate them with `;`.
-8. **Mixing the forge and trello action vocabularies.** Forges use `label_add` and
-   `label_remove`; trello uses `add_label` and `add_member`/`remove_member`. Trello
-   has member removal but not label removal — there is no `remove_label` anywhere.
-   `add_labels`, `remove_labels`, and `assignee_ids` are GitLab REST field names,
-   not config keys.
+8. **Mixing the forge and trello action vocabularies.** The two families spell the
+   same idea in opposite word order: forges use `label_add`/`label_remove`, trello
+   uses `add_label`/`remove_label` (and `add_member`/`remove_member`, which the
+   forges have no counterpart for — they assign with `assign_me`/`unassign`).
+   Neither spelling is accepted by the other family. `add_labels`, `remove_labels`,
+   and `assignee_ids` are GitLab REST field names, not config keys.
 9. **Putting `source_label` on a review trigger, or `author_me` on an issue
    trigger.** Each is rejected by the other family. `on_needs_input` exists only on
    `gitea`.

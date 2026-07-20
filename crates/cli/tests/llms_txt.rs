@@ -58,7 +58,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
         "grammar.rs: top-level items",
         &[
             "service", "agent", "workflow", "sandbox", "include", "const", "map", "foreach",
-            "bind", "top", "runs_dir",
+            "bind", "top", "keys", "runs_dir",
         ],
     ),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
@@ -165,7 +165,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     ("factories.rs: registered worker kinds", &["claude"]),
     // `crates/config/src/triggers.rs` `DAILY_KEYS` / `HOURLY_KEYS` / `MONTHLY_KEYS`
     // / `FSWATCH_KEYS`. `NONE_KEYS` is empty. `interval` reads `every` with no
-    // whitelist at all (see the doc's note).
+    // whitelist at all (see the doc's note). `first`/`last` are also `monthly` `day`
+    // values (`ORDINAL_TOKENS`), not only keymap action names.
     (
         "triggers.rs: core trigger keys",
         &[
@@ -174,7 +175,10 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
         ],
     ),
     // `crates/trello/src/settings.rs` `ALLOWED_KEYS` and `LIFECYCLE_KEYS`, plus the
-    // `at` position key nested in a `move_to` block (already listed above).
+    // `at` position key nested in a `move_to` block (already listed above); that key's
+    // two values, `top` and `bottom`, are words the inventory already carries. Trello is
+    // the one vendor with a `remove_label` lifecycle action — the forges spell theirs
+    // `label_remove`.
     (
         "trello/settings.rs: ALLOWED_KEYS + LIFECYCLE_KEYS",
         &[
@@ -184,6 +188,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "token",
             "pick_from",
             "require_member",
+            "require_label",
+            "without_label",
+            "discuss_with",
             "max_attempts",
             "poll_interval",
             "on_claim",
@@ -193,6 +200,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "archive",
             "move_to",
             "add_label",
+            "remove_label",
             "add_member",
             "remove_member",
             "comment",
@@ -240,12 +248,72 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "tools",
             "allowed_tools",
             "disallowed_tools",
+            "session",
         ],
     ),
     // `crates/sandbox/src/lib.rs` `ALLOWED_KEYS`.
     (
         "sandbox/lib.rs: ALLOWED_KEYS",
         &["network", "read_only", "read_write"],
+    ),
+    // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body
+    // resolves (`scope_from_dsl`) plus the two `output` sub-blocks
+    // (`sub_scope_from_dsl`). An unrecognized one is `ConfigError::KeyUnknownScope`,
+    // so these are a parser-enforced allowlist exactly like `SERVICE_KEYS` is.
+    (
+        "keymap.rs: keys-block scopes",
+        &[
+            "global", "overview", "output", "tree", "log", "info", "confirm",
+        ],
+    ),
+    // `crates/config/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
+    // across scopes (`up`/`down`/`first`/`follow`/`back`/`top`/`bottom`/`toggle` and
+    // friends repeat). An action not in the table for its scope is
+    // `ConfigError::KeyUnknownAction`. The chord *values* (`esc`, `g`, `ctrl-u`) are
+    // not keys and live in `NON_KEY_TOKENS`.
+    (
+        "keymap.rs: DEFAULT_KEYS action names",
+        &[
+            "quit",
+            "reload",
+            "help",
+            "service_start",
+            "service_stop",
+            "service_fire",
+            "service_restart",
+            "service_peek",
+            "show_output",
+            "show_info",
+            "group_collapse",
+            "group_expand",
+            "group_collapse_all",
+            "group_expand_all",
+            "up",
+            "down",
+            "first",
+            "last",
+            "filter",
+            "filter_clear",
+            "focus_next",
+            "zoom",
+            "scope",
+            "back",
+            "toggle",
+            "collapse",
+            "expand",
+            "follow",
+            "follow_frontier",
+            "expand_all",
+            "collapse_all",
+            "half_up",
+            "half_down",
+            "page_up",
+            "page_down",
+            "top",
+            "bottom",
+            "accept",
+            "cancel",
+        ],
     ),
 ];
 
@@ -277,11 +345,11 @@ const NON_KEY_TOKENS: &[&str] = &[
     "plan", // `model` values (`crates/claude/src/settings.rs` `KNOWN_MODELS`).
     "opus",
     "sonnet",
-    "haiku",  // Reserved operands and enum-ish values.
-    "self",   // `add_member` / `require_member` / a lifecycle verb's target
-    "last",   // a `monthly` `day` value
-    "top",    // a `move_to` `at` value
-    "bottom", // a `move_to` `at` value
+    "haiku",
+    "opusplan", // Reserved operands and enum-ish values.
+    "self",     // `add_member` / `require_member` / a lifecycle verb's target
+    "anyone",   // `discuss_with`'s reserved sole operand: any author but afkd
+    "top",      // also a `move_to` `at` value, beside the top-level block
     // `watch` `events` values (`crates/config/src/triggers.rs` `EVENT_TOKENS`).
     "create",
     "modify",
@@ -295,8 +363,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     "sat",
     "sun",
     // The ordinal half of a `monthly` `day` ordinal-weekday token
-    // (`crates/config/src/triggers.rs` `ORDINAL_TOKENS`); `last` is above.
-    "first",
+    // (`crates/config/src/triggers.rs` `ORDINAL_TOKENS`); `first` and `last` are in the
+    // inventory as keymap action names.
     "second",
     "third",
     "fourth",
@@ -319,13 +387,34 @@ const NON_KEY_TOKENS: &[&str] = &[
     // key and lives in the inventory instead.
     "endpoint",
     "password",
-    // TUI keys the doc names (`crates/tui/src/help.rs`). `s` is above as a unit.
+    // Binding **values**, not keys: the named-key vocabulary a `keys { … }` chord may
+    // use (`crates/config/src/keymap.rs` `NamedKey::from_token`) plus the stock chord
+    // letters the keybinding tables print. `up`/`down` are absent — they are also
+    // action names, so the inventory carries them. A `ctrl-u`/`--log-format` spelling
+    // never reaches the token scan: `is_lower_ident` rejects a `-`.
+    "enter",
+    "space",
+    "esc",
+    "tab",
+    "pageup",
+    "pagedown",
+    "backspace",
+    "left",
+    "right",
+    // Stock chord letters. `s`/`m`/`h` are above as duration units, `n`/`k` below as
+    // metasyntax.
     "t",
     "r",
     "x",
-    "o",     // `o` opens the run tree from the dashboard
-    "enter", // `enter`/`space` collapse a group or peek a service's activity
-    "space",
+    "o",
+    "q",
+    "i",
+    "j",
+    "l",
+    "g",
+    "z",
+    "f",
+    "y",
     "empty", // the placeholder a peeked service with no captured activity shows
     // Markdown fence info strings the doc talks about.
     "conf",
@@ -343,7 +432,6 @@ const NON_KEY_TOKENS: &[&str] = &[
     "root",          // removed service-key alias of `work_dir` (ADR-0069)
     "on_trigger",    // removed service-key alias of `run` (ADR-0069)
     "from",          // `in_worktree` takes a bare revision, not `from <rev>`
-    "remove_label",  // forges spell it `label_remove`; trello has no `remove_label`
     "add_labels",    // a GitLab REST field name, not a config key
     "remove_labels", // a GitLab REST field name, not a config key
     "assignee_ids",  // a GitLab REST field name, not a config key
