@@ -525,10 +525,11 @@ pub(crate) struct RawService {
     /// desugared by the app layer.
     pub sandbox: Option<String>,
     /// The dashboard group this service renders under (`group NAME`, ADR-0066): a
-    /// three-state parse-time value (see [`RawGroup`]). `Absent` lowers to the basename
-    /// of the defining `.conf` file; `None` (the bare-word `group none` sentinel) lowers
-    /// to the empty top-level group; `Named` is an interpolable scalar, the same posture
-    /// as `sandbox`.
+    /// three-state parse-time value (see [`RawGroup`]). `Absent` lowers to the service's
+    /// namespace when it is namespaced (ADR-0072 step 5), else to the basename of the
+    /// defining `.conf` file; `None` (the bare-word `group none` sentinel) lowers to the
+    /// empty top-level group; `Named` is an interpolable scalar, the same posture as
+    /// `sandbox`.
     pub group: RawGroup,
     /// The service's `afkd top` icon (`icon STRING`), or `None` when the service names
     /// none — lowering then defaults it to 🔹. A free interpolable scalar; unlike
@@ -6815,6 +6816,42 @@ workflow w { in_sandbox s { break } }"#,
         .unwrap();
         assert_eq!(cfg.services[0].group, "afkd.conf");
         assert_eq!(cfg.services[1].group, "afkd.conf");
+    }
+
+    /// The precedence is encoded by the `lower_services` match-arm order.
+    #[test]
+    fn a_services_namespace_becomes_its_group() {
+        // `service ops::backup` with no `group` groups under `ops`.
+        let cfg = load("service ops::backup { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].group, "ops");
+
+        // An explicit quoted `group` overrides the namespace-derived one.
+        let cfg = load("service ops::backup { trigger interval { } group \"custom\" }").unwrap();
+        assert_eq!(cfg.services[0].group, "custom");
+
+        // A bare-word explicit `group` likewise wins over the namespace.
+        let cfg = load("service ops::backup { trigger interval { } group release }").unwrap();
+        assert_eq!(cfg.services[0].group, "release");
+
+        // A bare, non-namespaced service still defaults to the `.conf` basename
+        // (the root loads as `afkd.conf`) — this change adds a source, removes none.
+        let cfg = load("service backup { trigger interval { } }").unwrap();
+        assert_eq!(cfg.services[0].group, "afkd.conf");
+
+        // Edge (decided in plan): an explicit `group none` beats the namespace, lowering
+        // to the empty top-level group — `group` still wins where present.
+        let cfg = load("service ops::backup { trigger interval { } group none }").unwrap();
+        assert_eq!(cfg.services[0].group, "");
+
+        // Two namespaced services with no `group` share one
+        // derived bucket — the value `build_rows` folds on.
+        let cfg = load(
+            "service ops::a { trigger interval { } }\n\
+             service ops::b { trigger interval { } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].group, "ops");
+        assert_eq!(cfg.services[1].group, "ops");
     }
 
     /// J100: agent/worker settings tolerate `;`-separated entries on one line, the

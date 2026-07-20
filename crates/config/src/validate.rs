@@ -160,9 +160,10 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         .map(|s| (s.name.clone(), s.namespace.clone()))
         .collect();
     // The enclosing namespace of each service body, keyed by full name — the lowered
-    // `Service` carries no `namespace` field (step 5 adds it when namespace becomes
-    // the group), so a body's unqualified `in_sandbox`/lifecycle refs read the owner's
-    // namespace from here. Captured off the raw services alongside the registry above.
+    // `Service` carries no `namespace` field (step 5 derives the group from it at
+    // lowering rather than storing it), so a body's unqualified `in_sandbox`/lifecycle
+    // refs read the owner's namespace from here. Captured off the raw services alongside
+    // the registry above.
     let service_namespaces: HashMap<String, String> = raw
         .services
         .iter()
@@ -604,14 +605,18 @@ fn lower_services(
             });
             continue;
         };
-        // ADR-0066: default the dashboard group to the basename of the defining
-        // `.conf` file. Read `svc.file` immutably here, before it is moved into the
-        // `Located` wrapper below; an explicit `group NAME` wins verbatim, and the
+        // Derive the dashboard group. An explicit `group NAME` wins verbatim, and the
         // bare-word `group none` sentinel lowers to the empty top-level group (ADR-0066
-        // amendment — `""` renders as a peer of the group headers, in no bucket).
+        // amendment — `""` renders as a peer of the group headers, in no bucket). With
+        // no explicit `group`, ADR-0072 step 5 makes a namespaced service group under
+        // its namespace (`service ops::backup` → group `ops`); a non-namespaced service
+        // falls back to the basename of its defining `.conf` file (ADR-0066). Read
+        // `svc.namespace`/`svc.file` immutably here, before `svc.name`/`svc.file` are
+        // moved into the `Located` wrapper below.
         let group = match svc.group {
             RawGroup::Named(g) => g,
             RawGroup::None => String::new(),
+            RawGroup::Absent if !svc.namespace.is_empty() => svc.namespace.clone(),
             RawGroup::Absent => basename_of(&svc.file),
         };
         // Default the icon to 🔹 when the service names none; an explicit `icon STRING`

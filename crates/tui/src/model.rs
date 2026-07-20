@@ -5995,6 +5995,39 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_derived_group_renders_as_a_dashboard_header() {
+        // ADR-0072 step 5: a service's namespace is derived into `Service.group`
+        // at config lowering (see `afkd-config`'s `a_services_namespace_becomes_its_group`),
+        // then flows through the proto snapshot to `CardModel.group` unchanged. This asserts
+        // the render end: a `group == "ops"` folds into a `VisibleRow::Group { name: "ops" }`
+        // header with the two namespaced services nested under it — the derived value renders
+        // as a dashboard group, not just a string on the struct. The render path itself is
+        // untouched (ADR-0072 §4); only what feeds it changed.
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("ops::a", "manual", false),
+                CardModel::seed("ops::b", "manual", false),
+            ],
+        );
+        // Both services share the one namespace-derived bucket.
+        m.cards[0].group = "ops".to_string();
+        m.cards[1].group = "ops".to_string();
+        m.ui.set_collapsed("ops".to_string(), false); // groups default collapsed (ADR-0066)
+        m.select_initial();
+        let rows = m.visible_rows();
+        match rows.as_slice() {
+            [VisibleRow::Group { name: "ops", .. }, VisibleRow::Service { card: a, .. }, VisibleRow::Service { card: b, .. }] =>
+            {
+                assert_eq!(a.name, "ops::a");
+                assert_eq!(b.name, "ops::b");
+            }
+            other => panic!("namespace group did not render as a header: {other:?}"),
+        }
+    }
+
+    #[test]
     fn collapse_keys_are_inert_on_a_top_level_row() {
         // ADR-0066 amendment: a top-level row has no parent group to fold — `enter`/`h`/`←`
         // on it are no-ops and never touch the collapse set (nor fold the group above it).
