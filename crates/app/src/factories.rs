@@ -1015,6 +1015,7 @@ mod tests {
     fn agent(name: &str, worker_kind: &str, line: usize) -> Agent {
         Agent {
             name: name.to_string(),
+            namespace: String::new(),
             line,
             worker_kind: worker_kind.to_string(),
             timeout: Duration::from_secs(1),

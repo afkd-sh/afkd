@@ -700,6 +700,18 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A definition name that is a malformed `ns::name`: more than one `::`
+    /// (`a::b::c`) or an empty segment (`::x`, `x::`, `::`) (ADR-0072 §6). A
+    /// namespace is exactly one `::` with two non-empty segments; anything else is
+    /// a hard parse fault at the definition site.
+    #[error("malformed name `{name}` (line {line})")]
+    MalformedName {
+        /// The offending bare definition name, as written.
+        name: String,
+        /// Line of the definition keyword.
+        line: usize,
+    },
+
     /// A `map NAME { }` directive with **zero entries** (ADR-0061 §3): a `foreach`
     /// over nothing yields nothing, almost certainly a mistake. A parse-time fault,
     /// reported against the `map` block line.
@@ -1124,6 +1136,7 @@ impl ConfigError {
             | ConfigError::ConstNotScalar { line, .. }
             | ConfigError::ConstReferencedBeforeDeclared { line, .. }
             | ConfigError::ConstMissingValue { line, .. }
+            | ConfigError::MalformedName { line, .. }
             | ConfigError::MapEmpty { line, .. }
             | ConfigError::MapEntryMissingValue { line, .. }
             | ConfigError::DuplicateMapKey {
@@ -1322,6 +1335,9 @@ impl ConfigError {
             }
             ConfigError::ConstMissingValue { name, .. } => {
                 format!("const `{name}` has no value")
+            }
+            ConfigError::MalformedName { name, .. } => {
+                format!("malformed name `{name}`: a namespace uses exactly one `::` with non-empty segments")
             }
             ConfigError::MapEmpty { name, .. } => format!("map `{name}` has no entries"),
             ConfigError::MapEntryMissingValue { map, key, .. } => {
@@ -1526,6 +1542,9 @@ impl ConfigError {
             }
             ConfigError::ConstMissingValue { .. } => {
                 "give it a value: `const NAME value`".to_string()
+            }
+            ConfigError::MalformedName { .. } => {
+                "write `namespace::name` with exactly one `::` and no empty segment".to_string()
             }
             ConfigError::MapEmpty { .. } => "add at least one `<key> <value>…` entry".to_string(),
             ConfigError::MapEntryMissingValue { .. } => {
@@ -2212,6 +2231,20 @@ mod tests {
             orphan_timeout.fix_note(),
             "drop `timeout`, or wait on another service"
         );
+
+        let malformed = ConfigError::MalformedName {
+            name: "a::b::c".into(),
+            line: 4,
+        };
+        assert_eq!(
+            malformed.card_message(),
+            "malformed name `a::b::c`: a namespace uses exactly one `::` with non-empty segments"
+        );
+        assert_eq!(
+            malformed.fix_note(),
+            "write `namespace::name` with exactly one `::` and no empty segment"
+        );
+        assert_eq!(malformed.line(), Some(4));
     }
 
     /// `InvalidStepProp`'s fix branches on the expected value kind so it never

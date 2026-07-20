@@ -1159,6 +1159,7 @@ impl Reporter for RecordingReporter {
 pub fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_string(),
+        namespace: String::new(),
         line: 1,
         worker_kind: "test-worker".into(),
         timeout: Dur::from_secs(3600),

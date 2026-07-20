@@ -235,6 +235,7 @@ mod tests {
     fn agent_with(entries: Vec<SettingsEntry>) -> Agent {
         Agent {
             name: "a".into(),
+            namespace: String::new(),
             line: 1,
             worker_kind: super::super::WORKER_KIND.into(),
             timeout: Duration::from_secs(3600),

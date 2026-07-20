@@ -182,20 +182,29 @@ impl<'t> Cursor<'t> {
 /// here. The fault arms are unchanged: a `{` ⇒ UnexpectedBrace, another token ⇒
 /// UnexpectedTopLevel, EOF ⇒ UnclosedBlock at the def line.
 pub(crate) fn expect_name(cur: &mut Cursor, line: usize) -> Result<String, ConfigError> {
+    read_name(cur, line).map(|(text, _)| text)
+}
+
+/// The shared token match behind [`expect_name`] and [`expect_def_name`]: read a
+/// required name token and report whether it was a **bare** `Word` (as opposed to
+/// a quoted `Str`). Only a bare word is eligible for the `ns::name` split; a
+/// quoted name keeps today's behaviour (§9). The fault arms are identical to the
+/// old `expect_name`.
+fn read_name(cur: &mut Cursor, line: usize) -> Result<(String, bool), ConfigError> {
     match cur.peek().cloned() {
         Some(Token {
             kind: TokKind::Word(w),
             ..
         }) => {
             cur.bump();
-            Ok(w)
+            Ok((w, true))
         }
         Some(Token {
             kind: TokKind::Str(s),
             ..
         }) => {
             cur.bump();
-            Ok(s)
+            Ok((s, false))
         }
         Some(Token {
             kind: TokKind::LBrace,
@@ -206,6 +215,47 @@ pub(crate) fn expect_name(cur: &mut Cursor, line: usize) -> Result<String, Confi
             line: t.line,
         }),
         None => Err(ConfigError::UnclosedBlock { line }),
+    }
+}
+
+/// A definition name and the namespace split off its bare `ns::name` form
+/// (ADR-0072 §1). `name` is always the full literal identity — the namespace is
+/// an *additional* record, not carved out of the name — so every existing
+/// consumer (duplicate detection, resolution) still sees the whole name. For a
+/// bare name with no `::`, or any quoted name, `namespace` is empty.
+#[derive(Debug)]
+pub(crate) struct DefName {
+    pub name: String,
+    pub namespace: String,
+}
+
+/// Read a required definition name and split its namespace (ADR-0072 §1). Only
+/// the six top-level definition sites use this; reference sites (`foreach … in`,
+/// `in_sandbox`) stay on [`expect_name`] and never split. A quoted name never
+/// splits (§9): its `namespace` is empty and its `name` is the full decoded
+/// content, even for `"a::b::c"`.
+pub(crate) fn expect_def_name(cur: &mut Cursor, line: usize) -> Result<DefName, ConfigError> {
+    let (name, is_bare_word) = read_name(cur, line)?;
+    let namespace = if is_bare_word {
+        split_namespace(&name, line)?
+    } else {
+        String::new()
+    };
+    Ok(DefName { name, namespace })
+}
+
+/// Split a bare definition name into its namespace (ADR-0072 §1, §6). Exactly one
+/// `::` with two non-empty segments yields the leading segment as the namespace;
+/// no `::` yields an empty namespace. Two or more `::` (`a::b::c`) and any empty
+/// segment (`::x`, `x::`, `::`) are hard [`ConfigError::MalformedName`] faults.
+fn split_namespace(text: &str, line: usize) -> Result<String, ConfigError> {
+    match text.split("::").collect::<Vec<_>>().as_slice() {
+        [_] => Ok(String::new()),
+        [ns, rest] if !ns.is_empty() && !rest.is_empty() => Ok((*ns).to_string()),
+        _ => Err(ConfigError::MalformedName {
+            name: text.to_string(),
+            line,
+        }),
     }
 }
 
@@ -423,6 +473,67 @@ mod tests {
             expect_name(&mut cur, 9),
             Err(ConfigError::UnclosedBlock { line: 9 })
         ));
+    }
+
+    /// `expect_def_name` splits a bare `ns::name` into its namespace and full name
+    /// (ADR-0072 §1): a bare word with one `::` records the leading segment, a bare
+    /// word with none records the empty namespace, and — the §9 lock — a quoted
+    /// name never splits (its `::` is literal content, not a separator).
+    #[test]
+    fn expect_def_name_splits_a_bare_namespace_but_not_a_quoted_name() {
+        // A bare `ns::name`: the leading segment is the namespace, the whole word
+        // stays the name (identity is preserved for step 1's unchanged resolution).
+        let toks = [word("foo::bosse", 3)];
+        let mut cur = Cursor::new(&toks);
+        let def = expect_def_name(&mut cur, 1).unwrap();
+        assert_eq!(def.name, "foo::bosse");
+        assert_eq!(def.namespace, "foo");
+
+        // A bare word with no `::`: empty namespace, unchanged behaviour.
+        let toks = [word("bosse", 3)];
+        let mut cur = Cursor::new(&toks);
+        let def = expect_def_name(&mut cur, 1).unwrap();
+        assert_eq!(def.name, "bosse");
+        assert_eq!(def.namespace, "");
+
+        // §9: a quoted name is a single decoded atom, so its `::` never separates —
+        // even a `"a::b::c"` that would fault as a bare word loads as a literal name.
+        let toks = [tok(TokKind::Str("a::b::c".into()), 5)];
+        let mut cur = Cursor::new(&toks);
+        let def = expect_def_name(&mut cur, 1).unwrap();
+        assert_eq!(def.name, "a::b::c");
+        assert_eq!(def.namespace, "");
+    }
+
+    /// `expect_def_name` hard-faults a malformed bare namespace (ADR-0072 §6): more
+    /// than one `::`, or any empty segment. A quoted name is exempt (tested above).
+    #[test]
+    fn expect_def_name_faults_a_malformed_bare_namespace() {
+        // Two or more `::` — exactly one level is allowed.
+        for bad in ["a::b::c", "a::b::c::d"] {
+            let toks = [word(bad, 3)];
+            let mut cur = Cursor::new(&toks);
+            match expect_def_name(&mut cur, 7) {
+                Err(ConfigError::MalformedName { name, line }) => {
+                    assert_eq!(name, bad);
+                    assert_eq!(line, 7);
+                }
+                other => panic!("expected MalformedName for `{bad}`, got {other:?}"),
+            }
+        }
+
+        // Any empty segment — a namespace and a name must both be non-empty.
+        for bad in ["::x", "x::", "::"] {
+            let toks = [word(bad, 3)];
+            let mut cur = Cursor::new(&toks);
+            assert!(
+                matches!(
+                    expect_def_name(&mut cur, 7),
+                    Err(ConfigError::MalformedName { .. })
+                ),
+                "expected MalformedName for `{bad}`",
+            );
+        }
     }
 
     /// `expect_value` reads a present value atom through `read_opt_value`

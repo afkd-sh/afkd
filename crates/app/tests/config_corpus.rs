@@ -378,6 +378,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
         ConfigError::ConstReferencedBeforeDeclared { .. } => "ConstReferencedBeforeDeclared",
         ConfigError::ConstMissingValue { .. } => "ConstMissingValue",
+        ConfigError::MalformedName { .. } => "MalformedName",
         ConfigError::MapEmpty { .. } => "MapEmpty",
         ConfigError::MapEntryMissingValue { .. } => "MapEntryMissingValue",
         ConfigError::DuplicateMapKey { .. } => "DuplicateMapKey",

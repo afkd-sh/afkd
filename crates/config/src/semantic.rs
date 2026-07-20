@@ -160,6 +160,9 @@ impl StripSpans for Workflow {
     fn strip_spans(&mut self) {
         let Workflow {
             name: _,
+            // Not a span: `namespace` is a pure function of the kept `name` — identity,
+            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
+            namespace: _,
             line,
             steps,
         } = self;
@@ -213,6 +216,9 @@ impl StripSpans for Agent {
     fn strip_spans(&mut self) {
         let Agent {
             name: _,
+            // Not a span: `namespace` is a pure function of the kept `name` — identity,
+            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
+            namespace: _,
             line,
             worker_kind: _,
             timeout: _,
@@ -231,6 +237,9 @@ impl StripSpans for Sandbox {
     fn strip_spans(&mut self) {
         let Sandbox {
             name: _,
+            // Not a span: `namespace` is a pure function of the kept `name` — identity,
+            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
+            namespace: _,
             line,
             file,
             policy,

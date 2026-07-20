@@ -36,8 +36,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::cursor::{
-    describe, expect_name, expect_open_brace, expect_value, parse_duration, read_opt_value,
-    read_value, skip_statement, Cursor,
+    describe, expect_def_name, expect_name, expect_open_brace, expect_value, parse_duration,
+    read_opt_value, read_value, skip_statement, Cursor, DefName,
 };
 use crate::error::{ConfigError, GuardLead};
 use crate::lexer::{TokKind, Token};
@@ -382,6 +382,10 @@ pub(crate) enum Item {
 pub(crate) struct RawConst {
     /// The const identifier (a bare `Word`; uppercase is convention, not enforced).
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded here, first read by qualified lookup (step 2).
+    #[allow(dead_code)]
+    pub namespace: String,
     /// The raw atom run written as the value, verbatim — before any substitution.
     /// One atom is a scalar, many a list; a reference (`@OTHER`) is still literal
     /// here and resolved by [`crate::consts`].
@@ -399,6 +403,10 @@ pub(crate) struct RawConst {
 pub(crate) struct RawMap {
     /// The map name (a bare `Word` or quoted `Str`, via [`expect_name`], ADR-0061 §8).
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded here, first read by qualified lookup (step 2).
+    #[allow(dead_code)]
+    pub namespace: String,
     /// The entries in source (encounter) order; a `foreach` iterates them in order,
     /// read by the loop pass ([`crate::loops`]) to bind its per-iteration variables.
     pub entries: Vec<MapEntry>,
@@ -480,6 +488,10 @@ pub(crate) enum RawGroup {
 pub(crate) struct RawService {
     /// The service's top-level name.
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded here, first read by qualified lookup (step 2).
+    #[allow(dead_code)]
+    pub namespace: String,
     /// Source line of the definition header.
     pub line: usize,
     /// The source file the service was written in. A `PathBuf::new()` placeholder at
@@ -897,7 +909,7 @@ impl<'t> Productions<'t> {
                 // and resolved by the post-merge pass ([`crate::consts`]).
                 "const" => {
                     self.cur.bump();
-                    let name = expect_name(&mut self.cur, tok.line)?;
+                    let DefName { name, namespace } = expect_def_name(&mut self.cur, tok.line)?;
                     let atoms = self.read_atoms()?;
                     if atoms.is_empty() {
                         return Err(ConfigError::ConstMissingValue {
@@ -907,6 +919,7 @@ impl<'t> Productions<'t> {
                     }
                     Ok(Some(Item::Const(RawConst {
                         name,
+                        namespace,
                         atoms,
                         line: tok.line,
                     })))
@@ -920,7 +933,7 @@ impl<'t> Productions<'t> {
                 // check is post-merge in [`crate::validate`], like `DuplicateConst`.
                 "map" => {
                     self.cur.bump();
-                    let name = expect_name(&mut self.cur, tok.line)?;
+                    let DefName { name, namespace } = expect_def_name(&mut self.cur, tok.line)?;
                     let open = expect_open_brace(&mut self.cur, tok.line)?;
                     let entries = self.parse_map_body(&name, open)?;
                     if entries.is_empty() {
@@ -931,6 +944,7 @@ impl<'t> Productions<'t> {
                     }
                     Ok(Some(Item::Map(RawMap {
                         name,
+                        namespace,
                         entries,
                         line: tok.line,
                         // Assigned from the shared directive counter at splice.
@@ -1021,15 +1035,20 @@ impl<'t> Productions<'t> {
     }
 
     fn parse_workflow_def(&mut self, line: usize) -> Result<Workflow, ConfigError> {
-        let name = expect_name(&mut self.cur, line)?;
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
         let owner = format!("workflow `{name}`");
         let steps = self.parse_steps(open, &owner)?;
-        Ok(Workflow { name, line, steps })
+        Ok(Workflow {
+            name,
+            namespace,
+            line,
+            steps,
+        })
     }
 
     fn parse_service_def(&mut self, line: usize) -> Result<RawService, ConfigError> {
-        let name = expect_name(&mut self.cur, line)?;
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
         // The construct descriptor an `UnknownStep` in any lifecycle body reports.
         let owner = format!("service `{name}`");
@@ -1308,6 +1327,7 @@ impl<'t> Productions<'t> {
 
         Ok(RawService {
             name,
+            namespace,
             line,
             // Overwritten with the including file in `splice`.
             file: PathBuf::new(),
@@ -1342,13 +1362,14 @@ impl<'t> Productions<'t> {
         // an empty policy is a well-formed (permissive) sandbox, not a fault. What
         // an empty policy *means* is the `afkd-sandbox` algebra's decision, not the
         // grammar's.
-        let name = expect_name(&mut self.cur, line)?;
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
         let policy = self.parse_settings_block(open)?;
         // `file` is stamped with the including file's path at splice (the only place
         // file identity is available), like `UnknownProperty::file`.
         Ok(Sandbox {
             name,
+            namespace,
             line,
             file: PathBuf::new(),
             policy,
@@ -1420,7 +1441,7 @@ impl<'t> Productions<'t> {
     /// - any other key → a recorded unknown property, **not** folded into
     ///   settings (the vendor-blind tree lives only inside the `worker` block).
     fn parse_agent_def(&mut self, line: usize) -> Result<Agent, ConfigError> {
-        let name = expect_name(&mut self.cur, line)?;
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
         let open = expect_open_brace(&mut self.cur, line)?;
 
         let mut worker_kind = String::new();
@@ -1496,6 +1517,7 @@ impl<'t> Productions<'t> {
 
         Ok(Agent {
             name,
+            namespace,
             line,
             worker_kind,
             timeout,
@@ -8284,6 +8306,147 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
                 assert_eq!(m.entries[0].value, vec!["v"]);
             }
             other => panic!("expected one Item::Map, got {} items", other.len()),
+        }
+    }
+
+    // --- namespaced definition names (ADR-0072 §1, landing 1/6) -----------------
+
+    /// The namespace a parsed [`Item`] recorded, or `None` for a non-definition
+    /// item.
+    fn item_name_ns(item: &super::Item) -> Option<(&str, &str)> {
+        match item {
+            super::Item::Const(c) => Some((&c.name, &c.namespace)),
+            super::Item::Map(m) => Some((&m.name, &m.namespace)),
+            super::Item::Service(s) => Some((&s.name, &s.namespace)),
+            super::Item::Workflow(w) => Some((&w.name, &w.namespace)),
+            super::Item::Sandbox(b) => Some((&b.name, &b.namespace)),
+            super::Item::Agent(a) => Some((&a.name, &a.namespace)),
+            _ => None,
+        }
+    }
+
+    /// A bare `ns::name` splits into `(namespace, full-name)` at **all six**
+    /// definition sites — const, map, workflow, service, sandbox, agent. The name
+    /// stays the whole literal (`ns::x`), so today's resolution is unchanged; the
+    /// namespace is the leading segment.
+    #[test]
+    fn a_namespaced_name_splits_at_all_six_definition_sites() {
+        let src = "const ns::c 1\n\
+                   map ns::m { k v }\n\
+                   workflow ns::w { run_cmd \"true\" }\n\
+                   service ns::s { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+                   sandbox ns::b { network none }\n\
+                   agent ns::a { worker claude { model \"opus\" } }";
+        let parsed = super::parse(&crate::lexer::lex(src)).unwrap();
+        let seen: Vec<(&str, &str)> = parsed.items.iter().filter_map(item_name_ns).collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("ns::c", "ns"),
+                ("ns::m", "ns"),
+                ("ns::w", "ns"),
+                ("ns::s", "ns"),
+                ("ns::b", "ns"),
+                ("ns::a", "ns"),
+            ],
+            "every definition site records the leading segment as its namespace",
+        );
+
+        // `service foo::bosse` loads, and the semantic constructs
+        // that reach `Config` carry the namespace through the full lowering.
+        let cfg = load(
+            "service foo::bosse { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+             workflow foo::flow { run_cmd \"true\" }\n\
+             sandbox foo::box { network none }\n\
+             agent foo::coder { worker claude { model \"opus\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].name, "foo::bosse");
+        assert_eq!(cfg.workflows[0].namespace, "foo");
+        assert_eq!(cfg.sandboxes[0].namespace, "foo");
+        assert_eq!(cfg.agents[0].namespace, "foo");
+    }
+
+    /// A bare name with no `::` records an **empty** namespace and is otherwise
+    /// byte-for-byte today's behaviour — the whole existing `.conf` corpus loading
+    /// green (in `config_corpus`) covers the "everything still loads" half.
+    #[test]
+    fn a_bare_name_records_an_empty_namespace() {
+        let src = "const c 1\n\
+                   agent bosse { worker claude { model \"opus\" } }";
+        let parsed = super::parse(&crate::lexer::lex(src)).unwrap();
+        let seen: Vec<(&str, &str)> = parsed.items.iter().filter_map(item_name_ns).collect();
+        assert_eq!(seen, vec![("c", ""), ("bosse", "")]);
+    }
+
+    /// A bare name with **two or more** `::` is a hard `MalformedName` parse
+    /// fault at the definition site — exactly one level is allowed (ADR-0072 §6).
+    #[test]
+    fn two_or_more_colon_pairs_is_a_malformed_name_fault() {
+        assert!(matches!(
+            load("service a::b::c { trigger interval { every 1h } run { run_cmd \"true\" } }"),
+            Err(ConfigError::MalformedName { name, .. }) if name == "a::b::c"
+        ));
+        // A different site (const) faults identically — the split is one shared seam.
+        assert!(matches!(
+            load("const A::B::C 1"),
+            Err(ConfigError::MalformedName { name, .. }) if name == "A::B::C"
+        ));
+    }
+
+    /// Any **empty segment** (`::x`, `x::`, `::`) is a `MalformedName` fault —
+    /// a namespace is not a valid empty string (ADR-0072 §6).
+    #[test]
+    fn an_empty_namespace_segment_is_a_malformed_name_fault() {
+        for bad in ["::x", "x::", "::"] {
+            let src = format!("sandbox {bad} {{ network none }}");
+            assert!(
+                matches!(load(&src), Err(ConfigError::MalformedName { ref name, .. }) if name == bad),
+                "expected MalformedName for `{bad}`",
+            );
+        }
+    }
+
+    /// Duplicate detection is unchanged — it keys on the **full** name, so two
+    /// `service foo::x` collide (`DuplicateDefinition`) while `foo::x` and a bare `x`
+    /// coexist. Qualified-pair keying is step 2; step 1 is behaviour-preserving.
+    #[test]
+    fn duplicate_detection_keys_on_the_whole_name() {
+        let dup = "service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+                   service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }";
+        assert!(matches!(
+            load(dup),
+            Err(ConfigError::DuplicateDefinition { name, .. }) if name == "foo::x"
+        ));
+
+        // `foo::x` and a bare `x` are distinct whole names — no collision.
+        let ok = "service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+                  service x { trigger interval { every 1h } run { run_cmd \"true\" } }";
+        let cfg = load(ok).unwrap();
+        assert_eq!(cfg.services.len(), 2);
+    }
+
+    /// A **quoted** definition name never splits — its `::` is literal
+    /// content, not a separator — so `service "foo::bosse"` keeps today's behaviour
+    /// (empty namespace, full decoded name) and even a `"a::b::c"` that would fault
+    /// as a bare word loads unchanged.
+    #[test]
+    fn a_quoted_name_never_splits_its_namespace() {
+        let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
+        match items("service \"foo::bosse\" { run { run_cmd \"true\" } }").as_slice() {
+            [super::Item::Service(svc)] => {
+                assert_eq!(svc.name, "foo::bosse");
+                assert_eq!(svc.namespace, "");
+            }
+            other => panic!("expected one Item::Service, got {} items", other.len()),
+        }
+        // The two-level form that faults bare is a plain literal name when quoted.
+        match items("workflow \"a::b::c\" { run_cmd \"true\" }").as_slice() {
+            [super::Item::Workflow(wf)] => {
+                assert_eq!(wf.name, "a::b::c");
+                assert_eq!(wf.namespace, "");
+            }
+            other => panic!("expected one Item::Workflow, got {} items", other.len()),
         }
     }
 

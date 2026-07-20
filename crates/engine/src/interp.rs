@@ -2008,6 +2008,7 @@ mod tests {
         let workflows: Vec<Workflow> = Vec::new();
         let agents = vec![Agent {
             name: "slow".into(),
+            namespace: String::new(),
             line: 1,
             worker_kind: "test-worker".into(),
             // Far shorter than the worker's block, so the deadline always fires.
@@ -2067,6 +2068,7 @@ mod tests {
         let workflows: Vec<Workflow> = Vec::new();
         let agents = vec![Agent {
             name: "reviewer".into(),
+            namespace: String::new(),
             line: 1,
             worker_kind: "test-worker".into(),
             timeout: Duration::from_secs(3600),
@@ -2203,6 +2205,7 @@ mod tests {
         let mut p = Parts::new();
         p.workflows.push(Workflow {
             name: "sub".into(),
+            namespace: String::new(),
             line: 1,
             steps: vec![Step::RunCmd {
                 cmd: "ok".into(),
@@ -2233,6 +2236,7 @@ mod tests {
         let mut p = Parts::new();
         p.workflows.push(Workflow {
             name: "sub".into(),
+            namespace: String::new(),
             line: 1,
             steps: vec![Step::RunCmd {
                 cmd: "boom".into(),
@@ -4710,6 +4714,7 @@ mod tests {
         });
         p.workflows.push(Workflow {
             name: "build".into(),
+            namespace: String::new(),
             line: 1,
             steps: vec![
                 run_agent("coder", Prompt::Empty),
@@ -4836,6 +4841,7 @@ mod tests {
         p.commands.push(CommandStatus::ok());
         p.workflows.push(Workflow {
             name: "build".into(),
+            namespace: String::new(),
             line: 1,
             steps: vec![Step::RunCmd {
                 cmd: "ok".into(),
@@ -4864,6 +4870,7 @@ mod tests {
         let mut p = Parts::new();
         p.workflows.push(Workflow {
             name: "build".into(),
+            namespace: String::new(),
             line: 1,
             steps: vec![Step::IsFile {
                 path: "absent".into(),
@@ -5048,6 +5055,7 @@ mod tests {
         let workflows: Vec<Workflow> = Vec::new();
         let agents = vec![Agent {
             name: "slow".into(),
+            namespace: String::new(),
             line: 1,
             worker_kind: "test-worker".into(),
             timeout: Duration::from_millis(20),

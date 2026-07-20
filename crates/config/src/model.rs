@@ -116,6 +116,9 @@ pub struct RunsDirSetting {
 pub struct Workflow {
     /// The workflow's unique top-level name.
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded, not yet resolved.
+    pub namespace: String,
     /// Source line of the definition header (for diagnostics).
     pub line: usize,
     /// The ordered steps that make up the workflow body.
@@ -728,6 +731,9 @@ pub struct Sandbox {
     /// The sandbox's unique top-level name (e.g. `repo-only`), referenced by an
     /// `in_sandbox NAME` scoping step (ADR-0015 §2).
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded, not yet resolved.
+    pub namespace: String,
     /// Source line of the definition header (for diagnostics).
     pub line: usize,
     /// The **actual source file** the sandbox was defined in, resolved through
@@ -774,6 +780,9 @@ pub struct Trigger {
 pub struct Agent {
     /// The agent's unique top-level name.
     pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded, not yet resolved.
+    pub namespace: String,
     /// Source line of the definition header (for diagnostics).
     pub line: usize,
     /// Launcher kind, from `worker <kind>`; empty when unset (the app supplies
@@ -822,6 +831,8 @@ impl Agent {
         let skills = over.effective_skills(&self.skills);
         Agent {
             name: variant_name(&self.name, over),
+            // A retuned variant keeps its base agent's namespace.
+            namespace: self.namespace.clone(),
             line: self.line,
             worker_kind: self.worker_kind.clone(),
             timeout,
@@ -973,6 +984,7 @@ mod tests {
     fn base_agent() -> Agent {
         Agent {
             name: "coder".into(),
+            namespace: String::new(),
             line: 5,
             worker_kind: "test-worker".into(),
             timeout: Duration::from_secs(3600),

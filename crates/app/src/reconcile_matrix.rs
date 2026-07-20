@@ -2936,6 +2936,7 @@ mod surface {
     pub fn agent(ag: &Agent) -> Vec<Cover> {
         let Agent {
             name,
+            namespace,
             line,
             worker_kind,
             timeout,
@@ -2947,6 +2948,11 @@ mod surface {
                 name,
                 "identity, not content: a `run_agent` reaches it *by* that name, so a rename \
                  is an unknown-agent load error",
+            ),
+            excused(
+                namespace,
+                "identity, not content: a pure function of the kept `name` (ADR-0072 §1), \
+                 kept beside it and never drift",
             ),
             excused(line, SPAN),
             by(worker_kind, &[ops::AGENT_WORKER_KIND]),
@@ -2962,6 +2968,7 @@ mod surface {
     pub fn sandbox(sb: &Sandbox) -> Vec<Cover> {
         let Sandbox {
             name,
+            namespace,
             line,
             file,
             policy,
@@ -2972,6 +2979,11 @@ mod surface {
                 name,
                 "the definition's identity: a service reaches it *by* that name, and \
                  retargeting the reference is `sandbox_key`",
+            ),
+            excused(
+                namespace,
+                "identity, not content: a pure function of the kept `name` (ADR-0072 §1), \
+                 kept beside it and never drift",
             ),
             excused(line, SPAN),
             excused(
@@ -2987,12 +2999,22 @@ mod surface {
     }
 
     pub fn workflow(wf: &Workflow) -> Vec<Cover> {
-        let Workflow { name, line, steps } = wf;
+        let Workflow {
+            name,
+            namespace,
+            line,
+            steps,
+        } = wf;
         vec![
             excused(
                 name,
                 "identity, not content: a `run_workflow` reaches it *by* that name, so a \
                  rename is an unknown-workflow load error",
+            ),
+            excused(
+                namespace,
+                "identity, not content: a pure function of the kept `name` (ADR-0072 §1), \
+                 kept beside it and never drift",
             ),
             excused(line, SPAN),
             by(steps, &[ops::WORKFLOW_BODY]),

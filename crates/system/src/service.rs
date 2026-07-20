@@ -662,6 +662,7 @@ mod tests {
     fn agent(name: &str) -> Agent {
         Agent {
             name: name.into(),
+            namespace: String::new(),
             line: 1,
             worker_kind: "test-worker".into(),
             timeout: Duration::from_secs(3600),
