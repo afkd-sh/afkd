@@ -66,7 +66,7 @@ pub use model::{
 };
 pub use shell::{quitting_refuses, Control, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
-pub use treeview::{render_offline, tree_view, Connector, TreeRow, TreeView};
+pub use treeview::{render_offline, tree_view, Connector, Guide, TreeRow, TreeView};
 
 /// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the
 /// app attaches to the [`Supervisor`](afkd_engine::supervisor::Supervisor) (via

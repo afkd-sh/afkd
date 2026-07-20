@@ -91,10 +91,23 @@ pub(crate) const TREE_TOP_LEVEL_INDENT: &str = "  ";
 /// columns line up.
 pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
 
+/// The continuation glyph itself, without the padding [`TREE_GUIDE_BAR`] spends after it —
+/// what a **variable-width** guide column draws before padding out to its own width
+/// ([`Guide`](crate::treeview::Guide)). Pinned to `TREE_GUIDE_BAR` by
+/// `tree_guide_width_matches_the_guide_glyphs`.
+pub(crate) const TREE_GUIDE_BAR_GLYPH: char = '│';
+
 /// A nested-guide **blank** prefixing a run-tree row whose ancestor was the last of its
 /// siblings (three spaces, ADR-0068) — three display cells, the sibling of
 /// [`TREE_GUIDE_BAR`].
 pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
+
+/// The display width both guide glyphs paint — the run tree's fixed guide column, and the
+/// base width the peek's icon-aware columns widen from
+/// ([`Guide`](crate::treeview::Guide)). Pinned to the glyphs themselves by
+/// `tree_guide_width_matches_the_guide_glyphs`, so the measured column and the painted one
+/// cannot drift.
+pub(crate) const TREE_GUIDE_W: usize = 3;
 
 /// The bar prefixing a run-tree **body** row — a leaf node's own output shown beneath it
 /// (ADR-0068). A left one-eighth block `▏` then a space (`▏ `, two cells), drawn at the
@@ -2538,6 +2551,22 @@ mod tests {
         );
         // Pure blank: a top-level row has no subtree, so it draws nothing — it only reserves.
         assert!(TREE_TOP_LEVEL_INDENT.chars().all(|c| c == ' '));
+    }
+
+    #[test]
+    fn tree_guide_width_matches_the_guide_glyphs() {
+        // `TREE_GUIDE_W` is the arithmetic the peek's variable-width columns widen from, so it
+        // must equal what the guide glyphs actually paint — both of them.
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BAR), TREE_GUIDE_W);
+        assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BLANK), TREE_GUIDE_W);
+        // A variable-width column draws the glyph then pads out to its own width — one cell for
+        // the glyph, `width - 1` spaces. At the fixed width that must reproduce the const byte
+        // for byte, which only holds while the glyph itself paints exactly one cell.
+        assert_eq!(UnicodeWidthChar::width(TREE_GUIDE_BAR_GLYPH), Some(1));
+        let padded = format!("{TREE_GUIDE_BAR_GLYPH}{}", " ".repeat(TREE_GUIDE_W - 1));
+        assert_eq!(padded, TREE_GUIDE_BAR);
+        assert!(TREE_GUIDE_BLANK.chars().all(|c| c == ' '));
     }
 
     #[test]
@@ -5983,7 +6012,10 @@ mod tests {
         // ancestor path (wf root, agent) is always shown; the leaves nest one level deeper.
         let bar = TREE_BODY_BAR;
         let cp = crate::treeview::connector_prefix;
-        use crate::treeview::Connector;
+        use crate::treeview::{Connector, Guide};
+        // The peek's icon-aware guide columns: the 🚀 root pads its icon's 1-cell advance (it
+        // draws no connector), the 🤖 agent a connector width plus its own advance.
+        let pads = |ws: &[usize]| -> Vec<Guide> { ws.iter().copied().map(Guide::pad).collect() };
         // Workflow root: no connector (index 0) — the ancestor row is present and flat under the
         // bar, prefixed by its kind glyph (read through `kind_glyph`, so a future re-swap tracks).
         assert!(
@@ -5994,28 +6026,50 @@ mod tests {
             "workflow ancestor row: {:?}",
             peeks[0]
         );
-        // agent: sole node at its level → `└─`, no guide columns.
+        // agent: sole node at its level → `└─`, under the root's icon pad.
         assert!(
-            peeks[1].contains(&format!("{bar}{}", cp(&[], Connector::Last))),
+            peeks[1].contains(&format!("{bar}{}", cp(&pads(&[1]), Connector::Last))),
             "agent draws └─ after the bar: {:?}",
             peeks[1]
         );
-        // Leaves at level 2 (one blank guide column): the first two `├─`, the newest `└─`.
+        // Leaves under the agent: the first two `├─`, the newest `└─`.
         assert!(
-            peeks[2].contains(&format!("{bar}{}", cp(&[false], Connector::Mid))),
+            peeks[2].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Mid))),
             "first leaf draws ├─: {:?}",
             peeks[2]
         );
         assert!(
-            peeks[3].contains(&format!("{bar}{}", cp(&[false], Connector::Mid))),
+            peeks[3].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Mid))),
             "second leaf draws ├─: {:?}",
             peeks[3]
         );
         assert!(
-            peeks[4].contains(&format!("{bar}{}", cp(&[false], Connector::Last))),
+            peeks[4].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Last))),
             "the newest leaf draws └─: {:?}",
             peeks[4]
         );
+        // The identity this change fixes, measured off the **rendered** rows rather than a
+        // hardcoded column: every child's connector starts on its parent's icon's *last* cell.
+        // `agent` hangs off `wf`'s 🚀, each leaf off `agent`'s 🤖.
+        use crate::treeview::{connector_col, icon_last_cell_col};
+        let wf_icon = crate::treeview::kind_glyph(NodeKind::Workflow);
+        let agent_icon = crate::treeview::kind_glyph(NodeKind::Agent);
+        assert_eq!(
+            connector_col(&peeks[1]),
+            icon_last_cell_col(&peeks[0], wf_icon),
+            "agent's └─ hangs off the workflow icon: {:?} / {:?}",
+            peeks[0],
+            peeks[1]
+        );
+        for leaf in &peeks[2..] {
+            assert_eq!(
+                connector_col(leaf),
+                icon_last_cell_col(&peeks[1], agent_icon),
+                "leaf connector hangs off the agent icon: {:?} / {leaf:?}",
+                peeks[1]
+            );
+        }
+
         // The adversarial multi-line command is folded to one logical line — no `\n` leaks and
         // the wide/long text elides with a `…` rather than wrapping or blowing the row.
         assert!(
