@@ -831,7 +831,6 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
     }
     let fg = match run_state {
         RunState::Running => Color::Green,
-        RunState::Stopped => Color::DarkGray,
         RunState::Quitting => Color::Cyan,
     };
     Style::default().fg(fg)
@@ -3566,10 +3565,6 @@ mod tests {
         assert_eq!(
             header_accent_style(RunState::Running, true).fg,
             Some(Color::Green)
-        );
-        assert_eq!(
-            header_accent_style(RunState::Stopped, true).fg,
-            Some(Color::DarkGray)
         );
         assert_eq!(
             header_accent_style(RunState::Quitting, true).fg,

@@ -247,11 +247,11 @@ pub struct HeaderView {
     /// differs from [`version`](Self::version)); the shell paints it as a dim `top <ver> · `
     /// segment right after the version.
     pub top_version: Option<String>,
-    /// The state dot glyph (`●` for Running/Stopped, `◓` for Quitting), measured with the
+    /// The state dot glyph (`●` for Running, `◓` for Quitting), measured with the
     /// same `UnicodeWidthStr` the shell draws so the pad math sees the real width. The shell
     /// tints it via `header_accent_style`.
     pub dot: &'static str,
-    /// The capitalized run-state word (`Running`/`Stopped`/`Quitting`, ADR-0032), glued to
+    /// The capitalized run-state word (`Running`/`Quitting`, ADR-0032), glued to
     /// the uptime so `● Running 9h 7m` reads "running for 9h 7m".
     pub uptime: String,
     /// The run-state word (see [`dot`](Self::dot)).
@@ -266,13 +266,13 @@ pub struct HeaderView {
     pub target: Option<String>,
 }
 
-/// The left cluster's health slot: an alive/total tally while running/stopped, or the
+/// The left cluster's health slot: an alive/total tally while running, or the
 /// in-flight drain count while quitting. `M down` (`total − alive`) renders only when nonzero,
 /// so a healthy run reads a calm `13 up`; a narrow pane can collapse the tally back to
 /// `alive/total up` (the last telemetry shed step).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderStatus {
-    /// Running/Stopped: `<alive> up [· <M down>]`, collapsing to `<alive>/<total> up`.
+    /// Running: `<alive> up [· <M down>]`, collapsing to `<alive>/<total> up`.
     Counts {
         /// Live services (the `Badge::is_alive` tally) — the `<N> up` count.
         alive: usize,
@@ -439,9 +439,9 @@ pub struct ListView {
 pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListView {
     let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
-    // its in-flight count (ADR-0026 frame); running/stopped lead with the dot + up/down health.
+    // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
     // `●` is the same width-1 idle glyph the rows show; the quit dot is `◓`. The run-state word
-    // is a named status *value*, so it is **capitalized** (`Running`/`Stopped`/`Quitting`) —
+    // is a named status *value*, so it is **capitalized** (`Running`/`Quitting`) —
     // ADR-0032, the same rule as [`Badge::label`]. Uptime glues to the state word (`Running 9h
     // 7m`) and reuses the shared two-unit [`format_elapsed`] — no per-second jitter at the
     // hour+ scale the header is about, and no fourth divergent duration formatter.
@@ -452,8 +452,8 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // filter's `visible_cards`), matching the `total` denominator; a folded state count,
     // so it does not flicker per tick.
     let alive = model.cards.iter().filter(|c| c.badge.is_alive()).count();
-    // The run state drives the dot glyph + word (data) and the health slot: running/stopped
-    // carry the alive/total tally (the shell renders `N up · M down`, `M` only when nonzero);
+    // The run state drives the dot glyph + word (data) and the health slot: running
+    // carries the alive/total tally (the shell renders `N up · M down`, `M` only when nonzero);
     // quitting carries the in-flight drain count in the same slot. The accent *style* stays a
     // shell concern (its own `run_state` param), keeping data and style separate.
     let (dot, state_word, status) = match model.run_state {
@@ -463,7 +463,6 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
             HeaderStatus::Draining(model.in_flight_count()),
         ),
         RunState::Running => ("●", "Running", HeaderStatus::Counts { alive, total }),
-        RunState::Stopped => ("●", "Stopped", HeaderStatus::Counts { alive, total }),
     };
     let header = HeaderView {
         version: model.version.clone(),
@@ -4722,15 +4721,6 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-    }
-
-    #[test]
-    fn the_header_indicator_follows_explicit_run_state_not_a_notice() {
-        let mut m = model();
-        m.run_state = RunState::Stopped;
-        let v = view(&m, m.started);
-        assert_eq!(v.header.state_word, "Stopped");
-        assert_eq!(v.header.dot, "●");
     }
 
     // ---- ADR-0026 slice 5: quitting-mode render + footer precedence -----------

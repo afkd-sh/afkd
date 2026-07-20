@@ -152,14 +152,14 @@ impl Badge {
 
 /// The run's lifecycle state for the dashboard header (slice 5). A **single** total
 /// state replaces the old `running: bool` + `quitting: bool` pair, which encoded four
-/// combinations for three legal states (the fourth — not-running *and* not-quitting —
-/// was meaningless). The header renders via a total `match` over this, so no illegal
-/// pair can reach the screen.
+/// combinations for the two legal states. The header renders via a total `match` over
+/// this, so no illegal pair can reach the screen.
 ///
-/// The transitions are a small DAG: a run begins [`Running`](RunState::Running), `q` moves
-/// it to [`Quitting`](RunState::Quitting) via
-/// [`begin_quitting`](DashboardModel::begin_quitting), and a config that never armed any
-/// service (a refused build) is seeded [`Stopped`](RunState::Stopped).
+/// The transitions are a two-node DAG: the client seeds [`Running`](RunState::Running)
+/// from the daemon snapshot it attached to, and `q` moves it to
+/// [`Quitting`](RunState::Quitting) via [`begin_quitting`](DashboardModel::begin_quitting).
+/// There is no "never started" state: a daemon that refused its build is not running to
+/// attach to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     /// The supervisor is live; services are armed and firing.
@@ -167,9 +167,6 @@ pub enum RunState {
     /// `q` was pressed: the graceful drain is in flight (ADR-0026). The dashboard keeps
     /// rendering the drain until the supervisor finishes.
     Quitting,
-    /// The run never started (a refused build) or has fully stopped — the dashboard is
-    /// shown only to surface the pinned refusal flash, with no live supervisor behind it.
-    Stopped,
 }
 
 /// The outcome of a **completed** fire (ADR-0034): the compact word the info view's
@@ -1536,7 +1533,7 @@ pub struct DashboardModel {
     pub started_tod: u32,
     /// One card per configured service, in config order.
     pub cards: Vec<CardModel>,
-    /// The run's lifecycle state (running / quitting / stopped) — the single total
+    /// The run's lifecycle state (running / quitting) — the single total
     /// source for the header indicator, replacing the old `running`+`quitting` bool
     /// pair. Set to [`Quitting`](RunState::Quitting) by
     /// [`begin_quitting`](DashboardModel::begin_quitting) (`q`, ADR-0026): once
