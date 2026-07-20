@@ -848,16 +848,35 @@ fn reject_unknown_sandbox_name(
             namespace,
             name: bare,
         } => {
+            let suggestion = nearest_namespace(&namespace, sandboxes.iter().map(|s| &s.namespace));
             errors.push(ConfigError::UnknownNamespace {
                 kind: "sandbox",
                 name: bare,
                 namespace,
                 // Like `UnknownSandbox` above, a reference carries no line of its own.
                 line: 0,
-                suggestion: None,
+                suggestion,
             });
         }
     }
+}
+
+/// The nearest declared namespace to a bare `namespace` segment, over the distinct
+/// non-empty namespaces `defs` declares (ADR-0072 §8; step 4). A bare-token
+/// `suggest::nearest`, so it hints the namespace alone — never a whole `ns::name` —
+/// matching the const/map path in `consts.rs`. Candidates are sorted for a
+/// deterministic tie-break.
+fn nearest_namespace<'a>(
+    namespace: &str,
+    defs: impl Iterator<Item = &'a String>,
+) -> Option<String> {
+    let mut cands: Vec<&str> = defs
+        .map(String::as_str)
+        .filter(|ns| !ns.is_empty())
+        .collect();
+    cands.sort_unstable();
+    cands.dedup();
+    crate::suggest::nearest(namespace, &cands)
 }
 
 /// Walk `steps`, recording every `in_sandbox NAME` that references an undefined
@@ -1006,12 +1025,13 @@ fn check_lifecycle_step(
                 namespace,
                 name: bare,
             } => {
+                let suggestion = nearest_namespace(&namespace, names.iter().map(|(_, ns)| ns));
                 errors.push(ConfigError::UnknownNamespace {
                     kind: "service",
                     name: bare,
                     namespace,
                     line,
-                    suggestion: None,
+                    suggestion,
                 });
             }
         }
@@ -2108,9 +2128,9 @@ mod tests {
         .unwrap();
     }
 
-    /// An `in_sandbox bar::box` whose namespace `bar` defines no sandbox is the
-    /// new `UnknownNamespace{kind:"sandbox"}` (line `0`, a ref carries none of its own)
-    /// — distinct from an `in_sandbox foo::bax` into the *known* namespace `foo`, which
+    /// An `in_sandbox bar::box` whose namespace `bar` defines no sandbox is the new
+    /// `UnknownNamespace{kind:"sandbox"}` (line `0`, a ref carries none of its own) —
+    /// distinct from an `in_sandbox foo::bax` into the *known* namespace `foo`, which
     /// stays the plain `UnknownSandbox`.
     #[test]
     fn unknown_sandbox_namespace_is_its_own_fault() {
@@ -2139,10 +2159,13 @@ mod tests {
             }
             other => panic!("expected UnknownNamespace, got {other:?}"),
         }
-        // A known namespace, wrong name, is still the plain UnknownSandbox.
+        // A known namespace with a typo'd name is the plain UnknownSandbox, now
+        // hinting the whole `foo::box` segment-wise — the exact-name decoy `bar::bax` in
+        // a far namespace loses.
         let err = load(
             r#"
             sandbox foo::box { network none }
+            sandbox bar::bax { network none }
             service s {
               trigger interval { }
               run { in_sandbox foo::bax { run_cmd "true" } }
@@ -2150,10 +2173,38 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ConfigError::UnknownSandbox { .. }),
-            "got {err:?}"
-        );
+        match err {
+            ConfigError::UnknownSandbox {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "foo::bax");
+                assert_eq!(suggestion.as_deref(), Some("foo::box"));
+            }
+            other => panic!("expected UnknownSandbox, got {other:?}"),
+        }
+        // A typo'd namespace `fooo` (one edit from the only defined namespace `foo`)
+        // hints the nearest *namespace*, never a whole `ns::name`.
+        let err = load(
+            r#"
+            sandbox foo::box { network none }
+            service s {
+              trigger interval { }
+              run { in_sandbox fooo::box { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                namespace,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(namespace, "fooo");
+                assert_eq!(suggestion.as_deref(), Some("foo"));
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
     }
 
     // --- the per-service lifecycle verbs (ADR-0052 §8) --------------------------
@@ -2405,16 +2456,42 @@ mod tests {
             }
             other => panic!("expected UnknownNamespace, got {other:?}"),
         }
-        // A wrong name in the *known* namespace `foo` stays UnknownService.
+        // A wrong name in the *known* namespace `foo` stays UnknownService, now
+        // hinting the whole `foo::svc` segment-wise — the exact-name decoy `bar::svd` in
+        // a far namespace loses.
         let err = load(
-            "service foo::a {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
-             workflow w {\n  afkd_stop foo::nope\n}\n",
+            "service foo::svc {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+             service bar::svd {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+             workflow w {\n  afkd_stop foo::svd\n}\n",
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, ConfigError::UnknownService { name, .. } if name == "foo::nope"),
-            "got {err:?}"
-        );
+        match err {
+            ConfigError::UnknownService {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "foo::svd");
+                assert_eq!(suggestion.as_deref(), Some("foo::svc"));
+            }
+            other => panic!("expected UnknownService, got {other:?}"),
+        }
+        // A typo'd namespace `fooo` (one edit from the only defined namespace `foo`)
+        // hints the nearest *namespace* through the service arm.
+        let err = load(
+            "service foo::a {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+             workflow w {\n  afkd_stop fooo::svc\n}\n",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                namespace,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(namespace, "fooo");
+                assert_eq!(suggestion.as_deref(), Some("foo"));
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
     }
 
     /// The soundness fix ADR-0072's local-first rule *requires*: because a bare

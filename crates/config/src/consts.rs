@@ -288,6 +288,10 @@ enum Lookup {
         namespace: String,
         /// The bare name written after the `::` (the const name, or the map name).
         name: String,
+        /// The nearest declared namespace of `kind`, when `namespace` is a
+        /// plausible typo (ADR-0072 §8; step 4). A bare-segment `nearest`, so it
+        /// hints the namespace alone, never a whole `ns::name`.
+        suggestion: Option<String>,
     },
     /// A `@{run:…}` reference to the finishing run's facts (ADR-0064) — a **reserved**
     /// namespace this pass deliberately leaves literal (like [`Lookup::Cycle`]'s
@@ -570,6 +574,7 @@ impl Resolver for MapResolver<'_> {
                         kind: "const",
                         namespace: ns.to_string(),
                         name: bare.to_string(),
+                        suggestion: nearest_namespace(ns, self.const_namespaces),
                     };
                 }
                 // Known namespace: resolve the full literal `name` through the const
@@ -582,6 +587,7 @@ impl Resolver for MapResolver<'_> {
                         kind: "map",
                         namespace: ns.to_string(),
                         name: map.to_string(),
+                        suggestion: nearest_namespace(ns, self.map_namespaces),
                     };
                 }
                 // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`).
@@ -744,6 +750,7 @@ impl DefResolver<'_> {
                     kind: "const",
                     namespace: ns.to_string(),
                     name: bare.to_string(),
+                    suggestion: nearest_namespace(ns, self.const_namespaces),
                 };
             }
             NsForm::Map { .. } | NsForm::Malformed => return Lookup::Undefined,
@@ -866,8 +873,11 @@ fn splice_atoms(
                     kind,
                     namespace,
                     name,
+                    suggestion,
                 } => {
-                    errors.push(unknown_namespace_finding(kind, namespace, name, site));
+                    errors.push(unknown_namespace_finding(
+                        kind, namespace, name, suggestion, site,
+                    ));
                     out.push(atom.clone());
                 }
                 Lookup::Cycle => out.push(atom.clone()),
@@ -932,7 +942,10 @@ fn subst_scalar(
                 kind,
                 namespace,
                 name,
-            } => errors.push(unknown_namespace_finding(kind, namespace, name, site)),
+                suggestion,
+            } => errors.push(unknown_namespace_finding(
+                kind, namespace, name, suggestion, site,
+            )),
             Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
             Lookup::Cycle => {}
             // Unreachable for a whole atom (a `run:` name carries a `:`); left literal
@@ -1005,8 +1018,11 @@ fn interpolate(
                             kind,
                             namespace,
                             name: bare,
+                            suggestion,
                         } => {
-                            errors.push(unknown_namespace_finding(kind, namespace, bare, site));
+                            errors.push(unknown_namespace_finding(
+                                kind, namespace, bare, suggestion, site,
+                            ));
                             push_literal_ref(&mut out, &name);
                         }
                         Lookup::BeforeDeclared => {
@@ -1113,11 +1129,14 @@ fn undefined_map_key_finding(
 }
 
 /// A finding for a qualified `@ns::…` reference whose namespace no definition of the
-/// resolved kind declares (ADR-0072 §8), located at the reference.
+/// resolved kind declares (ADR-0072 §8), located at the reference. `suggestion` is the
+/// nearest declared namespace of `kind`, computed by the resolver that holds the
+/// registry (step 4).
 fn unknown_namespace_finding(
     kind: &'static str,
     namespace: String,
     name: String,
+    suggestion: Option<String>,
     site: &Site,
 ) -> Finding {
     Finding {
@@ -1127,9 +1146,18 @@ fn unknown_namespace_finding(
             name,
             namespace,
             line: site.line,
-            suggestion: None,
+            suggestion,
         },
     }
+}
+
+/// The nearest declared namespace to a bare namespace segment `ns`, over the `kind`
+/// registry — a bare-token `suggest::nearest`, so it hints the namespace alone
+/// (ADR-0072 §8: `UnknownNamespace` names the namespace, never a whole `ns::name`).
+fn nearest_namespace(ns: &str, namespaces: &HashSet<String>) -> Option<String> {
+    let mut cands: Vec<&str> = namespaces.iter().map(String::as_str).collect();
+    cands.sort_unstable(); // deterministic tie-break over a HashSet's arbitrary order
+    suggest::nearest(ns, &cands)
 }
 
 /// A finding for a list const used where a single value is required.
@@ -2436,28 +2464,59 @@ mod tests {
     fn unknown_namespace_vs_unknown_name_in_a_known_namespace() {
         // An undefined namespace faults `UnknownNamespace` (step 2's error, named
         // for the *namespace*); an absent name in a *known* namespace is the ordinary
-        // `UndefinedConst`.
+        // `UndefinedConst`. Step 4 fills both suggestion slots: a typo'd namespace hints
+        // the nearest *namespace*, a typo'd name hints the nearest whole `ns::name`
+        // segment-wise — the decoy `bar::buildr` (exact name, far namespace) is refused.
         let o = collect(
             "const foo::REPO \"/srv/x\"\n\
-             service s { trigger interval { every 1h } \
-             run { run_cmd \"@zzz::REPO\"\nrun_cmd \"@foo::MISSING\" } }",
+             const foo::builder \"b\"\n\
+             const bar::buildr \"decoy\"\n\
+             const fzz::X \"x\"\n\
+             service s { trigger interval { every 1h } run { \
+             run_cmd \"@zzz::REPO\"\n\
+             run_cmd \"@qqqqqq::REPO\"\n\
+             run_cmd \"@foo::MISSING\"\n\
+             run_cmd \"@foo::buildr\" } }",
         );
-        match &find(&o, |e| matches!(e, ConfigError::UnknownNamespace { .. })).error {
+        // Namespace `zzz` is unknown; the only within-bound known namespace is
+        // `fzz` (one edit), so it wins over the three-edit `foo`/`bar`.
+        match &find(
+            &o,
+            |e| matches!(e, ConfigError::UnknownNamespace { namespace, .. } if namespace == "zzz"),
+        )
+        .error
+        {
             ConfigError::UnknownNamespace {
                 kind,
                 namespace,
                 name,
+                suggestion,
                 ..
             } => {
                 assert_eq!(*kind, "const");
                 assert_eq!(namespace, "zzz");
                 assert_eq!(name, "REPO");
+                assert_eq!(suggestion.as_deref(), Some("fzz"));
             }
             other => panic!("expected UnknownNamespace, got {other:?}"),
         }
+        // …and a far namespace earns no namespace hint.
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::UnknownNamespace { namespace, suggestion, .. }
+                if namespace == "qqqqqq" && suggestion.is_none()
+        )));
+        // A name absent from a known namespace stays `UndefinedConst`.
         assert!(o.errors.iter().any(|f| matches!(
             &f.error,
             ConfigError::UndefinedConst { name, .. } if name == "foo::MISSING"
+        )));
+        // `@foo::buildr` hints the whole `foo::builder` (namespace exact, name
+        // one edit), and the exact-name decoy `bar::buildr` in a far namespace loses.
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::UndefinedConst { name, suggestion, .. }
+                if name == "foo::buildr" && suggestion.as_deref() == Some("foo::builder")
         )));
     }
 
