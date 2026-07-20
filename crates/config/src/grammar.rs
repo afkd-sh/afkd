@@ -404,8 +404,7 @@ pub(crate) struct RawMap {
     /// The map name (a bare `Word` or quoted `Str`, via [`expect_name`], ADR-0061 §8).
     pub name: String,
     /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
-    /// quoted name. Recorded here, first read by qualified lookup (step 2).
-    #[allow(dead_code)]
+    /// quoted name. Read by qualified/duplicate lookup (`check_unique_map_names`).
     pub namespace: String,
     /// The entries in source (encounter) order; a `foreach` iterates them in order,
     /// read by the loop pass ([`crate::loops`]) to bind its per-iteration variables.
@@ -489,8 +488,7 @@ pub(crate) struct RawService {
     /// The service's top-level name.
     pub name: String,
     /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
-    /// quoted name. Recorded here, first read by qualified lookup (step 2).
-    #[allow(dead_code)]
+    /// quoted name. Read by qualified/local-first resolution and duplicate keying.
     pub namespace: String,
     /// Source line of the definition header.
     pub line: usize,
@@ -8407,22 +8405,39 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         }
     }
 
-    /// Duplicate detection is unchanged — it keys on the **full** name, so two
-    /// `service foo::x` collide (`DuplicateDefinition`) while `foo::x` and a bare `x`
-    /// coexist. Qualified-pair keying is step 2; step 1 is behaviour-preserving.
+    /// ADR-0072 §3 (step 2, superseding step 1's whole-name keying): duplicate
+    /// detection keys on the **qualified pair** `(namespace, bare)`, so two
+    /// `service foo::x` collide (`DuplicateDefinition`) while `foo::x`, a bare `x`,
+    /// and `bar::x` are all distinct — including the adversarial quoted-global
+    /// `"foo::x"` (namespace `""`, bare `foo::x`) beside the namespaced `foo::x`
+    /// (namespace `foo`, bare `x`), the pair that collides only under full-literal
+    /// keying.
     #[test]
-    fn duplicate_detection_keys_on_the_whole_name() {
-        let dup = "service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
-                   service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }";
+    fn duplicate_detection_keys_on_the_qualified_pair() {
+        let trig = "trigger interval { every 1h } run { run_cmd \"true\" }";
+        let svc = |name: &str| format!("service {name} {{ {trig} }}");
+
+        // Two `foo::x` share `(foo, x)` — a collision, reported on the full literal.
         assert!(matches!(
-            load(dup),
+            load(&format!("{}\n{}", svc("foo::x"), svc("foo::x"))),
             Err(ConfigError::DuplicateDefinition { name, .. }) if name == "foo::x"
         ));
 
-        // `foo::x` and a bare `x` are distinct whole names — no collision.
-        let ok = "service foo::x { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
-                  service x { trigger interval { every 1h } run { run_cmd \"true\" } }";
-        let cfg = load(ok).unwrap();
+        // `foo::x` (`(foo, x)`), a bare `x` (`("", x)`), and `bar::x` (`(bar, x)`) are
+        // three distinct keys — no collision.
+        let cfg = load(&format!(
+            "{}\n{}\n{}",
+            svc("foo::x"),
+            svc("x"),
+            svc("bar::x")
+        ))
+        .unwrap();
+        assert_eq!(cfg.services.len(), 3);
+
+        // The adversarial pair: a quoted global `"foo::x"` (`("", "foo::x")`) and a
+        // namespaced `foo::x` (`(foo, x)`) — a collision under the old full-literal
+        // keying, distinct under `(namespace, bare)`.
+        let cfg = load(&format!("{}\n{}", svc("\"foo::x\""), svc("foo::x"))).unwrap();
         assert_eq!(cfg.services.len(), 2);
     }
 

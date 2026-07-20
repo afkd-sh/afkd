@@ -394,6 +394,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::ForeachNested { .. } => "ForeachNested",
         ConfigError::MissingLifecycleOperand { .. } => "MissingLifecycleOperand",
         ConfigError::UnknownService { .. } => "UnknownService",
+        ConfigError::UnknownNamespace { .. } => "UnknownNamespace",
         ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",
         ConfigError::SelfWaitNotAllowed { .. } => "SelfWaitNotAllowed",
         ConfigError::TimeoutWithoutWait { .. } => "TimeoutWithoutWait",

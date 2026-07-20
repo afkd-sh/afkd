@@ -147,13 +147,27 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         .map(|s| (s.name.clone(), s.instances))
         .collect();
     // The registry a lifecycle verb's `<name>` operand resolves against: the
-    // **authored** service names, read here for the same reason as the counts above
-    // — `lower_services` moves the vec. Authored, not lowered: a triggerless service
-    // is dropped from the lowered list, and naming it would then mint a spurious
-    // `UnknownService` on top of its own `ServiceWithoutTrigger`. Authored, not
-    // expanded: `instances N` renames its copies `foo (1)`, `foo (2)`, … only on the
-    // clean path, and the operator writes against the name in the config.
-    let service_names: Vec<String> = raw.services.iter().map(|s| s.name.clone()).collect();
+    // **authored** `(name, namespace)` pairs, read here for the same reason as the
+    // counts above — `lower_services` moves the vec. Authored, not lowered: a
+    // triggerless service is dropped from the lowered list, and naming it would then
+    // mint a spurious `UnknownService` on top of its own `ServiceWithoutTrigger`.
+    // Authored, not expanded: `instances N` renames its copies `foo (1)`, `foo (2)`,
+    // … only on the clean path, and the operator writes against the name in the
+    // config. The namespace column feeds ADR-0072's qualified/local-first resolution.
+    let service_registry: Vec<(String, String)> = raw
+        .services
+        .iter()
+        .map(|s| (s.name.clone(), s.namespace.clone()))
+        .collect();
+    // The enclosing namespace of each service body, keyed by full name — the lowered
+    // `Service` carries no `namespace` field (step 5 adds it when namespace becomes
+    // the group), so a body's unqualified `in_sandbox`/lifecycle refs read the owner's
+    // namespace from here. Captured off the raw services alongside the registry above.
+    let service_namespaces: HashMap<String, String> = raw
+        .services
+        .iter()
+        .map(|s| (s.name.clone(), s.namespace.clone()))
+        .collect();
     // Both must run over the raw services before `lower_services` consumes the vec:
     // the lowered `Service` drops the "was `work_dir` declared" signal (by design), so
     // the absoluteness rule can only distinguish a declared relative path from the
@@ -169,12 +183,24 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // sandbox policy must be absolute. Both are name/value-level checks over the
     // lowered config — no policy key is otherwise interpreted (that is the
     // `afkd-sandbox` algebra's job, ADR-0011 §6).
-    reject_unknown_in_sandbox_refs(&raw.workflows, &services, &raw.sandboxes, &mut errors);
+    reject_unknown_in_sandbox_refs(
+        &raw.workflows,
+        &services,
+        &service_namespaces,
+        &raw.sandboxes,
+        &mut errors,
+    );
     reject_relative_sandbox_paths(&raw.sandboxes, &mut errors);
     // ADR-0052 §8: a lifecycle verb's semantic rules — an unknown service operand,
     // `afkd_start self`, and a `self` that asks to `wait` — plus the props this
     // release's fire-and-forget dispatch cannot honour.
-    reject_bad_lifecycle_steps(&raw.workflows, &services, &service_names, &mut errors);
+    reject_bad_lifecycle_steps(
+        &raw.workflows,
+        &services,
+        &service_namespaces,
+        &service_registry,
+        &mut errors,
+    );
     // ADR-0023: every `env`/`in_env` binding must use a well-formed variable name
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
@@ -427,41 +453,57 @@ fn reject_empty_sandboxes(sandboxes: &[Sandbox], errors: &mut Vec<Finding>) {
 /// name shares this one flat namespace, exactly like every other definition kind
 /// (ADR-0008 §3).
 fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // ADR-0072 §3: names are keyed on `(namespace, bare)`, not the full literal — so a
+    // namespaced `foo::x` (`("foo","x")`) and a quoted global `"foo::x"` (`("","foo::x")`)
+    // no longer collide, while two `foo::x` still do. A no-op for every existing config
+    // (all namespaces are `""`, so the key is `("", full)` = the full literal).
+    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     // Each construct carries its own origin file (workflows/agents via `Located.file`,
     // services via `RawService.file`, sandboxes via `Sandbox.file`), so the redefinition
     // is located at the *second* (colliding) occurrence's file — the one the user edits.
     let names = raw
         .workflows
         .iter()
-        .map(|w| (w.item.name.as_str(), w.item.line, &w.file))
+        .map(|w| {
+            (
+                w.item.name.as_str(),
+                w.item.namespace.as_str(),
+                w.item.line,
+                &w.file,
+            )
+        })
         .chain(
             raw.services
                 .iter()
-                .map(|s| (s.name.as_str(), s.line, &s.file)),
+                .map(|s| (s.name.as_str(), s.namespace.as_str(), s.line, &s.file)),
         )
-        .chain(
-            raw.agents
-                .iter()
-                .map(|a| (a.item.name.as_str(), a.item.line, &a.file)),
-        )
+        .chain(raw.agents.iter().map(|a| {
+            (
+                a.item.name.as_str(),
+                a.item.namespace.as_str(),
+                a.item.line,
+                &a.file,
+            )
+        }))
         .chain(
             raw.sandboxes
                 .iter()
-                .map(|s| (s.name.as_str(), s.line, &s.file)),
+                .map(|s| (s.name.as_str(), s.namespace.as_str(), s.line, &s.file)),
         );
-    for (name, line, file) in names {
-        if let Some(&first) = seen.get(name) {
+    for (name, namespace, line, file) in names {
+        let key = (namespace, bare_of(name, namespace));
+        if let Some(&first) = seen.get(&key) {
             errors.push(Finding {
                 file: file.clone(),
                 error: ConfigError::DuplicateDefinition {
+                    // The diagnostic still reports the full literal the user wrote.
                     name: name.to_string(),
                     first_line: first,
                     second_line: line,
                 },
             });
         } else {
-            seen.insert(name, line);
+            seen.insert(key, line);
         }
     }
 }
@@ -473,10 +515,14 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
 /// The fault is located at the *repeat*'s file — the one the user edits — with the
 /// first + repeat lines, mirroring `DuplicateConst`/`DuplicateRunsDir`.
 fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // ADR-0072 §3: keyed on `(namespace, bare)` like `check_unique_names`, so `foo::m`
+    // and a bare `m` are distinct maps. A no-op for every existing config (all map
+    // namespaces are `""`).
+    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for located in maps {
         let map = &located.item;
-        if let Some(&first_line) = seen.get(map.name.as_str()) {
+        let key = (map.namespace.as_str(), bare_of(&map.name, &map.namespace));
+        if let Some(&first_line) = seen.get(&key) {
             errors.push(Finding {
                 file: located.file.clone(),
                 error: ConfigError::DuplicateMap {
@@ -486,7 +532,7 @@ fn check_unique_map_names(maps: &[Located<RawMap>], errors: &mut Vec<Finding>) {
                 },
             });
         } else {
-            seen.insert(map.name.as_str(), map.line);
+            seen.insert(key, map.line);
         }
     }
 }
@@ -648,6 +694,78 @@ fn icon_fault(value: &str) -> Option<crate::error::IconFault> {
     None
 }
 
+/// The outcome of resolving a reference against a kind's definition registry
+/// (ADR-0072 §3). `Found` carries the matched **full literal** so a unit test can
+/// prove *which* def won under local-first (the whole-config load only pass/fails).
+#[derive(Debug, PartialEq, Eq)]
+enum NameResolution {
+    /// The reference resolved to the definition with this full literal name.
+    Found(String),
+    /// The namespace is known (or the ref is unqualified) but names no definition.
+    UnknownName,
+    /// A qualified `ns::name` whose `ns` names no definition at all.
+    UnknownNamespace { namespace: String, name: String },
+}
+
+/// The bare (namespace-stripped) form of a def's full literal: the literal minus its
+/// `"{ns}::"` prefix, or the whole literal when `ns` is empty (a bare or quoted def).
+fn bare_of<'a>(full: &'a str, ns: &str) -> &'a str {
+    if ns.is_empty() {
+        full
+    } else {
+        full.strip_prefix(ns)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .unwrap_or(full)
+    }
+}
+
+/// Resolve `reference` against `defs` (each `(full-literal, namespace)`) from inside
+/// a definition whose namespace is `enclosing_ns` (`""` at global scope), per the one
+/// resolution rule ADR-0072 §3 fixed.
+///
+/// A **qualified** `ns::bare` reference resolves to the exact def with that full
+/// literal in namespace `ns` — no fallback (§3). If `ns` names no def at all, the
+/// namespace itself is unknown; if it names some but not this one, the name is.
+///
+/// An **unqualified** reference is **local-first**: inside a namespace it matches a
+/// def in that same namespace by bare name, else falls back to a global
+/// (empty-namespace) def by full literal. It never yields `UnknownNamespace` — an
+/// unqualified name names no namespace. A quoted def carries an empty namespace, so it
+/// can only be reached by an unqualified reference (§9), never a qualified one.
+fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> NameResolution {
+    if let Some((ns, bare)) = reference.split_once("::") {
+        if defs
+            .iter()
+            .any(|(full, def_ns)| *def_ns == ns && *full == reference)
+        {
+            return NameResolution::Found(reference.to_string());
+        }
+        if defs.iter().any(|(_, def_ns)| *def_ns == ns) {
+            return NameResolution::UnknownName;
+        }
+        return NameResolution::UnknownNamespace {
+            namespace: ns.to_string(),
+            name: bare.to_string(),
+        };
+    }
+    // Local-first: a same-namespace def by bare name wins over a global one.
+    if !enclosing_ns.is_empty() {
+        if let Some((full, _)) = defs
+            .iter()
+            .find(|(full, def_ns)| *def_ns == enclosing_ns && bare_of(full, def_ns) == reference)
+        {
+            return NameResolution::Found((*full).to_string());
+        }
+    }
+    if let Some((full, _)) = defs
+        .iter()
+        .find(|(full, def_ns)| def_ns.is_empty() && *full == reference)
+    {
+        return NameResolution::Found((*full).to_string());
+    }
+    NameResolution::UnknownName
+}
+
 /// Reject the first `in_sandbox NAME` scoping step whose `NAME` names no defined
 /// top-level [`Sandbox`] (ADR-0015 §2), across every workflow and service body.
 ///
@@ -660,15 +778,23 @@ fn icon_fault(value: &str) -> Option<crate::error::IconFault> {
 fn reject_unknown_in_sandbox_refs(
     workflows: &[Located<Workflow>],
     services: &[Located<Service>],
+    service_namespaces: &HashMap<String, String>,
     sandboxes: &[Sandbox],
     errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
         let mut batch = Vec::new();
-        walk_for_unknown_sandbox(&wf.item.steps, sandboxes, &mut batch);
+        // A workflow's unqualified `in_sandbox` refs are local-first to its own
+        // namespace (ADR-0072 §3).
+        walk_for_unknown_sandbox(&wf.item.steps, &wf.item.namespace, sandboxes, &mut batch);
         extend_located(errors, &wf.file, batch);
     }
     for svc in services {
+        // The lowered `Service` has no namespace field; read the owner's namespace
+        // captured off the raw services (`""` if somehow absent — a global scope).
+        let enclosing_ns = service_namespaces
+            .get(&svc.item.name)
+            .map_or("", String::as_str);
         let mut batch = Vec::new();
         // The whole-service `sandbox NAME` property resolves against a defined
         // top-level sandbox exactly as an `in_sandbox` step does (it *is* sugar over
@@ -677,55 +803,90 @@ fn reject_unknown_in_sandbox_refs(
         // faults. Checked before the body walk so the property and the step share one
         // fault class.
         if let Some(name) = &svc.item.sandbox {
-            reject_unknown_sandbox_name(name, sandboxes, &mut batch);
+            reject_unknown_sandbox_name(name, enclosing_ns, sandboxes, &mut batch);
         }
-        walk_for_unknown_sandbox(&svc.item.init, sandboxes, &mut batch);
-        walk_for_unknown_sandbox(&svc.item.on_trigger, sandboxes, &mut batch);
-        walk_for_unknown_sandbox(&svc.item.cleanup, sandboxes, &mut batch);
+        walk_for_unknown_sandbox(&svc.item.init, enclosing_ns, sandboxes, &mut batch);
+        walk_for_unknown_sandbox(&svc.item.on_trigger, enclosing_ns, sandboxes, &mut batch);
+        walk_for_unknown_sandbox(&svc.item.cleanup, enclosing_ns, sandboxes, &mut batch);
         extend_located(errors, &svc.file, batch);
     }
 }
 
-/// Push an `UnknownSandbox` fault if `name` matches no defined top-level [`Sandbox`],
-/// with the same did-you-mean hint and sandbox-def line fallback the `in_sandbox` walk
-/// produces (shared by the service `sandbox` property and each `in_sandbox` step).
-fn reject_unknown_sandbox_name(name: &str, sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
-    if sandboxes.iter().any(|s| s.name == name) {
-        return;
+/// Resolve a `sandbox`/`in_sandbox` NAME against the defined sandboxes from inside a
+/// definition of namespace `enclosing_ns` (ADR-0072 §3), pushing at most one fault: an
+/// `UnknownSandbox` when the name is unresolved in a known namespace (same did-you-mean
+/// hint and sandbox-def line fallback as before), or the kind-scoped `UnknownNamespace`
+/// when the qualified namespace names no sandbox at all. Shared by the service `sandbox`
+/// property and each `in_sandbox` step.
+fn reject_unknown_sandbox_name(
+    name: &str,
+    enclosing_ns: &str,
+    sandboxes: &[Sandbox],
+    errors: &mut Vec<ConfigError>,
+) {
+    let defs: Vec<(&str, &str)> = sandboxes
+        .iter()
+        .map(|s| (s.name.as_str(), s.namespace.as_str()))
+        .collect();
+    match resolve_name(name, enclosing_ns, &defs) {
+        NameResolution::Found(_) => {}
+        NameResolution::UnknownName => {
+            let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
+            errors.push(ConfigError::UnknownSandbox {
+                suggestion: crate::suggest::nearest(name, &names),
+                name: name.to_string(),
+                // A `sandbox`/`in_sandbox` reference carries no line of its own; the
+                // diagnostic's line is the policy def's, surfaced via the name match
+                // (0 when the name is undefined, as the `in_sandbox` walk also yields).
+                line: sandboxes
+                    .iter()
+                    .find(|s| s.name == name)
+                    .map_or(0, |s| s.line),
+            });
+        }
+        NameResolution::UnknownNamespace {
+            namespace,
+            name: bare,
+        } => {
+            errors.push(ConfigError::UnknownNamespace {
+                kind: "sandbox",
+                name: bare,
+                namespace,
+                // Like `UnknownSandbox` above, a reference carries no line of its own.
+                line: 0,
+                suggestion: None,
+            });
+        }
     }
-    let names: Vec<&str> = sandboxes.iter().map(|s| s.name.as_str()).collect();
-    errors.push(ConfigError::UnknownSandbox {
-        suggestion: crate::suggest::nearest(name, &names),
-        name: name.to_string(),
-        // A `sandbox`/`in_sandbox` reference carries no line of its own; the
-        // diagnostic's line is the policy def's, surfaced via the name match (0
-        // when the name is undefined, as the `in_sandbox` walk also yields).
-        line: sandboxes
-            .iter()
-            .find(|s| s.name == name)
-            .map_or(0, |s| s.line),
-    });
 }
 
 /// Walk `steps`, recording every `in_sandbox NAME` that references an undefined
-/// sandbox. Recurses into every body-bearing step and keeps walking after a hit.
-fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox], errors: &mut Vec<ConfigError>) {
+/// sandbox, resolved local-first against `enclosing_ns` (ADR-0072 §3). Recurses into
+/// every body-bearing step and keeps walking after a hit.
+fn walk_for_unknown_sandbox(
+    steps: &[Step],
+    enclosing_ns: &str,
+    sandboxes: &[Sandbox],
+    errors: &mut Vec<ConfigError>,
+) {
     for step in steps {
         match step {
             Step::InSandbox { name, body } => {
-                reject_unknown_sandbox_name(name, sandboxes, errors);
-                walk_for_unknown_sandbox(body, sandboxes, errors);
+                reject_unknown_sandbox_name(name, enclosing_ns, sandboxes, errors);
+                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors);
             }
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_unknown_sandbox(body, sandboxes, errors);
-                walk_for_unknown_sandbox(else_body, sandboxes, errors);
+                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors);
+                walk_for_unknown_sandbox(else_body, enclosing_ns, sandboxes, errors);
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => walk_for_unknown_sandbox(body, sandboxes, errors),
+            | Step::InParallel { body } => {
+                walk_for_unknown_sandbox(body, enclosing_ns, sandboxes, errors)
+            }
             _ => {}
         }
     }
@@ -749,20 +910,29 @@ fn walk_for_unknown_sandbox(steps: &[Step], sandboxes: &[Sandbox], errors: &mut 
 fn reject_bad_lifecycle_steps(
     workflows: &[Located<Workflow>],
     services: &[Located<Service>],
-    names: &[String],
+    service_namespaces: &HashMap<String, String>,
+    names: &[(String, String)],
     errors: &mut Vec<Finding>,
 ) {
     for wf in workflows {
         let mut batch = Vec::new();
-        walk_for_bad_lifecycle(&wf.item.steps, None, names, &mut batch);
+        // A workflow carries a namespace, so its unqualified lifecycle refs are
+        // local-first to it (ADR-0072 §3); but no single service owns a workflow body,
+        // so there is no `self` to resolve (the own-name §8 rule can't fire here).
+        walk_for_bad_lifecycle(&wf.item.steps, None, &wf.item.namespace, names, &mut batch);
         extend_located(errors, &wf.file, batch);
     }
     for svc in services {
-        let owner = Some(svc.item.name.as_str());
+        let enclosing_ns = service_namespaces
+            .get(&svc.item.name)
+            .map_or("", String::as_str);
+        // The owner carries its full literal *and* namespace so the self-check can
+        // resolve a bare `afkd_stop x` inside `service foo::x` to self (local-first).
+        let owner = Some((svc.item.name.as_str(), enclosing_ns));
         let mut batch = Vec::new();
-        walk_for_bad_lifecycle(&svc.item.init, owner, names, &mut batch);
-        walk_for_bad_lifecycle(&svc.item.on_trigger, owner, names, &mut batch);
-        walk_for_bad_lifecycle(&svc.item.cleanup, owner, names, &mut batch);
+        walk_for_bad_lifecycle(&svc.item.init, owner, enclosing_ns, names, &mut batch);
+        walk_for_bad_lifecycle(&svc.item.on_trigger, owner, enclosing_ns, names, &mut batch);
+        walk_for_bad_lifecycle(&svc.item.cleanup, owner, enclosing_ns, names, &mut batch);
         extend_located(errors, &svc.file, batch);
     }
 }
@@ -777,8 +947,10 @@ struct LifecycleStep<'a> {
     line: usize,
 }
 
-/// Check one lifecycle step, pushing at most one fault. `owner` names the service whose
-/// body the step sits in, or `None` inside a workflow.
+/// Check one lifecycle step, pushing at most one fault. `owner` is the enclosing
+/// service's `(full-name, namespace)`, or `None` inside a workflow; `enclosing_ns` is
+/// the namespace the operand resolves local-first against (the owner's, or the
+/// workflow's).
 ///
 /// The precedence puts the two **shape** rules (§8's `afkd_start self`, §4's vacuous
 /// self-wait) ahead of the `timeout`-without-a-wait rule, so a config that is wrong on
@@ -786,8 +958,9 @@ struct LifecycleStep<'a> {
 /// is the only registry-aware one, and the shape rules read better before it.
 fn check_lifecycle_step(
     step: LifecycleStep<'_>,
-    owner: Option<&str>,
-    names: &[String],
+    owner: Option<(&str, &str)>,
+    enclosing_ns: &str,
+    names: &[(String, String)],
     errors: &mut Vec<ConfigError>,
 ) {
     let LifecycleStep {
@@ -802,7 +975,7 @@ fn check_lifecycle_step(
     // `afkd_stop foo { wait true }` written *inside* service `foo` is `afkd_stop self`
     // spelled differently (§8), and its `wait` defaults the same way: `false`.
     let targets_self =
-        is_self || matches!(target, LifecycleTarget::Named(name) if owner == Some(name.as_str()));
+        is_self || matches!(target, LifecycleTarget::Named(name) if targets_owner(name, owner));
     if is_self && action == LifecycleAction::Start {
         errors.push(ConfigError::SelfStartNotAllowed { line });
     } else if targets_self && wait == Some(true) {
@@ -815,15 +988,50 @@ fn check_lifecycle_step(
         // reasoning that makes `run_cmd`'s `detached` + `timeout` a fault today.
         errors.push(ConfigError::TimeoutWithoutWait { step, line });
     } else if let LifecycleTarget::Named(name) = target {
-        if !names.iter().any(|n| n == name) {
-            let candidates: Vec<&str> = names.iter().map(String::as_str).collect();
-            errors.push(ConfigError::UnknownService {
-                suggestion: crate::suggest::nearest(name, &candidates),
-                name: name.clone(),
-                line,
-            });
+        let defs: Vec<(&str, &str)> = names
+            .iter()
+            .map(|(n, ns)| (n.as_str(), ns.as_str()))
+            .collect();
+        match resolve_name(name, enclosing_ns, &defs) {
+            NameResolution::Found(_) => {}
+            NameResolution::UnknownName => {
+                let candidates: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+                errors.push(ConfigError::UnknownService {
+                    suggestion: crate::suggest::nearest(name, &candidates),
+                    name: name.clone(),
+                    line,
+                });
+            }
+            NameResolution::UnknownNamespace {
+                namespace,
+                name: bare,
+            } => {
+                errors.push(ConfigError::UnknownNamespace {
+                    kind: "service",
+                    name: bare,
+                    namespace,
+                    line,
+                    suggestion: None,
+                });
+            }
         }
     }
+}
+
+/// Whether a bare/qualified `Named(name)` lifecycle target names the enclosing service
+/// `owner` — the §8 own-name-is-self rule made namespace-aware for ADR-0072's
+/// local-first resolution. A qualified or global name matches the owner's full literal
+/// exactly (today's rule); a bare name matches when the owner is namespaced and
+/// `owner_full == "{owner_ns}::{name}"` (a bare ref inside `service foo::x` resolves to
+/// self). `None` (a workflow body) never targets self.
+fn targets_owner(name: &str, owner: Option<(&str, &str)>) -> bool {
+    let Some((owner_full, owner_ns)) = owner else {
+        return false;
+    };
+    name == owner_full
+        || (!owner_ns.is_empty()
+            && !name.contains("::")
+            && owner_full == format!("{owner_ns}::{name}"))
 }
 
 /// Walk `steps`, checking every lifecycle verb against the enclosing service `owner`
@@ -831,8 +1039,9 @@ fn check_lifecycle_step(
 /// after a hit, exactly as [`walk_for_unknown_sandbox`] does.
 fn walk_for_bad_lifecycle(
     steps: &[Step],
-    owner: Option<&str>,
-    names: &[String],
+    owner: Option<(&str, &str)>,
+    enclosing_ns: &str,
+    names: &[(String, String)],
     errors: &mut Vec<ConfigError>,
 ) {
     for step in steps {
@@ -852,20 +1061,23 @@ fn walk_for_bad_lifecycle(
                     line: *line,
                 },
                 owner,
+                enclosing_ns,
                 names,
                 errors,
             ),
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_bad_lifecycle(body, owner, names, errors);
-                walk_for_bad_lifecycle(else_body, owner, names, errors);
+                walk_for_bad_lifecycle(body, owner, enclosing_ns, names, errors);
+                walk_for_bad_lifecycle(else_body, owner, enclosing_ns, names, errors);
             }
             Step::Repeat { body, .. }
             | Step::InSandbox { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => walk_for_bad_lifecycle(body, owner, names, errors),
+            | Step::InParallel { body } => {
+                walk_for_bad_lifecycle(body, owner, enclosing_ns, names, errors)
+            }
             _ => {}
         }
     }
@@ -1509,6 +1721,9 @@ mod tests {
     use crate::*;
     use std::path::PathBuf;
 
+    // The module-private ADR-0072 resolver, exercised directly by the resolution tests.
+    use super::{resolve_name, NameResolution};
+
     /// Load a single in-memory main file named `afkd.conf`.
     fn load(src: &str) -> Result<Config, ConfigError> {
         let loader = MemoryLoader::new().with("afkd.conf", src);
@@ -1762,6 +1977,185 @@ mod tests {
         assert!(matches!(err, ConfigError::UnknownSandbox { .. }));
     }
 
+    // --- ADR-0072 §3: qualified `ns::name` resolution ---------------------------
+
+    /// The resolver's local-first / global-fallback / no-fallback-into-a-namespace
+    /// rules, asserted directly on `resolve_name` — the one place "local wins" is
+    /// *observable* (a whole-config load only pass/fails, so both defs present ⇒ clean
+    /// either way). `Found` carries the matched literal, so the preference is proven.
+    #[test]
+    fn resolve_name_is_local_first_with_global_fallback() {
+        // Qualified: exact match within the named namespace.
+        assert_eq!(
+            resolve_name("foo::prep", "", &[("foo::prep", "foo")]),
+            NameResolution::Found("foo::prep".to_string()),
+        );
+        // Unqualified local-first: the same-namespace def wins over a global one.
+        assert_eq!(
+            resolve_name("prep", "foo", &[("foo::prep", "foo"), ("prep", "")]),
+            NameResolution::Found("foo::prep".to_string()),
+            "the local def must win over the global",
+        );
+        // Unqualified global fallback: no local def, so the global is reached.
+        assert_eq!(
+            resolve_name("prep", "foo", &[("prep", "")]),
+            NameResolution::Found("prep".to_string()),
+        );
+        // No fallback *into* a namespace: an unqualified ref at global scope never
+        // reaches a namespaced def.
+        assert_eq!(
+            resolve_name("prep", "", &[("foo::prep", "foo")]),
+            NameResolution::UnknownName,
+        );
+    }
+
+    /// The resolver's two "unknown" verdicts: a qualified ref into a namespace with no
+    /// definitions is `UnknownNamespace`; a qualified ref into a *known* namespace but
+    /// a wrong name is `UnknownName` — no fallback (ADR-0072 §3). A quoted global def
+    /// (empty namespace) is never reached by a qualified ref (§9).
+    #[test]
+    fn resolve_name_distinguishes_unknown_namespace_from_unknown_name() {
+        let defs = [("foo::prep", "foo")];
+        assert_eq!(
+            resolve_name("bar::prep", "", &defs),
+            NameResolution::UnknownNamespace {
+                namespace: "bar".to_string(),
+                name: "prep".to_string(),
+            },
+        );
+        assert_eq!(
+            resolve_name("foo::nope", "", &defs),
+            NameResolution::UnknownName,
+        );
+        // A quoted global `"foo::x"` def carries namespace ""; the qualified ref
+        // `foo::x` splits and cannot match it — the namespace `foo` is unknown.
+        assert_eq!(
+            resolve_name("foo::x", "", &[("foo::x", "")]),
+            NameResolution::UnknownNamespace {
+                namespace: "foo".to_string(),
+                name: "x".to_string(),
+            },
+        );
+    }
+
+    /// `run_workflow foo::task` / `run_agent foo::a` references load unchanged —
+    /// config performs no existence check for them (a phase-2 TODO), and the reference
+    /// carries the full literal `foo::task`, which the pre-existing app-side run graph
+    /// resolves by exact-name match. Here we prove the config half: it loads clean and
+    /// the namespaced definition keeps the full literal as its name.
+    #[test]
+    fn namespaced_run_workflow_and_run_agent_load() {
+        let cfg = load(
+            r#"
+            agent foo::a { worker claude { model "opus" } }
+            workflow foo::task {
+              run_agent foo::a { prompt "do it" }
+            }
+            service s {
+              trigger interval { }
+              run { run_workflow foo::task }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.workflows[0].name, "foo::task");
+        assert_eq!(cfg.workflows[0].namespace, "foo");
+        assert!(matches!(
+            &cfg.services[0].on_trigger[0],
+            Step::RunWorkflow { name } if name == "foo::task"
+        ));
+    }
+
+    /// A qualified `in_sandbox foo::box` and the
+    /// `sandbox foo::box` property both resolve to the `foo`-namespaced sandbox; and a
+    /// bare `prep` inside `service foo::svc` resolves local-first to `sandbox foo::prep`,
+    /// then falls back to a global `sandbox prep` when only that exists.
+    #[test]
+    fn namespaced_in_sandbox_refs_resolve() {
+        // Qualified step + property both resolve to the `foo`-namespaced sandbox.
+        load(
+            r#"
+            sandbox foo::box { network none }
+            service foo::svc {
+              sandbox foo::box
+              trigger interval { }
+              run { in_sandbox foo::box { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+        // Bare `prep` inside `service foo::svc` resolves local-first to `foo::prep`.
+        load(
+            r#"
+            sandbox foo::prep { network none }
+            service foo::svc {
+              trigger interval { }
+              run { in_sandbox prep { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+        // With only a global `prep`, the same bare ref falls back to it.
+        load(
+            r#"
+            sandbox prep { network none }
+            service foo::svc {
+              trigger interval { }
+              run { in_sandbox prep { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap();
+    }
+
+    /// An `in_sandbox bar::box` whose namespace `bar` defines no sandbox is the
+    /// new `UnknownNamespace{kind:"sandbox"}` (line `0`, a ref carries none of its own)
+    /// — distinct from an `in_sandbox foo::bax` into the *known* namespace `foo`, which
+    /// stays the plain `UnknownSandbox`.
+    #[test]
+    fn unknown_sandbox_namespace_is_its_own_fault() {
+        let err = load(
+            r#"
+            sandbox foo::box { network none }
+            service s {
+              trigger interval { }
+              run { in_sandbox bar::box { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                name,
+                namespace,
+                line,
+                ..
+            } => {
+                assert_eq!(kind, "sandbox");
+                assert_eq!(namespace, "bar");
+                assert_eq!(name, "box");
+                assert_eq!(line, 0, "a sandbox reference carries no line of its own");
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+        // A known namespace, wrong name, is still the plain UnknownSandbox.
+        let err = load(
+            r#"
+            sandbox foo::box { network none }
+            service s {
+              trigger interval { }
+              run { in_sandbox foo::bax { run_cmd "true" } }
+            }
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnknownSandbox { .. }),
+            "got {err:?}"
+        );
+    }
+
     // --- the per-service lifecycle verbs (ADR-0052 §8) --------------------------
 
     /// A config defining service `nightly` plus a workflow whose body is `body`.
@@ -1964,6 +2358,115 @@ mod tests {
             outcome.errors
         );
         assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+    }
+
+    /// ADR-0072: a qualified `afkd_stop foo::a` resolves to the `foo`-namespaced
+    /// service `foo::a`; a bare `afkd_stop a` inside `service foo::b` resolves
+    /// local-first to `foo::a` too. Both load clean.
+    #[test]
+    fn namespaced_lifecycle_refs_resolve() {
+        let base = "service foo::a {\n  trigger none\n  run { run_cmd \"true\" }\n}\n";
+        // Qualified operand.
+        load(&format!(
+            "{base}service foo::b {{\n  trigger none\n  \
+             init {{ afkd_stop foo::a }}\n  run {{ run_cmd \"true\" }}\n}}\n"
+        ))
+        .unwrap();
+        // Bare operand, resolved local-first to `foo::a` from inside `service foo::b`.
+        load(&format!(
+            "{base}service foo::b {{\n  trigger none\n  \
+             init {{ afkd_stop a }}\n  run {{ run_cmd \"true\" }}\n}}\n"
+        ))
+        .unwrap();
+    }
+
+    /// ADR-0072: a lifecycle operand into a namespace with no service is the new
+    /// `UnknownNamespace{kind:"service"}`, at the step's own line — distinct from a
+    /// wrong name in a known namespace (`UnknownService`).
+    #[test]
+    fn unknown_service_namespace_is_its_own_fault() {
+        let err = load(
+            "service foo::a {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+             workflow w {\n  afkd_stop bar::svc\n}\n",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                name,
+                namespace,
+                line,
+                ..
+            } => {
+                assert_eq!(kind, "service");
+                assert_eq!(namespace, "bar");
+                assert_eq!(name, "svc");
+                assert_eq!(line, 6, "the step's own line");
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+        // A wrong name in the *known* namespace `foo` stays UnknownService.
+        let err = load(
+            "service foo::a {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+             workflow w {\n  afkd_stop foo::nope\n}\n",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UnknownService { name, .. } if name == "foo::nope"),
+            "got {err:?}"
+        );
+    }
+
+    /// The soundness fix ADR-0072's local-first rule *requires*: because a bare
+    /// `afkd_stop x` inside `service foo::x` now resolves to **self**, the §4 self-wait
+    /// and the §8 timeout-default rules — which key off `targets_self` — must fire on
+    /// the bare form too, else the vacuous config would fall silently through the
+    /// unknown-name arm. The qualified `foo::x` form (full-literal self) is preserved,
+    /// and a bare ref to a *different* local service stays clean.
+    #[test]
+    fn bare_self_ref_inside_a_namespaced_service_is_self() {
+        // The step body inside `service foo::x`; `init` puts it on line 4.
+        let in_foo_x = |body: &str| {
+            format!(
+                "service foo::x {{\n  trigger none\n  init {{\n    {body}\n  }}\n  \
+                 run {{ run_cmd \"true\" }}\n}}\n"
+            )
+        };
+
+        // Bare `afkd_stop x { wait true }` is a vacuous self-wait (§4).
+        match load(&in_foo_x("afkd_stop x { wait true }")).unwrap_err() {
+            ConfigError::SelfWaitNotAllowed { step, line } => {
+                assert_eq!(step, "afkd_stop");
+                assert_eq!(line, 4);
+            }
+            other => panic!("bare self-wait: expected SelfWaitNotAllowed, got {other:?}"),
+        }
+        // The qualified full-literal form is the same self, preserved.
+        assert!(
+            matches!(
+                load(&in_foo_x("afkd_stop foo::x { wait true }")).unwrap_err(),
+                ConfigError::SelfWaitNotAllowed { .. }
+            ),
+            "qualified self-wait must still fault",
+        );
+        // Bare `afkd_stop x { timeout 30s }` — self's `wait` defaults `false`, so the
+        // timeout bounds nothing (§8). This is the arm that would silently pass without
+        // the namespace-aware `targets_self`.
+        assert!(
+            matches!(
+                load(&in_foo_x("afkd_stop x { timeout 30s }")).unwrap_err(),
+                ConfigError::TimeoutWithoutWait { .. }
+            ),
+            "bare self timeout-default must fault",
+        );
+        // Contrast: a bare ref to a *different* local service is not self — clean.
+        let two = "service foo::y {\n  trigger none\n  run { run_cmd \"true\" }\n}\n\
+                   service foo::x {\n  trigger none\n  \
+                   init {\n    afkd_stop y { wait true }\n  }\n  run { run_cmd \"true\" }\n}\n";
+        assert!(
+            load(two).is_ok(),
+            "a wait on another local service is legal"
+        );
     }
 
     #[test]
@@ -3152,6 +3655,20 @@ mod tests {
             .load()
             .unwrap_err();
         assert!(matches!(err, ConfigError::DuplicateMap { name, .. } if name == "repos"));
+    }
+
+    /// ADR-0072 §3: `map` duplicate detection keys on the qualified pair
+    /// `(namespace, bare)`, mirroring `check_unique_names`. Two `foo::m` collide;
+    /// `foo::m` and a bare `m` are distinct maps.
+    #[test]
+    fn duplicate_map_name_keys_on_the_qualified_pair() {
+        // Two `foo::m` share `(foo, m)` — a `DuplicateMap`, reported on the full literal.
+        let err = load("map foo::m {\n  a x\n}\nmap foo::m {\n  b y\n}").unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicateMap { name, .. } if name == "foo::m"));
+
+        // `foo::m` (`(foo, m)`) and a bare `m` (`("", m)`) are distinct keys — clean.
+        // (A stray map is collected, well-formedness-checked, then dropped.)
+        load("map foo::m {\n  a x\n}\nmap m {\n  b y\n}").unwrap();
     }
 
     /// A well-formed `map` beside a real service loads `Ok`: the map is collected,

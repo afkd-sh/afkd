@@ -923,6 +923,28 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// A qualified reference `ns::name` whose **namespace** no definition of the
+    /// resolved kind declares (ADR-0072 §8). Distinct from
+    /// [`Self::UnknownSandbox`]/[`Self::UnknownService`], which fire when the
+    /// namespace is known but the name in it is not. Kind-scoped: `kind` names the
+    /// registry judged (`sandbox`/`service`), so `bar` may be unknown for sandboxes
+    /// yet known for services. `suggestion` is unused this change (segment-wise
+    /// did-you-mean is step 4), reserved so the render arms treat it like the
+    /// sibling typo-faults.
+    #[error("unknown namespace `{namespace}` for {kind} `{name}` (line {line})")]
+    UnknownNamespace {
+        /// The registry judged: `sandbox` or `service`.
+        kind: &'static str,
+        /// The bare name written after the `::`.
+        name: String,
+        /// The unresolved namespace segment.
+        namespace: String,
+        /// Line of the reference (`0` for an `in_sandbox`/service-`sandbox` ref,
+        /// which carries no line of its own — matching [`Self::UnknownSandbox`]).
+        line: usize,
+        suggestion: Option<String>,
+    },
+
     /// `afkd_start self` (ADR-0052 §8): a `self` start is nonsense — the service
     /// executing the step is by definition already running — so it is rejected
     /// statically rather than dispatched into the `Start` guard's silent no-op.
@@ -1049,6 +1071,7 @@ impl ConfigError {
             | ConfigError::UndefinedMapKey { suggestion, .. }
             | ConfigError::MissingLifecycleOperand { suggestion, .. }
             | ConfigError::UnknownService { suggestion, .. }
+            | ConfigError::UnknownNamespace { suggestion, .. }
             | ConfigError::GuardNotCommand { suggestion, .. } => suggestion.as_deref(),
             _ => None,
         }
@@ -1156,6 +1179,7 @@ impl ConfigError {
             | ConfigError::ForeachNested { line }
             | ConfigError::MissingLifecycleOperand { line, .. }
             | ConfigError::UnknownService { line, .. }
+            | ConfigError::UnknownNamespace { line, .. }
             | ConfigError::SelfStartNotAllowed { line }
             | ConfigError::SelfWaitNotAllowed { line, .. }
             | ConfigError::TimeoutWithoutWait { line, .. }
@@ -1387,6 +1411,9 @@ impl ConfigError {
                 format!("`{step}` has no service operand")
             }
             ConfigError::UnknownService { name, .. } => format!("unknown service `{name}`"),
+            ConfigError::UnknownNamespace {
+                kind, namespace, ..
+            } => format!("unknown namespace `{namespace}` (no {kind} defines it)"),
             ConfigError::SelfStartNotAllowed { .. } => {
                 "`afkd_start self` is meaningless (it is already running)".to_string()
             }
@@ -1587,6 +1614,17 @@ impl ConfigError {
                 }
             }
             ConfigError::UnknownService { .. } => did_you_mean(),
+            ConfigError::UnknownNamespace {
+                kind, namespace, ..
+            } => {
+                let hint = did_you_mean();
+                let base = format!("no {kind} is defined in namespace `{namespace}`");
+                if hint.is_empty() {
+                    base
+                } else {
+                    format!("{hint} ({base})")
+                }
+            }
             ConfigError::SelfStartNotAllowed { .. } => {
                 "drop the step, or name another service".to_string()
             }
@@ -1710,6 +1748,19 @@ mod tests {
             }
             .suggestion(),
             Some("nightly"),
+        );
+        // `UnknownNamespace` carries a suggestion slot too (step 4 fills it); a set
+        // value is exposed like every sibling typo-fault.
+        assert_eq!(
+            ConfigError::UnknownNamespace {
+                kind: "service",
+                name: "svc".into(),
+                namespace: "far".into(),
+                line: 1,
+                suggestion: Some("foo".into()),
+            }
+            .suggestion(),
+            Some("foo"),
         );
 
         // A carrier with no candidate answers None.
@@ -2245,6 +2296,54 @@ mod tests {
             "write `namespace::name` with exactly one `::` and no empty segment"
         );
         assert_eq!(malformed.line(), Some(4));
+
+        let bad_ns_service = ConfigError::UnknownNamespace {
+            kind: "service",
+            name: "svc".into(),
+            namespace: "bar".into(),
+            line: 6,
+            suggestion: None,
+        };
+        assert_eq!(
+            bad_ns_service.card_message(),
+            "unknown namespace `bar` (no service defines it)"
+        );
+        assert_eq!(
+            bad_ns_service.fix_note(),
+            "no service is defined in namespace `bar`"
+        );
+        assert_eq!(bad_ns_service.line(), Some(6));
+
+        // A sandbox-ref `UnknownNamespace` carries no line of its own, so `line()` pins
+        // `Some(0)` — the same line-fallback `UnknownSandbox` uses, deliberate not
+        // incidental (a `Finding` renders `file:0` for the reference site).
+        let bad_ns_sandbox = ConfigError::UnknownNamespace {
+            kind: "sandbox",
+            name: "box".into(),
+            namespace: "bar".into(),
+            line: 0,
+            suggestion: None,
+        };
+        assert_eq!(
+            bad_ns_sandbox.card_message(),
+            "unknown namespace `bar` (no sandbox defines it)"
+        );
+        assert_eq!(bad_ns_sandbox.line(), Some(0));
+
+        // The card-4 shape: once a segment-wise hint is supplied it folds into the
+        // base note, mirroring `UnknownDefinitionKind`. (No config emits this yet;
+        // pinning the fold now proves the arm.)
+        let bad_ns_hinted = ConfigError::UnknownNamespace {
+            kind: "service",
+            name: "svc".into(),
+            namespace: "far".into(),
+            line: 6,
+            suggestion: Some("foo".into()),
+        };
+        assert_eq!(
+            bad_ns_hinted.fix_note(),
+            "did you mean `foo`? (no service is defined in namespace `far`)"
+        );
     }
 
     /// `InvalidStepProp`'s fix branches on the expected value kind so it never
