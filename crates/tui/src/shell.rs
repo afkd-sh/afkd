@@ -331,12 +331,16 @@ const TRIGGER_COL_WIDTH: u16 = 16;
 /// [`liveness_cell_fits_its_column`] pins this against drift; a >3-digit-day age clips like
 /// every `Length` cell (unchanged precedent).
 const LIVENESS_COL_WIDTH: u16 = 13;
-/// The `Next Run` column width (ADR-0070). A **format-derived**, stable reserve so the
-/// countdown never reflows as it descends `10m → 9m → 59s`: it holds the `"Next Run"` header
-/// (8 — ratatui does not auto-fit headers) and the widest bare single-unit value
-/// (`59s`/`59m`/`23h`/`365d`, ≤ 4) — poller and scheduler render the identical bare token.
-/// The 8-char header is the floor (values fit comfortably below it). A `Constraint::Length`
-/// cell truncates without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift.
+/// The `Next Run` column width (ADR-0070, amended). A **format-derived**, stable reserve: it
+/// holds the `"Next Run"` header (8 — ratatui does not auto-fit headers) and the widest two-unit
+/// countdown the shared `format_elapsed` can emit (`365d 23h` = 8; the tier ceilings below it are
+/// narrower — `59m 59s`/`23h 59m` = 7) — poller and scheduler render the identical bare token.
+/// Header and widest value now **coincide**, so the reserve is exactly saturated, with no dead
+/// cells taken off the content-fit `Service` column. A `Constraint::Length` cell truncates
+/// without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift — it asserts the
+/// saturation too, so a future shape that adds one cell fails there instead of clipping silently.
+/// A >3-digit-day countdown clips like every `Length` cell (the [`LIVENESS_COL_WIDTH`]
+/// precedent), and is not reachable from any afkd schedule.
 const NEXT_COL_WIDTH: u16 = 8;
 
 /// The cell spacing between adjacent table columns ([`render_list`]'s
@@ -5178,23 +5182,47 @@ mod tests {
 
     #[test]
     fn next_cell_fits_its_column() {
-        use crate::layout::format_next;
+        use crate::layout::format_elapsed;
         use unicode_width::UnicodeWidthStr;
 
         // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Next` countdown can render — the bare single-unit token, poller and scheduler
-        // alike — must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the
-        // whole failure mode of the column, ADR-0070). The width is format-**derived**, not
-        // content-derived, so it never reflows as the countdown descends `10m → 9m → 59s`.
-        // Cover the boundary of every unit plus a long-interval upper bound.
-        let bounds = [0u64, 59, 60, 59 * 60, 3600, 23 * 3600, 86_400, 365 * 86_400];
-        for secs in bounds {
-            let bare = format_next(Duration::from_secs(secs));
-            assert!(
-                UnicodeWidthStr::width(bare.as_str()) as u16 <= NEXT_COL_WIDTH,
-                "the bare Next cell {bare:?} must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
-            );
-        }
+        // `Next` countdown can render — the bare two-unit token, poller and scheduler alike —
+        // must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the whole failure
+        // mode of the column, ADR-0070). The width is format-**derived**, so it reads the one
+        // shared formatter the cell itself renders through. Cover the widest value in every
+        // tier (each unit's boundary *and* its ceiling, where the low component is widest)
+        // plus a long-interval upper bound.
+        let bounds = [
+            0u64,
+            59,
+            60,
+            100,
+            59 * 60 + 59,
+            3600,
+            23 * 3600 + 59 * 60,
+            86_400,
+            365 * 86_400 + 23 * 3600,
+        ];
+        let widest = bounds
+            .into_iter()
+            .map(|secs| {
+                let bare = format_elapsed(Duration::from_secs(secs));
+                let w = UnicodeWidthStr::width(bare.as_str()) as u16;
+                assert!(
+                    w <= NEXT_COL_WIDTH,
+                    "the bare Next cell {bare:?} must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
+                );
+                w
+            })
+            .max()
+            .expect("the bounds corpus is non-empty");
+        // The reserve is exactly saturated by `365d 23h` (8) — no dead cells held off the
+        // content-fit `Service` column, and any future shape that grows the token by one cell
+        // trips here rather than clipping in silence.
+        assert_eq!(
+            widest, NEXT_COL_WIDTH,
+            "the widest Next countdown must saturate NEXT_COL_WIDTH exactly",
+        );
         // The `Next` header must itself fit, or the title clips instead of the values.
         assert!(
             Column::Next.label().chars().count() as u16 <= NEXT_COL_WIDTH,
@@ -5376,16 +5404,26 @@ mod tests {
         // 27-cell `"🔹 " + name` fits `avail = (94 − 2) − (52 + 3·4) = 28`).
         const LONG: &str = "a_very_long_service_name";
         const NARROW: u16 = 94;
-        let m = DashboardModel::seed(
+        let now = Instant::now();
+        let mut m = DashboardModel::seed(
             "afkd.conf",
-            Instant::now(),
+            now,
             vec![CardModel::seed(LONG, "manual", false)],
         );
+        // Arm the row at the widest two-unit countdown the formatter can emit (`365d 23h`, 8
+        // cells — the value that exactly saturates NEXT_COL_WIDTH), so the narrow layout is
+        // proven against the worst `Next` cell and not just a short one.
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(365 * 86_400 + 23 * 3600));
 
         let terminal = render_list_buf(&m, NARROW, 24, false);
         let buf = terminal.backend().buffer();
         let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
         assert!(whole.contains(LONG), "the full service name is not clipped");
+        assert!(
+            whole.contains("365d 23h"),
+            "the widest Next countdown is not clipped at {NARROW} cols: {whole:?}"
+        );
         for label in visible_columns().map(Column::label) {
             assert!(whole.contains(label), "the {label:?} header is not clipped");
         }

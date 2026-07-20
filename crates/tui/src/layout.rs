@@ -41,7 +41,7 @@ pub enum Column {
     /// shared two-unit [`format_elapsed`] (secs below the hour, dropped above it).
     Liveness,
     /// The fixed next-fire / next-check countdown of a **parked** (Idle) service — a bare
-    /// coarse duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
+    /// two-unit duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
     /// every other case (running, stopped, crashed, no-schedule idle, group header): the
     /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field), so
     /// a row shows a countdown xor a running elapsed.
@@ -155,8 +155,8 @@ pub struct Row {
     /// an open leaf, or a peek sub-row — no age ⇒ no emphasis, never dimmed). Rides the heartbeat
     /// `now` exactly like the age text, so it flips as the clock crosses the window.
     pub liveness_stale: bool,
-    /// The `next` cell: the coarse countdown to a **parked** (Idle) service's next fire /
-    /// next check (ADR-0070), a bare coarse duration, empty in every other case. The
+    /// The `next` cell: the countdown to a **parked** (Idle) service's next fire /
+    /// next check (ADR-0070), a bare two-unit duration, empty in every other case. The
     /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field) — a
     /// row is either running (a badge elapsed, no Next) or parked (Next, no elapsed) — so a
     /// countdown and a running elapsed never both show. Pre-rendered from the card's local
@@ -874,20 +874,24 @@ pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
 /// the FUTURE-side twin of [`ACTIVITY_FRESH_WINDOW`]. The shell leaves any countdown `<=` this at
 /// the base tone (imminent, draw the eye) and dims a farther one so it recedes, through the exact
 /// same recede style the `Last Activity` dim uses. Measured `now`→`next_fire_at` (the same value
-/// [`format_next`] already renders), so it ticks off the same 1 Hz heartbeat and flips dim→bright
-/// as the clock crosses the window — no navigation sensitivity. The single tuning knob for the
-/// soon/far cut; 10 min makes a `45s`/`2m` next-run bright and a `33m`/`59m` one dim.
+/// [`format_elapsed`] already renders), so it ticks off the same 1 Hz heartbeat and flips
+/// dim→bright as the clock crosses the window — no navigation sensitivity. The single tuning knob
+/// for the soon/far cut; 10 min makes a `45s`/`2m 30s` next-run bright and a `33m 12s`/`59m 59s`
+/// one dim.
 pub(crate) const NEXT_SOON_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// The `Next` cell: the coarse countdown to a **parked** service's next fire / next check
-/// (ADR-0070). Populated **only** for an [`Idle`](Badge::Idle) card carrying a
-/// [`next_fire_at`](crate::model::CardModel::next_fire_at) deadline — the complementary
-/// timing rule (§5), made explicit here and belt-and-suspenders with `enter` clearing the
-/// deadline off-`Idle`. Every armed service renders the bare countdown, poller or scheduler
-/// alike — `is_poller` is no longer read here (ADR-0070 §4b dropped the poller `~` sigil; the
-/// field is retained on the card but render-unused). Every other case — running,
-/// stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`, which never report a
-/// next fire) — renders blank, never a `—`. The countdown ticks for free off the shell's
+/// The `Next` cell: the countdown to a **parked** service's next fire / next check
+/// (ADR-0070, amended). Rendered through [`format_elapsed`], so the countdown carries the same
+/// **two-unit** shape (`1m 40s`, `1h 40m`) as every other duration on the board — the `Liveness`
+/// age, the `▶ Busy` elapsed, the run tree's TOOK, the header uptime. Populated **only** for an
+/// [`Idle`](Badge::Idle) card carrying a [`next_fire_at`](crate::model::CardModel::next_fire_at)
+/// deadline — the complementary timing rule (§5), made explicit here and belt-and-suspenders
+/// with `enter` clearing the deadline off-`Idle`. Every armed service renders the bare
+/// countdown, poller or scheduler alike — `is_poller` is no longer read here (ADR-0070 §4b
+/// dropped the poller `~` sigil; the field is retained on the card but render-unused). Every
+/// other case — running, stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`,
+/// which never report a next fire) — renders blank, never a `—`. The countdown ticks for
+/// free off the shell's
 /// 1 Hz heartbeat repaint (the same `now` that ticks [`liveness_cell`]).
 ///
 /// Returns the countdown text plus a [`far`](NextCell::far) bit: whether the fire is more than
@@ -900,7 +904,7 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
             // Computed once so the text and the `far` bit read the same instant.
             let countdown = deadline.saturating_duration_since(now);
             NextCell {
-                text: format_next(countdown),
+                text: format_elapsed(countdown),
                 far: countdown > NEXT_SOON_WINDOW,
             }
         }
@@ -917,36 +921,10 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
 /// cannot diverge (the emphasis can never drift from the countdown it dims).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NextCell {
-    /// The coarse countdown text (or empty), byte-identical to what the cell showed before this
-    /// bit existed.
+    /// The two-unit countdown text (or empty), as [`format_elapsed`] renders it.
     pub text: String,
     /// Whether the fire is far off (see [`Row::next_far`]); always `false` for a blank cell.
     pub far: bool,
-}
-
-/// Format a duration as **single-unit coarse** text: the one largest whole unit, seconds
-/// only under a minute — `"40s"`, `"12m"`, `"4h"`, `"2d"`. The shape for a next-fire
-/// **countdown** ([`next_cell`]) — one formatter, no fourth divergent variant. Deliberately
-/// distinct from [`format_elapsed`] (which shows two units, e.g. `"12m 3s"`, and formats both
-/// the `Last Activity` cell's age and the `▶ Busy` badge's elapsed): a value that shows a
-/// seconds field jitters every tick
-/// (`9m 1s → 8m 59s`), whereas the coarse single unit is glanceable and low-jitter (ADR-0070
-/// §3) and, being content-narrow, keeps the `Next` column from reflowing as it descends `10m →
-/// 9m → 59s`. A long-interval next-fire reads `365d`.
-///
-/// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test so the
-/// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
-pub(crate) fn format_next(d: std::time::Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m", secs / 60)
-    } else if secs < 86_400 {
-        format!("{}h", secs / 3600)
-    } else {
-        format!("{}d", secs / 86_400)
-    }
 }
 
 /// The default service icon when a card carries none — 🔹 (U+1F539). Mirrors the config
@@ -1147,11 +1125,16 @@ pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -
 /// The composite (≥ 60s) shape lives in [`format_two_units`], shared with the run tree's
 /// `TOOK` column so the two never diverge; this formatter only picks the tier and keeps its
 /// own sub-minute `{secs}s` band. Shared (`pub(crate)`) with the info view's `total run time`
-/// row (ADR-0030) and the header uptime (`● Running 9h 7m`). (The log view's own
+/// row (ADR-0030), the header uptime (`● Running 9h 7m`), and — since ADR-0070's §3 amendment —
+/// the FUTURE-side `Next` countdown ([`next_cell`]) and the info view's `Next run` row, which
+/// gave up their own coarse single-unit formatter to read this one. (The log view's own
 /// `format_elapsed` is a *different*, clock-form formatter and stays separate.) Note the
 /// seconds band (`< 60s`) and minutes band (`60s–3600s`) still show seconds, so header uptime
 /// is jitter-free only at the hour+ scale — accepted (no worse than the retired `up 9:07:13`
-/// clock, strictly better where the header lives).
+/// clock, strictly better where the header lives), and likewise accepted for the countdown.
+///
+/// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test too, so the
+/// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
 pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
@@ -2856,7 +2839,8 @@ mod tests {
     #[test]
     fn armed_scheduler_renders_a_bare_countdown() {
         // ADR-0070 Proof-1: an Idle scheduler with a next-fire deadline renders the bare
-        // single-unit countdown (no `~`), ticking off the front-end clock.
+        // countdown (no `~`), ticking off the front-end clock. A whole 12 minutes drops the
+        // zero seconds component, so the two-unit form still reads `12m` here.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
         m.cards[0].next_fire_at = Some(now + Duration::from_secs(12 * 60));
@@ -2867,17 +2851,20 @@ mod tests {
     #[test]
     fn next_run_countdown_matches_the_list_next_cell() {
         // Parity (duplicated surface): the info view's `Next run` row and the list's `Next`
-        // cell render the **same** countdown datum, routed through the one `format_next`
+        // cell render the **same** countdown datum, routed through the one `format_elapsed`
         // formatter — so a change to one can never silently diverge from the other. Read both
-        // off a single fixture at one `now` and assert the list cell (`12m`) is exactly the
-        // countdown embedded in the info value (`14:52 (in 12m)`), not two hand-written strings.
+        // off a single fixture at one `now` and assert the list cell is exactly the countdown
+        // embedded in the info value, not two hand-written strings. The fixture is 100 s on
+        // purpose: it is the shortest distance whose two-unit form (`1m 40s`) differs from the
+        // coarse one (`1m`), so a surface that fell back to the old shape fails here — a whole
+        // number of minutes would read the same either way and prove nothing.
         let mut m = next_model(Badge::Idle);
         m.set_started_tod(14 * 3600 + 40 * 60); // launch reads 14:40
         let now = m.started;
-        m.cards[0].next_fire_at = Some(now + Duration::from_secs(12 * 60));
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(100));
         // The list cell.
         let list_next = next_of(&m, now);
-        assert_eq!(list_next, "12m");
+        assert_eq!(list_next, "1m 40s");
         // The info row for the same card + `now`.
         m.apply_intent(crate::model::UiIntent::InfoToggle);
         let info = crate::infoview::info_view(&m, now, stock()).unwrap();
@@ -2886,7 +2873,7 @@ mod tests {
             .find(|(l, _)| l == "Next run")
             .map(|(_, v)| v.clone())
             .expect("the info view carries a Next run row");
-        assert_eq!(next_run, "14:52 (in 12m)");
+        assert_eq!(next_run, "14:41 (in 1m 40s)");
         assert!(
             next_run.contains(&format!("(in {list_next})")),
             "the info Next run must embed the list Next countdown verbatim: {next_run:?} vs \
@@ -2897,8 +2884,8 @@ mod tests {
     #[test]
     fn armed_poller_renders_a_bare_countdown() {
         // ADR-0070 §4b (sigil dropped): an Idle **poller**'s `Next` renders the bare
-        // single-unit countdown, identical in form to a scheduler's — `is_poller` is no longer
-        // read by `next_cell`, so the two forms are the same.
+        // countdown, identical in form to a scheduler's — `is_poller` is no longer read by
+        // `next_cell`, so the two forms are the same.
         let mut m = next_model(Badge::Idle);
         let now = Instant::now();
         m.cards[0].next_fire_at = Some(now + Duration::from_secs(40));
@@ -2959,19 +2946,29 @@ mod tests {
     }
 
     #[test]
-    fn format_next_is_single_unit_coarse() {
-        // ADR-0070 §3: one largest whole unit, seconds only under a minute — the low-jitter,
-        // non-reflowing shape (`10m → 9m → 59s`), distinct from the two-unit `format_elapsed`.
-        let s = |secs| format_next(Duration::from_secs(secs));
-        assert_eq!(s(0), "0s");
-        assert_eq!(s(59), "59s");
-        assert_eq!(s(60), "1m");
-        assert_eq!(s(90), "1m"); // truncates, no seconds field to jitter
-        assert_eq!(s(59 * 60), "59m");
-        assert_eq!(s(3600), "1h");
-        assert_eq!(s(23 * 3600), "23h");
-        assert_eq!(s(86_400), "1d");
-        assert_eq!(s(365 * 86_400), "365d");
+    fn next_cell_renders_the_two_unit_form() {
+        // ADR-0070 §3 (amended): the countdown carries the same two-largest-unit shape as every
+        // other duration on the board, so a fire 100s out reads `1m 40s`, not the old coarse
+        // `1m`. Driven through the real `next_cell` seam (not the formatter) so it proves what
+        // the *cell* renders, across every tier boundary and ceiling.
+        let cases = [
+            (0u64, "0s"),
+            (40, "40s"),                      // AC: under a minute is bare seconds
+            (59, "59s"),                      // the sub-minute ceiling
+            (60, "1m"),                       // a whole unit still drops the zero low component
+            (100, "1m 40s"),                  // AC: 100 seconds away
+            (59 * 60 + 59, "59m 59s"),        // the minutes ceiling — the widest sub-hour token
+            (6000, "1h 40m"),                 // AC: 100 minutes away
+            (23 * 3600 + 59 * 60, "23h 59m"), // the hours ceiling
+            (86_400, "1d"),
+            (86_400 + 23 * 3600, "1d 23h"),
+        ];
+        for (secs, want) in cases {
+            let mut m = next_model(Badge::Idle);
+            let now = Instant::now();
+            m.cards[0].next_fire_at = Some(now + Duration::from_secs(secs));
+            assert_eq!(next_of(&m, now), want, "a fire {secs}s out");
+        }
     }
 
     /// The `liveness` cell of the lone service row at `now`.

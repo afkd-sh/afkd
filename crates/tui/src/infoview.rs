@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use crate::keys::{act, Keys};
-use crate::layout::{format_elapsed, format_next, format_tokens};
+use crate::layout::{format_elapsed, format_tokens};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 
@@ -108,7 +108,7 @@ pub fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option
 
     // **Overview** — who the service is and when it fires, at a glance: the accented state
     // phrase, its dashboard group, and the live next-fire countdown (`Next run`, the same datum
-    // the list `Next` cell shows, routed through the one `format_next` formatter). The `Icon`
+    // the list `Next` cell shows, routed through the one `format_elapsed` formatter). The `Icon`
     // row is intentionally gone — the diamond already rides the list row and is not detail worth
     // a line. The trigger block is its own **Trigger** section now (below), so these three
     // at-a-glance scalars no longer sit level with loose config keys.
@@ -273,7 +273,7 @@ fn pretty_key(key: &str) -> String {
 
 /// Returns the value unchanged when it carries no `://` scheme, or when the URL has no path
 /// after the host (nothing to trim). Lossy on purpose, like the other pure info formatters
-/// (`format_next`/`format_elapsed`); the render layer then width-ellipsizes whatever remains
+/// (`format_elapsed`/`format_tokens`); the render layer then width-ellipsizes whatever remains
 /// over-long inside its panel.
 fn trim_url_tail(value: &str) -> String {
     if let Some(scheme) = value.find("://") {
@@ -299,15 +299,15 @@ fn trigger_kind(card: &CardModel) -> String {
 
 /// The `Next run` row value (ADR-0070): the parked service's next-fire moment as
 /// `HH:MM (in <countdown>)` — the wall-clock time projected from the launch anchor plus the
-/// coarse single-unit countdown [`format_next`] renders, so the info countdown and the list
-/// `Next` cell are one formatter by construction (no divergent fourth variant). Shown **only**
+/// two-unit countdown [`format_elapsed`] renders, so the info countdown and the list
+/// `Next` cell are one formatter by construction (no divergent variant). Shown **only**
 /// for an `Idle` card carrying a live `next_fire_at` (mirroring the list `next_cell` gate);
 /// every other case — running, stopped, crashed, or a no-schedule idle — reads `none`.
 fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     match card.next_fire_at {
         Some(deadline) if card.badge == Badge::Idle => {
             let at = format_hm(time_of_day_secs(model, deadline));
-            let countdown = format_next(deadline.saturating_duration_since(now));
+            let countdown = format_elapsed(deadline.saturating_duration_since(now));
             format!("{at} (in {countdown})")
         }
         _ => "none".to_string(),
@@ -622,7 +622,7 @@ mod tests {
     fn next_run_row_shows_wallclock_and_countdown() {
         // AC (new detail the flat view lacked): an armed `Idle` service carrying a live
         // next-fire deadline reads `HH:MM (in <countdown>)` — the wall-clock projected from the
-        // launch anchor plus the coarse single-unit countdown the list `Next` cell uses.
+        // launch anchor plus the two-unit countdown the list `Next` cell uses.
         let mut m = five();
         let t = m.started;
         // Anchor the wall clock so launch reads 14:40, and arm deploy_stage → Idle with a

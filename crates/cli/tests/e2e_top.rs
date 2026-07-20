@@ -409,6 +409,87 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     );
 }
 
+/// ADR-0070 §3 (amended): the `Next` countdown renders the **two-unit** form end-to-end, and
+/// the info view's `Next run` row renders the *same* token. The sibling proof above only ever
+/// sees a sub-minute countdown (`4s`…`1s`), which is bare seconds in either shape and so cannot
+/// tell the two-unit form from the superseded coarse one — this case arms an `interval { every
+/// 2m }` service, whose countdown lives in the `1m 0s`–`1m 59s` band the old formatter
+/// flattened to a misleading `1m`.
+#[test]
+fn top_renders_the_next_countdown_in_the_two_unit_form() {
+    let dir = dir_with_config(
+        r#"
+        service svc {
+          trigger interval { every 2m }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // The `Next` cell is the rightmost column, so the Idle row's trimmed line *ends with* the
+    // countdown token. The column gutter is 3 cells (COLUMN_SPACING) while the two-unit token's
+    // own separator is a single space, so the last run of 2+ blanks bounds the cell — that is
+    // what isolates `1m 40s` from the `Liveness` age (`… ago`) sharing the band.
+    let next_cell = |s: &str| -> Option<String> {
+        s.lines()
+            .find(|l| l.contains("svc") && l.contains("Idle"))
+            .map(|l| {
+                let line = l.trim_end();
+                line.rsplit("  ").next().unwrap_or(line).trim().to_string()
+            })
+            .filter(|cell| !cell.is_empty())
+    };
+    // A 2-minute interval arms at ~`2m` and descends through the whole `1m Ns` band, so this
+    // lands within a heartbeat or two and then holds for ~a minute.
+    let two_unit = |cell: &str| {
+        cell.strip_prefix("1m ")
+            .and_then(|secs| secs.strip_suffix('s'))
+            .is_some_and(|secs| !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit()))
+    };
+    assert!(
+        tui.wait_until(BUDGET, |s| next_cell(s).is_some_and(|c| two_unit(&c))),
+        "the svc Next cell never rendered a two-unit `1m Ns` countdown; last screen:\n{}",
+        tui.screen()
+    );
+    let listed = next_cell(&tui.screen()).expect("the Idle svc row carries a Next cell");
+
+    // The same card's info view (`j` steps off the group header onto the member, `i` opens it):
+    // its `Next run` row reads `HH:MM (in <countdown>)` through the one shared formatter, so it
+    // must carry a token of the same two-unit shape.
+    tui.send(b"j");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Next run")
+            && s.split("(in ")
+                .nth(1)
+                .and_then(|tail| tail.split(')').next())
+                .is_some_and(two_unit)),
+        "the info view's Next run countdown never rendered the two-unit form (the list read \
+         {listed:?}); last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The combined **split run view** end-to-end (ADR-0071): `o` opens ONE view — a list-row
 /// **header**, the run **tree** in the top half, and the live **log** in the bottom half — all
 /// on screen at once, on a BUSY service. A daemon runs a short-interval service whose `run`

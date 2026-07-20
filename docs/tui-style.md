@@ -85,10 +85,12 @@ Pick the right formatter for the surface — **do not reinvent** one. They diver
 **on purpose**:
 
 - `layout::format_elapsed` — two-unit word form, secs dropped above the hour
-  (`1m 30s`, `43m`); feeds **both** the list `Last Activity` age (`{age} ago`) and
-  the `▶ Busy {elapsed}` badge in the `State` cell (ADR-0030 — the run elapsed
-  rides the badge, not the age cell). One formatter, no fourth variant.
-- `layout::format_next` — single-unit coarse countdown (`in 5m`); the `Next` cell.
+  (`1m 30s`, `43m`); feeds the list `Last Activity` age (`{age} ago`), the
+  `▶ Busy {elapsed}` badge in the `State` cell (ADR-0030 — the run elapsed rides
+  the badge, not the age cell), **and** the FUTURE-side `Next` countdown
+  (`in 1m 40s`) in both the list cell and the info view's `Next run` row
+  (ADR-0070 §3, amended — the `Next` cell's own coarse formatter was deleted, not
+  aliased). One formatter, no fourth variant.
 - `logview::format_elapsed` — clock `MM:SS`; the log follow tail. (Same name as
   `layout::format_elapsed`, **different shape** — the name clash is documented on
   the layout fn, not a bug; do **not** "unify" them.)
