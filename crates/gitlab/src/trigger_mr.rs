@@ -37,8 +37,9 @@ use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
-    apply_actions, claim_item, creds_env, panic_message, release_claim, unit_key, unit_run_name,
-    RunFileLog, ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, MR_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_item, creds_env, panic_message, release_claim, render_feedback_section,
+    unit_key, unit_run_name, FeedbackItem, RunFileLog, ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT,
+    MR_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
@@ -46,8 +47,9 @@ use crate::settings::{GitlabConfig, LifecycleAction};
 struct Unit {
     iid: u64,
     source_branch: String,
-    /// The human-feedback delta delivered in this run's brief (oldest-first).
-    feedback: Vec<String>,
+    /// The human-feedback delta delivered in this run's brief (oldest-first),
+    /// each item carrying its author so the brief reads as a thread with speakers.
+    feedback: Vec<FeedbackItem>,
 }
 
 /// The GitLab MR-review trigger.
@@ -465,19 +467,25 @@ pub fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
 }
 
 /// The human-feedback delta to deliver this run: others' notes with a timestamp
-/// strictly after the watermark (or all of them, first round), as readable lines,
-/// **oldest-first** so a review thread reads chronologically.
-pub fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<String> {
+/// strictly after the watermark (or all of them, first round), each carrying its
+/// author, **oldest-first** so a review thread reads chronologically.
+pub fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<FeedbackItem> {
     let watermark = mr_watermark(notes, me);
     let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
-    let mut items: Vec<(SystemTime, String)> = Vec::new();
+    let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
     for n in notes {
         if n.author.username != me && after(n.updated_at) {
-            items.push((n.updated_at, n.body.clone()));
+            items.push((
+                n.updated_at,
+                FeedbackItem {
+                    author: n.author.username.clone(),
+                    body: n.body.clone(),
+                },
+            ));
         }
     }
     items.sort_by_key(|(t, _)| *t);
-    items.into_iter().map(|(_, text)| text).collect()
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Whether an MR carries human feedback newer than the bot's last word.
@@ -486,17 +494,11 @@ pub fn mr_has_new_feedback(notes: &[Note], me: &str) -> bool {
 }
 
 /// The brief written to `task.md`: a header naming the MR, then the feedback delta
-/// (oldest-first). Empty feedback (claimed mid-race) still writes the header.
-fn brief_text(iid: u64, feedback: &[String]) -> String {
+/// (oldest-first, each line attributed to its author). Empty feedback (claimed
+/// mid-race) still writes the header.
+fn brief_text(iid: u64, feedback: &[FeedbackItem]) -> String {
     let mut s = format!("Address review feedback on MR !{iid}.");
-    if !feedback.is_empty() {
-        s.push_str("\n\n## New feedback\n");
-        for item in feedback {
-            s.push('\n');
-            s.push_str(item.trim_end());
-            s.push('\n');
-        }
-    }
+    s.push_str(&render_feedback_section("New feedback", feedback));
     s
 }
 
@@ -634,6 +636,16 @@ mod tests {
         }
     }
 
+    /// The delta's bodies alone — lets the ordering/exclusion assertions that
+    /// predate attribution keep their exact meaning while the element type widens.
+    fn bodies(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.body.clone()).collect()
+    }
+
+    fn authors(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.author.clone()).collect()
+    }
+
     fn note(id: u64, author: &str, secs: u64) -> Note {
         Note {
             id,
@@ -673,7 +685,7 @@ mod tests {
         ];
         assert!(mr_has_new_feedback(&notes, "me"));
         let delta = mr_feedback_delta(&notes, "me");
-        assert_eq!(delta, vec!["note 3".to_string()]);
+        assert_eq!(bodies(&delta), vec!["note 3".to_string()]);
 
         // No human note newer than the bot's last word ⇒ idle.
         let addressed = [note(1, "human", 150), note(2, "me", 200)];
@@ -689,7 +701,10 @@ mod tests {
         ];
         let delta = mr_feedback_delta(&notes, "me");
         // Oldest-first; the bot's own note is dropped.
-        assert_eq!(delta, vec!["note 1".to_string(), "note 2".to_string()]);
+        assert_eq!(
+            bodies(&delta),
+            vec!["note 1".to_string(), "note 2".to_string()]
+        );
     }
 
     #[test]
@@ -697,7 +712,64 @@ mod tests {
         // No prior bot note: every human note is new.
         let notes = [note(1, "human", 100), note(2, "human", 200)];
         let delta = mr_feedback_delta(&notes, "me");
-        assert_eq!(delta, vec!["note 1".to_string(), "note 2".to_string()]);
+        assert_eq!(
+            bodies(&delta),
+            vec!["note 1".to_string(), "note 2".to_string()]
+        );
+    }
+
+    /// Two distinct humans in one thread, out of order, with the bot interleaved:
+    /// the delta keeps each speaker's name attached to their own body, stays
+    /// oldest-first, and still excludes the bot's own word.
+    #[test]
+    fn the_feedback_delta_carries_each_notes_author() {
+        let notes = [
+            note(2, "bob", 300),
+            note(9, "me", 50),
+            note(1, "alice", 100),
+        ];
+        let delta = mr_feedback_delta(&notes, "me");
+        assert_eq!(authors(&delta), vec!["alice", "bob"]);
+        assert_eq!(
+            bodies(&delta),
+            vec!["note 1", "note 2"],
+            "each author keeps their own body"
+        );
+        assert!(!authors(&delta).contains(&"me".to_string()));
+    }
+
+    /// The brief a two-human thread produces: each line is attributed by name, over
+    /// a multi-line body with trailing whitespace and non-ASCII text — the shapes a
+    /// real review thread carries.
+    #[test]
+    fn the_brief_attributes_each_note_to_its_author() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let unit = Unit {
+            iid: 7,
+            source_branch: "feature/x".into(),
+            feedback: vec![
+                FeedbackItem {
+                    author: "alice".into(),
+                    body: "this breaks the retry path when the token expires\n\n    let x = 1;\n  "
+                        .into(),
+                },
+                FeedbackItem {
+                    author: "bob-döner".into(),
+                    body: "disagree — the retry path already handles that, see !412".into(),
+                },
+            ],
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
+        assert_eq!(
+            brief,
+            "Address review feedback on MR !7.\n\n## New feedback\n\
+             \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
+             \n**bob-döner:** disagree — the retry path already handles that, see !412\n"
+        );
     }
 
     // --- Eligibility + claim ---
@@ -749,7 +821,10 @@ mod tests {
         let unit = Unit {
             iid: 7,
             source_branch: "feature/x".into(),
-            feedback: vec!["please rename the flag".into()],
+            feedback: vec![FeedbackItem {
+                author: "alice".into(),
+                body: "please rename the flag".into(),
+            }],
         };
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
@@ -765,7 +840,7 @@ mod tests {
         );
         // The feedback delta reaches the brief and the number reaches scratch.
         let brief = std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap();
-        assert!(brief.contains("please rename the flag"));
+        assert!(brief.contains("**alice:** please rename the flag"));
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(MR_DIR).join(NUMBER_FILE)).unwrap(),
             "7"
@@ -815,7 +890,10 @@ mod tests {
         let unit = Unit {
             iid: 15,
             source_branch: "feature/x".into(),
-            feedback: vec!["fix".into()],
+            feedback: vec![FeedbackItem {
+                author: "alice".into(),
+                body: "fix".into(),
+            }],
         };
 
         trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1);

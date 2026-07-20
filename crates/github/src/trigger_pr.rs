@@ -36,8 +36,9 @@ use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, panic_message, release_claim, unit_key, unit_run_name,
-    RunFileLog, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
+    apply_actions, claim_issue, creds_env, panic_message, release_claim, render_feedback_section,
+    unit_key, unit_run_name, FeedbackItem, RunFileLog, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO,
+    NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -46,8 +47,9 @@ struct Unit {
     repo: Repo,
     number: u64,
     head_branch: String,
-    /// The human-feedback delta delivered in this run's brief (oldest-first).
-    feedback: Vec<String>,
+    /// The human-feedback delta delivered in this run's brief (oldest-first),
+    /// each item carrying its author so the brief reads as a thread with speakers.
+    feedback: Vec<FeedbackItem>,
 }
 
 /// The GitHub PR-review trigger.
@@ -466,24 +468,42 @@ pub fn pr_watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> 
 }
 
 /// The human-feedback delta to deliver this run: others' comments/reviews with a
-/// timestamp strictly after the watermark (or all of them, first round), as
-/// readable lines, **oldest-first** so a review thread reads chronologically.
-pub fn pr_feedback_delta(comments: &[IssueComment], reviews: &[Review], me: &str) -> Vec<String> {
+/// timestamp strictly after the watermark (or all of them, first round), each
+/// carrying its author, **oldest-first** so a review thread reads chronologically.
+/// A review still collapses to its id — recovering the reviewer's prose is a
+/// separate concern — but it gains the reviewer's name from the same filter site.
+pub fn pr_feedback_delta(
+    comments: &[IssueComment],
+    reviews: &[Review],
+    me: &str,
+) -> Vec<FeedbackItem> {
     let watermark = pr_watermark(comments, reviews, me);
     let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
-    let mut items: Vec<(SystemTime, String)> = Vec::new();
+    let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
     for c in comments {
         if c.user.login != me && after(c.updated_at) {
-            items.push((c.updated_at, c.body.clone()));
+            items.push((
+                c.updated_at,
+                FeedbackItem {
+                    author: c.user.login.clone(),
+                    body: c.body.clone(),
+                },
+            ));
         }
     }
     for r in reviews {
         if r.user.login != me && after(r.submitted_at) {
-            items.push((r.submitted_at, format!("(review {})", r.id)));
+            items.push((
+                r.submitted_at,
+                FeedbackItem {
+                    author: r.user.login.clone(),
+                    body: format!("(review {})", r.id),
+                },
+            ));
         }
     }
     items.sort_by_key(|(t, _)| *t);
-    items.into_iter().map(|(_, text)| text).collect()
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Whether a PR carries human feedback newer than the bot's last word.
@@ -492,17 +512,11 @@ pub fn pr_has_new_feedback(comments: &[IssueComment], reviews: &[Review], me: &s
 }
 
 /// The brief written to `task.md`: a header naming the PR, then the feedback delta
-/// (oldest-first). Empty feedback (claimed mid-race) still writes the header.
-fn brief_text(number: u64, feedback: &[String]) -> String {
+/// (oldest-first, each line attributed to its author). Empty feedback (claimed
+/// mid-race) still writes the header.
+fn brief_text(number: u64, feedback: &[FeedbackItem]) -> String {
     let mut s = format!("Address review feedback on PR #{number}.");
-    if !feedback.is_empty() {
-        s.push_str("\n\n## New feedback\n");
-        for item in feedback {
-            s.push('\n');
-            s.push_str(item.trim_end());
-            s.push('\n');
-        }
-    }
+    s.push_str(&render_feedback_section("New feedback", feedback));
     s
 }
 
@@ -651,6 +665,16 @@ mod tests {
         }
     }
 
+    /// The delta's bodies alone — lets the ordering/exclusion assertions that
+    /// predate attribution keep their exact meaning while the element type widens.
+    fn bodies(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.body.clone()).collect()
+    }
+
+    fn authors(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.author.clone()).collect()
+    }
+
     fn review(id: u64, author: &str, secs: u64) -> Review {
         Review {
             id,
@@ -686,7 +710,7 @@ mod tests {
         ];
         assert!(pr_has_new_feedback(&comments, &[], "me"));
         let delta = pr_feedback_delta(&comments, &[], "me");
-        assert_eq!(delta, vec!["comment 3".to_string()]);
+        assert_eq!(bodies(&delta), vec!["comment 3".to_string()]);
 
         // No human comment newer than the bot's last word ⇒ idle.
         let addressed = [comment(1, "human", 150), comment(2, "me", 200)];
@@ -704,7 +728,7 @@ mod tests {
         let delta = pr_feedback_delta(&comments, &reviews, "me");
         // Oldest-first across comments + reviews; the bot's own comment is dropped.
         assert_eq!(
-            delta,
+            bodies(&delta),
             vec![
                 "comment 1".to_string(),
                 "(review 5)".to_string(),
@@ -719,8 +743,64 @@ mod tests {
         let comments = [comment(1, "human", 100), comment(2, "human", 200)];
         let delta = pr_feedback_delta(&comments, &[], "me");
         assert_eq!(
-            delta,
+            bodies(&delta),
             vec!["comment 1".to_string(), "comment 2".to_string()]
+        );
+    }
+
+    /// Two distinct humans in one thread, out of order, with the bot interleaved:
+    /// the delta keeps each speaker's name attached to their own body, stays
+    /// oldest-first, and still excludes the bot's own word.
+    #[test]
+    fn the_feedback_delta_carries_each_comments_author() {
+        let comments = [
+            comment(2, "bob", 300),
+            comment(9, "me", 50),
+            comment(1, "alice", 100),
+        ];
+        let reviews = [review(5, "carol", 200)];
+        let delta = pr_feedback_delta(&comments, &reviews, "me");
+        assert_eq!(authors(&delta), vec!["alice", "carol", "bob"]);
+        assert_eq!(
+            bodies(&delta),
+            vec!["comment 1", "(review 5)", "comment 2"],
+            "each author keeps their own body"
+        );
+        assert!(!authors(&delta).contains(&"me".to_string()));
+    }
+
+    /// The brief a two-human thread produces: each line is attributed by name, over
+    /// a multi-line body with trailing whitespace and non-ASCII text — the shapes a
+    /// real review thread carries.
+    #[test]
+    fn the_brief_attributes_each_comment_to_its_author() {
+        let h = Harness::new(cfg("acme/widgets"), "me");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let unit = Unit {
+            repo: repo(),
+            number: 7,
+            head_branch: "feature/x".into(),
+            feedback: vec![
+                FeedbackItem {
+                    author: "alice".into(),
+                    body: "this breaks the retry path when the token expires\n\n    let x = 1;\n  "
+                        .into(),
+                },
+                FeedbackItem {
+                    author: "bob-döner".into(),
+                    body: "disagree — the retry path already handles that, see #412".into(),
+                },
+            ],
+        };
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
+        assert_eq!(
+            brief,
+            "Address review feedback on PR #7.\n\n## New feedback\n\
+             \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
+             \n**bob-döner:** disagree — the retry path already handles that, see #412\n"
         );
     }
 
@@ -775,7 +855,10 @@ mod tests {
             repo: repo(),
             number: 7,
             head_branch: "feature/x".into(),
-            feedback: vec!["please rename the flag".into()],
+            feedback: vec![FeedbackItem {
+                author: "alice".into(),
+                body: "please rename the flag".into(),
+            }],
         };
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
@@ -791,7 +874,7 @@ mod tests {
         );
         // The feedback delta reaches the brief and the number reaches scratch.
         let brief = std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap();
-        assert!(brief.contains("please rename the flag"));
+        assert!(brief.contains("**alice:** please rename the flag"));
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(PR_DIR).join(NUMBER_FILE)).unwrap(),
             "7"
@@ -842,7 +925,10 @@ mod tests {
             repo: repo(),
             number: 7,
             head_branch: "feature/x".into(),
-            feedback: vec!["fix".into()],
+            feedback: vec![FeedbackItem {
+                author: "alice".into(),
+                body: "fix".into(),
+            }],
         };
 
         trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1);

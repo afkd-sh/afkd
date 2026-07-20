@@ -35,9 +35,10 @@ use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, Repo};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, has_new_human_comment, panic_message, park_issue,
-    release_claim, unit_key, unit_run_name, RunFileLog, AWAITING_LABEL, CLAIMED_LABEL,
-    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, creds_env, new_human_comments, panic_message, park_issue,
+    release_claim, render_feedback_section, unit_key, unit_run_name, FeedbackItem, RunFileLog,
+    AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE,
+    NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -55,6 +56,10 @@ struct Unit {
     number: u64,
     title: String,
     body: String,
+    /// The comments that unparked this issue (oldest-first, each authored), so the
+    /// regenerated brief shows the answer to the question the run parked on. Empty
+    /// for a first claim, which reads no comments at all.
+    feedback: Vec<FeedbackItem>,
 }
 
 /// The terminal disposition of a unit's attempts. The clarification gate adds a
@@ -310,9 +315,13 @@ impl GiteaIssueTrigger {
                 // newer than the bot's last word. Non-awaiting issues skip the
                 // (per-issue) comment read entirely.
                 let parked = issue.has_label(AWAITING_LABEL);
+                // The unparking reply is retained, not just counted: it is what the
+                // regenerated brief delivers back to the agent.
+                let mut feedback = Vec::new();
                 if parked {
                     let comments = self.client.list_issue_comments(&repo, issue.number)?;
-                    if !has_new_human_comment(&comments, me) {
+                    feedback = new_human_comments(&comments, me);
+                    if feedback.is_empty() {
                         continue;
                     }
                 }
@@ -341,6 +350,7 @@ impl GiteaIssueTrigger {
                         number: issue.number,
                         title: issue.title,
                         body: issue.body,
+                        feedback,
                     }));
                 }
                 // Lost the race for this issue; try the next one.
@@ -533,7 +543,12 @@ impl GiteaIssueTrigger {
         let dir = self.scratch_root.join(name);
         let issue_dir = dir.join(ISSUE_DIR);
         if let Err(e) = std::fs::create_dir_all(&issue_dir)
-            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(&unit.title, &unit.body)))
+            .and_then(|()| {
+                std::fs::write(
+                    dir.join(TASK_FILE),
+                    brief_text(&unit.title, &unit.body, &unit.feedback),
+                )
+            })
             .and_then(|()| std::fs::write(issue_dir.join(NUMBER_FILE), unit.number.to_string()))
         {
             let key = unit_key(&unit.repo, unit.number);
@@ -595,13 +610,17 @@ impl Trigger for GiteaIssueTrigger {
 }
 
 /// The brief written to `task.md`: the title, or the title, a blank line, then the
-/// body. The minimal brief, parallel to the Trello trigger's `task_text`.
-fn brief_text(title: &str, body: &str) -> String {
-    if body.trim().is_empty() {
+/// body — then, for a re-claimed (unparked) issue, the human replies that unparked
+/// it, each attributed. A first claim has no replies and so is byte-identical to
+/// the title/body brief. Parallel to the Trello trigger's `task_text`.
+fn brief_text(title: &str, body: &str, feedback: &[FeedbackItem]) -> String {
+    let mut s = if body.trim().is_empty() {
         title.to_string()
     } else {
         format!("{title}\n\n{body}")
-    }
+    };
+    s.push_str(&render_feedback_section("New comments", feedback));
+    s
 }
 
 #[cfg(test)]
@@ -864,6 +883,7 @@ mod tests {
             number,
             title: "T".into(),
             body: "B".into(),
+            feedback: Vec::new(),
         }
     }
 
@@ -1278,6 +1298,102 @@ mod tests {
         // The awaiting marker is cleared on re-claim and the claim re-applied.
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "afkd/claimed"));
+        // The reply that unparked it survives the claim: who answered, and what
+        // they said — the bool this gate used to be delivered neither.
+        assert_eq!(
+            unit.feedback,
+            vec![FeedbackItem {
+                author: "human".into(),
+                body: "comment 11".into(),
+            }]
+        );
+    }
+
+    /// The park's round trip end to end: a parked issue, two humans answering with real
+    /// prose (multi-line, non-ASCII, a code block), re-claimed and re-briefed. The
+    /// regenerated `task.md` carries the standing title/body *and* a `## New
+    /// comments` section naming each replier — the answer to the parked question,
+    /// not a re-derivation of it.
+    #[test]
+    fn an_unparked_issues_brief_carries_the_replies_and_their_authors() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![LifecycleAction::LabelAdd("afkd/claimed".into())],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        h.client.add_issue(
+            1,
+            "Retry storm on token expiry",
+            "The client retries forever once the token expires.",
+            &["afkd/ready", "afkd/awaiting-reply"],
+        );
+        // The bot's parking question is the last word until the humans answer.
+        h.client
+            .add_comment_body(1, 10, "me", "Which backoff should I use?", 100);
+        h.client.add_comment_body(
+            1,
+            12,
+            "bob",
+            "…and cap it at 30s.\n\n    max_backoff = 30\n",
+            300,
+        );
+        h.client.add_comment_body(
+            1,
+            11,
+            "álvaro",
+            "Exponential, please — see §4 of the RFC 🙏",
+            200,
+        );
+
+        let unit = h.trigger.poll("me").expect("re-claimed");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
+        assert_eq!(
+            brief,
+            "Retry storm on token expiry\n\n\
+             The client retries forever once the token expires.\n\n## New comments\n\
+             \n**álvaro:** Exponential, please — see §4 of the RFC 🙏\n\
+             \n**bob:** …and cap it at 30s.\n\n    max_backoff = 30\n"
+        );
+        // The bot's own parking question is not fed back to it as new input.
+        assert!(!brief.contains("Which backoff should I use?"), "{brief}");
+    }
+
+    /// The other half: a **first** claim reads no comments at all, so its brief is
+    /// byte-identical to the pre-attribution title/body shape — no empty heading.
+    #[test]
+    fn a_first_claims_brief_gains_no_comments_section() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![LifecycleAction::LabelAdd("afkd/claimed".into())],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue(1, "Fix the flag", "It is spelled wrong.", &["afkd/ready"]);
+        // A human comment exists, but a non-parked issue never reads them.
+        h.client.add_comment_body(1, 10, "alice", "bump", 100);
+
+        let unit = h.trigger.poll("me").expect("claimed");
+        assert!(unit.feedback.is_empty());
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
+        assert_eq!(brief, "Fix the flag\n\nIt is spelled wrong.");
     }
 
     #[test]
@@ -1696,6 +1812,7 @@ mod tests {
             number: 9,
             title: "Just a title".into(),
             body: "   ".into(),
+            feedback: Vec::new(),
         };
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &bare, 1);

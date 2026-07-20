@@ -24,7 +24,8 @@ use crate::settings::{GitlabConfig, LifecycleAction};
 // The vendor-blind drive scaffold lives in the forge base layer; re-export it so
 // the crate-internal surface (`crate::common::…`) the triggers use is unchanged.
 pub use afkd_forge::{
-    lock, panic_message, unit_run_name, RunFileLog, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE,
+    lock, panic_message, render_feedback_section, unit_run_name, FeedbackItem, RunFileLog,
+    ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE,
 };
 
 /// The in-progress label the claim adds (and `on_fail` removes by name). A fixed

@@ -19,7 +19,8 @@ use crate::settings::{GiteaConfig, LifecycleAction};
 // The vendor-blind drive scaffold lives in the forge base layer; re-export it so
 // the crate-internal surface (`crate::common::…`) the triggers use is unchanged.
 pub use afkd_forge::{
-    lock, panic_message, unit_run_name, RunFileLog, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE,
+    lock, panic_message, render_feedback_section, unit_run_name, FeedbackItem, RunFileLog,
+    ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE,
 };
 
 /// The in-progress label the claim adds (and `on_fail` removes by id). A fixed
@@ -203,15 +204,26 @@ pub fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTi
         .max()
 }
 
-/// Whether `comments` carry a human comment newer than the bot's last word — the
-/// signal that a parked issue's question has been answered and it may be
-/// re-claimed. Mirrors the PR trigger's `pr_has_new_feedback` over issue comments
+/// The human comments newer than the bot's last word, **oldest-first** and each
+/// carrying its author — the signal that a parked issue's question has been
+/// answered and it may be re-claimed (non-empty), *and* the answer itself, so the
+/// regenerated brief can show the agent what it parked on rather than making it
+/// re-derive it. Mirrors the PR trigger's `pr_feedback_delta` over issue comments
 /// only (no reviews).
-pub fn has_new_human_comment(comments: &[IssueComment], me: &str) -> bool {
+pub fn new_human_comments(comments: &[IssueComment], me: &str) -> Vec<FeedbackItem> {
     let watermark = comment_watermark(comments, me);
-    comments
+    let mut items: Vec<&IssueComment> = comments
         .iter()
-        .any(|c| c.user.login != me && watermark.is_none_or(|w| c.updated_at > w))
+        .filter(|c| c.user.login != me && watermark.is_none_or(|w| c.updated_at > w))
+        .collect();
+    items.sort_by_key(|c| c.updated_at);
+    items
+        .into_iter()
+        .map(|c| FeedbackItem {
+            author: c.user.login.clone(),
+            body: c.body.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -473,18 +485,47 @@ mod tests {
     #[test]
     fn new_human_comment_only_when_one_postdates_the_bots_last_word() {
         // Human spoke after the bot's question → answered, re-claimable.
-        assert!(has_new_human_comment(
-            &[comment(1, "me", 100), comment(2, "human", 200)],
-            "me"
-        ));
+        assert!(
+            !new_human_comments(&[comment(1, "me", 100), comment(2, "human", 200)], "me")
+                .is_empty()
+        );
         // The bot replied last; nothing newer arrived → still waiting.
-        assert!(!has_new_human_comment(
-            &[comment(1, "human", 100), comment(2, "me", 200)],
-            "me"
-        ));
+        assert!(
+            new_human_comments(&[comment(1, "human", 100), comment(2, "me", 200)], "me").is_empty()
+        );
         // Bot never spoke but a human has → counts as new (first round).
-        assert!(has_new_human_comment(&[comment(1, "human", 100)], "me"));
+        assert!(!new_human_comments(&[comment(1, "human", 100)], "me").is_empty());
         // Silence is not an answer.
-        assert!(!has_new_human_comment(&[comment(1, "me", 100)], "me"));
+        assert!(new_human_comments(&[comment(1, "me", 100)], "me").is_empty());
+    }
+
+    /// The delta the bool never carried: who answered and what they said, in
+    /// thread order, with the bot's own word excluded — several humans may have
+    /// replied since the park, and the brief shows all of them.
+    #[test]
+    fn new_human_comments_carry_each_replier_oldest_first() {
+        // The park shape: an old human comment, the bot's parking question, then
+        // two humans answering it out of order.
+        let comments = [
+            comment(1, "alice", 50),
+            comment(2, "me", 100),
+            comment(4, "bob", 400),
+            comment(3, "alice", 200),
+        ];
+        let delta = new_human_comments(&comments, "me");
+        assert_eq!(
+            delta,
+            vec![
+                FeedbackItem {
+                    author: "alice".into(),
+                    body: "comment 3".into(),
+                },
+                FeedbackItem {
+                    author: "bob".into(),
+                    body: "comment 4".into(),
+                },
+            ],
+            "oldest-first, authored, never the bot's own, and never pre-watermark"
+        );
     }
 }

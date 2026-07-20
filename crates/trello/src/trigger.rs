@@ -1350,14 +1350,20 @@ fn feedback_comments(comments: &[Comment]) -> Vec<Comment> {
     kept
 }
 
-/// One comment rendered for the brief: `**<role>:** <body>`, where `role` is
-/// `afkd` for the agent's own note else `human`, and `body` is the marker-stripped
-/// text. Labelling is by role, **not** by `Comment.author` — that field is the
-/// opaque `idMemberCreator` in the trigger path (`client.rs::action_to_comment`),
-/// so it is unusable as a display name.
+/// One comment rendered for the brief: `**<speaker>:** <body>`, where `body` is
+/// the marker-stripped text and `speaker` is the literal `afkd` for the agent's
+/// own note, else the commenter's [`author_name`](Comment::author_name) — so a
+/// thread with two people disagreeing reads with its speakers named rather than as
+/// an undifferentiated stream. The name is the display half resolved at parse time
+/// (`client.rs::action_to_comment`); `Comment.author` stays the opaque
+/// `idMemberCreator` the claim and `discuss_with` paths match on.
 fn render_comment(c: &Comment) -> String {
-    let role = if is_note(&c.text) { "afkd" } else { "human" };
-    format!("**{role}:** {}", strip_marker(&c.text).trim_end())
+    let speaker = if is_note(&c.text) {
+        "afkd"
+    } else {
+        &c.author_name
+    };
+    format!("**{speaker}:** {}", strip_marker(&c.text).trim_end())
 }
 
 /// The brief written to `task.md`: the standing brief (title/description), then
@@ -1662,7 +1668,11 @@ mod tests {
         Comment {
             id: id.into(),
             text: text.into(),
+            // The two halves kept deliberately distinct: `author` is the member id
+            // the claim/`discuss_with` paths key on, `author_name` the display name
+            // the brief attributes with.
             author: "x".into(),
+            author_name: "Dana Rivera".into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(secs),
         }
     }
@@ -1998,7 +2008,7 @@ mod tests {
         ];
         assert_eq!(
             brief_text(&card, &comments),
-            "Fix\n\ndo x\n\n## New comments\n\n**human:** also handle empty input\n\n**human:** rename the flag\n"
+            "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n\n**Dana Rivera:** rename the flag\n"
         );
     }
 
@@ -2061,7 +2071,7 @@ mod tests {
         let brief = brief_text(&card, &comments);
         assert_eq!(
             brief,
-            "Fix\n\ndo x\n\n## New comments\n\n**human:** also handle empty input\n\n**human:** rename the flag\n"
+            "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n\n**Dana Rivera:** rename the flag\n"
         );
         assert!(
             !brief.contains("## Checklists"),
@@ -2114,7 +2124,8 @@ mod tests {
     #[test]
     fn brief_labels_agent_notes_and_human_comments() {
         // A note renders `**afkd:** …` (marker stripped) and a human comment
-        // `**human:** …`, so the back-and-forth reads coherently.
+        // is attributed to its author by name, so the back-and-forth reads
+        // coherently and each speaker is identifiable.
         let card = Card {
             id: "1".into(),
             short_link: "sl-1".into(),
@@ -2136,11 +2147,11 @@ mod tests {
             "the note is labelled afkd, marker stripped: {brief:?}"
         );
         assert!(
-            brief.contains("**human:** please use approach B"),
+            brief.contains("**Dana Rivera:** please use approach B"),
             "the human comment is labelled human: {brief:?}"
         );
         assert!(
-            brief.contains("**human:** great, ship it"),
+            brief.contains("**Dana Rivera:** great, ship it"),
             "the new human comment is labelled human: {brief:?}"
         );
         // The note's marker is not echoed in the rendered text.
@@ -2176,7 +2187,7 @@ mod tests {
         );
         assert!(!brief.contains(RAN_MARKER), "no ran marker: {brief:?}");
         assert!(
-            brief.contains("**human:** keep going"),
+            brief.contains("**Dana Rivera:** keep going"),
             "human shown: {brief:?}"
         );
     }
@@ -2217,7 +2228,7 @@ mod tests {
         );
 
         // The final brief shows both notes as prior `**afkd:** …`, the last human
-        // comment as new, and none of the raw markers.
+        // comment as new and attributed by name, and none of the raw markers.
         let card = Card {
             id: "1".into(),
             short_link: "sl-1".into(),
@@ -3712,12 +3723,14 @@ mod tests {
             id: "ran-old0".into(),
             text: ran_text("me", UNIX_EPOCH + Duration::from_secs(10)),
             author: SELF_ID.into(),
+            author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(10),
         };
         let prior1 = Comment {
             id: "ran-old1".into(),
             text: ran_text("me", UNIX_EPOCH + Duration::from_secs(20)),
             author: SELF_ID.into(),
+            author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(20),
         };
         h.board.seed_comment("card1", &prior0.id, &prior0.text, 10);
@@ -3761,6 +3774,7 @@ mod tests {
             id: "ran-old0".into(),
             text: ran_text("me", UNIX_EPOCH + Duration::from_secs(10)),
             author: SELF_ID.into(),
+            author_name: SELF_ID.into(),
             posted_at: UNIX_EPOCH + Duration::from_secs(10),
         };
         h.board.seed_comment("card1", &prior.id, &prior.text, 10);
@@ -4034,8 +4048,61 @@ mod tests {
         let base = &runner.seen()[0];
         assert_eq!(
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
-            "Fix\n\ndo x\n\n## New comments\n\n**human:** also handle empty input\n"
+            "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n"
         );
+    }
+
+    /// Two board members with distinct
+    /// member ids **and** distinct display names comment on a card; the brief names
+    /// each of them. Over the bodies that break a formatter — multi-line with a
+    /// fenced block, non-ASCII with a wide glyph, trailing whitespace — and pinned
+    /// against the two things the old renderer produced instead: the flat literal
+    /// `human`, and the raw `idMemberCreator`.
+    #[test]
+    fn the_brief_names_each_commenter_and_leaks_no_member_id() {
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_comment_named(
+            "card1",
+            "h1",
+            "this breaks the retry path when the token expires:\n\n```\nGET /v1 401\n```\n  ",
+            "5f4d1c2b9a0000000000aa01",
+            "Alice Smith",
+            400,
+        );
+        h.board.seed_comment_named(
+            "card1",
+            "h2",
+            "disagree — 陳's patch already handles that 🙂",
+            "5f4d1c2b9a0000000000bb02",
+            "Bob Jones",
+            500,
+        );
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+
+        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        h.trigger
+            .run_one_attempt(&runner, &stop, &unit.card, &unit.comments, 1);
+
+        let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
+        assert_eq!(
+            brief,
+            "Title\n\nBody\n\n## New comments\n\
+             \n**Alice Smith:** this breaks the retry path when the token expires:\
+             \n\n```\nGET /v1 401\n```\n\
+             \n**Bob Jones:** disagree — 陳's patch already handles that 🙂\n"
+        );
+        // Neither of the two shapes this replaced survives anywhere in the brief.
+        assert!(!brief.contains("**human:**"), "{brief}");
+        assert!(!brief.contains("5f4d1c2b9a"), "no raw member id: {brief}");
+        // The identity key is untouched, which is what `discuss_with` keys on.
+        assert!(unit
+            .comments
+            .iter()
+            .any(|c| c.author == "5f4d1c2b9a0000000000aa01"));
     }
 
     // --- Error swallowing + the drive loop ---

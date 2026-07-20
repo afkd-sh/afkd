@@ -794,6 +794,78 @@ fn trello_poll_claims_an_eligible_card_and_runs_it() {
     );
 }
 
+/// **Attribution, observed through the real binary.** A card whose thread carries
+/// comments from two distinct board members produces a `task.md` that names each of
+/// them, resolved from the actions' `memberCreator` (`fullName`, falling back to
+/// `username`) rather than the flat `**human:**` label or the raw `idMemberCreator`.
+/// The brief is copied out of the run's scratch dir by the `on_trigger` body —
+/// `AFKD_SCRATCH_DIR` is exported to every fire.
+///
+/// The two members are deliberately asymmetric: one has a `fullName` with non-ASCII
+/// text, the other only a `username`, so both legs of the resolution are observed in
+/// one brief. Bodies are multi-line/wide — the shapes that break a naive formatter.
+///
+/// Shares the ~10 s-settle spawn shape of `trello_poll_claims_an_eligible_card_and_runs_it`.
+#[test]
+fn trello_brief_names_each_commenter_from_the_board_members() {
+    // The claim re-read doubles as the comment thread the brief renders: our own
+    // claim marker (dropped as bookkeeping) plus two humans, whose order comes from
+    // their ObjectId timestamps, not their position here.
+    let forge = trello_forge_reread(&format!(
+        concat!(
+            r#"[{{"id":"{ours}","data":{{"text":"[afkd-claim] owner=afkd"}}}},"#,
+            r#"{{"id":"5f0000030000000000000003","idMemberCreator":"5f4d1c2b9a0000000000bb02","#,
+            r#""memberCreator":{{"username":"bjones"}},"#,
+            r#""data":{{"text":"disagree — the retry path already handles that 🙂"}}}},"#,
+            r#"{{"id":"5f0000020000000000000002","idMemberCreator":"5f4d1c2b9a0000000000aa01","#,
+            r#""memberCreator":{{"fullName":"Álvaro Pérez","username":"alvaro"}},"#,
+            r#""data":{{"text":"this breaks the retry path when the token expires:\n\n    GET /v1 401\n"}}}}]"#,
+        ),
+        ours = OURS
+    ));
+    let dir = dir_for_trello(
+        &forge,
+        "",
+        r#"if run_cmd "test ! -f done.marker" { run_cmd "cp \"$AFKD_SCRATCH_DIR/task.md\" brief.txt"; run_cmd "touch done.marker" }"#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(15));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        fired,
+        "the won claim never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let brief = std::fs::read_to_string(dir.path().join("brief.txt")).expect("brief copied out");
+    assert_eq!(
+        brief,
+        "Fix\n\ndo it\n\n## New comments\n\
+         \n**Álvaro Pérez:** this breaks the retry path when the token expires:\
+         \n\n    GET /v1 401\n\
+         \n**bjones:** disagree — the retry path already handles that 🙂\n",
+        "each commenter is named: fullName where present, username otherwise"
+    );
+    // Neither shape this replaced survives: no flat role label, no raw member id.
+    assert!(!brief.contains("**human:**"), "{brief}");
+    assert!(!brief.contains("5f4d1c2b9a"), "no raw member id: {brief}");
+    // The name resolution is pinned on the wire, not left to Trello's defaults.
+    // (The loopback routes on path alone, so the query is asserted off `target`.)
+    assert!(
+        forge.captured().iter().any(|c| {
+            c.method == "GET"
+                && c.path() == "/cards/CARD/actions"
+                && c.target
+                    .contains("memberCreator_fields=fullName%2Cusername")
+        }),
+        "the comment read asks for the creator fields the brief attributes with"
+    );
+}
+
 /// Claim lost → no fire, claim released: the re-read shows an **earlier**, still-live
 /// rival claim, so `won_claim` returns false, the claim comment is released
 /// (`DELETE …/actions/<id>/comments`), and no fire happens.

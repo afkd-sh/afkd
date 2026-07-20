@@ -299,6 +299,9 @@ impl BoardClient for TrelloClient {
             .agent
             .get(&format!("{}/cards/{card_id}/actions", self.base))
             .query("filter", "commentCard")
+            // Pin the creator fields the brief attributes with, so the resolution in
+            // `action_to_comment` does not depend on Trello's default action shape.
+            .query("memberCreator_fields", "fullName,username")
             .query("key", &self.key)
             .query("token", &self.token);
         let body = body(stage, req.call())?;
@@ -687,6 +690,13 @@ pub fn parse_posted(stage: &'static str, body: &str) -> Result<Comment, BoardErr
 }
 
 /// One comment action object → a [`Comment`] (skipped if it lacks an id/text).
+///
+/// The action carries both halves of the commenter: `idMemberCreator` (the
+/// identity key the claim path and `discuss_with` gate match on) and, under
+/// `memberCreator`, a human-readable name. The name resolves `fullName` →
+/// `username` → the raw id, mirroring `skills/trello/list_comments.py`; a blank
+/// field counts as absent, so an empty `fullName` degrades rather than rendering
+/// an empty attribution.
 fn action_to_comment(action: &Value) -> Option<Comment> {
     let id = action.get("id")?.as_str()?.to_string();
     let text = action.get("data")?.get("text")?.as_str()?.to_string();
@@ -695,11 +705,23 @@ fn action_to_comment(action: &Value) -> Option<Comment> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let creator = action.get("memberCreator");
+    let field = |name: &str| {
+        creator
+            .and_then(|m| m.get(name))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let author_name = field("fullName")
+        .or_else(|| field("username"))
+        .map(str::to_string)
+        .unwrap_or_else(|| author.clone());
     let posted_at = object_id_timestamp(&id).unwrap_or(UNIX_EPOCH);
     Some(Comment {
         id,
         text,
         author,
+        author_name,
         posted_at,
     })
 }
@@ -1057,8 +1079,51 @@ mod tests {
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/cards/CARD/actions");
         assert!(req.has_query("filter", "commentCard"));
+        // The creator fields the display name resolves from are pinned explicitly.
+        assert!(req.has_query("memberCreator_fields", "fullName,username"));
         assert!(req.has_query("key", "k"));
         assert!(req.has_query("token", "t"));
+    }
+
+    /// The id/name split the brief depends on: `author` is always the raw
+    /// `idMemberCreator` (what the claim path and `discuss_with` gate match on),
+    /// while `author_name` resolves `fullName` → `username` → the id. A blank
+    /// `fullName` counts as absent, so no comment ever renders `**:**`.
+    #[test]
+    fn a_comments_author_name_resolves_fullname_then_username_then_the_id() {
+        let cases = [
+            (
+                r#""memberCreator":{"fullName":"Álvaro Pérez","username":"alvaro"},"#,
+                "Álvaro Pérez",
+                "fullName wins",
+            ),
+            (
+                r#""memberCreator":{"fullName":"   ","username":"alvaro"},"#,
+                "alvaro",
+                "a blank fullName degrades to username",
+            ),
+            (
+                r#""memberCreator":{"username":"alvaro"},"#,
+                "alvaro",
+                "no fullName at all degrades to username",
+            ),
+            (
+                "",
+                "m1",
+                "no memberCreator at all degrades to the raw member id",
+            ),
+        ];
+        for (creator, expected, why) in cases {
+            let body = format!(
+                r#"[{{"id":"5f0000000000000000000001","idMemberCreator":"m1",{creator}
+                     "data":{{"text":"hi"}}}}]"#
+            );
+            let stub = Stub::serve(ok_json(&body));
+            let comments = stub.client("k", "t").card_comments("CARD").unwrap();
+            assert_eq!(comments[0].author_name, expected, "{why}");
+            // The identity key is untouched by the resolution, in every case.
+            assert_eq!(comments[0].author, "m1", "{why}");
+        }
     }
 
     #[test]

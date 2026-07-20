@@ -1039,12 +1039,18 @@ mod mock {
 
         /// Seed a comment on an issue/PR by `author`, updated `secs` after epoch.
         pub fn add_comment(&self, index: u64, id: u64, author: &str, secs: u64) {
+            self.add_comment_body(index, id, author, &format!("comment {id}"), secs);
+        }
+
+        /// Seed a comment with an explicit body — what the brief actually renders,
+        /// so an attribution test can carry real prose rather than `comment <id>`.
+        pub fn add_comment_body(&self, index: u64, id: u64, author: &str, body: &str, secs: u64) {
             lock(&self.comments)
                 .entry(index)
                 .or_default()
                 .push(IssueComment {
                     id,
-                    body: format!("comment {id}"),
+                    body: body.to_string(),
                     user: User {
                         login: author.to_string(),
                     },

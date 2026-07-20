@@ -72,8 +72,15 @@ pub struct Comment {
     pub id: String,
     /// The comment body.
     pub text: String,
-    /// The identity of whoever posted the comment.
+    /// The **member id** of whoever posted the comment (Trello's
+    /// `idMemberCreator`). This is an identity key, not a display string: the
+    /// claim path and the `discuss_with` gate match on it, so it is never
+    /// overwritten with a name — see [`author_name`](Self::author_name).
     pub author: String,
+    /// The commenter's display name, resolved best-available at parse time
+    /// (`fullName` → `username` → the raw member id, so it is never empty). Display
+    /// only — the brief attributes each comment with this; nothing gates on it.
+    pub author_name: String,
     /// When the comment was posted, as the board reports it. Claim lifetimes are
     /// measured from each claim's own post time, so this is read, never trusted
     /// against a local clock.
@@ -502,8 +509,24 @@ mod mock {
         /// Seed a pre-existing comment authored by an explicit member id — what the
         /// `discuss_with` tail gate keys its self/allowed decision on. Pass
         /// [`SELF_ID`] to seed a comment afkd authored, or a board member id to seed
-        /// a human's.
+        /// a human's. The display name defaults to the id, which is the real
+        /// parser's own fallback when the board names no `memberCreator`.
         pub fn seed_comment_by(&self, card: &str, id: &str, text: &str, author: &str, secs: u64) {
+            self.seed_comment_named(card, id, text, author, author, secs);
+        }
+
+        /// Seed a comment whose member id and display name differ — the real shape
+        /// of a board member's comment, and what an attribution test needs to tell
+        /// the identity key apart from the rendered name.
+        pub fn seed_comment_named(
+            &self,
+            card: &str,
+            id: &str,
+            text: &str,
+            author: &str,
+            author_name: &str,
+            secs: u64,
+        ) {
             lock(&self.cards)
                 .get_mut(card)
                 .expect("card exists")
@@ -512,6 +535,7 @@ mod mock {
                     id: id.to_string(),
                     text: text.to_string(),
                     author: author.to_string(),
+                    author_name: author_name.to_string(),
                     posted_at: UNIX_EPOCH + Duration::from_secs(secs),
                 });
         }
@@ -619,6 +643,7 @@ mod mock {
                 id: format!("c{secs}"),
                 text: text.to_string(),
                 author: SELF_ID.into(),
+                author_name: SELF_ID.into(),
                 posted_at: UNIX_EPOCH + Duration::from_secs(secs),
             };
             lock(&self.cards)

@@ -450,3 +450,44 @@ fn pr_review_faulting_run_applies_on_fail() {
         "on_fail cleared the assignees"
     );
 }
+
+/// **Attribution, observed through the real binary.** A PR whose thread carries
+/// comments from two distinct humans (plus the bot's own older word) produces a
+/// `task.md` that names each speaker, so an agent reading the brief can tell who
+/// asked for what. The brief is copied out of the run's scratch dir by the
+/// `on_trigger` body — `AFKD_SCRATCH_DIR` is exported to every fire — which is the
+/// only way to observe a file the trigger writes and the run then consumes.
+///
+/// The fixture is a real disagreeing thread: a multi-line body with an indented
+/// block, and a non-ASCII author/body — the shapes that break a naive formatter.
+#[test]
+fn pr_review_brief_attributes_each_comment_to_its_author() {
+    // Oldest-first on the wire is *not* the order they must render in: the bot's
+    // own comment is dropped, and `álvaro`'s later reply must follow `alice`'s.
+    let thread = concat!(
+        r#"[{"id":1,"body":"stale, already addressed","user":{"login":"alice"},"updated_at":"2026-06-01T00:00:00Z"},"#,
+        r#"{"id":2,"body":"shipping this now","user":{"login":"bot"},"updated_at":"2026-06-02T00:00:00Z"},"#,
+        r#"{"id":4,"body":"disagree — the retry path already handles that 🙂","user":{"login":"álvaro"},"updated_at":"2026-06-04T00:00:00Z"},"#,
+        r#"{"id":3,"body":"this breaks the retry path when the token expires:\n\n    GET /v1 401\n","user":{"login":"alice"},"updated_at":"2026-06-03T00:00:00Z"}]"#,
+    );
+    let forge = gitea_forge(GITEA_OPEN_PR, thread, GITEA_WON_REREAD);
+    let dir = dir_for_review(
+        &forge,
+        r#"on_claim { assign_me }"#,
+        r#"if run_cmd "test ! -f done.marker" { run_cmd "cp \"$AFKD_SCRATCH_DIR/task.md\" brief.txt"; run_cmd "touch done.marker" }"#,
+        gitea_review_config,
+    );
+
+    let out = run_observing(dir.path(), "done.marker");
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let brief = std::fs::read_to_string(dir.path().join("brief.txt")).expect("brief copied out");
+    assert_eq!(
+        brief,
+        "Address review feedback on PR #1.\n\n## New feedback\n\
+         \n**alice:** this breaks the retry path when the token expires:\
+         \n\n    GET /v1 401\n\
+         \n**álvaro:** disagree — the retry path already handles that 🙂\n",
+        "each new comment is attributed to its author, oldest-first, bot excluded"
+    );
+}
