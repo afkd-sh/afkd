@@ -87,7 +87,7 @@ impl ChannelLogSink {
 
     /// Transcribe one already-split physical line's bytes to a [`LogLine`] tagged with
     /// `node` and send it best-effort. Reads the clock once (per physical line), decodes
-    /// lossily, trims the single trailing `\r?\n`, and [`sanitize`]s the text.
+    /// lossily, trims the single trailing `\r?\n`, and [`sanitize_log_line`]s the text.
     fn send_one(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
@@ -95,7 +95,7 @@ impl ChannelLogSink {
             service: self.service.clone(),
             stream,
             stamp: self.clock.now_local(),
-            line: sanitize(trimmed),
+            line: sanitize_log_line(trimmed),
             node,
         };
         // Best-effort (ADR-0027): `try_send` returns immediately. A full bounded
@@ -125,7 +125,7 @@ impl LogSink for ChannelLogSink {
     /// Decompose `line` on every interior `\n` and transcribe **each physical line**
     /// separately (mirroring `StampingSink`), so no ring entry ever holds an embedded
     /// newline. For each physical line the clock is read once and the text is
-    /// [`sanitize`]d — the **universal, no-bypass printable-cell guarantee**: every
+    /// [`sanitize_log_line`]d — the **universal, no-bypass printable-cell guarantee**: every
     /// interactive line passes through this one inner sink, so the stored `line` is
     /// guaranteed free of ANSI escapes and embedded control bytes, and the corruption
     /// that desyncs `ratatui`'s cell model from the terminal cannot reach the log view.
@@ -155,7 +155,14 @@ impl LogSink for ChannelLogSink {
 /// - **All other C0 controls** (0x00–0x1F) **and DEL** (0x7F) are dropped — this is where
 ///   an *embedded* `\r` is neutralized in place, so `foo\rbar` renders as `foobar`.
 /// - Every other char — all printable Unicode, including multi-byte — passes unchanged.
-fn sanitize(s: &str) -> String {
+///
+/// **Public** because the live capture is not the only producer of ring text: the on-attach
+/// backfill reads a run's persisted `run.log` — raw child bytes, escapes and all — straight off
+/// disk, and must produce the *same* text this sink would have produced for the same source
+/// line. Sharing this one transform is what makes the two paths byte-identical (asserted by the
+/// `app::parity` log-text assertion) and is what lets the ring's [`LogSeam`](crate::LogSeam)
+/// key the backfill↔live overlap on content at all.
+pub fn sanitize_log_line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

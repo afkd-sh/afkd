@@ -484,7 +484,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         first.quitting,
         first.daemon_uptime_ms,
     );
-    // On a local attach, seed each not-busy service's run tree, activity peek, and log view
+    // On a local attach, seed **every** service's run tree, activity peek, and log view
     // from its latest persisted run on disk (ADR-0068/ADR-0063) — the durable files are the
     // only source (no daemon ring), read on demand before any live frame folds. A TCP client
     // has no filesystem path, so it stays live-only.
@@ -580,8 +580,8 @@ fn run_session(
                 Reconnect::Attached(attached) => {
                     // Reseed from the fresh stream (fresh cards, banner cleared) and loop. On a
                     // local reconnect the per-card run tree and log (ADR-0068/ADR-0063) are no
-                    // longer left empty to refill forward: they reseed from each not-busy
-                    // service's latest persisted run on disk, exactly as the initial attach does
+                    // longer left empty to refill forward: they reseed from every service's
+                    // latest persisted run on disk, exactly as the initial attach does
                     // — so a reconnect shows the latest run, not a blank board. The id-reset
                     // worry (a restarted daemon resets its per-service node ids, so a fresh live
                     // fire re-uses a backfilled run's low ids) is now handled by

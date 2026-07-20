@@ -57,8 +57,8 @@ pub use event::{ChannelReporter, ServiceEvent};
 pub use infoview::{info_view, InfoView};
 pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};
-pub use logring::{LogRing, LOG_RING_CAPACITY};
-pub use logsink::{ChannelLogSink, LogLine};
+pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY, SEAM_GUARD_LINES};
+pub use logsink::{sanitize_log_line, ChannelLogSink, LogLine};
 pub use logview::{log_view, LogView, Scrollbar};
 pub use model::{
     Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane, PendingConfirm,

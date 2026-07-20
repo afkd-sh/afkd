@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use afkd_engine::logclock::StampTime;
 
 use crate::event::ServiceEvent;
-use crate::logring::{LogEntry, LogRing};
+use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
 use crate::tracetree::TraceTree;
@@ -293,6 +293,12 @@ pub struct CardModel {
     /// view reads this. Fed one line per captured prefixed output / fault line,
     /// drop-oldest.
     pub log: LogRing,
+    /// The ring's idempotent key across the on-attach backfill→live seam (see [`LogSeam`]).
+    /// Armed by [`arm_log_seam`](DashboardModel::arm_log_seam) with the tail a **busy**
+    /// service's backfill just pushed, so the daemon's live replay of that same in-progress
+    /// run's trailing lines folds once, not twice. [`LogSeam::Disarmed`] at every other moment
+    /// — a not-busy service's `run.log` is final and can never re-stream.
+    pub log_seam: LogSeam,
     /// The service's bounded run tree (ADR-0068): folded from the `trace` frame stream
     /// the daemon fans over the wire (`DashboardModel::apply_trace`). Empty until the
     /// first trace event; refills forward on a reconnect (live-only attach). The
@@ -432,6 +438,8 @@ impl CardModel {
             last_error: None,
             busy_total: Duration::ZERO,
             log: LogRing::default(),
+            // Disarmed until a busy service's backfill arms it with the tail it pushed.
+            log_seam: LogSeam::default(),
             trace: TraceTree::default(),
             // The peek snapshot is populated on demand by `refresh_peek` (heartbeat /
             // toggle-open); a bare seed holds none.
@@ -3010,7 +3018,18 @@ impl DashboardModel {
     /// **frozen** view of *this* service, however, must have its anchor followed down by
     /// one per front-eviction so its content stays fixed under the ring's drop-oldest push
     /// (via [`LogScroll::on_evict`]).
+    ///
+    /// The card's [`LogSeam`] is consulted **first**: a line the on-attach backfill already
+    /// pushed from the in-progress `run.log` on disk, arriving a second time on the live wire,
+    /// is refused here — the ring's idempotent key, the log's analogue of the tree's same-id
+    /// `Opened` no-op. The backfill pushes through this same method and arms the seam *after*,
+    /// so it never filters itself.
     pub fn apply_log(&mut self, line: LogLine) {
+        if let Some(card) = self.card_mut(&line.service) {
+            if !card.log_seam.admit(&line.line) {
+                return;
+            }
+        }
         // Resolve whether the pushed ring is the currently-viewed one before taking the
         // mutable card borrow — `log_service` is `None` outside the log view, so a
         // background service (or the list/info views) never moves the anchor.
@@ -3076,6 +3095,16 @@ impl DashboardModel {
         // the just-folded node in the same frame the age above resets — no 1-frame/heartbeat
         // lag. Scoped and gated: a busy collapsed service short-circuits and pays nothing.
         self.refresh_peek_for(service);
+    }
+
+    /// Arm a service's log [`LogSeam`] with `texts` — the tail its on-attach backfill just
+    /// pushed, oldest → newest. Called once per **busy** backfilled service *after* its pushes,
+    /// so the guard covers only the live replay that follows; a not-busy service is never armed
+    /// (its `run.log` is final and can never re-stream). No-op for an unknown service name.
+    pub fn arm_log_seam(&mut self, service: &str, texts: Vec<String>) {
+        if let Some(card) = self.card_mut(service) {
+            card.log_seam.arm(texts);
+        }
     }
 
     /// Seed a service's list `Liveness` last-output anchor to a **recorded** time (ADR-0030), the

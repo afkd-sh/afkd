@@ -1454,12 +1454,56 @@ fn top_busy_reattach_backfills_the_in_progress_tree() {
     detach_and_drain(cold, daemon);
 }
 
+/// The busy-at-attach **log** backfill: the same mid-fire attach
+/// must also recover the run's pre-attach `run.log` scrollback — the field symptom was a fully
+/// populated Tree pane beside a completely empty `Log · all`. The wedged fire printed `PREMARK`
+/// *before* the cold client attached and then parked on `cat wedge.fifo`, so nothing whatever
+/// streams live: a `PREMARK` line in the log pane can only have come from the on-attach tail of
+/// `run.log` on disk. Asserted on the **bare** `PREMARK` token: the command text renders as
+/// `echo PRE''MARK` (shell quotes and all) everywhere it appears — the tree node label and the
+/// log's own `run_cmd:` narration — so only `echo`'s real *output* line spells it contiguously,
+/// and the assertion cannot be satisfied by a mere mention of the command.
+#[test]
+fn top_busy_reattach_backfills_the_in_progress_log() {
+    let (dir, fifo, daemon) = wedged_busy_daemon();
+
+    let cold = attach_and_expand(dir.path());
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("busy")),
+        "the cold client never rendered the busy row; last screen:\n{}",
+        cold.screen()
+    );
+    cold.send(b"j");
+    cold.send(b"o");
+    // The split run view's log pane holds the pre-attach output line, stamped and `[busy]`-tagged
+    // as the persisted transcript wrote it.
+    assert!(
+        cold.wait_until(BUDGET, |s| s.contains("Tab switch")
+            && s.contains("PREMARK")),
+        "the cold busy-attach log pane never backfilled the pre-attach run.log; \
+         last screen:\n{}",
+        cold.screen()
+    );
+    // Exactly once — the backfill folded the tail once, and the seam guard neither doubled it
+    // nor swallowed it.
+    let screen = cold.screen();
+    assert_eq!(
+        screen.matches("PREMARK").count(),
+        1,
+        "the backfilled output line renders once; screen:\n{screen}",
+    );
+
+    release_wedge(&fifo);
+    detach_and_drain(cold, daemon);
+}
+
 /// No duplication across the backfill→live seam: after the cold busy
 /// attach backfills the in-progress tree, releasing the wedge closes the leaf **live**. The
 /// disk-backfilled node must NOT double (its `Opened` is on disk *and*, in the overlap window,
 /// on the live channel), and the in-progress leaf must transition to **closed in place**, not
-/// spawn a duplicate sibling. Guards the log seam too: the busy log is deliberately not
-/// backfilled, so no doubled line appears.
+/// spawn a duplicate sibling. Guards the **log** seam the same way: the busy log IS backfilled
+/// now, and the daemon re-streams that same run's trailing lines live, so the ring's `LogSeam`
+/// must fold the overlap once — `PREMARK` appears exactly once in the log pane, not twice.
 #[test]
 fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     let (dir, fifo, daemon) = wedged_busy_daemon();
@@ -1509,6 +1553,14 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
         screen.matches("⚙︎ cat wedge").count(),
         1,
         "the wedged leaf closed in place, not as a new sibling; screen:\n{screen}",
+    );
+    // Nor is the backfilled **log** line doubled across the same seam: `PREMARK` came off disk
+    // at attach, and the daemon kept streaming that same run live through the drain. The command
+    // text spells `PRE''MARK` everywhere it is *mentioned*, so this counts only `echo`'s output.
+    assert_eq!(
+        screen.matches("PREMARK").count(),
+        1,
+        "the backfilled log line must appear once, not doubled across the seam; screen:\n{screen}",
     );
 
     detach_and_drain(cold, daemon);

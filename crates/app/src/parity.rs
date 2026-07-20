@@ -4,7 +4,7 @@
 //! stream kept — and each slipped through because every surface was tested in isolation with
 //! a single-line `foo`/`bar` fixture, so the tests encoded the same blind spots as the code.
 //!
-//! This module is the fix: two parity assertions over **one shared, adversarial** fixture.
+//! This module is the fix: parity assertions over **shared, adversarial** fixtures.
 //! They assert the two surfaces read the *same* value, not two hand-written expected strings —
 //! so a future change that reformats one surface without the other fails here.
 //!
@@ -17,6 +17,10 @@
 //!    *separate* run dirs, so the multi-run on-attach backfill must union them into the same
 //!    tree the live stream built across those dirs; the single-latest-dir backfill dropped the
 //!    init subtree on every restart.
+//! 4. [`backfilled_log_text_equals_live_folded_log_text`] — the same source **bytes** fanned to
+//!    the live capture and to the run's `run.log` must reach the ring as byte-identical text, so
+//!    a mid-fire attach's backfilled scrollback reads exactly as the live stream would have
+//!    rendered it (and so the ring's content-keyed seam can match at all).
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -531,5 +535,127 @@ fn multi_run_backfill_union_equals_live_union() {
         log,
         vec!["[selfupdate] fire-line"],
         "the log backfill stays latest-run-only while the tree unions both runs"
+    );
+}
+
+/// The **shared** realistic/adversarial raw child-output bytes both log surfaces fold — the
+/// exact bytes a fire's capture hands its sink, before any stamping or sanitizing. It covers
+/// the classes a plain `foo\n` fixture hides:
+///
+/// - a narration-tagged line (the `[service]` tag the transcript keeps verbatim),
+/// - an **ANSI-SGR-coloured** line (cargo's real output),
+/// - a **wide/unicode** path plus emoji,
+/// - a **tab** and an **embedded `\r`** (a progress bar's in-place redraw),
+/// - an **empty** line,
+/// - a very **long** line (past any pane width),
+/// - a **multi-line** write (one `write_line` carrying interior `\n`s, which both paths must
+///   decompose into one entry per physical line),
+/// - and a final **unterminated** line (a run killed mid-write).
+fn log_fixture() -> Vec<&'static [u8]> {
+    vec![
+        b"[web] cargo build --release\n",
+        b"\x1b[1m\x1b[32m   Compiling\x1b[0m afkd-engine v0.1.0\n",
+        "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd\n".as_bytes(),
+        b"col1\tcol2\rcol3\n",
+        b"\n",
+        b"warning: unused variable `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`\n",
+        b"error[E0308]: mismatched types\n  --> src/main.rs:4:5\n   |\n4  |     42\n",
+        b"[web] cat wedge.fifo",
+    ]
+}
+
+#[test]
+fn backfilled_log_text_equals_live_folded_log_text() {
+    // Criterion 4: the ring is fed from two places — the live `ChannelLogSink`
+    // capture, and the on-attach backfill re-reading the run's persisted `run.log`. Both fold
+    // the *same* source bytes, so both must produce the same ring text; anything else means a
+    // mid-fire attach renders a line differently from the client that watched it stream, and
+    // the seam's content key could never match.
+    //
+    // The two are driven off ONE fan-out: a real `RunFileTee` whose primary is the live
+    // `ChannelLogSink` and whose file half is the real `StampingSink` writing this run's
+    // `run.log` — exactly the daemon's own wiring. Fold the live channel into one model, and
+    // the file (via the real on-attach backfill) into another; assert the texts are identical.
+    use std::sync::mpsc;
+    use std::sync::Arc;
+
+    use afkd_engine::log::{LogSink, LogStream, RunFileTee};
+    use afkd_engine::logclock::LogClock;
+    use afkd_tui::ChannelLogSink;
+
+    /// A fixed-instant clock: the *stamps* deliberately differ between the two paths (two
+    /// independent clock reads in production), so pinning one keeps the fixture deterministic
+    /// while the assertion stays on the text.
+    struct FixedClock(StampTime);
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+
+    let clock = Arc::new(FixedClock(stamp())) as Arc<dyn LogClock>;
+    let (tx, rx) = mpsc::sync_channel(256);
+    let live_sink = Arc::new(ChannelLogSink::new("web", tx, Arc::clone(&clock)));
+    let tee = RunFileTee::new(Arc::clone(&clock), live_sink as Arc<dyn LogSink>);
+
+    // The run on disk: a real (in-progress) run dir with a `trace.jsonl` beside the `run.log`
+    // the tee writes, so the backfill's real-run filter keeps it.
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir = run_dir(home.path(), "web", "260716-175936-m");
+    write_trace_jsonl(&dir, &parity_events());
+    tee.install(Box::new(
+        std::fs::File::create(dir.join(RUN_LOG_FILE)).expect("create run.log"),
+    ));
+    for bytes in log_fixture() {
+        tee.write_line(LogStream::Stdout, bytes);
+    }
+    tee.clear();
+    set_mtime(&dir, 2_000);
+
+    // Live: drain the capture channel through the same fold the wire client runs.
+    let mut live = seed_model("web");
+    for line in rx.try_iter() {
+        live.apply_log(line);
+    }
+
+    // Backfill: fold the very same run's `run.log` off disk through the real on-attach path.
+    let mut backfill = seed_model("web");
+    backfill_latest_runs(
+        &mut backfill,
+        &[service_state_busy("web", 4200)],
+        Some(home.path()),
+    );
+
+    let texts = |model: &DashboardModel| -> Vec<String> {
+        model
+            .cards
+            .iter()
+            .find(|c| c.name == "web")
+            .expect("card")
+            .log
+            .iter()
+            .map(|e| e.text.clone())
+            .collect()
+    };
+    let live_texts = texts(&live);
+    let backfill_texts = texts(&backfill);
+
+    // Not a trivially-equal pair of empty rings, and the multi-line write really was split.
+    assert!(
+        live_texts.len() > log_fixture().len(),
+        "the multi-line write decomposed into more entries than writes: {live_texts:?}",
+    );
+    assert_eq!(
+        live_texts, backfill_texts,
+        "the same source bytes reach the ring as the same text on both the live and the \
+         backfill path",
+    );
+    // Both paths yield printable-cell text: no escape, no embedded control byte, no newline.
+    assert!(
+        backfill_texts.iter().all(|t| !t.contains('\u{1b}')
+            && !t.contains('\r')
+            && !t.contains('\t')
+            && !t.contains('\n')),
+        "the backfilled text is printable-cell, like the live path's: {backfill_texts:?}",
     );
 }

@@ -22,12 +22,11 @@
 //! node neither doubles nor wipes. The same fold also handles the daemon-restart re-mint (a
 //! genuinely different node under a reused id resets the stale tree).
 //!
-//! **The log tail stays not-busy-only.** The log ring has no idempotent key
-//! (`DashboardModel::apply_log` unconditionally pushes), so backfilling a busy service's
-//! in-progress `run.log` and then streaming its live tail would double every seam line — the
-//! exact double-fold the tree's id-fold avoids. A not-busy service's `run.log` is final and
-//! will never re-stream, so its tail is safe; a busy service's log keeps its live-only
-//! forward-fill.
+//! **The log tail is backfilled for every service too**, with the same overlap made safe by the
+//! ring's own idempotent key: [`LogSeam`]. A busy service's backfill arms the seam with the tail
+//! it just pushed, so the daemon's live replay of that same in-progress run's trailing lines
+//! folds once, not twice — the log's analogue of the tree's same-id `Opened` no-op. A not-busy
+//! service's `run.log` is final and can never re-stream, so its backfill arms nothing.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
 //! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
@@ -37,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use afkd_engine::log::LogStream;
-use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY};
+use afkd_tui::{sanitize_log_line, DashboardModel, LogLine, LOG_RING_CAPACITY};
 
 use crate::logfile::{self, RUN_LOG_FILE};
 use crate::proto::ServiceState;
@@ -55,8 +54,8 @@ use crate::RUNS_SUBDIR;
 const TREE_BACKFILL_RUNS: usize = 8;
 
 /// Fold each service's latest persisted run(s) into `model` from the daemon's
-/// `~/.afkd/runs` on disk (ADR-0068) — the tree for every service (busy included), the log
-/// tail only for a not-busy one. Called on the initial local attach and every local
+/// `~/.afkd/runs` on disk (ADR-0068) — the tree **and** the log tail for every service, busy
+/// included. Called on the initial local attach and every local
 /// reconnect, after `seed_from_snapshot` builds the empty cards and before the drive loop
 /// consumes any wire frame — so backfilled content precedes live content in both the tree
 /// (lower ids first) and the ring (older stamps first). `home` is `None` when no home anchor
@@ -96,25 +95,34 @@ pub(crate) fn backfill_latest_runs(
         // an abandoned trace-less dir (a minted-but-never-written arming/force-fire dir, newest
         // by mtime) is already excluded, so the log never anchors on an empty dir and renders
         // nothing while the tree shows the real run (Bug A). Latest run only (the tree's
-        // multi-run union is a tree concern; the log stays "what just happened"), and only for a
-        // **not-busy** service: the log ring has no idempotent key, so backfilling a busy
-        // service's in-progress `run.log` then streaming its live tail would double every seam
-        // line. A busy service's log keeps its live-only forward-fill. The stamp is split off for
-        // correct time rendering; the `[service]`/narration tag stays as the persisted transcript
-        // wrote it (re-running it through the live sink would re-time / re-stamp it).
-        if !busy {
-            if let Some(run_dir) = real_runs.last() {
-                for (stamp, line) in
-                    logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY)
-                {
-                    model.apply_log(LogLine {
-                        service: svc.name.clone(),
-                        stream: LogStream::Stdout,
-                        stamp,
-                        line,
-                        node: None,
-                    });
-                }
+        // multi-run union is a tree concern; the log stays "what just happened"), for **every**
+        // service, busy included: a client attaching mid-fire must see the scrollback that already
+        // exists on disk, not an empty pane that only fills if the in-flight step happens to speak
+        // again. The overlap a busy service's live tail then replays is made safe by the ring's own
+        // idempotent key — the `LogSeam` armed below. The stamp is split off for correct time
+        // rendering; the `[service]`/narration tag stays as the persisted transcript wrote it
+        // (re-running it through the live sink would re-time / re-stamp it), but the text *is*
+        // passed through the live path's `sanitize_log_line` so one source line yields
+        // byte-identical ring text on both paths — which is what lets the seam key on content.
+        if let Some(run_dir) = real_runs.last() {
+            let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
+            let mut texts = Vec::with_capacity(tail.len());
+            for (stamp, line) in tail {
+                let line = sanitize_log_line(&line);
+                texts.push(line.clone());
+                model.apply_log(LogLine {
+                    service: svc.name.clone(),
+                    stream: LogStream::Stdout,
+                    stamp,
+                    line,
+                    node: None,
+                });
+            }
+            // Only a **busy** service's run can still re-stream, so only it arms the seam guard:
+            // the not-busy path is unchanged, and a genuinely repeated line there is never
+            // swallowed. Armed *after* the pushes, so the backfill never filters itself.
+            if busy {
+                model.arm_log_seam(&svc.name, texts);
             }
         }
         // Seed the list `Liveness` last-output anchor, overriding the `now` stamp the replayed
@@ -613,28 +621,151 @@ mod tests {
         );
     }
 
+    /// One physical `run.log` line as `StampingSink` writes it: the fixed 19-byte civil stamp,
+    /// a space, then the raw text.
+    fn stamped(text: &str) -> String {
+        format!("260714 09:30:15.250 {text}\n")
+    }
+
+    /// An **adversarial** in-progress `run.log`: its raw (unsanitized) physical lines and the
+    /// ring text each must fold to. Covers the classes a real mid-fire transcript carries —
+    /// a narration tag, an ANSI-SGR-coloured line, a wide/unicode path, a tab + an embedded
+    /// `\r`, an empty line, a very long line — plus a final **unterminated** line (a run killed
+    /// mid-write). The expected texts are derived from the same fixture, never hand-written.
+    fn adversarial_log() -> (String, Vec<String>) {
+        let raw = [
+            "[web] cargo build --release".to_string(),
+            "\u{1b}[31merror\u{1b}[0m: could not compile `afkd`".to_string(),
+            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_string(),
+            "col1\tcol2\rcol3".to_string(),
+            String::new(),
+            format!("warning: unused variable `{}`", "x".repeat(400)),
+        ];
+        let mut body: String = raw.iter().map(|l| stamped(l)).collect();
+        // A killed run's final partial line: stamped, but never newline-terminated.
+        body.push_str(&stamped("[web] cat wedge.fifo").replace('\n', ""));
+        let mut texts: Vec<String> = raw.iter().map(|l| sanitize_log_line(l)).collect();
+        texts.push("[web] cat wedge.fifo".into());
+        (body, texts)
+    }
+
     #[test]
-    fn a_busy_service_log_is_not_backfilled() {
-        // The deliberate asymmetry: a busy service's in-progress tree is seeded but its
-        // `run.log` is **not** — the log ring has no idempotent key, so backfilling it then
-        // streaming the live tail would double every seam line. Tree non-empty, log empty.
+    fn a_busy_service_backfills_its_in_progress_log() {
+        // A service firing at attach now has its in-progress `run.log` folded
+        // into the ring, so a client attaching mid-fire sees the scrollback that already exists
+        // on disk instead of an empty pane. The fixture is adversarial (escapes, wide unicode,
+        // tab/embedded `\r`, empty, very long, unterminated), and the expectation is *derived*
+        // from it through the live path's own `sanitize_log_line` — not hand-written.
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
-        std::fs::write(
-            run_dir.join(RUN_LOG_FILE),
-            "260714 09:30:15.250 [web] mid-fire line\n",
-        )
-        .expect("write log");
+        let (body, want) = adversarial_log();
+        std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
 
         let mut model = model_with_card("web");
         backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
-        assert_eq!(card.trace.len(), 3, "the busy tree is seeded");
+        assert_eq!(card.trace.len(), 3, "the busy tree is still seeded");
+        let got: Vec<String> = card.log.iter().map(|e| e.text.clone()).collect();
         assert_eq!(
-            card.log.len(),
-            0,
-            "the busy log is withheld (no idempotent ring key)"
+            got, want,
+            "the busy log matches the on-disk tail, sanitized"
+        );
+        // The control bytes the live path strips never reach the ring on this path either.
+        assert!(
+            got.iter()
+                .all(|t| !t.contains('\u{1b}') && !t.contains('\r') && !t.contains('\t')),
+            "every backfilled line is printable-cell text: {got:?}",
+        );
+    }
+
+    #[test]
+    fn a_busy_log_backfill_then_live_overlap_is_idempotent() {
+        // The live tail continues from the backfilled scrollback with no duplicate at the
+        // seam. Backfill an in-progress `run.log`, then fold the last three of its lines again
+        // **through the live path's shape** (a fresh `LogLine` with a *different* stamp and a
+        // `node`, as the wire fold mints — so nothing but the text can match), then two
+        // genuinely new lines. The ring must read exactly `tail ++ new`.
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
+        let (body, tail) = adversarial_log();
+        std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+
+        // The `[register, disk-read]` overlap: the daemon re-streams the tail's last three
+        // lines, then the fire speaks again.
+        let live = |text: &str| LogLine {
+            service: "web".into(),
+            stream: LogStream::Stdout,
+            stamp: StampTime {
+                second: 59,
+                millis: 999,
+                ..stamp()
+            },
+            line: text.to_string(),
+            node: Some(3),
+        };
+        let new = ["EOF on wedge.fifo".to_string(), "[web] done".to_string()];
+        for text in tail[tail.len() - 3..].iter().chain(new.iter()) {
+            model.apply_log(live(text));
+        }
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        let got: Vec<String> = card.log.iter().map(|e| e.text.clone()).collect();
+        let want: Vec<String> = tail.iter().chain(new.iter()).cloned().collect();
+        assert_eq!(
+            got, want,
+            "the replayed overlap folded once — nothing doubled, nothing lost, order kept",
+        );
+    }
+
+    #[test]
+    fn a_quiet_busy_service_still_shows_its_pre_attach_log() {
+        // A quiet in-flight step (a long poll producing no output) streams nothing after
+        // attach, yet the pane is not empty — the pre-attach transcript is on the ring, and the
+        // armed seam guard never eats it.
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
+        let (body, want) = adversarial_log();
+        std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+        // Not one live line folds — the fire is parked.
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert!(!card.log.is_empty(), "the quiet busy pane is not empty");
+        assert_eq!(
+            card.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>(),
+            want,
+        );
+    }
+
+    #[test]
+    fn a_not_busy_service_arms_no_seam_guard() {
+        // A not-busy service's `run.log` is final
+        // and can never re-stream, so its backfill arms nothing — a live line whose text equals
+        // a backfilled one is a *genuine* repeat and is admitted, never swallowed.
+        let home = tempfile::tempdir().expect("tempdir");
+        write_run(home.path(), "web", "260714-093015"); // hello / bye
+
+        let mut model = model_with_card("web");
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        model.apply_log(LogLine {
+            service: "web".into(),
+            stream: LogStream::Stdout,
+            stamp: stamp(),
+            line: "[web] hello".into(),
+            node: None,
+        });
+
+        let card = model.cards.iter().find(|c| c.name == "web").expect("card");
+        assert_eq!(
+            card.log.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            vec!["[web] hello", "[web] bye", "[web] hello"],
+            "the not-busy path arms no guard, so a genuine repeat survives",
         );
     }
 
