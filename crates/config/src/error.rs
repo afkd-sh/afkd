@@ -927,13 +927,13 @@ pub enum ConfigError {
     /// resolved kind declares (ADR-0072 §8). Distinct from
     /// [`Self::UnknownSandbox`]/[`Self::UnknownService`], which fire when the
     /// namespace is known but the name in it is not. Kind-scoped: `kind` names the
-    /// registry judged (`sandbox`/`service`), so `bar` may be unknown for sandboxes
-    /// yet known for services. `suggestion` is unused this change (segment-wise
-    /// did-you-mean is step 4), reserved so the render arms treat it like the
-    /// sibling typo-faults.
+    /// registry judged (`sandbox`/`service`/`const`/`map`), so `bar` may be unknown
+    /// for sandboxes yet known for services. `suggestion` is unused this change
+    /// (segment-wise did-you-mean is step 4), reserved so the render arms treat it
+    /// like the sibling typo-faults.
     #[error("unknown namespace `{namespace}` for {kind} `{name}` (line {line})")]
     UnknownNamespace {
-        /// The registry judged: `sandbox` or `service`.
+        /// The registry judged: `sandbox`, `service`, `const`, or `map`.
         kind: &'static str,
         /// The bare name written after the `::`.
         name: String,

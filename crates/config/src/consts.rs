@@ -93,6 +93,24 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     let defs = collect_defs(raw, &mut errors);
     // The defined names, for `did you mean …?` suggestions on an undefined ref.
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
+    // The namespaces some `const` / some `map` declares (ADR-0072 §8): a qualified
+    // `@ns::…` reference is `UnknownNamespace` unless the leading segment is a member
+    // of the matching per-kind registry. Kind-scoped, exactly as step 2's
+    // sandbox/service registries — `foo` may host a const yet no map.
+    // Owned (not borrowed from `raw`) so the sets coexist with phase 3's `&mut raw`
+    // walk, exactly as `collect_maps` snapshots the map namespace.
+    let const_namespaces: HashSet<String> = raw
+        .consts
+        .iter()
+        .map(|c| c.item.namespace.clone())
+        .filter(|ns| !ns.is_empty())
+        .collect();
+    let map_namespaces: HashSet<String> = raw
+        .maps
+        .iter()
+        .map(|m| m.item.namespace.clone())
+        .filter(|ns| !ns.is_empty())
+        .collect();
     // Each const's declaration point in merged order (first occurrence wins on a
     // duplicate name, matching `collect_defs`), so phase 3 can reject a body reference
     // that precedes it.
@@ -105,7 +123,7 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     let map_data = collect_maps(raw);
 
     // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
-    let (resolved, cyclic) = resolve_defs(&defs, &names, env, &mut errors);
+    let (resolved, cyclic) = resolve_defs(&defs, &names, &const_namespaces, env, &mut errors);
 
     // Phase 3: substitute the merged tree.
     let mut resolver = MapResolver {
@@ -114,6 +132,8 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
         env,
         maps: &map_data,
         decl_order: &decl_order,
+        const_namespaces: &const_namespaces,
+        map_namespaces: &map_namespaces,
         resolving: HashSet::new(),
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
@@ -197,6 +217,7 @@ fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
 fn resolve_defs(
     defs: &HashMap<String, ConstDef>,
     names: &[&str],
+    const_namespaces: &HashSet<String>,
     env: &dyn EnvLookup,
     errors: &mut Vec<Finding>,
 ) -> (HashMap<String, Vec<String>>, HashSet<String>) {
@@ -205,6 +226,7 @@ fn resolve_defs(
         resolved: HashMap::new(),
         stack: Vec::new(),
         cyclic: HashSet::new(),
+        const_namespaces,
         env,
     };
     // Resolving is memoized and order-independent, so simply touching every name
@@ -253,6 +275,20 @@ enum Lookup {
     },
     /// The name is part of an already-reported reference cycle.
     Cycle,
+    /// A qualified `@ns::…` reference (ADR-0072 §8) whose leading namespace segment
+    /// no definition of the resolved kind declares. Kind-scoped: `kind` is `"const"`
+    /// for a `@ns::NAME` reference, `"map"` for a `@{ns::MAP:key}` one — the same
+    /// per-kind registry step 2 uses for sandbox/service. Distinct from
+    /// [`Lookup::Undefined`] (a known namespace missing the name), so the fault names
+    /// the *namespace*, not a typo'd const/map.
+    UnknownNamespace {
+        /// The registry judged: `"const"` or `"map"`.
+        kind: &'static str,
+        /// The unresolved namespace segment (before the `::`).
+        namespace: String,
+        /// The bare name written after the `::` (the const name, or the map name).
+        name: String,
+    },
     /// A `@{run:…}` reference to the finishing run's facts (ADR-0064) — a **reserved**
     /// namespace this pass deliberately leaves literal (like [`Lookup::Cycle`]'s
     /// literal survival, but never faulted). It is resolved downstream by the vendor
@@ -399,6 +435,80 @@ fn classify_map<'a>(maps: &'a MapData, name: &str) -> MapClass<'a> {
     }
 }
 
+/// Classify a `@{ns::…}` reference against the map namespace with the namespace
+/// already split off (ADR-0072 §9). The analogue of [`classify_map`] for the
+/// qualified form: `map_full` is the whole `ns::MAP` name (maps are keyed by their
+/// full literal, matching [`collect_maps`]), `key` the surviving single-colon tail.
+/// There is no `env` fall-through — a qualified `foo::MAP` is a real map or nothing.
+fn classify_map_ns<'a>(maps: &'a MapData, map_full: &str, key: &str) -> MapClass<'a> {
+    let Some(map) = maps.maps.get(map_full) else {
+        return MapClass::NotAMap;
+    };
+    if let Some((atoms, site)) = map.entries.get(key) {
+        return MapClass::Value { atoms, site };
+    }
+    let candidates: Vec<&str> = map.keys.iter().map(String::as_str).collect();
+    MapClass::MissingKey {
+        map: map_full.to_string(),
+        key: key.to_string(),
+        suggestion: suggest::nearest(key, &candidates),
+    }
+}
+
+/// The classification of a reference name's leading `ns::` segment (ADR-0072 §1).
+/// Computed **before** any single-colon dispatch (`env:`/`run:`/`MAP:`), so a `::`
+/// pair always wins over a lone `:` and the reserved forms stay reserved.
+enum NsForm<'a> {
+    /// No leading `::` — run the existing single-colon dispatch verbatim.
+    Plain,
+    /// `ns::NAME` — a qualified const reference.
+    Const { ns: &'a str, bare: &'a str },
+    /// `ns::MAP:key` — a qualified map reference (§9).
+    Map {
+        ns: &'a str,
+        map: &'a str,
+        key: &'a str,
+    },
+    /// A leading `::` that is not a valid qualified form (empty/non-ident segment,
+    /// `a::b::c`, `ns::`). Left literal, never a new fault (§2).
+    Malformed,
+}
+
+/// Whether `s` is exactly today's const identifier `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Classify `name`'s leading namespace segment (ADR-0072 §1). The `::`-before-`:`
+/// rule made concrete: the **first** `:` decides — a lone `:` is [`NsForm::Plain`]
+/// (env/run/map keep their existing path), a doubled `::` splits the namespace off
+/// first, then the surviving single `:` splits map from key (§9). A `:` is ASCII, so
+/// byte indexing stays UTF-8-safe.
+fn classify_ns(name: &str) -> NsForm<'_> {
+    let Some(i) = name.find(':') else {
+        return NsForm::Plain;
+    };
+    if name.as_bytes().get(i + 1) != Some(&b':') {
+        return NsForm::Plain; // a lone first `:` — reserved/map, untouched.
+    }
+    let ns = &name[..i];
+    let rest = &name[i + 2..];
+    if !is_ident(ns) || rest.contains("::") {
+        return NsForm::Malformed; // empty/non-ident ns, or a second `::` (`a::b::c`).
+    }
+    match rest.split_once(':') {
+        Some((map, key)) if is_ident(map) => NsForm::Map { ns, map, key },
+        Some(_) => NsForm::Malformed,
+        None if is_ident(rest) => NsForm::Const { ns, bare: rest },
+        None => NsForm::Malformed,
+    }
+}
+
 /// The lookup seam the substitution primitives call to resolve a referenced
 /// name — a plain map read in phase 3, an on-demand DFS in phase 2.
 trait Resolver {
@@ -430,6 +540,12 @@ struct MapResolver<'a> {
     /// Each const's declaration point in merged order, for the declare-before-use
     /// check on a body reference (ADR-0051).
     decl_order: &'a HashMap<String, usize>,
+    /// The namespaces some `const` declares, for the `@ns::NAME` unknown-namespace
+    /// check (ADR-0072 §8).
+    const_namespaces: &'a HashSet<String>,
+    /// The namespaces some `map` declares, for the `@{ns::MAP:key}` unknown-namespace
+    /// check (ADR-0072 §8, §9).
+    map_namespaces: &'a HashSet<String>,
     /// The `@{MAP:key}` references currently being resolved — a cycle bound. A
     /// pathological self/mutual map value (`map m { a "@{m:a}" }`, out of scope §14)
     /// leaves the ref literal via [`Lookup::Cycle`] rather than recursing forever.
@@ -444,28 +560,44 @@ impl Resolver for MapResolver<'_> {
         names: &[&str],
         errors: &mut Vec<Finding>,
     ) -> Lookup {
+        // A qualified `@ns::…` reference (ADR-0072 §1) is classified **before** any
+        // single-colon dispatch, so `::` always wins over a lone `:` and the reserved
+        // `env:`/`run:`/`MAP:` forms stay reserved.
+        match classify_ns(name) {
+            NsForm::Const { ns, bare } => {
+                if !self.const_namespaces.contains(ns) {
+                    return Lookup::UnknownNamespace {
+                        kind: "const",
+                        namespace: ns.to_string(),
+                        name: bare.to_string(),
+                    };
+                }
+                // Known namespace: resolve the full literal `name` through the const
+                // tail — never as a map/env/run — since `defs` keys by full literal.
+                return self.resolve_const(name, ref_order);
+            }
+            NsForm::Map { ns, map, key } => {
+                if !self.map_namespaces.contains(ns) {
+                    return Lookup::UnknownNamespace {
+                        kind: "map",
+                        namespace: ns.to_string(),
+                        name: map.to_string(),
+                    };
+                }
+                // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`).
+                let map_full = format!("{ns}::{map}");
+                return self.resolve_map(&map_full, key, name, names, errors);
+            }
+            NsForm::Malformed => return Lookup::Undefined, // literal survival (§2).
+            NsForm::Plain => {}
+        }
         // The map namespace is checked **before** env so a `map env` entry shadows a
         // real environment variable of the same name (ADR-0061 §5, map first).
         match classify_map(self.maps, name) {
             MapClass::Value { atoms, site } => {
-                // Clone the value + site out so the `MapData` borrow drops before the
-                // recursive resolve of the value's own `@{env:…}`/`@{CONST}` refs.
                 let atoms = atoms.to_vec();
-                let site = Site {
-                    file: site.file.clone(),
-                    line: site.line,
-                    // A map entry value is a definition-side reference: its own
-                    // `@{CONST}` stays order-free (§5, the value resolves once here).
-                    order: None,
-                };
-                if !self.resolving.insert(name.to_string()) {
-                    return Lookup::Cycle; // already resolving `name` — a map value cycle.
-                }
-                // Resolve the entry's own references, pointing faults at the entry's
-                // line (§7: an entry's `@{env:…}`/`@{CONST}` resolves once, here).
-                let resolved = splice_atoms(&atoms, self, names, &site, errors);
-                self.resolving.remove(name);
-                return Lookup::Found(resolved);
+                let site = clone_def_site(site);
+                return self.resolve_map_value(name, &atoms, site, names, errors);
             }
             MapClass::MissingKey {
                 map,
@@ -488,6 +620,16 @@ impl Resolver for MapResolver<'_> {
         if let Some(reserved) = run_lookup(name) {
             return reserved;
         }
+        self.resolve_const(name, ref_order)
+    }
+}
+
+impl MapResolver<'_> {
+    /// The const-resolution tail shared by the plain path and a qualified `ns::NAME`:
+    /// a cyclic name stays literal, a body forward-reference is `BeforeDeclared`
+    /// (ADR-0051), else the resolved atoms or `Undefined`. `name` is the full literal
+    /// key (`ns::NAME` for a qualified reference, matching `defs`/`resolved`).
+    fn resolve_const(&self, name: &str, ref_order: Option<usize>) -> Lookup {
         if self.cyclic.contains(name) {
             return Lookup::Cycle;
         }
@@ -505,6 +647,66 @@ impl Resolver for MapResolver<'_> {
             None => Lookup::Undefined,
         }
     }
+
+    /// Classify and resolve a qualified `@{ns::MAP:key}` reference (§9). `cycle_key`
+    /// is the whole reference name, guarding a pathological map-value cycle exactly as
+    /// the plain path does; a known namespace but absent map/key faults symmetrically
+    /// with the plain form.
+    fn resolve_map(
+        &mut self,
+        map_full: &str,
+        key: &str,
+        cycle_key: &str,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup {
+        match classify_map_ns(self.maps, map_full, key) {
+            MapClass::Value { atoms, site } => {
+                let atoms = atoms.to_vec();
+                let site = clone_def_site(site);
+                self.resolve_map_value(cycle_key, &atoms, site, names, errors)
+            }
+            MapClass::MissingKey {
+                map,
+                key,
+                suggestion,
+            } => Lookup::UndefinedMapKey {
+                map,
+                key,
+                suggestion,
+            },
+            MapClass::NotAMap => Lookup::Undefined, // known ns, no such map: literal.
+        }
+    }
+
+    /// Resolve a map entry's own value atoms once, guarded against a self/mutual map
+    /// cycle by `cycle_key` (§7: an entry's `@{env:…}`/`@{CONST}` resolves here). The
+    /// caller owns `atoms`/`site` so the `MapData` borrow has already dropped.
+    fn resolve_map_value(
+        &mut self,
+        cycle_key: &str,
+        atoms: &[String],
+        site: Site,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup {
+        if !self.resolving.insert(cycle_key.to_string()) {
+            return Lookup::Cycle; // already resolving `cycle_key` — a map value cycle.
+        }
+        let resolved = splice_atoms(atoms, self, names, &site, errors);
+        self.resolving.remove(cycle_key);
+        Lookup::Found(resolved)
+    }
+}
+
+/// Clone a map-entry site as a **definition-side** reference (order-free): its own
+/// `@{CONST}` stays order-free (§5, the value resolves once here).
+fn clone_def_site(site: &Site) -> Site {
+    Site {
+        file: site.file.clone(),
+        line: site.line,
+        order: None,
+    }
 }
 
 /// Phase-2 resolver: resolves a const on demand, recursing into the consts it
@@ -517,6 +719,9 @@ struct DefResolver<'a> {
     stack: Vec<String>,
     /// Names found to be part of a cycle (reported once, then left literal).
     cyclic: HashSet<String>,
+    /// The namespaces some `const` declares, for the `@ns::NAME` unknown-namespace
+    /// check inside a const value (ADR-0072 §8).
+    const_namespaces: &'a HashSet<String>,
     env: &'a dyn EnvLookup,
 }
 
@@ -525,15 +730,37 @@ impl DefResolver<'_> {
     /// already on the resolution stack closes a [`ConfigError::ConstCycle`] naming
     /// every member from the first occurrence onward.
     fn ensure(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
-        // An env reference is a leaf: it names no const, so it can neither be
-        // memoized under a const name nor take part in a cycle. Answer it first.
-        if let Some(found) = env_lookup(name, self.env) {
-            return found;
-        }
-        // A `@{run:…}` reference is likewise a leaf, reserved and left literal
-        // (ADR-0064) — a `const c "@{run:x}"` value survives verbatim.
-        if let Some(reserved) = run_lookup(name) {
-            return reserved;
+        // A qualified `@ns::…` reference is classified first (ADR-0072 §1). A known
+        // const namespace resolves through the DFS below keyed by the full literal
+        // `name` (so a cross-namespace cycle is detected like any other) — but **not**
+        // as an env/run leaf, since `::` wins over `env:`/`run:` (§1: `@ns::NAME` where
+        // `ns` is `env` is the const `env::NAME`, never a variable). An unknown const
+        // namespace faults; a map / malformed form is out of scope in a const value and
+        // stays `Undefined` (a `@{M:k}` in a const value is `UndefinedConst` today,
+        // matched here).
+        let is_plain = match classify_ns(name) {
+            NsForm::Const { ns, bare } if !self.const_namespaces.contains(ns) => {
+                return Lookup::UnknownNamespace {
+                    kind: "const",
+                    namespace: ns.to_string(),
+                    name: bare.to_string(),
+                };
+            }
+            NsForm::Map { .. } | NsForm::Malformed => return Lookup::Undefined,
+            NsForm::Const { .. } => false, // qualified const: skip the env/run leaf checks
+            NsForm::Plain => true,
+        };
+        if is_plain {
+            // An env reference is a leaf: it names no const, so it can neither be
+            // memoized under a const name nor take part in a cycle. Answer it first.
+            if let Some(found) = env_lookup(name, self.env) {
+                return found;
+            }
+            // A `@{run:…}` reference is likewise a leaf, reserved and left literal
+            // (ADR-0064) — a `const c "@{run:x}"` value survives verbatim.
+            if let Some(reserved) = run_lookup(name) {
+                return reserved;
+            }
         }
         if let Some(atoms) = self.resolved.get(name) {
             return Lookup::Found(atoms.clone());
@@ -635,6 +862,14 @@ fn splice_atoms(
                     errors.push(before_declared_finding(name, site));
                     out.push(atom.clone());
                 }
+                Lookup::UnknownNamespace {
+                    kind,
+                    namespace,
+                    name,
+                } => {
+                    errors.push(unknown_namespace_finding(kind, namespace, name, site));
+                    out.push(atom.clone());
+                }
                 Lookup::Cycle => out.push(atom.clone()),
                 // Unreachable for a whole atom (a `run:` name carries a `:`, so
                 // `as_ref_name` rejects it); left literal for exhaustiveness (ADR-0064).
@@ -693,6 +928,11 @@ fn subst_scalar(
                 key,
                 suggestion,
             } => errors.push(undefined_map_key_finding(map, key, suggestion, site)),
+            Lookup::UnknownNamespace {
+                kind,
+                namespace,
+                name,
+            } => errors.push(unknown_namespace_finding(kind, namespace, name, site)),
             Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
             Lookup::Cycle => {}
             // Unreachable for a whole atom (a `run:` name carries a `:`); left literal
@@ -761,6 +1001,14 @@ fn interpolate(
                             errors.push(undefined_map_key_finding(map, key, suggestion, site));
                             push_literal_ref(&mut out, &name);
                         }
+                        Lookup::UnknownNamespace {
+                            kind,
+                            namespace,
+                            name: bare,
+                        } => {
+                            errors.push(unknown_namespace_finding(kind, namespace, bare, site));
+                            push_literal_ref(&mut out, &name);
+                        }
                         Lookup::BeforeDeclared => {
                             errors.push(before_declared_finding(&name, site));
                             push_literal_ref(&mut out, &name);
@@ -793,21 +1041,18 @@ fn push_literal_ref(out: &mut String, name: &str) {
     out.push('}');
 }
 
-/// Whether `atom` is a whole-atom reference — exactly `@` followed by a non-empty
-/// identifier `[A-Za-z_][A-Za-z0-9_]*` — returning the bare name. A glued atom
-/// (`@NAME/x`, `git@github.com`, `path/@N`, `@@{U}`) is a literal word, not a
-/// reference.
+/// Whether `atom` is a whole-atom reference — exactly `@` followed by the grammar
+/// `IDENT ("::" IDENT)?` (ADR-0072 §2) — returning the bare (possibly qualified)
+/// name. A glued atom (`@NAME/x`, `git@github.com`, `path/@N`, `@@{U}`) is a literal
+/// word, and so is a malformed qualified atom (`@a::b::c`, `@foo::`, `@::X`): still
+/// whole-atom-only, still one optional namespace segment.
 fn as_ref_name(atom: &str) -> Option<&str> {
     let rest = atom.strip_prefix('@')?;
-    let mut chars = rest.chars();
-    let first = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    if chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        Some(rest)
-    } else {
-        None
+    match rest.split_once("::") {
+        // Qualified `ns::NAME`: both segments a bare identifier, no third segment.
+        Some((ns, bare)) => (is_ident(ns) && is_ident(bare)).then_some(rest),
+        // Unqualified `NAME`: today's identifier, byte-for-byte.
+        None => is_ident(rest).then_some(rest),
     }
 }
 
@@ -863,6 +1108,26 @@ fn undefined_map_key_finding(
             key,
             line: site.line,
             suggestion,
+        },
+    }
+}
+
+/// A finding for a qualified `@ns::…` reference whose namespace no definition of the
+/// resolved kind declares (ADR-0072 §8), located at the reference.
+fn unknown_namespace_finding(
+    kind: &'static str,
+    namespace: String,
+    name: String,
+    site: &Site,
+) -> Finding {
+    Finding {
+        file: site.file.clone(),
+        error: ConfigError::UnknownNamespace {
+            kind,
+            name,
+            namespace,
+            line: site.line,
+            suggestion: None,
         },
     }
 }
@@ -2095,6 +2360,194 @@ mod tests {
             &f.error,
             ConfigError::ConstNotScalar { name, .. } if name == "m:k"
         )));
+    }
+
+    // --- @ns::NAME / @{ns::NAME} namespaced references (ADR-0072 §2, §9) --------
+
+    #[test]
+    fn a_namespaced_scalar_and_list_const_splice() {
+        // A scalar `const foo::REPO` splices its one atom at a bare-atom slot
+        // (`work_dir @foo::REPO`) and at a quoted slot (`"@foo::REPO"`); a list
+        // `const foo::TRUST` splices flat beside a literal, exactly as `@NAME` does.
+        let cfg = load(
+            "const foo::REPO \"/srv/x\"\n\
+             const foo::TRUST \"/a\" \"/b\"\n\
+             sandbox box { read_only @foo::TRUST \"/c\"\nnetwork none }\n\
+             service s { work_dir @foo::REPO; sandbox box; env { R \"@foo::REPO\" }\n\
+             trigger interval { every 1h } run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].root.to_string_lossy(), "/srv/x"); // bare atom
+        assert_eq!(cfg.services[0].env[0].value, "/srv/x"); // quoted atom
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_only"),
+            vec!["/a", "/b", "/c"], // list splice flattens beside the literal
+        );
+    }
+
+    #[test]
+    fn a_namespaced_const_interpolates_in_a_string() {
+        // `@{foo::REPO}` interpolates the scalar into surrounding text, composing
+        // with the characters on either side.
+        let cfg = load(
+            "const foo::REPO \"/srv/x\"\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"pre-@{foo::REPO}-post\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "pre-/srv/x-post");
+    }
+
+    #[test]
+    fn reserved_single_colon_forms_still_classify_beside_a_namespaced_ref() {
+        // The `::`-before-`:` rule (§1). One operand mixes an env lookup, a
+        // reserved `run:` (left literal), a map row, a namespaced const, and — the
+        // disjointness edge — `@{env::TOKEN}` which is the *const* `env::TOKEN`, not an
+        // environment lookup, because `::` classifies before `env:`.
+        let cfg = load_env(
+            "const foo::TAG v2\n\
+             const env::TOKEN abc\n\
+             map COLORS { primary \"#fff\" }\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"@{env:HOME}|@{run:duration}|@{COLORS:primary}|@{foo::TAG}|@{env::TOKEN}\" } }",
+            &[("HOME", "/home/me")],
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "/home/me|@{run:duration}|#fff|v2|abc");
+    }
+
+    #[test]
+    fn a_namespaced_map_row_reads_through_the_double_colon() {
+        // `@{foo::COLORS:primary}` splits `::` off first, then the surviving `:`
+        // splits map from key (§9). The adversarial `@{GLYPH:a::b}` proves a `::`
+        // *inside a key* stays on the map path — its first colon is lone, so the whole
+        // `a::b` is the key of the global map `GLYPH`.
+        let cfg = load(
+            "map foo::COLORS { primary \"#fff\" }\n\
+             map GLYPH { a::b \"★\" }\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"@{foo::COLORS:primary}/@{GLYPH:a::b}\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "#fff/★");
+    }
+
+    #[test]
+    fn unknown_namespace_vs_unknown_name_in_a_known_namespace() {
+        // An undefined namespace faults `UnknownNamespace` (step 2's error, named
+        // for the *namespace*); an absent name in a *known* namespace is the ordinary
+        // `UndefinedConst`.
+        let o = collect(
+            "const foo::REPO \"/srv/x\"\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"@zzz::REPO\"\nrun_cmd \"@foo::MISSING\" } }",
+        );
+        match &find(&o, |e| matches!(e, ConfigError::UnknownNamespace { .. })).error {
+            ConfigError::UnknownNamespace {
+                kind,
+                namespace,
+                name,
+                ..
+            } => {
+                assert_eq!(*kind, "const");
+                assert_eq!(namespace, "zzz");
+                assert_eq!(name, "REPO");
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+        assert!(o.errors.iter().any(|f| matches!(
+            &f.error,
+            ConfigError::UndefinedConst { name, .. } if name == "foo::MISSING"
+        )));
+    }
+
+    #[test]
+    fn a_cross_namespace_reference_cycle_faults_at_load() {
+        // A cycle across namespaces is a load-time `ConstCycle` (never a runtime
+        // surprise) — cycle detection keys by the full literal, so `foo::A` ⇄ `bar::B`
+        // closes like any same-namespace cycle.
+        let err = load(
+            "const foo::A \"@bar::B\"\n\
+             const bar::B \"@foo::A\"\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@foo::A\" } }",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ConstCycle { names, .. } => {
+                assert!(names.contains(&"foo::A".to_string()), "{names:?}");
+                assert!(names.contains(&"bar::B".to_string()), "{names:?}");
+            }
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+
+        // And a lone undefined name in a known namespace faults at load, not poll.
+        let err = load(
+            "const foo::A x\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@foo::MISSING\" } }",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UndefinedConst { name, .. } if name == "foo::MISSING"),
+            "{err:?}",
+        );
+    }
+
+    #[test]
+    fn at_escape_and_malformed_namespaced_forms_survive_literal() {
+        // `@@{` escapes to a literal `@{`, so `@@{foo::REPO}` is text, never a
+        // reference — no fault.
+        let cfg = load(
+            "const foo::REPO \"/srv/x\"\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@@{foo::REPO}\" } }",
+        )
+        .unwrap();
+        assert_eq!(run_cmd(&cfg), "@{foo::REPO}");
+
+        // A malformed qualified form (empty/non-ident segment, or `a::b::c`) is **not**
+        // a valid reference and **not** a new error class: it degrades to the *ordinary*
+        // `UndefinedConst` it is today — never `UnknownNamespace`, never a parse fault —
+        // and its literal `@{…}` text survives best-effort.
+        let o = collect(
+            "service s { trigger interval { every 1h } \
+             run { run_cmd \"@{foo::} @{::X} @{a::b::c}\" } }",
+        );
+        for bad in ["foo::", "::X", "a::b::c"] {
+            assert!(
+                o.errors.iter().any(|f| matches!(
+                    &f.error,
+                    ConfigError::UndefinedConst { name, .. } if name == bad
+                )),
+                "expected UndefinedConst for {bad}: {:?}",
+                o.errors,
+            );
+        }
+        assert!(
+            !o.errors
+                .iter()
+                .any(|f| matches!(&f.error, ConfigError::UnknownNamespace { .. })),
+            "a malformed form must not raise UnknownNamespace: {:?}",
+            o.errors,
+        );
+    }
+
+    #[test]
+    fn a_namespaced_map_in_an_unknown_namespace_faults() {
+        // §9 coherence: `@{zzz::MAP:k}` where no `map` declares `zzz` is
+        // `UnknownNamespace{kind:"map"}`, symmetric with the const form. No AC
+        // exercises this, but the map dispatch mirrors the const one.
+        let o = collect(
+            "map foo::COLORS { primary \"#fff\" }\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{zzz::COLORS:primary}\" } }",
+        );
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UnknownNamespace { kind, namespace, .. }
+                    if *kind == "map" && namespace == "zzz"
+            )),
+            "{:?}",
+            o.errors,
+        );
     }
 
     // --- load_collecting co-reporting -----------------------------------------
