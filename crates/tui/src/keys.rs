@@ -221,35 +221,78 @@ fn named_glyph(named: NamedKey) -> &'static str {
     }
 }
 
+/// The actions the input side **refuses while the daemon is draining** — the display half
+/// of `top_command`'s blanket quitting refusal (`crates/app/src/top.rs`), which turns away
+/// every operator verb plus the global reload. One table, consulted by both sides through
+/// [`refused_while_quitting`] (dispatch reaches it via `crate::shell::quitting_refuses`), so
+/// a footer can never advertise a key the drain would swallow, nor hide one that still works.
+pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[
+    act::LIST_START,
+    act::LIST_STOP,
+    act::LIST_FIRE,
+    act::LIST_RESTART,
+    act::RELOAD,
+];
+
+/// Whether `action` is one the drain refuses — see [`REFUSED_WHILE_QUITTING`].
+pub(crate) fn refused_while_quitting(action: Action) -> bool {
+    REFUSED_WHILE_QUITTING.contains(&action)
+}
+
 /// A cheap, `Copy` display view over the effective [`Keymap`]: the composers every footer
 /// and help legend builds its key cells from. Held by reference — the shell builds one per
 /// frame from its own keymap and hands it to the pure view builders, exactly as it hands
 /// them `now` and the viewport.
+///
+/// It also carries the frame's `quitting` bit ([`quitting`](Self::quitting)): while a drain
+/// is in flight a [`REFUSED_WHILE_QUITTING`] action reads as **unbound**, so every composer
+/// below drops its row by the existing "no chord ⇒ no hint" rule. That is deliberately the
+/// only place the suppression lives — no call site filters, so no future hint can forget to.
 #[derive(Clone, Copy, Debug)]
-pub struct Keys<'a>(&'a Keymap);
+pub struct Keys<'a> {
+    map: &'a Keymap,
+    quitting: bool,
+}
 
 impl<'a> From<&'a Keymap> for Keys<'a> {
     fn from(keymap: &'a Keymap) -> Self {
-        Keys(keymap)
+        Keys {
+            map: keymap,
+            quitting: false,
+        }
     }
 }
 
 impl Keys<'_> {
+    /// This frame's drain bit: with `yes`, the actions the input side refuses while quitting
+    /// render no hint at all. The shell sets it from `model.is_quitting()` per frame.
+    pub fn quitting(self, yes: bool) -> Self {
+        Keys {
+            quitting: yes,
+            ..self
+        }
+    }
+
+    /// `action`'s bound chords — **empty** when the drain refuses it, which is what makes a
+    /// refused action indistinguishable from an unbound one to every composer below.
+    fn chords(&self, action: Action) -> &[KeyChord] {
+        if self.quitting && refused_while_quitting(action) {
+            return &[];
+        }
+        self.map.chords(action.0, action.1)
+    }
+
     /// The display glyph for `action`'s **first** chord, or `None` when it is unbound. The
     /// display convention for a multi-bound action: one glyph per action (`q`, not
     /// `q/Ctrl+C` — the alias is an escape hatch, not an advertisement).
     pub(crate) fn primary(&self, action: Action) -> Option<String> {
-        self.0
-            .chords(action.0, action.1)
-            .first()
-            .copied()
-            .map(glyph)
+        self.chords(action).first().copied().map(glyph)
     }
 
     /// Every chord bound to `action`, `/`-joined (`Enter/Space`, `h/←`) — the cells that
     /// deliberately teach both spellings. `None` when the action is unbound.
     pub(crate) fn all(&self, action: Action) -> Option<String> {
-        let chords = self.0.chords(action.0, action.1);
+        let chords = self.chords(action);
         if chords.is_empty() {
             return None;
         }
@@ -280,8 +323,7 @@ impl Keys<'_> {
     /// spellings the log scroll cell tacks on (`k/j or ↑↓`). Empty when the action has one
     /// chord or none.
     pub(crate) fn alts(&self, action: Action) -> String {
-        self.0
-            .chords(action.0, action.1)
+        self.chords(action)
             .iter()
             .skip(1)
             .copied()
@@ -596,5 +638,61 @@ mod tests {
             seen.push(glyph);
         }
         assert_eq!(seen.len(), act::ALL.len());
+    }
+
+    /// The suppression seam itself: with the drain bit set, **exactly** the actions the input
+    /// side refuses read as unbound, and every other action is untouched. Every composer is
+    /// checked, not just `primary` — a refused action must vanish from a `/`-joined cell, a
+    /// pair (which drops whole when either half is unbound), the alt list, and every `hint_*`
+    /// wrapper alike, so no surface can leak a refused key through a shape nobody thought of.
+    /// Stated over `act::ALL`, so a future action row has to be classified rather than
+    /// silently defaulting to "still advertised".
+    #[test]
+    fn a_quitting_keys_reads_exactly_the_refused_actions_as_unbound() {
+        let (live, drained) = (stock(), stock().quitting(true));
+        for &action in act::ALL {
+            let refused = refused_while_quitting(action);
+            assert_eq!(
+                drained.primary(action).is_none(),
+                refused,
+                "{action:?}: refused == unbound while quitting"
+            );
+            assert_eq!(drained.all(action).is_none(), refused, "{action:?} (all)");
+            assert_eq!(
+                drained.hint(action, "x").is_none(),
+                refused,
+                "{action:?} (hint)"
+            );
+            assert_eq!(
+                drained.alts(action).is_empty(),
+                refused || live.alts(action).is_empty(),
+                "{action:?} (alts)"
+            );
+            // A pair with a refused half drops whole — half a pair would advertise a key the
+            // drain has taken away.
+            assert!(
+                drained.pair(action, act::HELP).is_none() == refused,
+                "{action:?} (pair)"
+            );
+            // Nothing is *added* by the drain, and a non-refused action is byte-identical.
+            if !refused {
+                assert_eq!(drained.primary(action), live.primary(action), "{action:?}");
+                assert_eq!(drained.all(action), live.all(action), "{action:?}");
+            }
+        }
+        assert_eq!(
+            REFUSED_WHILE_QUITTING,
+            &[
+                act::LIST_START,
+                act::LIST_STOP,
+                act::LIST_FIRE,
+                act::LIST_RESTART,
+                act::RELOAD
+            ]
+        );
+        // Without the bit the table is inert — the same `Keys` advertises all five.
+        assert!(REFUSED_WHILE_QUITTING
+            .iter()
+            .all(|&a| live.primary(a).is_some()));
     }
 }

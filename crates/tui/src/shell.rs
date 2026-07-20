@@ -35,7 +35,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
-use crate::keys::{act, Keys};
+use crate::keys::{self, act, Keys};
 use crate::layout::{
     self, card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
     TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
@@ -101,6 +101,33 @@ pub enum Control {
     Intent(UiIntent),
     /// No actionable control this tick.
     Continue,
+}
+
+/// Whether a draining daemon refuses `control` — the [`Control`]-keyed face of the display
+/// side's [`keys::REFUSED_WHILE_QUITTING`] table. The app's `top_command` gates on this
+/// rather than on its own list, so the keys the footer hides while quitting are *exactly*
+/// the ones dispatch turns away. A control with no key action behind it (`Quit`, the
+/// confirm answers, `Intent`, `Continue`) is never refused.
+pub fn quitting_refuses(control: &Control) -> bool {
+    control_action(control).is_some_and(keys::refused_while_quitting)
+}
+
+/// The keymap action a dispatchable [`Control`] is advertised as — the join between the
+/// two sides. `ForceConfirmed` shares `service_stop`'s action: the footer advertises the
+/// force gesture as the second press of that same key.
+fn control_action(control: &Control) -> Option<keys::Action> {
+    match control {
+        Control::StartSelected => Some(act::LIST_START),
+        Control::StopSelected | Control::ForceConfirmed => Some(act::LIST_STOP),
+        Control::FireSelected => Some(act::LIST_FIRE),
+        Control::RestartSelected => Some(act::LIST_RESTART),
+        Control::Reload => Some(act::RELOAD),
+        Control::Quit
+        | Control::ConfirmAccepted
+        | Control::ConfirmCancelled
+        | Control::Intent(_)
+        | Control::Continue => None,
+    }
 }
 
 /// Best-effort restore of the terminal: show the cursor, leave the alternate screen,
@@ -1763,7 +1790,10 @@ fn render_overlays(
         };
         render_popup(frame, &title, lines, color);
     } else if model.is_help_open() {
-        let hints = help_lines(model.ui.view(), model.is_quitting(), keys);
+        // Like the footer, the `?` legend drops the rows a drain refuses — derived from the
+        // model here, so the overlay and `list_view`'s footer agree without the caller
+        // remembering to say so.
+        let hints = help_lines(model.ui.view(), keys.quitting(model.is_quitting()));
         let lines = help_overlay_lines(&hints, color);
         render_popup(frame, "Help", lines, color);
     }
@@ -3856,7 +3886,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let hints = help_lines(&view, false, stock());
+            let hints = help_lines(&view, stock());
             let lines = help_overlay_lines(&hints, true);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
@@ -3942,7 +3972,7 @@ mod tests {
 
     #[test]
     fn bare_footer_is_never_whitened() {
-        // A non-key footer (a flash / prompt / drain message) is a single `Bare` — one
+        // A non-key footer (a flash or filter prompt) is a single `Bare` — one
         // base span, no white, and a literal `[x]` in the dynamic text is left verbatim (a
         // `Bare` is never scanned for keys).
         let dim = Style::default().add_modifier(Modifier::DIM);
@@ -4057,9 +4087,9 @@ mod tests {
             vec![footer.clone()],
             "a fitting legend is returned unchanged as one row",
         );
-        // The bare drain footer survives the fits-case verbatim.
-        let drain = vec![Hint::bare("Quitting…  draining 1 service")];
-        assert_eq!(legend::wrap_hints(&drain, 200), vec![drain.clone()]);
+        // A lone-`Bare` footer (a flash) survives the fits-case verbatim.
+        let flash = vec![Hint::bare("Config reloaded - no changes")];
+        assert_eq!(legend::wrap_hints(&flash, 200), vec![flash.clone()]);
     }
 
     #[test]

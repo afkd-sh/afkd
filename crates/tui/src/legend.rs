@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(hint_width(&Hint::key("q", "quit")), 1 + 1 + 4);
         assert_eq!(hint_width(&Hint::key("Ctrl+R", "reload")), 6 + 1 + 6);
         assert_eq!(hint_width(&Hint::note("!", "orphan")), 1 + 1 + 6);
-        assert_eq!(hint_width(&Hint::bare("Quitting…")), 9);
+        assert_eq!(hint_width(&Hint::bare("no changes…")), 11);
     }
 
     #[test]
@@ -350,8 +350,9 @@ mod tests {
 
     #[test]
     fn a_single_bare_stays_one_row() {
-        // The drain/filter footer is a lone `Bare` — never split, even when it overflows.
-        let hints = vec![Hint::bare("Quitting…  draining 2 services")];
+        // The filter prompt / flash footer is a lone `Bare` — never split, even when it
+        // overflows.
+        let hints = vec![Hint::bare("/ filter: a_needle_being_typed")];
         assert_eq!(wrap_hints(&hints, 8).len(), 1);
     }
 }

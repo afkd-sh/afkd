@@ -1085,15 +1085,23 @@ struct Dispatched {
 /// ([`command_for_card`] drops the rest). An empty `Vec` is a gated no-op.
 ///
 /// [`selected_targets`]: DashboardModel::selected_targets
+/// Whether `control` is refused *right now*: a drain is in flight and it is one of the verbs
+/// [`afkd_tui::quitting_refuses`] names. That predicate is the display side's own table, so
+/// the keys the footer stops advertising while quitting are exactly the ones gated here.
+fn refused_now(model: &DashboardModel, control: &Control) -> bool {
+    model.is_quitting() && afkd_tui::quitting_refuses(control)
+}
+
 fn top_command(
     control: &Control,
     model: &DashboardModel,
 ) -> Vec<(proto::Command, Option<ServiceEvent>)> {
     // While the daemon is draining, refuse every operator verb — Start/Stop/Fire/Restart
     // *and* the global Reload: a draining daemon has nothing useful to do with any of them,
-    // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The footer and
-    // `?` legend agree (they advertise no keys while quitting), so this is belt to that.
-    if model.is_quitting() {
+    // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The refusal is
+    // read from the shared table, which the footer and `?` legend consult to hide exactly
+    // these keys — one source of truth, so the two sides cannot drift.
+    if refused_now(model, control) {
         return Vec::new();
     }
     // Reload is the one global verb — no selected row required.
@@ -1193,7 +1201,7 @@ fn dispatch_top_control(
         // `Stopping` members (Decision 5). A `Stop` on a live `Idle`/`Busy` card (no
         // `Stopping` target) falls through to the plain-stop wire path below.
         Ok(Control::StopSelected)
-            if !model.is_quitting()
+            if !refused_now(model, &Control::StopSelected)
                 && model
                     .selected_targets()
                     .iter()
@@ -1216,7 +1224,8 @@ fn dispatch_top_control(
         // members that `command_for_card` dropped as ineligible. A single-eligible `t` skips
         // this arm (`> 1`) and stays instant on the operator path below.
         Ok(Control::FireSelected)
-            if !model.is_quitting() && top_command(&Control::FireSelected, model).len() > 1 =>
+            if !refused_now(model, &Control::FireSelected)
+                && top_command(&Control::FireSelected, model).len() > 1 =>
         {
             let targets: Vec<String> = top_command(&Control::FireSelected, model)
                 .into_iter()
@@ -3444,6 +3453,33 @@ mod tests {
                 vec![],
                 "{control:?} must be refused while quitting"
             );
+            // …and the *display* side reads the refusal from the same predicate, so the keys
+            // the footer and `?` legend stop advertising during a drain are exactly these —
+            // one source of truth, not two lists that can drift.
+            assert!(
+                afkd_tui::quitting_refuses(&control),
+                "{control:?} is refused, so the legend must hide its key"
+            );
+        }
+        // The force-emit control is the second press of the same (refused) stop key.
+        assert!(afkd_tui::quitting_refuses(&Control::ForceConfirmed));
+        // The controls a drain leaves alone: detaching, answering a modal, a pure
+        // selection/filter intent, an idle tick. None names an operator key, so none may be
+        // hidden from the legend.
+        for control in [
+            Control::Quit,
+            Control::ConfirmAccepted,
+            Control::ConfirmCancelled,
+            Control::Intent(UiIntent::SelectDown),
+            Control::Continue,
+        ] {
+            assert!(
+                !afkd_tui::quitting_refuses(&control),
+                "{control:?} stays live through a drain"
+            );
+            // Falling through the gate still resolves to nothing on the wire: these are not
+            // operator verbs, so `command_for_card` drops them.
+            assert_eq!(top_command(&control, &model), vec![]);
         }
     }
 

@@ -18,12 +18,13 @@ use crate::model::{Pane, ViewMode};
 /// the current base mode binds, so help in the log view shows the log keys, help in the
 /// info view shows the info keys, and so on.
 ///
-/// While `quitting` (a drain in flight) the legend collapses to just `q Quit` /
-/// `? Close help`: the drain frame owns the screen and every control key is gated
-/// (`top_command` refuses them, the footer advertises none), so the help must not promise
-/// keys the drain has taken away — unlike the always-on footer, which is already
-/// state-gated. The base `view` is [`List`](ViewMode::List) whenever quitting
-/// (`begin_quitting` forces it), so this early return leaves the Log/Info legends untouched.
+/// While a drain is in flight the legend is the **same** per-view legend minus the rows the
+/// input side refuses (`top_command` turns away start/stop/trigger/restart/reload): the
+/// suppression rides `keys`, which reports a refused action as unbound, so the rows drop
+/// themselves and everything still pressable — navigation, filter, output, info, peek, the
+/// group folds, quit, help — stays advertised. The 🕸️ note's "press `r` to adopt" clause is
+/// carried by the same rule ([`stale_note`] reads `service_restart`, which is refused), so it
+/// degrades to a bare `Stale (new config)` rather than promising a dead key.
 ///
 /// Each pressable key is a [`Hint::Key`] the shell whitens structurally (no brackets); the
 /// alignment padding lives in the renderer, not the literals. Key hints follow the overlay
@@ -39,16 +40,7 @@ use crate::model::{Pane, ViewMode};
 /// ("press `r` to adopt"), which names a pressable key like any other cell. Only the
 /// composition (the `/` joiner, the two-space movement gap) and the labels stay literal, so
 /// a rebind is reflected here and in the footer at once. An unbound action drops its row.
-pub fn help_lines(view: &ViewMode, quitting: bool, keys: Keys<'_>) -> Vec<Hint> {
-    if quitting {
-        return [
-            keys.hint(act::QUIT, "Quit"),
-            keys.hint(act::HELP, "Close help"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-    }
+pub fn help_lines(view: &ViewMode, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
             let mut rows: Vec<Hint> = [
@@ -169,14 +161,14 @@ mod tests {
     /// The legend rendered to plain text (the bracket-free `keys label` / `glyph label`
     /// projection the shell paints), joined one row per line — for substring scans over the
     /// content that stay indifferent to the exact column padding.
-    fn joined(view: &ViewMode, quitting: bool) -> String {
-        joined_with(view, quitting, stock())
+    fn joined(view: &ViewMode) -> String {
+        joined_with(view, stock())
     }
 
     /// The legend rendered to plain text against an arbitrary keymap — the rebind tests'
     /// seam.
-    fn joined_with(view: &ViewMode, quitting: bool, keys: Keys<'_>) -> String {
-        help_lines(view, quitting, keys)
+    fn joined_with(view: &ViewMode, keys: Keys<'_>) -> String {
+        help_lines(view, keys)
             .iter()
             .map(|h| crate::legend::render_text(std::slice::from_ref(h)))
             .collect::<Vec<_>>()
@@ -189,7 +181,7 @@ mod tests {
         // legend names start/stop/restart and the new g/G + reload, the log legend names
         // the scroll/paging keys, the info legend the back/quit pair. The check is a
         // substring scan over the joined legend so the exact column spacing can drift.
-        let list = joined(&ViewMode::List, false);
+        let list = joined(&ViewMode::List);
         for needle in [
             "Start",
             "Stop",
@@ -245,7 +237,7 @@ mod tests {
             !list.contains("Ctrl+U/D") && !list.contains("Half page"),
             "the list legend drops the half-page key: {list}"
         );
-        for h in help_lines(&ViewMode::List, false, stock()) {
+        for h in help_lines(&ViewMode::List, stock()) {
             match h {
                 // ADR-0028: the two reconcile markers (🪦 orphan, 🕸️ stale) plus the two icon
                 // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
@@ -264,7 +256,7 @@ mod tests {
         }
         // The blank separator sits immediately before the first `Note` (marker) row, so the
         // pressable keys and the "glyphs you'll see" rows never blur together.
-        let rows = help_lines(&ViewMode::List, false, stock());
+        let rows = help_lines(&ViewMode::List, stock());
         let first_note = rows
             .iter()
             .position(|h| matches!(h, Hint::Note { .. }))
@@ -274,13 +266,10 @@ mod tests {
             "a blank separator precedes the first marker row: {rows:?}"
         );
 
-        let log = joined(
-            &ViewMode::Run {
-                service: "svc".into(),
-                focus: Pane::Log,
-            },
-            false,
-        );
+        let log = joined(&ViewMode::Run {
+            service: "svc".into(),
+            focus: Pane::Log,
+        });
         for needle in [
             "Scroll",
             "Ctrl+U/D",
@@ -304,12 +293,9 @@ mod tests {
             "log legend omits the list-only sigil legend: {log}"
         );
 
-        let info = joined(
-            &ViewMode::Info {
-                service: "svc".into(),
-            },
-            false,
-        );
+        let info = joined(&ViewMode::Info {
+            service: "svc".into(),
+        });
         for needle in ["Back to list", "Quit", "?"] {
             assert!(
                 info.contains(needle),
@@ -346,7 +332,7 @@ mod tests {
                 focus: Pane::Tree,
             },
         ] {
-            let legend = joined(&view, false);
+            let legend = joined(&view);
             for gone in [
                 "ctrl-r",
                 "ctrl-u/d",
@@ -363,7 +349,7 @@ mod tests {
             }
             // Bare single-key cells stay lowercase (case is semantic there); the semantic
             // capitals `g/G` and `H/L` are the deliberate exception.
-            for h in help_lines(&view, false, stock()) {
+            for h in help_lines(&view, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     if keys.chars().count() == 1 {
                         assert!(
@@ -385,13 +371,10 @@ mod tests {
         // keys — cursor movement, the collapse toggle, the directional collapse/expand,
         // expand/collapse all, top/frontier — plus the cross-pane `Tab` switch and `o/Esc`
         // back, and omits the list-only affordances (the old node→log `o`-drill is retired).
-        let tree = joined(
-            &ViewMode::Run {
-                service: "svc".into(),
-                focus: Pane::Tree,
-            },
-            false,
-        );
+        let tree = joined(&ViewMode::Run {
+            service: "svc".into(),
+            focus: Pane::Tree,
+        });
         for needle in [
             "Move cursor",
             "Toggle collapse",
@@ -441,7 +424,6 @@ mod tests {
                 service: "svc".into(),
                 focus: Pane::Tree,
             },
-            false,
             stock(),
         ) {
             assert!(matches!(h, Hint::Key { .. }), "key row is a Key: {h:?}");
@@ -464,24 +446,21 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for h in help_lines(&view, false, stock()) {
+            for h in help_lines(&view, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     assert!(!keys.contains(" / "), "key cell joins tightly: {keys:?}");
                 }
             }
         }
-        let list = joined(&ViewMode::List, false);
+        let list = joined(&ViewMode::List);
         assert!(
             list.contains("First / last"),
             "action wording survives: {list}"
         );
-        let log = joined(
-            &ViewMode::Run {
-                service: "svc".into(),
-                focus: Pane::Log,
-            },
-            false,
-        );
+        let log = joined(&ViewMode::Run {
+            service: "svc".into(),
+            focus: Pane::Log,
+        });
         assert!(
             log.contains("Top / bottom"),
             "action wording survives: {log}"
@@ -507,39 +486,92 @@ mod tests {
                 focus: Pane::Tree,
             },
         ] {
-            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false, stock()));
+            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, stock()));
         }
-        crate::legend::assert_canonical_key_glyphs(&help_lines(&ViewMode::List, true, stock()));
+        crate::legend::assert_canonical_key_glyphs(&help_lines(
+            &ViewMode::List,
+            stock().quitting(true),
+        ));
     }
 
     #[test]
-    fn help_lines_while_quitting_drop_the_gated_control_keys() {
-        // While the daemon is draining, the legend must not promise keys the drain has
-        // taken away: none of the list control/nav rows survive — only detach (`q`) and
-        // closing the overlay stay live (the drain frame owns the screen). The base view is
-        // `List` when quitting, but the flag wins regardless of `view`.
-        let quitting = joined(&ViewMode::List, true);
+    fn a_quitting_legend_keeps_every_live_row() {
+        // A drain can be held for an hour by one wedged service, so the `?` overlay stays the
+        // full list legend throughout — it drops only the rows the input side refuses
+        // (`top_command`'s start/stop/trigger/restart/reload), and keeps everything the
+        // operator can still press while they wait.
+        let quitting = joined_with(&ViewMode::List, stock().quitting(true));
+        for live in [
+            "Move selection",
+            "First / last",
+            "Toggle group / peek",
+            "Collapse group",
+            "Expand group",
+            "Expand all / collapse all groups",
+            "Output",
+            "Info view",
+            "Find (filter)",
+            "Clear filter",
+            "Quit",
+            "Close help",
+        ] {
+            assert!(
+                quitting.contains(live),
+                "a still-pressable row stays advertised: {live:?}: {quitting}"
+            );
+        }
         for gone in [
-            "start",
-            "stop",
-            "trigger",
-            "restart",
-            "ctrl-r",
-            "move selection",
-            "log view",
-            "info view",
-            "filter",
+            "Start service",
+            "Stop service",
+            "Trigger an idle service",
+            "Restart service",
+            "Reload config",
         ] {
             assert!(
                 !quitting.contains(gone),
-                "a drained legend must not advertise {gone:?}: {quitting}"
+                "a refused row is dropped: {gone:?}: {quitting}"
             );
         }
-        assert!(quitting.contains("Quit"), "detach stays live: {quitting}");
+        // The four sigil rows explain glyphs, not keys, so a drain leaves them alone — but the
+        // 🕸️ note's embedded adopt key *is* a key, and `service_restart` is refused, so the
+        // clause degrades to the bare marker rather than promising a dead `r`.
+        for glyph in ["🪦", "🕸️", "🔷", "🔸"] {
+            assert!(
+                quitting.contains(glyph),
+                "the {glyph} sigil row survives the drain: {quitting}"
+            );
+        }
         assert!(
-            quitting.contains("Close help"),
-            "closing the overlay stays live: {quitting}"
+            quitting.contains("Stale (new config)") && !quitting.contains("to adopt"),
+            "the stale note drops its refused adopt clause: {quitting}"
         );
+    }
+
+    #[test]
+    fn a_quitting_legend_leaves_the_other_views_alone() {
+        // The drain bit only ever silences the refused *list* actions: the run and info
+        // legends name none of them, so their rows are byte-identical either way. (Those views
+        // are unreachable during a drain — `begin_quitting` forces `List` — so this pins that
+        // the shared `Keys` bit stays a no-op there rather than quietly eating a row.)
+        for view in [
+            ViewMode::Run {
+                service: "svc".into(),
+                focus: Pane::Tree,
+            },
+            ViewMode::Run {
+                service: "svc".into(),
+                focus: Pane::Log,
+            },
+            ViewMode::Info {
+                service: "svc".into(),
+            },
+        ] {
+            assert_eq!(
+                help_lines(&view, stock().quitting(true)),
+                help_lines(&view, stock()),
+                "the drain changes no row of the {view:?} legend"
+            );
+        }
     }
 
     #[test]
@@ -547,7 +579,7 @@ mod tests {
         // A `keys {}` block that moves `service_stop` off `x` moves the
         // help overlay's glyph with it — and leaves no row still advertising `x`.
         let keymap = keymap_of("keys { overview { service_stop d } }");
-        let legend = joined_with(&ViewMode::List, false, Keys::from(&keymap));
+        let legend = joined_with(&ViewMode::List, Keys::from(&keymap));
         assert!(
             legend.contains("d Stop service"),
             "the overlay shows the bound key: {legend}"
@@ -556,7 +588,7 @@ mod tests {
             !legend.contains("x Stop service"),
             "no stale glyph survives: {legend}"
         );
-        for row in help_lines(&ViewMode::List, false, Keys::from(&keymap)) {
+        for row in help_lines(&ViewMode::List, Keys::from(&keymap)) {
             if let Hint::Key { keys, .. } = &row {
                 assert_ne!(keys, "x", "the old glyph is bound to nothing: {row:?}");
             }
@@ -569,7 +601,7 @@ mod tests {
         // is a key: it tracks the rebind like any cell, and the structural key-cell guard
         // cannot see it, so it gets its own assertion.
         let keymap = keymap_of("keys { overview { service_restart w } }");
-        let legend = joined_with(&ViewMode::List, false, Keys::from(&keymap));
+        let legend = joined_with(&ViewMode::List, Keys::from(&keymap));
         assert!(
             legend.contains("press w to adopt"),
             "the stale note names the bound adopt key: {legend}"
@@ -581,7 +613,7 @@ mod tests {
         // Unbound: the clause is dropped rather than printed blank — the note still
         // explains the glyph, it just promises no keystroke.
         let unbound = keymap_of("keys { overview { service_restart } }");
-        let legend = joined_with(&ViewMode::List, false, Keys::from(&unbound));
+        let legend = joined_with(&ViewMode::List, Keys::from(&unbound));
         assert!(
             legend.contains("🕸️ Stale (new config)"),
             "an unbound adopt key drops the clause: {legend}"
@@ -618,8 +650,8 @@ mod tests {
                 focus: Pane::Log,
             },
         ] {
-            assert_no_literal_key_survives(&help_lines(&view, false, keys));
+            assert_no_literal_key_survives(&help_lines(&view, keys));
         }
-        assert_no_literal_key_survives(&help_lines(&ViewMode::List, true, keys));
+        assert_no_literal_key_survives(&help_lines(&ViewMode::List, keys.quitting(true)));
     }
 }

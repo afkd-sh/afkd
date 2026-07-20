@@ -441,6 +441,10 @@ pub struct ListView {
 /// key glyph from (keybindings slice 3), handed in as data the same way. The shell owns the
 /// flex/pin and scrolling.
 pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListView {
+    // The drain bit is derived here, from the model this view renders, rather than expected
+    // from the caller: a footer built against a quitting model must never advertise a key
+    // `top_command` would refuse, and `keys` is the seam that drops those hints.
+    let keys = keys.quitting(model.is_quitting());
     let uptime = now.saturating_duration_since(model.up_since);
     // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
     // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
@@ -690,7 +694,12 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         Some(model.selected_index())
     };
 
-    let footer = footer(model, &rows, selected, now, keys);
+    // The footer describes the row the **cursor** is on, which during a live drain is not the
+    // row the selection *bar* highlights (there is none — see above). The two diverge on
+    // purpose: the drain keeps the normal contextual legend, so the footer still has to name a
+    // row, while the bar stays dropped (a change revisits that seam).
+    let cursor = (!rows.is_empty()).then(|| model.selected_index());
+    let footer = footer(model, &rows, cursor, now, keys);
 
     ListView {
         header,
@@ -1155,23 +1164,16 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 }
 
 /// The selection-aware footer (ADR-0025 §footer). Resolved **highest-precedence-first
-/// via early returns** (slice 5), so the four affordances coexist without ambiguity:
+/// via early returns** (slice 5), so the three affordances coexist without ambiguity:
 ///
-/// 1. **quitting** (`model.is_quitting()`): the drain prompt
-///    `Quitting…  draining <N> service(s)` (ADR-0026 frame),
-///    reporting the **count** still in flight (the same `in_flight_count()` aggregate the
-///    header shows, so the two surfaces agree), pluralized, degrading to a bare
-///    `draining…` at zero. It wins over everything — once the drain has begun, no other
-///    footer is relevant. It is a legend (`is_legend == true`), though the prose carries
-///    no `[key]` hint for the scanner to whiten.
-/// 2. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
+/// 1. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
 ///    — so the user sees what they are typing and that a filter is on.
-/// 3. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
+/// 2. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
 ///    summary, a parse/refusal error, the pinned startup refusal). It sits at the
-///    contextual level — it replaces the contextual footer but loses to the drain prompt
-///    and the live filter-typing prompt. A timed flash auto-expires, at which point the
+///    contextual level — it replaces the contextual footer but loses to the live
+///    filter-typing prompt. A timed flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
-/// 4. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
+/// 3. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
 ///    selected service (`▸ name · state` plus the keybinding hints). An `Active`
 ///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
@@ -1190,11 +1192,19 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// nothing. That holds for the two prose sites too — the filter prompt's leading glyph and
 /// the `(esc)` clear affordance.
 ///
-/// Returns the footer as a flat `Vec<Hint>`. The drain prompt (precedence 1), the
-/// filter-typing prompt and a live flash (precedences 2–3) are each a single
-/// [`Hint::Bare`] — dynamic prose that never whitens; the contextual / no-selection
-/// branches (precedence 4) mix a `Bare` prefix/affordance with `Hint::Key` hints that
-/// whiten structurally, so a `[…]` a user types into a needle is never dressed up as a key.
+/// **Quitting owns no branch here.** A drain is reported once, by the header
+/// (`Quitting <uptime> (n busy)`), and a wedged service can hold one for an hour — so the
+/// footer keeps its normal contextual legend rather than spending the whole line
+/// duplicating the header. What it drops is exactly the hints the input side refuses
+/// (`keys::REFUSED_WHILE_QUITTING`: start/stop/force-stop/trigger/restart/reload), and it
+/// drops them *through* `keys` — a refused action reads as unbound — so no branch below
+/// needs to know about the drain and none can advertise a dead key.
+///
+/// Returns the footer as a flat `Vec<Hint>`. The filter-typing prompt and a live flash
+/// (precedences 1–2) are each a single [`Hint::Bare`] — dynamic prose that never whitens;
+/// the contextual / no-selection branches (precedence 3) mix a `Bare` prefix/affordance
+/// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
+/// is never dressed up as a key.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -1202,19 +1212,7 @@ fn footer(
     now: Instant,
     keys: Keys<'_>,
 ) -> Vec<Hint> {
-    // Precedence 1 — quitting owns the footer: the drain prompt reporting how many
-    // services are still in flight (the same `in_flight_count()` aggregate the header
-    // shows, so the two surfaces agree), pluralized, with a bare `draining…` at zero. The
-    // whole prompt is one glued `Bare` (the two-space gap baked in), never split by wrap.
-    if model.is_quitting() {
-        let target = match model.in_flight_count() {
-            0 => "draining…".to_string(),
-            1 => "draining 1 service".to_string(),
-            n => format!("draining {n} services"),
-        };
-        return vec![Hint::bare(format!("Quitting…  {target}"))];
-    }
-    // Precedence 2 — while typing, the prompt owns the footer. Its leading glyph is the
+    // Precedence 1 — while typing, the prompt owns the footer. Its leading glyph is the
     // `filter` key itself (a prose-embedded key is still a key, so it tracks a rebind);
     // an unbound `filter` interpolates empty, which is unreachable anyway — this state is
     // entered only *by pressing* that key.
@@ -1222,7 +1220,7 @@ fn footer(
         let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
         return vec![Hint::bare(format!("{slash} filter: {needle}_"))];
     }
-    // Precedence 3 — a live transient flash replaces the contextual footer. Placed before
+    // Precedence 2 — a live transient flash replaces the contextual footer. Placed before
     // the contextual build so expiry reverts to the byte-for-byte same contextual footer.
     if let Some(msg) = model.flash_message(now) {
         return vec![Hint::bare(msg.to_string())];
@@ -1258,8 +1256,7 @@ fn footer(
         // Keys
         // whiten structurally as `Hint::Key`, so the dot inside the `Bare` prefix stays dim
         // regardless — the old worry about a scanner mis-whitening punctuation no longer
-        // applies (ADR-0066). (The drain footer keeps a plain space gap: it has no trailing
-        // keys to separate.)
+        // applies (ADR-0066).
         Some(
             row @ Row {
                 kind: RowKind::Group { collapsed, .. },
@@ -4689,16 +4686,17 @@ mod tests {
     }
 
     #[test]
-    fn flash_loses_to_quitting_and_typing() {
-        // Precedence (R6): a flash replaces the contextual footer but loses to the drain
-        // prompt and the live filter-typing prompt.
+    fn flash_loses_to_typing() {
+        // Precedence (R6): a flash replaces the contextual footer but loses to the live
+        // filter-typing prompt. A drain no longer owns a precedence level of its own, so a
+        // flash raised on the way into one still owns the line.
         let mut m = model();
         m.flash("a flash", m.started);
         m.begin_quitting();
-        assert!(
-            view(&m, m.started).footer_text().starts_with("Quitting…"),
-            "quitting beats a flash: {:?}",
-            view(&m, m.started).footer_text()
+        assert_eq!(
+            view(&m, m.started).footer_text(),
+            "a flash",
+            "a flash still beats the quitting contextual footer"
         );
 
         let mut m = model();
@@ -4887,9 +4885,10 @@ mod tests {
 
     #[test]
     fn a_quit_drain_renders_the_byte_for_byte_quitting_strings() {
-        // A `begin_quitting()` drain renders the `Quitting` header/footer byte-for-byte:
-        // header `■ Quitting`, footer the bare drain line and nothing more. There is only
-        // the one quit flavour now — `afkd_quit` folds onto this same surface.
+        // A `begin_quitting()` drain renders the `Quitting` header byte-for-byte — `■
+        // Quitting` with the `(1 busy)` count — and reports the drain **there and only
+        // there**: the footer keeps its contextual legend and says nothing about it. There is
+        // only the one quit flavour now — `afkd_quit` folds onto this same surface.
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
@@ -4912,15 +4911,25 @@ mod tests {
             "got {:?}",
             header_text(&v),
         );
-        assert_eq!(
-            v.footer_text(),
-            "Quitting…  draining 1 service",
-            "the quit footer is the bare drain line"
-        );
         assert!(
-            !v.footer_text().contains("version"),
-            "no version prose: {:?}",
-            v.footer_text()
+            header_text(&v).contains("(1 busy)"),
+            "the header is where the drain count is reported: {:?}",
+            header_text(&v),
+        );
+        for prose in ["Quitting", "draining", "busy", "version"] {
+            assert!(
+                !v.footer_text().contains(prose),
+                "the footer carries no {prose:?} prose: {:?}",
+                v.footer_text()
+            );
+        }
+        // AC: the drain count appears exactly once on screen — the header states it, the
+        // footer spends its line on the legend instead of restating it.
+        let screen = format!("{}\n{}", header_text(&v), v.footer_text());
+        assert_eq!(
+            screen.matches("busy").count(),
+            1,
+            "the drain is reported once, by the header: {screen:?}"
         );
     }
 
@@ -5036,95 +5045,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn quitting_footer_reports_the_drain_count() {
-        // The footer reports the COUNT still in flight (from the header's aggregate), not
-        // a service name. One busy service → `draining 1 service`, never `deploy_stage`.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting();
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().starts_with("Quitting…"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("draining 1 service"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("deploy_stage"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn quitting_footer_pluralizes_the_drain_count() {
-        // Two busy services → the plural `draining 2 services` (singular is covered by
-        // `quitting_footer_reports_the_drain_count` with one in flight).
-        let mut m = model();
-        for svc in ["deploy_stage", "nightly_docs"] {
-            m.apply(
-                ServiceEvent::Armed {
-                    service: svc.into(),
-                },
-                m.started,
-            );
-            m.apply(
-                ServiceEvent::FireStarted {
-                    service: svc.into(),
-                },
-                m.started,
-            );
-        }
-        m.begin_quitting();
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("draining 2 services"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn quitting_footer_reads_a_bare_draining_when_nothing_in_flight() {
-        // Idle services only: nothing is in flight, so the footer degrades to a bare
-        // `draining…` with no `draining 0`.
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Armed {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        m.begin_quitting();
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("draining…"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("draining 0"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
     // A service stopped mid-fire (`Stopping`, fire still in flight) that the header /
     // footer aggregate must count as one in-flight service (AC-A2). Shared setup.
     fn quitting_with_a_stopping_in_flight_service() -> DashboardModel {
@@ -5212,24 +5132,6 @@ mod tests {
     }
 
     #[test]
-    fn quitting_footer_counts_a_stopping_in_flight_service() {
-        // AC-A2: the footer reads the same aggregate — `draining 1 service`, not the bare
-        // `draining…` it showed before Fix A dropped the `Stopping` card.
-        let m = quitting_with_a_stopping_in_flight_service();
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("draining 1 service"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("draining…"),
-            "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
     fn quitting_renders_no_selection() {
         // AC-B1: the drain frame draws no selection — `selected` is `None` even on a
         // multi-row model, so no `> ` cursor and no bold highlight reach the paint.
@@ -5263,26 +5165,263 @@ mod tests {
         );
     }
 
+    /// The drain fixture the quitting-footer tests share: two groups, adversarial names (a
+    /// long ASCII one, a wide-unicode one), and a badge spread that between them would
+    /// advertise **every** refused hint — an `Idle` (`stop`/`trigger`/`restart`), a stopped
+    /// one (`start`), one wedged in `Stopping` (`force-stop`) and a force-abandoned
+    /// `Crashed` (poisoned, whose `start` is state-gated off anyway) — plus one live fire so
+    /// the header has a real `(n busy)` to report.
+    fn draining() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed(
+                    "a_very_long_nightly_documentation_rebuild_service",
+                    "interval·1h",
+                    true,
+                ),
+                CardModel::seed("宽字符备份服务", "manual", false),
+                CardModel::seed("wedged_worker", "manual", false),
+                CardModel::seed("poisoned_worker", "manual", false),
+            ],
+        );
+        for (i, group) in [
+            "web.conf",
+            "web.conf",
+            "workers.conf",
+            "workers.conf",
+            "workers.conf",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.cards[i].group = group.to_string();
+        }
+        let t = m.started;
+        // Idle + a live fire on the first, stopped on the second, `Stopping` on the wedged
+        // one, and a force-abandoned crash on the last.
+        for event in [
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            ServiceEvent::Armed {
+                service: "宽字符备份服务".into(),
+            },
+            ServiceEvent::FireStarted {
+                service: "宽字符备份服务".into(),
+            },
+            ServiceEvent::Paused {
+                service: "a_very_long_nightly_documentation_rebuild_service".into(),
+                paused: true,
+            },
+            ServiceEvent::Stopping {
+                service: "wedged_worker".into(),
+            },
+            ServiceEvent::Crashed {
+                service: "poisoned_worker".into(),
+                reason: "force-stopped; thread abandoned".into(),
+                poisoned: true,
+            },
+        ] {
+            m.apply(event, t);
+        }
+        // Groups default to collapsed (ADR-0066); expand both so a cursor can reach a member.
+        m.select_initial(); // row 0 — web.conf header
+        m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m
+    }
+
     #[test]
-    fn footer_precedence_is_quitting_over_typing_over_contextual() {
-        // Precedence (slice 5): quitting > filter-typing > normal contextual.
+    fn quitting_keeps_the_contextual_legend() {
+        // A drain can be held for an hour by one wedged service, so the footer the
+        // operator stares at stays the normal contextual legend — everything still pressable
+        // is still advertised — and the refused control verbs are the only thing it loses.
+        // The drain prose itself is gone: the header is the sole place it is reported.
+        let mut m = draining();
+        m.begin_quitting();
+
+        // Cursor on a service row (the `Idle` one, which would otherwise advertise
+        // stop/trigger/restart).
+        m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
+        let svc = view(&m, m.started).footer_text();
+        for live in [
+            "▸ deploy_stage",
+            "o output",
+            "i info",
+            "Enter peek",
+            "g/G first/last",
+            "/ find",
+            "? help",
+            "q quit",
+        ] {
+            assert!(svc.contains(live), "a live hint survives {live:?}: {svc}");
+        }
+
+        // Cursor on a group header row: the fold hints are the ones that apply there.
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // row 0 — web.conf header
+        let group = view(&m, m.started).footer_text();
+        for live in ["web.conf", "collapse", "H/L fold all", "? help", "q quit"] {
+            assert!(
+                group.contains(live),
+                "a live group hint survives {live:?}: {group}"
+            );
+        }
+
+        // Neither footer advertises a refused verb, and neither restates the drain.
+        for footer in [&svc, &group] {
+            for gone in [
+                " start",
+                " stop",
+                "force-stop",
+                "trigger",
+                "restart",
+                "reload",
+                "Ctrl+R",
+                "Quitting",
+                "draining",
+            ] {
+                assert!(
+                    !footer.contains(gone),
+                    "a drained footer must not carry {gone:?}: {footer}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quitting_footer_is_the_contextual_footer_minus_refused() {
+        // The "cannot advertise a refused key, cannot hide a live one" proof, computed
+        // rather than hand-listed. Over `total_rebind` every action owns a unique glyph, so
+        // each rendered key cell can be attributed to its action: the quitting footer must be
+        // the ordinary footer with exactly the `REFUSED_WHILE_QUITTING` cells removed.
+        //
+        // Only the `Key` cells are compared, deliberately: `is_quitting()` independently
+        // suppresses the `(orphan)`/`(stale)` prefix words in the `Bare` prefix, which is a
+        // different surface from this card's.
+        let km = total_rebind();
+        let refused: Vec<String> = crate::keys::REFUSED_WHILE_QUITTING
+            .iter()
+            .map(|&a| {
+                Keys::from(&km)
+                    .primary(a)
+                    .expect("a total rebind binds every action")
+            })
+            .collect();
+        // A key cell survives the drain iff none of its `/`-joined glyphs names a refused
+        // action (a pair cell drops whole when either half is refused).
+        let survives = |cell: &str| !cell.split('/').any(|g| refused.iter().any(|r| r == g));
+
+        let mut m = draining();
+        m.begin_quitting();
+        // Every cursor position the drain footer can describe, plus the filter branches.
+        let rows = view(&m, m.started).rows.len();
+        for row in 0..rows {
+            m.apply_intent(crate::model::UiIntent::SelectFirst);
+            for _ in 0..row {
+                m.apply_intent(crate::model::UiIntent::SelectDown);
+            }
+            for needle in ["", "宽字符"] {
+                if !needle.is_empty() {
+                    m.apply_intent(crate::model::UiIntent::FilterBegin);
+                    for c in needle.chars() {
+                        m.apply_intent(crate::model::UiIntent::FilterPush(c));
+                    }
+                    m.apply_intent(crate::model::UiIntent::FilterConfirm);
+                }
+                // `footer()` directly, so the *same* model (same rows, same cursor, same
+                // `Bare` prefix) is rendered under both bits — the only difference is the
+                // suppression under test.
+                let rows = list_view(&m, m.started, Keys::from(&km)).rows;
+                let cursor = (!rows.is_empty()).then(|| m.selected_index());
+                let cells = |quitting: bool| -> Vec<(String, String)> {
+                    footer(
+                        &m,
+                        &rows,
+                        cursor,
+                        m.started,
+                        Keys::from(&km).quitting(quitting),
+                    )
+                    .into_iter()
+                    .filter_map(|h| match h {
+                        Hint::Key { keys, label } => Some((keys, label)),
+                        _ => None,
+                    })
+                    .collect()
+                };
+                let plain = cells(false);
+                let drained = cells(true);
+                let expected: Vec<_> = plain
+                    .iter()
+                    .filter(|(cell, _)| survives(cell))
+                    .cloned()
+                    .collect();
+                assert_eq!(
+                    drained, expected,
+                    "row {row} (filter {needle:?}): the drained footer is the contextual \
+                     footer minus exactly the refused cells"
+                );
+                m.apply_intent(crate::model::UiIntent::FilterClear);
+            }
+        }
+        // Sanity, twofold: the fixture really does exercise the suppression (so an all-empty
+        // diff can never pass this vacuously), and `list_view` derives the bit from the model
+        // — the drained footer is what a caller handing in a plain `Keys` actually gets.
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        m.apply_intent(crate::model::UiIntent::SelectDown);
+        let rows = list_view(&m, m.started, Keys::from(&km)).rows;
+        let cursor = Some(m.selected_index());
+        let plain = footer(
+            &m,
+            &rows,
+            cursor,
+            m.started,
+            Keys::from(&km).quitting(false),
+        );
+        let drained = list_view(&m, m.started, Keys::from(&km)).footer;
+        assert!(
+            drained.len() < plain.len(),
+            "the fixture must lose hints to the drain: {drained:?} vs {plain:?}"
+        );
+    }
+
+    #[test]
+    fn footer_precedence_is_typing_over_flash_over_contextual() {
+        // Precedence (slice 5), now three levels deep: filter-typing > transient flash >
+        // normal contextual. Quitting owns no level — the drain is the header's report.
         let mut m = model();
-        // Begin typing a filter AND begin quitting: quitting must win.
+        m.flash("a flash", m.started);
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "dep".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
-        // Sanity: typing alone would show the filter prompt.
-        assert!(view(&m, m.started).footer_text().starts_with("/ filter:"));
-        m.begin_quitting();
-        let v = view(&m, m.started);
-        // Quitting overrides the typing prompt.
         assert!(
-            v.footer_text().starts_with("Quitting…"),
-            "quitting beats typing: {:?}",
-            v.footer_text()
+            view(&m, m.started).footer_text().starts_with("/ filter:"),
+            "typing beats a live flash: {:?}",
+            view(&m, m.started).footer_text()
         );
-        assert!(!v.footer_text().starts_with("/ filter:"));
+        // Confirming the filter ends the typing; the still-live flash takes the line.
+        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        assert_eq!(
+            view(&m, m.started).footer_text(),
+            "a flash",
+            "a flash beats the contextual footer"
+        );
+
+        // Quitting changes none of that: with a live flash the flash still owns the footer,
+        // and once it expires the contextual legend returns rather than a drain banner.
+        m.begin_quitting();
+        assert_eq!(view(&m, m.started).footer_text(), "a flash");
+        let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
+        assert!(
+            expired.footer_text().starts_with("▸ deploy_stage · "),
+            "the expired flash reverts to the contextual footer, not a drain prompt: {:?}",
+            expired.footer_text()
+        );
     }
 
     #[test]

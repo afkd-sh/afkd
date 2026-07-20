@@ -4142,6 +4142,151 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
     );
 }
 
+/// The drain **footer**, read off a real client's grid: a wedged service can hold a drain for
+/// an hour, so this is the footer an operator stares at the whole time. It must be the normal
+/// contextual legend — every key that still works is still advertised — minus exactly the
+/// control verbs `top_command` refuses, and it must not restate the drain the header above it
+/// already reports.
+///
+/// The fixture is the adversarial one: the service is wedged in `Stopping`, which off-drain is
+/// the single state that advertises the *most* refused keys (`x force-stop` fills its
+/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside), and it carries a non-ASCII name so
+/// the footer's prefix is measured in cells rather than bytes. `group none` puts it on the
+/// grid — and under the cursor — the moment the client attaches.
+#[test]
+fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
+    let dir = dir_with_config(
+        r#"
+        service stäubchen-north {
+          # Top-level, so the cursor lands on the service row (not a collapsed group header)
+          # and the footer under test is the service-row one.
+          group none
+          trigger interval { every 100ms }
+          run {
+            run_cmd "touch drain.sentinel"
+            run_cmd "sleep 300"
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for(&dir.path().join("drain.sentinel"), BUDGET),
+        "the blocking fire never started"
+    );
+    signal_child(&daemon, libc::SIGTERM);
+
+    let top = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        top.wait_until(BUDGET, |s| s.contains("■ Quitting")
+            && s.contains("(1 busy)")
+            && s.contains("q quit")),
+        "the drain frame never rendered a header + a footer legend; last screen:\n{}",
+        top.screen()
+    );
+    let screen = top.screen();
+
+    // Every still-live affordance is still on the line: the row it describes, the two
+    // inspection views, the peek, nav, filter, help and quit.
+    for live in [
+        "▸ stäubchen-north",
+        "o output",
+        "i info",
+        "Enter peek",
+        "g/G first/last",
+        "/ find",
+        "? help",
+        "q quit",
+    ] {
+        assert!(
+            screen.contains(live),
+            "the drain footer dropped the live hint {live:?}; screen:\n{screen}"
+        );
+    }
+    // None of the refused verbs is advertised — including the `force-stop` this very
+    // `Stopping` row would otherwise be the one state to offer.
+    for refused in [
+        "force-stop",
+        "s start",
+        "x stop",
+        "t trigger",
+        "r restart",
+        "Ctrl+R reload",
+    ] {
+        assert!(
+            !screen.contains(refused),
+            "the drain footer advertises the refused {refused:?}; screen:\n{screen}"
+        );
+    }
+    // The drain is reported once, by the header: no footer banner, and `busy` occurs exactly
+    // once across the whole grid.
+    assert!(
+        !screen.contains("draining"),
+        "the footer restates the drain; screen:\n{screen}"
+    );
+    assert_eq!(
+        screen.matches("busy").count(),
+        1,
+        "the drain count appears exactly once on screen:\n{screen}"
+    );
+
+    // The `?` overlay agrees: the same rule, on the fuller legend. `Reload config` is refused
+    // and gone; the navigation and inspection rows are still promised.
+    top.send(b"?");
+    assert!(
+        top.wait_until(BUDGET, |s| s.contains("Help")
+            && s.contains("Move selection")),
+        "the drained help overlay never rendered its legend; last screen:\n{}",
+        top.screen()
+    );
+    let help = top.screen();
+    for live in [
+        "Move selection",
+        "First / last",
+        "Output",
+        "Info view",
+        "Find (filter)",
+    ] {
+        assert!(
+            help.contains(live),
+            "the drained help overlay dropped {live:?}; screen:\n{help}"
+        );
+    }
+    for refused in [
+        "Start service",
+        "Stop service",
+        "Trigger an idle service",
+        "Restart service",
+        "Reload config",
+    ] {
+        assert!(
+            !help.contains(refused),
+            "the drained help overlay advertises the refused {refused:?}; screen:\n{help}"
+        );
+    }
+
+    // Close the overlay before detaching (`q` is captured by the overlay's own translator).
+    top.send(b"?");
+    assert!(
+        top.wait_until(BUDGET, |s| !s.contains("Move selection")),
+        "the help overlay never closed; last screen:\n{}",
+        top.screen()
+    );
+    top.send(b"q");
+    assert_eq!(top.wait_exit(BUDGET).status.code(), Some(0));
+    signal_child(&daemon, libc::SIGTERM);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(130),
+        "a second interrupt forces the drain and the daemon exits 130"
+    );
+}
+
 /// End to end: a cooperative stop from
 /// **another service's DSL**, with `wait true`, on a service whose fire blocks — and the stop
 /// waits for the fire, forever, rather than abandoning it. `worker` fires, touches

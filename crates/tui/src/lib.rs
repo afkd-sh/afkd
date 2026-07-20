@@ -64,7 +64,7 @@ pub use model::{
     Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane, PendingConfirm,
     RunState, UiIntent, UiState, ViewMode,
 };
-pub use shell::{Control, Shell};
+pub use shell::{quitting_refuses, Control, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, tree_view, Connector, TreeRow, TreeView};
 

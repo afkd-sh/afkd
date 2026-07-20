@@ -1539,8 +1539,9 @@ pub struct DashboardModel {
     /// [`begin_quitting`](DashboardModel::begin_quitting) (`q`, ADR-0026): once
     /// quitting, each service renders its real per-card drain progress
     /// ([`stopping`](Badge::Stopping) until the engine confirms its stop, then
-    /// [`stopped`](Badge::Stopped)), the header shows `■ Quitting <uptime> (N busy)`,
-    /// and the footer becomes the drain line. Pure UI state; the actual drain is
+    /// [`stopped`](Badge::Stopped)) and the header shows `■ Quitting <uptime> (N busy)` —
+    /// the one place the drain is reported (the footer keeps its contextual legend, minus
+    /// the control hints the drain refuses). Pure UI state; the actual drain is
     /// the existing supervisor shutdown machine, not anything this flag drives.
     pub run_state: RunState,
     /// The current transient footer message, if any — a reload summary, a parse/refusal
