@@ -727,6 +727,69 @@ mod tests {
     }
 
     #[test]
+    fn restart_leaves_the_cumulative_usage_counters_untouched() {
+        // The warning-diamond fix resets the icon's per-arm `faulted_since_arm` flag on restart,
+        // but the info view's `Runs`/`Failures`/`Stats` read the **cumulative** `fires`/`fail`
+        // window and must survive a re-arm unchanged — else a 4-run/1-fail service, restarted,
+        // would render `Runs 4 · Failures 0 · Stats 100% ok`, a user-visible lie. Drive a realistic
+        // mix (four fires, one failed, multi-unit durations), snapshot the three rows, re-arm, and
+        // assert they are identical.
+        let mut m = five();
+        let t = m.started;
+        let mut at = t;
+        for (ok, secs) in [(true, 90u64), (true, 30), (false, 60), (true, 60)] {
+            m.apply(
+                ServiceEvent::FireStarted {
+                    service: "deploy_stage".into(),
+                },
+                at,
+            );
+            let ev = if ok {
+                ServiceEvent::FireOk {
+                    service: "deploy_stage".into(),
+                    elapsed: Duration::from_secs(secs),
+                }
+            } else {
+                ServiceEvent::FireFailed {
+                    service: "deploy_stage".into(),
+                    reason: "boom".into(),
+                    elapsed: Duration::from_secs(secs),
+                }
+            };
+            m.apply(ev, at + Duration::from_secs(secs));
+            at += Duration::from_secs(secs + 1);
+        }
+        open_info(&mut m);
+        let v = info_view_stock(&m, at).unwrap();
+        let before = (
+            row_value(&v, "Runs"),
+            row_value(&v, "Failures"),
+            row_value(&v, "Stats"),
+        );
+        assert_eq!(before, ("4".into(), "1".into(), "75% ok · 1m avg".into()));
+        // The failed fire lit the per-arm flag; a restart re-arms the service and clears it.
+        assert!(m.cards[0].faulted_since_arm);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            at,
+        );
+        assert!(
+            !m.cards[0].faulted_since_arm,
+            "the re-arm clears the icon's per-arm signal"
+        );
+        // …but the cumulative usage rows read the same true since-seed story as before the restart.
+        let v = info_view_stock(&m, at).unwrap();
+        let after = (
+            row_value(&v, "Runs"),
+            row_value(&v, "Failures"),
+            row_value(&v, "Stats"),
+        );
+        assert_eq!(after, before, "restart must not rewrite the usage history");
+    }
+
+    #[test]
     fn field_labels_are_title_case() {
         // The info-view field labels + section headers obey the house Title/sentence-case rule
         // documented on `Column::label`, the same way the list's column labels do — none is

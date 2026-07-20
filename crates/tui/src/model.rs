@@ -267,6 +267,13 @@ pub struct CardModel {
     pub fires: u64,
     /// Fires that faulted.
     pub fail: u64,
+    /// The per-arm health signal behind the warning diamond (`layout::card_icon`): set on a
+    /// faulted fire, cleared on the next arm, so the icon reverts to 🔹 on service restart.
+    /// Kept **separate** from the cumulative [`fail`](Self::fail) — which the info view reports
+    /// as `Failures`/`Stats` over the since-seed window — so the icon can reset on restart
+    /// without rewriting that history. Do not "deduplicate" the two: they answer different
+    /// questions (the resettable per-arm signal vs. the durable session total).
+    pub faulted_since_arm: bool,
     /// afkd's own swallowed trigger/service diagnostics ([`ServiceEvent::Errored`]):
     /// poll/claim/lifecycle/scratch faults that are **not** fires, counted separately so
     /// a swallowed trigger error reads as a visible non-idle signal without inflating the
@@ -433,6 +440,7 @@ impl CardModel {
             breadcrumb: String::new(),
             fires: 0,
             fail: 0,
+            faulted_since_arm: false,
             errors: 0,
             in_flight_since: None,
             last_error: None,
@@ -3184,6 +3192,11 @@ impl DashboardModel {
                     // ok/fail, so a plain finished fire never clears it while the instance
                     // still runs the old recipe.
                     card.stale = false;
+                    // A fresh instance armed: drop the per-arm warning-diamond signal so the
+                    // icon reverts to 🔹 on restart (the help legend / `card_icon` doc "clears
+                    // on restart"). The cumulative `fail` is left alone — the info view's
+                    // `Failures`/`Stats` keep their true since-seed story.
+                    card.faulted_since_arm = false;
                     // The engine confirms the service is armed: settle it `Idle`. Lift
                     // from `Starting` (the launch/restart transitional) — and recover a
                     // `Stopped`/`Crashed` card a re-arm landed on — but never downgrade a
@@ -3240,6 +3253,7 @@ impl DashboardModel {
                     // surfaced only as the bumped Errors count + the "last error" line.
                     card.fires += 1;
                     card.fail += 1;
+                    card.faulted_since_arm = true;
                     Self::complete_fire(card, at, FireOutcome::Failed, elapsed);
                     if card.badge == Badge::Busy {
                         card.enter(Badge::Idle, at);

@@ -952,12 +952,12 @@ pub(crate) struct NextCell {
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
 /// The warning twin of [`DEFAULT_ICON`] — 🔸 (U+1F538), the small *orange* diamond — shown in
-/// place of the default whenever a card is in *trouble*: it has had a failed fire since it started
-/// (`card.fail > 0`) **or** is in the crash fault (`Badge::Crashed`). Same 2-cell emoji width class
-/// as 🔹 (asserted by the column-position tests), so swapping one for the other leaves
+/// place of the default whenever a card is in *trouble*: it has had a failed fire since it armed
+/// (`card.faulted_since_arm`) **or** is in the crash fault (`Badge::Crashed`). Same 2-cell emoji
+/// width class as 🔹 (asserted by the column-position tests), so swapping one for the other leaves
 /// `service_col_width` and the tree layout untouched. The cue rides the fault's lifetime: it appears
-/// on the first failed fire or the crash and clears exactly when the trouble does — the fail counter
-/// resets and the badge leaves `Crashed` on service/daemon restart. Deliberately redundant with the
+/// on the first failed fire or the crash and clears exactly when the trouble does — the per-arm
+/// signal resets and the badge leaves `Crashed` on service/daemon restart. Deliberately redundant with the
 /// `✕ Crashed` badge (the icon strip is the glanceable left-edge echo), so do not "deduplicate" it
 /// away. A custom `icon` is left alone (the operator chose it — the info view's `Failures` row is
 /// the truth for those); only the default flips.
@@ -973,7 +973,7 @@ pub(crate) const WARN_ICON: &str = "🔸";
 pub(crate) const EXEC_ICON: &str = "🔷";
 
 /// The **executing + failed** twin — 🔶 (U+1F536), the *large* orange diamond — shown while a
-/// service with failed fires (`card.fail > 0`) is executing. The large/small axis carries
+/// service that has faulted since it armed (`card.faulted_since_arm`) is executing. The large/small axis carries
 /// activity (executing vs. parked) and the blue/orange axis carries health (clean vs.
 /// has-failed-fires), so 🔹🔸🔷🔶 form the full 2×2. Same 2-cell width class and same deliberate
 /// badge redundancy as [`EXEC_ICON`].
@@ -1031,9 +1031,9 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// place the default is applied, so the rendered service cell always measures the same
 /// icon text (a stable width via `unicode-width`). A card wearing the **default** icon
 /// carries two independent cues, a 2×2 over `(trouble, is_executing())`, where *trouble* is
-/// `fail > 0 || badge == Crashed`:
+/// `faulted_since_arm || badge == Crashed`:
 ///
-/// | | clean | trouble (`fail > 0` **or** `Crashed`) |
+/// | | clean | trouble (`faulted_since_arm` **or** `Crashed`) |
 /// | --- | --- | --- |
 /// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
 /// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
@@ -1041,7 +1041,7 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing)) —
 /// a live fire, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
 /// states, which execute service code with no fire clock of their own — and turns *orange* once a
-/// fire has failed **or** the service crashes (clearing when the fail counter resets and the badge
+/// fire has failed **or** the service crashes (clearing when the per-arm signal resets and the badge
 /// leaves `Crashed` on restart). A crash is terminal, so it can only select the small orange 🔸,
 /// never the large 🔶. A custom icon is returned verbatim (the operator chose it — the info view's
 /// `Failures` row is the truth, and its icon is never resized).
@@ -1052,12 +1052,14 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        // The health axis reads *trouble* broadly: a failed fire (`fail > 0`) **or** the crash
-        // fault (`Badge::Crashed`). A crash is not a fire failure — it leaves `fail == 0` — but is
-        // just as much a fault, so it must colour the diamond orange too. A crashed service is
-        // terminal (`is_executing() == false`), so the crash leg only ever selects the small
-        // `WARN_ICON`, never the large `EXEC_WARN_ICON`.
-        let trouble = card.fail > 0 || card.badge == Badge::Crashed;
+        // The health axis reads *trouble* broadly: a failed fire since the current arm
+        // (`faulted_since_arm`) **or** the crash fault (`Badge::Crashed`). A crash is not a fire
+        // failure — it leaves `faulted_since_arm` untouched — but is just as much a fault, so it
+        // must colour the diamond orange too. Both legs clear on the next arm (the `Armed` fold
+        // resets the flag and `enter(Idle)` leaves `Crashed`), so a restart reverts to 🔹. A
+        // crashed service is terminal (`is_executing() == false`), so the crash leg only ever
+        // selects the small `WARN_ICON`, never the large `EXEC_WARN_ICON`.
+        let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
         match (trouble, card.is_executing()) {
             (false, false) => DEFAULT_ICON, // 🔹 parked, clean
             (true, false) => WARN_ICON,     // 🔸 parked, troubled (failed or crashed)
@@ -2198,25 +2200,27 @@ mod tests {
             }
         };
         // Set s1's (activity, health): parked = Idle + no in-flight, executing = Busy + in-flight.
-        let park_s1 = |m: &mut DashboardModel, fail: u64| {
+        // The health axis the icon reads is the per-arm `faulted_since_arm` flag (not the
+        // cumulative `fail` counter, which the info view reports), so drive that.
+        let park_s1 = |m: &mut DashboardModel, faulted: bool| {
             m.cards[0].badge = Badge::Idle;
             m.cards[0].in_flight_since = None;
-            m.cards[0].fail = fail;
+            m.cards[0].faulted_since_arm = faulted;
         };
-        let run_s1 = |m: &mut DashboardModel, fail: u64| {
+        let run_s1 = |m: &mut DashboardModel, faulted: bool| {
             m.cards[0].badge = Badge::Busy;
             m.cards[0].in_flight_since = Some(m.started);
-            m.cards[0].fail = fail;
+            m.cards[0].faulted_since_arm = faulted;
         };
 
         // The full 2×2 on the default-iconed s1.
-        park_s1(&mut m, 0);
+        park_s1(&mut m, false);
         assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 parked, clean
-        park_s1(&mut m, 2);
+        park_s1(&mut m, true);
         assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed
-        run_s1(&mut m, 0);
+        run_s1(&mut m, false);
         assert_only(&view(&m, m.started), "s1", EXEC_ICON); // 🔷 executing, clean
-        run_s1(&mut m, 2);
+        run_s1(&mut m, true);
         assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // 🔶 executing, failed
 
         // Drain stays large throughout, symmetric with Starting: Stopping executes its cleanup
@@ -2224,13 +2228,13 @@ mod tests {
         // the large diamond — clean (🔷) or, with a failed fire, the large warn (🔶).
         m.cards[0].badge = Badge::Stopping;
         m.cards[0].in_flight_since = Some(m.started);
-        m.cards[0].fail = 0;
+        m.cards[0].faulted_since_arm = false;
         assert_only(&view(&m, m.started), "s1", EXEC_ICON); // drain, fire live ⇒ large
         m.cards[0].in_flight_since = None;
         assert_only(&view(&m, m.started), "s1", EXEC_ICON); // settling drain ⇒ still large
-        m.cards[0].fail = 2;
+        m.cards[0].faulted_since_arm = true;
         assert_only(&view(&m, m.started), "s1", EXEC_WARN_ICON); // troubled settling drain ⇒ large warn
-        m.cards[0].fail = 0; // reset so the crash leg below starts from a clean fail count
+        m.cards[0].faulted_since_arm = false; // reset so the crash leg below starts clean
 
         // The crash leg of the health axis: a crash is not a fire failure (`fail` stays 0), yet the
         // terminal `Crashed` fault must still colour the diamond orange. Drive the *real* crash and
@@ -2257,23 +2261,66 @@ mod tests {
         );
         assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 recovered ⇒ small blue
 
+        // The fail-counter leg of the health axis: a failed fire lights the diamond orange, and a
+        // restart (re-arm) must clear it back to 🔹 — the leg the info view's cumulative `fail`
+        // must **not** reset with. Drive the *real* `FireStarted`→`FireFailed` fold so the flag
+        // flips through the production mutation path, not a hand-set field.
+        m.apply(
+            crate::event::ServiceEvent::FireStarted {
+                service: "s1".into(),
+            },
+            m.started,
+        );
+        m.apply(
+            crate::event::ServiceEvent::FireFailed {
+                service: "s1".into(),
+                reason: "boom".into(),
+                elapsed: Duration::from_millis(7),
+            },
+            m.started,
+        );
+        assert!(
+            m.cards[0].faulted_since_arm,
+            "a failed fire arms the per-arm warning signal"
+        );
+        assert_only(&view(&m, m.started), "s1", WARN_ICON); // 🔸 parked, failed fire
+                                                            // The restart re-arms: the per-arm signal clears, so the icon reverts to 🔹 even though
+                                                            // the cumulative `fail` stays 1 (the info view keeps that truthful — asserted separately).
+        m.apply(
+            crate::event::ServiceEvent::Armed {
+                service: "s1".into(),
+            },
+            m.started,
+        );
+        assert!(
+            !m.cards[0].faulted_since_arm,
+            "the re-arm clears the per-arm warning signal"
+        );
+        assert_eq!(
+            m.cards[0].fail, 1,
+            "the cumulative fail counter survives restart"
+        );
+        assert_only(&view(&m, m.started), "s1", DEFAULT_ICON); // 🔹 restarted ⇒ small blue
+
         // The clean default-icon s2 is a parked control — unaffected by s1's churn.
         m.cards[2].badge = Badge::Idle; // park it (a bare seed is `Starting` → large)
         assert_only(&view(&m, m.started), "s2", DEFAULT_ICON);
 
         // The custom-icon s3 keeps 🤖 across every activity × health combination — the operator's
         // glyph is never repainted (color axis) nor resized (activity axis).
-        for (badge, in_flight, fail) in [
-            (Badge::Idle, None, 0),
-            (Badge::Idle, None, 5),
-            (Badge::Busy, Some(m.started), 0),
-            (Badge::Busy, Some(m.started), 5),
-            (Badge::Stopping, Some(m.started), 0),
-            (Badge::Crashed, None, 0), // the crash leg is gated behind the default-icon `if` too
+        // The health slot is the per-arm `faulted_since_arm` flag the icon reads (a `true` on the
+        // troubled rows keeps this loop exercising the "troubled + custom icon" condition it pins).
+        for (badge, in_flight, faulted) in [
+            (Badge::Idle, None, false),
+            (Badge::Idle, None, true),
+            (Badge::Busy, Some(m.started), false),
+            (Badge::Busy, Some(m.started), true),
+            (Badge::Stopping, Some(m.started), false),
+            (Badge::Crashed, None, false), // the crash leg is gated behind the default-icon `if` too
         ] {
             m.cards[1].badge = badge;
             m.cards[1].in_flight_since = in_flight;
-            m.cards[1].fail = fail;
+            m.cards[1].faulted_since_arm = faulted;
             let c = cell(&view(&m, m.started), "s3");
             assert!(c.contains("🤖"), "s3 keeps its custom icon, got {c:?}");
             for icon in [DEFAULT_ICON, WARN_ICON, EXEC_ICON, EXEC_WARN_ICON] {
@@ -2290,18 +2337,19 @@ mod tests {
         // clean 🔹 case). A future glyph swap that changed width would silently reflow
         // `service_col_width` and the whole tree.
         use unicode_width::UnicodeWidthStr;
-        // (badge, in-flight, fail) → the diamond it renders, one per 2×2 cell.
+        // (badge, in-flight, faulted_since_arm) → the diamond it renders, one per 2×2 cell — the
+        // health slot drives the per-arm flag the icon reads, not the cumulative `fail` counter.
         let cases = [
-            (Badge::Idle, false, 0, DEFAULT_ICON),
-            (Badge::Idle, false, 1, WARN_ICON),
-            (Badge::Busy, true, 0, EXEC_ICON),
-            (Badge::Busy, true, 1, EXEC_WARN_ICON),
+            (Badge::Idle, false, false, DEFAULT_ICON),
+            (Badge::Idle, false, true, WARN_ICON),
+            (Badge::Busy, true, false, EXEC_ICON),
+            (Badge::Busy, true, true, EXEC_WARN_ICON),
         ];
-        for (badge, in_flight, fail, want) in cases {
+        for (badge, in_flight, faulted, want) in cases {
             let mut m = grouped();
             m.cards[0].badge = badge;
             m.cards[0].in_flight_since = in_flight.then_some(m.started);
-            m.cards[0].fail = fail;
+            m.cards[0].faulted_since_arm = faulted;
             let v = view(&m, m.started);
             let s1 = service_rows(&v)
                 .into_iter()
