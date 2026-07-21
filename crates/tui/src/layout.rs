@@ -17,6 +17,7 @@ use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
 use crate::tracetree::NodeStatus;
+use crate::treeview::{Connector, Guide};
 
 /// One column of the list body. The **single** vocabulary the shell projects into a
 /// header label, a width `Constraint`, a body cell, and the flex arithmetic — so a
@@ -86,20 +87,25 @@ pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 /// `top_level_indent_matches_the_group_chevron_lead_in`.
 pub(crate) const TREE_TOP_LEVEL_INDENT: &str = "  ";
 
-/// A nested-guide **bar** prefixing a run-tree row whose ancestor still has a sibling
+/// A nested-guide **bar** prefixing a tree row whose ancestor still has a sibling
 /// below it (`│  `, ADR-0068) — three display cells, matching a connector's width so the
-/// columns line up.
+/// columns line up. Production paints every guide column through
+/// [`Guide`](crate::treeview::Guide) (a glyph + padding to a per-column width), so this const
+/// is now the guard/render tests' anchor for the fixed-width spelling — a guard test pins the
+/// painted column to it.
+#[cfg(test)]
 pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
 
-/// The continuation glyph itself, without the padding [`TREE_GUIDE_BAR`] spends after it —
-/// what a **variable-width** guide column draws before padding out to its own width
+/// The continuation glyph itself, without the padding a fixed-width guide column spends after
+/// it — what a **variable-width** guide column draws before padding out to its own width
 /// ([`Guide`](crate::treeview::Guide)). Pinned to `TREE_GUIDE_BAR` by
 /// `tree_guide_width_matches_the_guide_glyphs`.
 pub(crate) const TREE_GUIDE_BAR_GLYPH: char = '│';
 
-/// A nested-guide **blank** prefixing a run-tree row whose ancestor was the last of its
+/// A nested-guide **blank** prefixing a tree row whose ancestor was the last of its
 /// siblings (three spaces, ADR-0068) — three display cells, the sibling of
-/// [`TREE_GUIDE_BAR`].
+/// `TREE_GUIDE_BAR`, and like it the tests' anchor for the painted column's spelling.
+#[cfg(test)]
 pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
 
 /// The display width both guide glyphs paint — the run tree's fixed guide column, and the
@@ -150,8 +156,10 @@ pub struct Row {
     /// [`service`](Self::service) so the footer can name the service without splitting the
     /// connector + variable-width icon back off the cell — and so selection, control
     /// dispatch and every `name ==` match read the identity, never the displayed leaf.
-    /// Empty for a group header (whose footer reads the whole
-    /// [`service`](Self::service) cell instead).
+    /// For a **group header** it is the group's full path (`a::b`), which is likewise its
+    /// identity and likewise not what the cell displays (the cell shows the leaf under its
+    /// tree indent): the footer names the group from here, so it never has to strip
+    /// connectors back off a rendered cell. Empty for a peek sub-row.
     pub name: String,
     /// The trigger·cadence label.
     pub trigger: String,
@@ -516,33 +524,30 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // One `VisibleRow → Row` mapping, reused for both the displayed rows and the Service-column
     // measurement below. `to_row` captures `model`/`now` by shared ref (a `Fn`), so it can be
     // borrowed into two `.map`s. Folding the width off the same builder keeps a single drift
-    // surface: the measured content is exactly what renders.
-    let to_row = |row: VisibleRow<'_>| -> Row {
+    // surface: the measured content is exactly what renders. `guides` is the row's ancestor
+    // guide columns, reconstructed for its own row sequence by `tree_guides` (a `Copy`
+    // `VisibleRow` cannot carry a `Vec`), so each set is measured with its true indent.
+    let to_row = |guides: &[Guide], row: VisibleRow<'_>| -> Row {
         match row {
             VisibleRow::Group {
                 name,
+                depth,
                 members,
                 collapsed,
+                last,
             } => {
                 // A group header shows chevron + icon + name + member count, plus the
                 // aggregate Liveness cell folded from its visible members (ADR-0066/ADR-0064):
                 // the longest-running member's elapsed with the most-recent member's age. The
-                // rollup is re-derived from the model by name (VisibleRow::Group carries only
-                // the member count), matching `visible_rows`'s recompute posture.
+                // rollup is re-derived from the model by path (VisibleRow::Group carries only
+                // the member count), matching `visible_rows`'s recompute posture, and is
+                // transitive — a nested header rolls up its whole subtree (ADR-0073).
                 let rollup = model.group_rollup(name);
-                // Squared plus/minus (`⊞`/`⊟`), not triangles, for the collapse glyph.
-                // The collapsed `▸` (U+25B8) is a scaled `▶` (U+25B6) — the busy/running
-                // **state** glyph — and a collapsed group must not share a silhouette with
-                // a running service. Keeping the triangle family for *state* leaves the
-                // *tree* its own, universally-read file-tree vocabulary.
-                // Both are EAW=Neutral/width 1 (same cell budget as the triangles under the
-                // pinned `unicode-width` 0.2.0), so no layout change — the test below pins
-                // that width so a future "nicer" wide glyph can't silently break the column.
-                let chevron = if collapsed {
-                    TREE_CHEVRON_COLLAPSED
-                } else {
-                    TREE_CHEVRON_EXPANDED
-                };
+                // A nested header is a tree node like its members: the ancestor guide columns
+                // then its own `├─`/`└─`, drawn by the run tree's shared `connector_prefix` so
+                // there is one box-drawing implementation, not two. A root header draws
+                // neither — it is the tree's own top level (ADR-0073).
+                let prefix = crate::treeview::connector_prefix(guides, tree_connector(depth, last));
                 // The group `Last Activity` cell folds the same rollup instants a service row
                 // folds its own anchors — the shared seam, so the header inherits the identical
                 // freshness threshold with no parallel logic.
@@ -553,14 +558,19 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     now,
                 );
                 Row {
-                    // The chevron leads the Service cell, in front of the folder icon (the
-                    // `#` column that used to hold it is gone), and the member count rides the
-                    // name in parens — `⊟ 📜 web.conf (2)`. A group has no trigger, so the count
-                    // describes the group and belongs on its name, not in the Trigger cell; the
-                    // parenthesized number carries singular/plural without a word.
-                    service: format!("{chevron} {} {} ({members})", group_icon(name), name),
-                    // A group header's footer recomputes the worded count itself, not this.
-                    name: String::new(),
+                    // The connector, then the shared group label: chevron + folder icon +
+                    // name + member count — `⊟ 📜 web.conf (2)`. The header spells only the
+                    // **leaf** segment (`selfdev`, not `afkd::selfdev`): its ancestors are
+                    // the indent it hangs off, exactly as a member row drops the namespace
+                    // its header already carries.
+                    service: format!(
+                        "{prefix}{}",
+                        group_label(collapsed, leaf_segment(name), members)
+                    ),
+                    // The group's **full path** — the identity the footer names (a one-line
+                    // footer has no indent to disambiguate two `selfdev`s), never the
+                    // displayed leaf. The worded count beside it is recomputed there.
+                    name: name.to_string(),
                     // A group belongs to no single member, so it has no trigger — empty, like
                     // `next` two lines down.
                     trigger: String::new(),
@@ -587,40 +597,34 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     },
                 }
             }
-            VisibleRow::Service {
-                card,
-                last,
-                top_level,
-            } => {
-                // The tree connector (3 display cells) prefixes the name — `└─ ` for the last
-                // visible member of the group, `├─ ` otherwise. It is part of the flex Service
-                // cell, which grows to fill the leftover width, so it never clips. A **top-level**
-                // (bare, un-namespaced) row has no parent group, so it carries no connector — but it does
-                // carry [`TREE_TOP_LEVEL_INDENT`], the blank the chevron lead-in occupies on a
+            VisibleRow::Service { card, depth, last } => {
+                // The ancestor guide columns then the tree connector (3 display cells each)
+                // prefix the name — `└─ ` for the last visible child of its parent, `├─ `
+                // otherwise. It is part of the flex Service cell, which grows to fill the
+                // leftover width, so it never clips. A **root** (bare, un-namespaced) row has no
+                // parent group, so it carries no connector — but it does carry
+                // [`TREE_TOP_LEVEL_INDENT`], the blank the chevron lead-in occupies on a
                 // group header, so its icon lands in the group-icon column: a peer of the group
                 // headers reads as one shared top column (ADR-0066 amendment).
-                let connector = if top_level {
-                    TREE_TOP_LEVEL_INDENT
-                } else if last {
-                    TREE_CONNECTOR_LAST
+                let connector = if depth == 0 {
+                    TREE_TOP_LEVEL_INDENT.to_string()
                 } else {
-                    TREE_CONNECTOR_MID
+                    crate::treeview::connector_prefix(guides, tree_connector(depth, last))
                 };
-                // Off the same `top_level` flag: a member sits under a group header that
+                // Off the same depth: a member sits under a group header that
                 // already spells its namespace out, so the row shows only the leaf; a
-                // top-level row has no header above it and keeps its whole name.
-                let style = if top_level {
+                // root row has no header above it and keeps its whole name.
+                let style = if depth == 0 {
                     NameStyle::Qualified
                 } else {
                     NameStyle::Leaf
                 };
-                service_row(model, card, connector, style, now)
+                service_row(model, card, &connector, style, now)
             }
+            // `depth`/`last` are already folded into `guides` by `tree_guides` (a peek borrows
+            // its parent's position), so the gutter reads the columns, not the raw flags.
             VisibleRow::Peek {
-                line,
-                top_level,
-                last,
-                icon_width,
+                line, icon_width, ..
             } => {
                 // The peek line sits one indent level under its service. A **real** node spans
                 // the full list content width like the run tree: the gutter + activity label
@@ -637,7 +641,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // The base gutter is the service-alignment indent + `▏ ` body bar (unchanged); a
                 // nested peek row then draws the mini-tree box-drawing *after* it via the shared
                 // `connector_prefix`, so the peek reads as a scoped slice of the run tree.
-                let base = peek_gutter(top_level, last, icon_width);
+                let base = peek_gutter(guides, icon_width);
                 let gutter = match line {
                     Some(pl) => format!(
                         "{base}{}",
@@ -690,18 +694,27 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         }
     };
 
-    let rows: Vec<Row> = model.visible_rows().into_iter().map(&to_row).collect();
+    // One row sequence → its guide columns → its rendered rows. Both the displayed set and the
+    // measured (fully-expanded) set below go through this, so the indent a row is measured with
+    // is the indent it renders with.
+    let render = |rows: Vec<VisibleRow<'_>>| -> Vec<Row> {
+        let guides = tree_guides(&rows);
+        rows.into_iter()
+            .zip(&guides)
+            .map(|(row, g)| to_row(g, row))
+            .collect()
+    };
+
+    let rows: Vec<Row> = render(model.visible_rows());
 
     // The Service column is content-fit to the FULLY-EXPANDED tree, not `rows` (the visible,
     // collapse-filtered set): fold the widest Service-cell content over every group's members
     // (the `/` filter still applies) so a collapse/expand never reflows the column — the folded
     // groups' members, often the longest names, keep counting. Same `to_row` + width fn the
     // shell would use, so the measurement can't drift from what renders.
-    let service_content_width = model
-        .expanded_rows()
-        .into_iter()
-        .map(&to_row)
-        .map(|r| crate::shell::service_cell_content_width(&r))
+    let service_content_width = render(model.expanded_rows())
+        .iter()
+        .map(crate::shell::service_cell_content_width)
         .max()
         .unwrap_or(0);
 
@@ -739,8 +752,12 @@ pub(crate) enum NameStyle {
 
 /// The name [`service_row`] renders for `card` under `style`. The redundant prefix is
 /// exactly the card's group + `::` — since ADR-0072 the group *is* the namespace, so that
-/// is the header text sitting above the row. Anything else (an empty group, or a group that
-/// isn't the name's prefix) falls back to the full name rather than guessing at a segment.
+/// is the header text sitting above the row. Under ADR-0073 that group is the **full**
+/// ancestor path (`a::b` for `a::b::svc`), so a nested row strips every ancestor, not one
+/// segment, and the result is the [`leaf_segment`] the headers above it stop at (the two are
+/// pinned together by `a_nested_row_shows_only_its_leaf_segment`). Anything else (an empty
+/// group, or a group that isn't the name's prefix) falls back to the full name rather than
+/// guessing at a segment.
 fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     match style {
         NameStyle::Qualified => &card.name,
@@ -1135,13 +1152,109 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
     }
 }
 
+/// The **leaf** of a `::`-qualified name — everything after the last separator, or the whole
+/// string when there is none. The one leaf rule both display surfaces read: a nested group
+/// header's spelled segment (its ancestors being the tree indent) and, via
+/// [`displayed_name`]'s `Leaf` style, a member row's own name (which strips its full ancestor
+/// path because [`CardModel::group`] *is* that path since ADR-0072). Pinned to
+/// `displayed_name` by `a_nested_row_shows_only_its_leaf_segment`.
+pub(crate) fn leaf_segment(name: &str) -> &str {
+    name.rsplit_once("::").map_or(name, |(_, leaf)| leaf)
+}
+
+/// The label a group is spelled with on **both** surfaces that name one (ADR-0073): the
+/// collapse chevron, the [`group_icon`], a display name, and the parenthesized member count —
+/// `⊟ 📦 selfdev (2)`. A group has no trigger, so the count describes the group and belongs on
+/// its name rather than in the Trigger cell; the parenthesized number carries singular/plural
+/// without a word.
+///
+/// The two callers differ **only** in the display name they hand it: the list row passes the
+/// **leaf** segment (its ancestors are the tree indent, which it prefixes with a connector),
+/// and the footer passes the **full path** (a one-line footer has no indent, so two `selfdev`
+/// headers under different parents must still read apart) with no prefix at all — a tree glyph
+/// in a footer would be a lie about a line that is not a tree row. One composition, two display
+/// names, so everything around the name cannot drift between them.
+///
+/// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
+/// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
+/// share a silhouette with a running service. Keeping the triangle family for *state* leaves
+/// the *tree* its own, universally-read file-tree vocabulary. Both are EAW=Neutral/width 1
+/// (same cell budget as the triangles under the pinned `unicode-width` 0.2.0), pinned by the
+/// width test below so a future "nicer" wide glyph can't silently break the column.
+///
+/// The icon is keyed off `display`, not the path: [`group_icon`] tests a `.conf` **suffix**,
+/// which can only ever fall inside the last segment, so a leaf and its full path always select
+/// the same icon (pinned by `group_icon_reads_the_same_for_a_leaf_and_its_full_path`).
+fn group_label(collapsed: bool, display: &str, members: usize) -> String {
+    let chevron = if collapsed {
+        TREE_CHEVRON_COLLAPSED
+    } else {
+        TREE_CHEVRON_EXPANDED
+    };
+    format!("{chevron} {} {display} ({members})", group_icon(display))
+}
+
+/// The connector a tree row at `depth` draws before its own glyph: none at the root (the
+/// list's top level draws flush), else `└─`/`├─` by whether it is its parent's last visible
+/// child. Shared by the group-header and service arms so a header and a member at the same
+/// depth hang off the same elbow.
+fn tree_connector(depth: usize, last: bool) -> Connector {
+    match (depth, last) {
+        (0, _) => Connector::None,
+        (_, true) => Connector::Last,
+        (_, false) => Connector::Mid,
+    }
+}
+
+/// The ancestor **guide columns** of every row in `rows`, index-aligned with it (ADR-0073).
+///
+/// `guides[i].len() == depth.saturating_sub(1)` for a tree row: a **root** row (`depth == 0`)
+/// draws no connector and no guides, a depth-1 row draws its connector at column 0 and no
+/// guides, and every deeper row gets one [`TREE_GUIDE_W`]-cell column per *strict* ancestor
+/// below the root — the run tree's own rule ([`TreeRow::guides`](crate::treeview::TreeRow)),
+/// drawn by its own `connector_prefix`. A [`VisibleRow::Peek`] additionally gets its **parent
+/// service's** column (a peek hangs under the service, not beside it), so `guides.is_empty()`
+/// is exactly "top-level" for every row kind.
+///
+/// Reconstructed here rather than carried on the row because `VisibleRow` is `Copy` (no
+/// `Vec` per row). The reconstruction is exact for a DFS pre-order sequence — which
+/// [`build_rows`](DashboardModel::build_rows) is by construction — and reads nothing but each
+/// row's `(depth, last)`, the two facts the flatten owns.
+fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
+    // The `last` flag of the currently-open ancestor at each depth, indexed by depth. An
+    // ancestor that was *not* its parent's last child still has a sibling below it, so its
+    // column draws the `│` continuation.
+    let mut last_at: Vec<bool> = Vec::new();
+    let columns = |last_at: &[bool]| -> Vec<Guide> {
+        last_at
+            .iter()
+            .skip(1)
+            .map(|&last| Guide::fixed(!last))
+            .collect()
+    };
+    rows.iter()
+        .map(|row| match row {
+            VisibleRow::Group { depth, last, .. } | VisibleRow::Service { depth, last, .. } => {
+                last_at.truncate(*depth);
+                let guides = columns(&last_at);
+                last_at.push(*last);
+                guides
+            }
+            // A peek is not a tree node: it reads the stack (which still ends with its parent
+            // service's own flag) but never pushes to it.
+            VisibleRow::Peek { .. } => columns(&last_at),
+        })
+        .collect()
+}
+
 /// The indent gutter prefixing an activity-peek row (the service-tree third expand level),
 /// drawn so the peek's `▏` body bar descends from the parent service's **icon** — under the
 /// icon's last cell, where every other tree guide hangs off its node. For a **grouped** member
-/// it leads with the group guide — a `│  ` continuation while a sibling member follows below
-/// (`!last`), else three blanks — while a **top-level** (bare, un-namespaced) service leads with the
+/// it leads with its [`tree_guides`] columns — one per ancestor plus the parent's own, each a
+/// `│  ` continuation while a sibling still follows below, else three blanks — while a
+/// **top-level** (bare, un-namespaced) service has no columns at all and leads with the
 /// same [`TREE_TOP_LEVEL_INDENT`] its service row carries (no group column exists to continue,
-/// but the peek must descend from the *indented* icon). After the guide it reserves the parent's icon
+/// but the peek must descend from the *indented* icon). After the guides it reserves the parent's icon
 /// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
 /// its `▏` lands the icon's last cell) — then the body bar, so the bar sits at
 /// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. The
@@ -1151,15 +1264,15 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
 /// descending from the node wins. Measured, not a blind `+N`, so a 1-cell custom icon reserves
 /// nothing and its bar lands right under the icon; `saturating_sub` guards the (prod-unreachable)
 /// zero-width icon. Built from the same tree glyph consts the service connectors use.
-fn peek_gutter(top_level: bool, last: bool, icon_width: usize) -> String {
+fn peek_gutter(guides: &[Guide], icon_width: usize) -> String {
     let reserve = " ".repeat(icon_width.saturating_sub(1));
-    if top_level {
-        format!("{TREE_TOP_LEVEL_INDENT}{reserve}{TREE_BODY_BAR}")
-    } else if last {
-        format!("{TREE_GUIDE_BLANK}{reserve}{TREE_BODY_BAR}")
-    } else {
-        format!("{TREE_GUIDE_BAR}{reserve}{TREE_BODY_BAR}")
+    if guides.is_empty() {
+        return format!("{TREE_TOP_LEVEL_INDENT}{reserve}{TREE_BODY_BAR}");
     }
+    format!(
+        "{}{reserve}{TREE_BODY_BAR}",
+        crate::treeview::connector_prefix(guides, Connector::None)
+    )
 }
 
 /// The one canonical **composite** (≥ 60s) duration shape: two units, a **space** between
@@ -1296,7 +1409,11 @@ fn footer(
         // A group header is selected: no operator/log/info keys apply (they are inert on a
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
-        // globals. The `service` cell is reused (chevron+icon+name+`(N)`); the worded member
+        // globals. The label is recomposed through the shared `group_label`
+        // (chevron+icon+name+`(N)`) from the row's **identity** rather than reusing its
+        // rendered `service` cell: since ADR-0073 that cell carries tree connectors and only
+        // the leaf segment, neither of which belongs on a one-line "what is selected" footer.
+        // The worded member
         // count is recomputed here from the selected group's members (the Trigger cell no
         // longer carries it); a ` · ` connector before the hints matches the service-row footer.
         // Keys
@@ -1317,16 +1434,21 @@ fn footer(
             } else {
                 keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
             };
-            // The prefix names the group + its worded member count, ending in a ` · ` connector
+            // The prefix names the group — by its **full path**, unindented — plus its worded
+            // member count, ending in a ` · ` connector
             // (matching the service row) baked into a glued `Bare`. The count is recomputed from
-            // the selected group's members (same `/`-filtered, group-folded set the row's `(N)`
-            // folds) rather than the now-empty Trigger cell. Operator hints lead (mirroring the
+            // the selected group's members (same `/`-filtered, subtree-folded set the row's `(N)`
+            // folds — one `selected_targets` call feeds both numbers here, so they cannot
+            // disagree) rather than the now-empty Trigger cell. Operator hints lead (mirroring the
             // service row's order), each advertised only when ≥1 member can take it (ADR-0064);
             // then the collapse toggle and the globals.
             let targets = model.selected_targets();
             let n = targets.len();
             let svc_word = if n == 1 { "service" } else { "services" };
-            let mut hints = vec![Hint::bare(format!("{} · {n} {svc_word} · ", row.service))];
+            let mut hints = vec![Hint::bare(format!(
+                "{} · {n} {svc_word} · ",
+                group_label(*collapsed, &row.name, n),
+            ))];
             hints.extend(group_control_hints(&targets, keys));
             hints.extend(collapse);
             hints.extend(
@@ -2772,6 +2894,253 @@ mod tests {
         );
         // Pure blank: a top-level row has no subtree, so it draws nothing — it only reserves.
         assert!(TREE_TOP_LEVEL_INDENT.chars().all(|c| c == ' '));
+    }
+
+    /// The shared nested fixture (`crate::model::testkit::nested`), parked and fully expanded —
+    /// the state every nested render assertion below reads. Parking pins the small 🔹 so the
+    /// rendered cells can be asserted byte for byte.
+    fn nested_open() -> DashboardModel {
+        let mut m = crate::model::testkit::nested();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        m
+    }
+
+    /// Select the row whose `Row::name` identity is `name` (a service's qualified name, or —
+    /// since ADR-0073 — a group header's full path) by **driving the real cursor keys**, and
+    /// return the fresh view.
+    fn select_named(m: &mut DashboardModel, name: &str) -> ListView {
+        let idx = view(m, m.started)
+            .rows
+            .iter()
+            .position(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no row named {name}"));
+        m.apply_intent(crate::model::UiIntent::SelectFirst);
+        for _ in 0..idx {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        let v = view(m, m.started);
+        assert_eq!(v.rows[m.selected_index()].name, name, "cursor landed off");
+        v
+    }
+
+    #[test]
+    fn nested_group_connectors_indent_one_level_per_segment() {
+        // The whole nested tree, rendered. One header per segment spelling only its own
+        // leaf, one connector step per level, and a `│` continuation under a parent that still
+        // has a sibling below it (`selfdev` is followed by `top`, so its members carry the
+        // bar; `db` is last under `ops`, so its subtree carries the blank). The bare `loose`
+        // row keeps today's connector-less top-level indent, and the depth-3 wide-CJK leaf
+        // lands three connectors in.
+        let m = nested_open();
+        let v = view(&m, m.started);
+        let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
+        assert_eq!(
+            cells,
+            [
+                "⊟ 📦 afkd (3)",
+                "├─ ⊟ 📦 selfdev (2)",
+                "│  ├─ 🔹   builder",
+                "│  └─ 🔹   critic",
+                "└─ 🔹   top",
+                "  🔹   loose",
+                "⊟ 📦 ops (1)",
+                "└─ ⊟ 📦 db (1)",
+                "   └─ ⊟ 📦 backup (1)",
+                "      └─ 🔹   夜間",
+                "⊟ 📦 selfdev (1)",
+                "└─ 🔹   standalone",
+            ]
+        );
+    }
+
+    #[test]
+    fn service_tree_reuses_the_run_tree_connector_prefix() {
+        // The service tree must not grow a second box-drawing implementation: every nested
+        // row's prefix is exactly what the run tree's own `connector_prefix` paints for that
+        // row's guides + connector (the mirror of `treeview::gutter_reuses_connector_prefix`),
+        // with one `TREE_GUIDE_W` column per strict ancestor below the root.
+        let m = nested_open();
+        let rows = m.visible_rows();
+        let guides = tree_guides(&rows);
+        let v = view(&m, m.started);
+        for ((row, g), rendered) in rows.iter().zip(&guides).zip(&v.rows) {
+            let (depth, last) = match row {
+                VisibleRow::Group { depth, last, .. } | VisibleRow::Service { depth, last, .. } => {
+                    (*depth, *last)
+                }
+                VisibleRow::Peek { .. } => continue,
+            };
+            assert_eq!(
+                g.len(),
+                depth.saturating_sub(1),
+                "one guide column per strict ancestor below the root: {:?}",
+                rendered.service
+            );
+            let prefix = crate::treeview::connector_prefix(g, tree_connector(depth, last));
+            if depth == 0 {
+                assert!(prefix.is_empty(), "a root row draws no box-drawing");
+            } else {
+                assert!(
+                    rendered.service.starts_with(&prefix),
+                    "{:?} does not lead with the shared prefix {prefix:?}",
+                    rendered.service
+                );
+            }
+            assert!(
+                g.iter().all(|guide| guide.width == TREE_GUIDE_W),
+                "the service tree uses the run tree's fixed guide columns"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_row_shows_only_its_leaf_segment() {
+        // Both display surfaces spell a `::` name by the **one** leaf rule —
+        // a member row's name (through `displayed_name`'s `Leaf` style, which strips the card's
+        // whole ancestor path since the group *is* that path) and a header's own segment
+        // (through `group_label`) — so a depth-3 leaf loses all three ancestors, not one.
+        let m = nested_open();
+        let v = view(&m, m.started);
+        for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
+            assert_eq!(
+                displayed_name(card, NameStyle::Leaf),
+                leaf_segment(&card.name),
+                "the row name and the shared leaf rule agree for {}",
+                card.name
+            );
+        }
+        let deep = m
+            .visible_cards()
+            .find(|c| c.name.ends_with("夜間"))
+            .expect("the depth-3 card");
+        assert_eq!(displayed_name(deep, NameStyle::Leaf), "夜間");
+        // The header spells its own leaf too — and its identity keeps the full path.
+        let header = v
+            .rows
+            .iter()
+            .find(|r| r.name == "ops::db::backup")
+            .expect("the depth-2 header");
+        assert!(header
+            .service
+            .ends_with(&group_label(false, leaf_segment("ops::db::backup"), 1)));
+        assert!(
+            !header.service.contains("::"),
+            "no ancestor path leaks into the cell: {:?}",
+            header.service
+        );
+    }
+
+    #[test]
+    fn group_icon_reads_the_same_for_a_leaf_and_its_full_path() {
+        // `group_label` keys the icon off the display name, which differs between the row (leaf)
+        // and the footer (full path). That is only safe because `group_icon` tests a `.conf`
+        // **suffix**, which can only ever fall inside the last segment — pinned here, including
+        // the case the parser does allow (a `.conf` segment nested under a namespace).
+        for path in [
+            "web.conf",
+            "a::web.conf",
+            "afkd::selfdev",
+            "conf",
+            "a::b::c.conf",
+        ] {
+            assert_eq!(
+                group_icon(path),
+                group_icon(leaf_segment(path)),
+                "the leaf and the full path select one icon for {path}"
+            );
+        }
+        assert_eq!(group_icon("a::web.conf"), "📜");
+        assert_eq!(group_icon("afkd::selfdev"), "📦");
+    }
+
+    #[test]
+    fn a_nested_group_footer_names_the_full_path_without_tree_connectors() {
+        // D10: the footer is a "what is selected" identity line, not a tree row. Selecting the
+        // depth-1 `afkd::selfdev` header names it by its **full path**, with no connector and no
+        // ancestor guides — while the row it describes keeps both, plus the leaf. The two
+        // surfaces diverge deliberately: a one-line footer has no indent to tell two `selfdev`
+        // headers apart.
+        let mut m = nested_open();
+        let v = select_named(&mut m, "afkd::selfdev");
+        let footer = v.footer_text();
+        assert!(
+            footer.starts_with("⊟ 📦 afkd::selfdev (2) · 2 services · "),
+            "footer: {footer:?}"
+        );
+        for glyph in ['├', '└', '│'] {
+            assert!(
+                !footer.contains(glyph),
+                "a tree glyph leaked into the footer: {footer:?}"
+            );
+        }
+        // The row itself is the tree: a connector, and only the leaf.
+        let row = v.rows.iter().find(|r| r.name == "afkd::selfdev").unwrap();
+        assert_eq!(row.service, "├─ ⊟ 📦 selfdev (2)");
+    }
+
+    #[test]
+    fn a_nested_group_row_footer_and_fan_out_count_one_set() {
+        // `afkd` reads 3 (its sub-namespace's two members plus its own direct service), the same
+        // set a group operator key fans over.
+        let mut m = nested_open();
+        for (path, want) in [("afkd", 3), ("afkd::selfdev", 2), ("ops", 1)] {
+            let v = select_named(&mut m, path);
+            let targets = m.selected_targets().len();
+            let row = v.rows.iter().find(|r| r.name == path).unwrap();
+            let footer = v.footer_text();
+            assert_eq!(targets, want, "{path}: fan-out");
+            assert!(
+                row.service.ends_with(&format!("({targets})")),
+                "{path}: the row's count is the fan-out's: {:?}",
+                row.service
+            );
+            let word = if targets == 1 { "service" } else { "services" };
+            assert!(
+                footer.starts_with(&format!(
+                    "{} · {targets} {word} · ",
+                    group_label(false, path, targets)
+                )),
+                "{path}: the footer's two counts are the fan-out's: {footer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_services_peek_descends_through_every_ancestor_guide() {
+        // The activity peek is indented by the same reconstructed columns its parent row is:
+        // one per ancestor, then the parent's own (a `│` while a sibling still follows below,
+        // else blank), then the icon reserve and the `▏` body bar. A depth-2 member under a
+        // non-last parent therefore reads `│  │  ` before its bar, and the depth-3 leaf under
+        // two last-children reads two blanks.
+        let mut m = nested_open();
+        m.set_list_content_width(120); // a real peek line budgets its rail against this
+        for (svc, want) in [
+            // `afkd::selfdev` still has `top` below it (bar), and `builder` still has
+            // `critic` below it (bar) — two continuations.
+            ("afkd::selfdev::builder", "│  │  "),
+            // Same ancestor bar, but `critic` is the last member — its own column blanks.
+            ("afkd::selfdev::critic", "│     "),
+            // Three last-children deep (`db`, `backup`, the leaf): three blank columns.
+            ("ops::db::backup::夜間", "         "),
+        ] {
+            open_cmd(&mut m, svc, 1);
+            select_named(&mut m, svc);
+            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek the service
+            let v = view(&m, m.started);
+            let idx = v.rows.iter().position(|r| r.name == svc).unwrap();
+            let peek = &v.rows[idx + 1];
+            assert!(
+                matches!(peek.kind, RowKind::Peek { .. }),
+                "{svc}: a peek row"
+            );
+            assert!(
+                peek.service.starts_with(&format!("{want} {TREE_BODY_BAR}")),
+                "{svc}: peek gutter {:?} does not lead with {want:?}",
+                peek.service
+            );
+            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // close it again
+        }
     }
 
     #[test]
@@ -6086,7 +6455,7 @@ mod tests {
         // carries that same indent.
         let name_col = UnicodeWidthStr::width(svc.service.as_str())
             - UnicodeWidthStr::width(svc.name.as_str());
-        let gutter = peek_gutter(true, true, 2);
+        let gutter = peek_gutter(&[], 2);
         assert!(
             peek.service.starts_with(&gutter),
             "the peek leads with the icon-reserving gutter: {:?}",
@@ -6317,24 +6686,24 @@ mod tests {
         // marker is no longer reserved): a top-level peek reads `"   ▏ "` (its service row's
         // indent, then the icon's extra cell), a mid member `"│   ▏ "`, a last member `"    ▏ "`.
         assert_eq!(
-            peek_gutter(true, true, 2),
+            peek_gutter(&[], 2),
             format!("{TREE_TOP_LEVEL_INDENT} {TREE_BODY_BAR}")
         );
         assert_eq!(
-            peek_gutter(false, false, 2),
+            peek_gutter(&[Guide::fixed(true)], 2),
             format!("{TREE_GUIDE_BAR} {TREE_BODY_BAR}")
         );
         assert_eq!(
-            peek_gutter(false, true, 2),
+            peek_gutter(&[Guide::fixed(false)], 2),
             format!("{TREE_GUIDE_BLANK} {TREE_BODY_BAR}")
         );
         // A 1-cell custom icon reserves nothing — the bar lands right under the 1-cell icon.
         assert_eq!(
-            peek_gutter(true, true, 1),
+            peek_gutter(&[], 1),
             format!("{TREE_TOP_LEVEL_INDENT}{TREE_BODY_BAR}")
         );
         assert_eq!(
-            peek_gutter(false, false, 1),
+            peek_gutter(&[Guide::fixed(true)], 1),
             format!("{TREE_GUIDE_BAR}{TREE_BODY_BAR}")
         );
     }
@@ -6351,7 +6720,7 @@ mod tests {
             // Top-level: no connector, but the service row's own indent — so the bar sits at
             // `indent + (icon_width − 1)`, the same identity one term shorter than a member's.
             let indent_w = UnicodeWidthStr::width(TREE_TOP_LEVEL_INDENT);
-            let top = peek_gutter(true, true, icon_width);
+            let top = peek_gutter(&[], icon_width);
             let before_bar = top.split(TREE_BODY_BAR.trim_end()).next().unwrap();
             assert_eq!(
                 UnicodeWidthStr::width(before_bar),
@@ -6363,7 +6732,7 @@ mod tests {
             let connector_w = UnicodeWidthStr::width(TREE_CONNECTOR_MID);
             assert_eq!(connector_w, UnicodeWidthStr::width(TREE_CONNECTOR_LAST));
             for last in [false, true] {
-                let g = peek_gutter(false, last, icon_width);
+                let g = peek_gutter(&[Guide::fixed(!last)], icon_width);
                 let before_bar = g.split(TREE_BODY_BAR.trim_end()).next().unwrap();
                 assert_eq!(
                     UnicodeWidthStr::width(before_bar),

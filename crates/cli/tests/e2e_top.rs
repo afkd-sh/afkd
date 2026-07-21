@@ -2801,6 +2801,125 @@ fn top_bare_service_renders_at_the_top_level() {
     detach_and_drain(tui, daemon);
 }
 
+/// ADR-0073 over the wire: an `a::b::svc` config draws a **nested** tree — one header per
+/// namespace segment, each spelling only its own leaf, the deeper header connector-indented
+/// under its parent and the member indented once more again. Collapse state is per node, so
+/// `l` on the root opens only the root (the `b` header appears, its member still hidden),
+/// stepping onto `b` and pressing `l` opens the member, and `h` back on the root folds the
+/// **whole** subtree away — descendant header included. A bare peer keeps its top-level slot
+/// throughout. The unit tests own the exact cells; this proves the wire carries a deep `group`
+/// and a real terminal draws the nesting.
+#[test]
+fn top_renders_a_nested_namespace_tree() {
+    let dir = dir_with_config(
+        r#"
+        service a::b::svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service loose {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Boot is fully collapsed: the root `a` header and the bare `loose` row, nothing else.
+    let tui = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 a") && s.contains("loose")),
+        "the collapsed root header never rendered on attach; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("svc"),
+        "the member is visible under a collapsed root; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `l` on the root opens exactly one level: the `b` header appears, connector-indented and
+    // spelling only its leaf (never `a::b`), and its own member stays hidden.
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 b")),
+        "`l` on the root never revealed the nested header; last screen:\n{}",
+        tui.screen()
+    );
+    let screen = tui.screen();
+    let nested_header = screen
+        .lines()
+        .find(|l| l.contains("📦 b"))
+        .expect("the nested header row");
+    assert!(
+        nested_header.trim_start().starts_with("└─ ⊞ 📦 b"),
+        "the nested header is not connector-indented under its parent: {nested_header:?}"
+    );
+    assert!(
+        !screen.contains("a::b"),
+        "the header spelled its ancestor path instead of its leaf; last screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains("svc"),
+        "a collapsed nested header still shows its member; last screen:\n{screen}"
+    );
+
+    // Step onto the `b` header and open it: the member lands one indent deeper again — two
+    // levels of tree gutter before its icon.
+    tui.send(b"j");
+    tui.send(b"l");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the nested member never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    use unicode_width::UnicodeWidthStr;
+    let screen = tui.screen();
+    let member = screen
+        .lines()
+        .find(|l| l.contains("svc"))
+        .expect("the member row");
+    let icon_col = |line: &str, icon: &str| -> usize {
+        let byte = line
+            .find(icon)
+            .unwrap_or_else(|| panic!("no {icon} on {line:?}"));
+        UnicodeWidthStr::width(&line[..byte])
+    };
+    let root = screen.lines().find(|l| l.contains("📦 a")).unwrap();
+    let nested_header = screen.lines().find(|l| l.contains("📦 b")).unwrap();
+    assert_eq!(icon_col(root, "📦"), 2, "the root header sits flush");
+    assert_eq!(
+        icon_col(nested_header, "📦"),
+        5,
+        "the nested header is one connector in: {nested_header:?}"
+    );
+    assert_eq!(
+        icon_col(member, "🔹"),
+        6,
+        "the member is two levels in: {member:?}"
+    );
+
+    // `g` back to the root header, `h` folds the whole subtree — the nested header and its
+    // member both vanish, while the bare peer keeps its slot.
+    tui.send(b"g");
+    tui.send(b"h");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("svc")
+            && !s.contains("📦 b")
+            && s.contains("⊞ 📦 a")
+            && s.contains("loose")),
+        "`h` on the root did not fold the whole subtree; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// ADR-0066/ADR-0072 regression: a reload that **adds** a namespaced service must land it under
 /// its namespace header, **not** at the top level. The `ServiceEvent::Added` event carries the
 /// added service's real group (its namespace), so an empty group (top level) only ever comes

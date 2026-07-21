@@ -4265,6 +4265,47 @@ mod tests {
     }
 
     #[test]
+    fn a_group_x_on_a_nested_header_fans_out_over_the_whole_subtree() {
+        // ADR-0073: a group operator key on a **nested** header acts on every descendant,
+        // not just the services parked directly in that bucket — the confirm lists the whole
+        // subtree, and `y` writes one command per listed member. A sibling namespace whose leaf
+        // happens to share the name (`ops::api` vs. the root `api`) is untouched.
+        let mut cards = vec![
+            card("afkd::selfdev::builder", Badge::Idle),
+            card("afkd::selfdev::critic", Badge::Busy),
+            card("afkd::top", Badge::Idle),
+            card("api::solo", Badge::Idle),
+        ];
+        for (c, group) in cards
+            .iter_mut()
+            .zip(["afkd::selfdev", "afkd::selfdev", "afkd", "api"])
+        {
+            c.group = group.to_string();
+        }
+        let mut model = model_with(cards);
+        model.apply_intent(UiIntent::SelectFirst); // the `afkd` root header
+        let recorded = dispatch_recording(Control::StopSelected, &mut model);
+        assert!(recorded.is_empty(), "the first x writes no stop");
+        let pending = model.pending_confirm().expect("the stop modal is up");
+        assert_eq!(
+            pending.verb,
+            ConfirmVerb::Stop { skipped: 0 },
+            "every descendant is stoppable"
+        );
+        assert_eq!(
+            pending.targets,
+            [
+                "afkd::selfdev::builder".to_string(),
+                "afkd::selfdev::critic".to_string(),
+                "afkd::top".to_string(),
+            ],
+            "the whole subtree, two levels deep — and nothing from `api`"
+        );
+        let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+        assert_eq!(recorded.iter().filter_map(command_service).count(), 3);
+    }
+
+    #[test]
     fn confirming_the_group_stop_fans_out_stop_and_closes() {
         // `y` on the stop confirm synthesizes `StopSelected`, writing one
         // `Command::Stop` per listed member, then closing the modal.

@@ -335,8 +335,12 @@ The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 A service's **dashboard bucket in the `afkd top` tree view is its namespace**: a
 namespaced `service ops::backup` groups under `ops`, and a bare, non-namespaced
 `service backup` renders at the top level, in no bucket. There is no separate
-bucket key. A **nested** namespace is not yet drawn as a nested tree — a
-`service a::b::backup` groups under one flat header literally named `a::b`.
+bucket key. A **nested** namespace draws a **nested tree**: a
+`service a::b::backup` renders one header per segment — `a`, then `b`
+connector-indented under it, then the member under that — each header spelling only
+its own segment, since its ancestors are the indent. Collapsing a header hides its
+whole subtree, its `(N)` counts every service below it at any depth, and a group
+operator key (`s`/`x`/`r`) on it acts on that same set.
 
 ```conf
 service rebuild_docs {
