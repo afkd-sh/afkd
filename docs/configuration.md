@@ -36,6 +36,8 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
 | `map NAME { … }`    | a keyed data table; one entry per line, first atom is the unique key |
 | `foreach k v… in NAME { … }` | stamp a definition/step block once per map entry, binding one variable per atom |
+| `bind { … }`        | host-side: expose this daemon's dashboard over TCP             |
+| `top { … }`         | client-side: where `afkd top` attaches, and with what password |
 
 `runs_dir` is a process-global directive naming the central root every service's run
 tree lives under:
@@ -1308,6 +1310,41 @@ worker claude { model sonnet; skills gitea }
 
 See [`examples/gallery/11-gitea-workflow.conf`](../examples/gallery/11-gitea-workflow.conf)
 for the full issue → PR workflow.
+
+---
+
+## Daemon and client: `bind` and `top`
+
+Two top-level blocks configure the `afkd top` dashboard's daemon/client split
+(see [ADR-0060](adr/0060-client-server-split-and-afkd-top.md) for the transport itself). `bind`
+is read by the daemon and exposes its dashboard over TCP; `top` is read by the
+client and says where to attach.
+
+| Key                  | Block  | Purpose                                            |
+|----------------------|--------|----------------------------------------------------|
+| `listen "host[:port]"` | `bind` | the address the daemon binds its TCP endpoint on |
+| `password "…"`       | `bind` | the shared secret an attaching client must present |
+| `endpoint "ip[:port]"` | `top` | the daemon to attach to; omit for the local socket |
+| `password "…"`       | `top`  | the secret to present, instead of being prompted   |
+
+**The `:port` is optional on both ends and defaults to 8788.** One number backs the
+daemon and the client, so a portless address means the same thing on each side:
+
+```conf
+bind { listen "0.0.0.0"; password "s3cret" }   # binds 0.0.0.0:8788
+top  { endpoint "198.51.100.39" }              # dials 198.51.100.39:8788
+```
+
+`afkd top 198.51.100.39` does the same from the command line, and wins over a
+configured `endpoint`. Write an explicit port when you want one — `listen
+"0.0.0.0:9000"`, `afkd top 198.51.100.39:9000` — and bracket an IPv6 address to
+give it one (`[::1]:9000`); a bare `::1` takes the default, as `[::1]:8788`.
+
+A TCP `bind` **requires** a `password`: a missing or empty one leaves the endpoint
+disabled rather than open. The single way out is the bare word `password none`,
+which binds deliberately unauthenticated — a quoted `password "none"` is a literal
+six-letter password, so an interpolation can never open an endpoint by accident.
+A local `afkd top` attaches over the per-home socket and needs neither block.
 
 ---
 

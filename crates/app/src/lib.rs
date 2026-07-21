@@ -101,6 +101,8 @@ pub use claims::{set_claim_journal, FileClaimJournal};
 
 mod keepalive;
 
+mod endpoint;
+
 mod host;
 
 mod top;

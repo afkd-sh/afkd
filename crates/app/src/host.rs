@@ -66,6 +66,7 @@ use afkd_engine::trace::{
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::config_order_rank;
 
+use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
     OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE, PROTO_VERSION,
@@ -218,6 +219,10 @@ pub(crate) struct TcpEndpoint {
 /// config core stores the block verbatim; the address grammar and the fail-closed
 /// "TCP **requires** a password" rule (§6) live here, in the wiring layer.
 ///
+/// `listen` is a `host[:port]`: the port is optional and defaults to
+/// [`DEFAULT_TOP_PORT`] via [`with_default_port`], the same seam the client's address
+/// passes through.
+///
 /// Fail-closed, with **one** explicit escape hatch: a `bind` with no `listen`, an
 /// unparseable one, or a missing/empty `password` returns `Err` — the caller warns and
 /// stays UDS-only — unless the block wrote the bare-word `password none` sentinel
@@ -244,10 +249,15 @@ pub(crate) fn parse_tcp_endpoint(
             "a `bind` block requires a `listen` address".to_string(),
         )
     })?;
-    let listen: SocketAddr = listen.parse().map_err(|_| {
+    // The `:port` is optional: a bare IP binds `DEFAULT_TOP_PORT`, the same normalization
+    // the client's address goes through, so both ends agree on what "portless" means.
+    let listen: SocketAddr = with_default_port(listen).parse().map_err(|_| {
         stamp(
             "listen",
-            format!("`{listen}` is not a valid `host:port` address"),
+            format!(
+                "`{listen}` is not a valid `host:port` address (the `:port` is optional and \
+                 defaults to {DEFAULT_TOP_PORT})"
+            ),
         )
     })?;
     // The explicit opt-out, decided at parse time so quotedness is load-bearing: this is
@@ -4381,6 +4391,36 @@ mod tests {
             .expect("a well-formed bind block parses");
         assert_eq!(ep.listen, "0.0.0.0:8787".parse().unwrap());
         assert!(matches!(&ep.auth, TcpAuth::Password(p) if &**p == "s3cret"));
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_defaults_a_portless_listen() {
+        // A bare `listen` binds `DEFAULT_TOP_PORT` — asserted against the constant,
+        // never a literal, so a second divergent default cannot slip past.
+        let bind = bind_block(&[("listen", "0.0.0.0", 2), ("password", "s3cret", 3)]);
+        let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+            .expect("a portless listen parses");
+        assert_eq!(
+            ep.listen,
+            SocketAddr::new("0.0.0.0".parse().unwrap(), DEFAULT_TOP_PORT)
+        );
+    }
+
+    #[test]
+    fn parse_tcp_endpoint_honours_an_explicit_port_and_ipv6() {
+        // An explicit port always wins, and IPv6 defaults or
+        // honours a port exactly like IPv4 — a bare `::1` is a *host*, `[::1]:9000` is not.
+        for (listen, expected) in [
+            ("0.0.0.0:9000", "0.0.0.0:9000".to_string()),
+            ("::1", format!("[::1]:{DEFAULT_TOP_PORT}")),
+            ("[::1]:9000", "[::1]:9000".to_string()),
+            ("2001:db8::1", format!("[2001:db8::1]:{DEFAULT_TOP_PORT}")),
+        ] {
+            let bind = bind_block(&[("listen", listen, 2), ("password", "s3cret", 3)]);
+            let ep = parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+                .unwrap_or_else(|e| panic!("`{listen}` should parse: {e}"));
+            assert_eq!(ep.listen.to_string(), expected, "for `{listen}`");
+        }
     }
 
     #[test]

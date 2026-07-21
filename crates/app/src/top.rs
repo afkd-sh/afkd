@@ -53,6 +53,7 @@ use afkd_tui::{
     Shell,
 };
 
+use crate::endpoint::with_default_port;
 use crate::proto::{
     self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
     ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
@@ -178,15 +179,23 @@ struct TargetSpec {
 }
 
 /// Resolve the endpoint + stored password from the CLI arg and the client `top { }` config
-/// (ADR-0060 §6/§7). Precedence: the `<ip:port>` arg wins over `top { endpoint }`; the
+/// (ADR-0060 §6/§7). Precedence: the `<ip[:port]>` arg wins over `top { endpoint }`; the
 /// stored password is `top { password }` regardless of the address source. Pure — the
 /// prompt-vs-stored and UDS-vs-TCP effects happen in [`run_top`].
+///
+/// Whichever source wins is normalized through [`with_default_port`], so a portless
+/// address dials [`DEFAULT_TOP_PORT`](crate::endpoint::DEFAULT_TOP_PORT) — the very port a
+/// portless `bind { listen }` binds. Normalizing *here*, before [`Target::Tcp`] is built,
+/// means the dial, the header label, and the unreachable-daemon message all name the
+/// resolved `host:port`.
 fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
     let top = config.and_then(|c| c.top.as_ref());
     let configured_endpoint = top.and_then(|t| t.settings.opt_scalar("endpoint").map(String::from));
     let stored_password = top.and_then(|t| t.settings.opt_scalar("password").map(String::from));
     TargetSpec {
-        addr: arg.or(configured_endpoint),
+        addr: arg
+            .or(configured_endpoint)
+            .map(|addr| with_default_port(&addr).into_owned()),
         stored_password,
     }
 }
@@ -1801,6 +1810,7 @@ fn read_frame<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::endpoint::DEFAULT_TOP_PORT;
     use afkd_tui::UiIntent;
 
     /// A card in a named badge state (bypassing `CardModel::seed`'s `Starting` default).
@@ -4913,6 +4923,87 @@ mod tests {
                 stored_password: None,
             }
         );
+    }
+
+    /// The resolved address for a CLI arg, with no config in play.
+    fn resolved(arg: &str) -> String {
+        resolve_target(Some(arg.into()), None)
+            .addr
+            .expect("an arg is a TCP address")
+    }
+
+    #[test]
+    fn resolve_target_defaults_a_portless_address() {
+        // A portless address dials `DEFAULT_TOP_PORT`, an
+        // explicit port is untouched, and IPv6 comes back bracketed so the dial string,
+        // the header label, and the unreachable message all name a real `host:port`.
+        assert_eq!(
+            resolved("198.51.100.39"),
+            format!("198.51.100.39:{DEFAULT_TOP_PORT}")
+        );
+        assert_eq!(resolved("198.51.100.39:9000"), "198.51.100.39:9000");
+        assert_eq!(resolved("::1"), format!("[::1]:{DEFAULT_TOP_PORT}"));
+        assert_eq!(resolved("[::1]:9000"), "[::1]:9000");
+        // A hostname is not an IP, so it is left for DNS exactly as today.
+        assert_eq!(resolved("build-box:8788"), "build-box:8788");
+    }
+
+    #[test]
+    fn resolve_target_defaults_the_configured_endpoint_too() {
+        // `top { endpoint "198.51.100.39" }` defaults the port the same way — the
+        // normalization sits on the resolved address, not on the CLI arm.
+        let cfg = config_with_top(Some("198.51.100.39"), Some("s3cret"));
+        assert_eq!(
+            resolve_target(None, Some(&cfg)),
+            TargetSpec {
+                addr: Some(format!("198.51.100.39:{DEFAULT_TOP_PORT}")),
+                stored_password: Some("s3cret".into()),
+            }
+        );
+        // Precedence is unchanged: the arg still wins, and is itself defaulted.
+        assert_eq!(
+            resolve_target(Some("::1".into()), Some(&cfg)).addr,
+            Some(format!("[::1]:{DEFAULT_TOP_PORT}"))
+        );
+    }
+
+    #[test]
+    fn the_bind_and_the_client_resolve_one_address_the_same_way() {
+        // The daemon's `bind { listen … }` and the client's address
+        // are two surfaces over the same datum, and a single constant backs both. Assert
+        // they *agree* over one shared fixture list rather than pinning two hand-written
+        // expected strings — a second, divergent default would have to be introduced and
+        // kept equal to escape this.
+        use afkd_config::{BindSetting, SettingsEntry, SettingsTree, SettingsValue};
+        for addr in [
+            "0.0.0.0",
+            "::",
+            "::1",
+            "198.51.100.39",
+            "2001:db8::1",
+            "0.0.0.0:9000",
+            "[::1]:9000",
+        ] {
+            // A `bind { listen <addr>; password none }`, the minimum the host parse needs.
+            let bind = BindSetting {
+                settings: SettingsTree::from_entries(vec![SettingsEntry {
+                    key: "listen".into(),
+                    line: 2,
+                    value: Some(SettingsValue::Scalar(addr.into())),
+                    block: None,
+                }]),
+                password_none: true,
+                line: 1,
+            };
+            let bound =
+                crate::host::parse_tcp_endpoint(&bind, std::path::Path::new("/tmp/afkd.conf"))
+                    .unwrap_or_else(|e| panic!("the bind side should accept `{addr}`: {e}"));
+            assert_eq!(
+                bound.listen.to_string(),
+                resolved(addr),
+                "the bind and the client disagree about `{addr}`"
+            );
+        }
     }
 
     /// A started `SocketHost` with a TCP endpoint on `127.0.0.1:0` gated by `password`,
