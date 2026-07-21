@@ -187,16 +187,21 @@ Consts are global and order-independent across every included file, immutable (a
 duplicate name is an error), and resolved statically — an undefined name or a
 reference cycle is a load-time error, never a runtime surprise.
 
-A const may also be **namespaced** (`const ns::NAME`), read by two more spellings
-of the same three forms:
+A const may also be **namespaced** (`const ns::NAME`), and namespaces **nest to any
+depth** — `const a::b::c::NAME` is `NAME` in the namespace `a::b::c`, the part before
+the last `::`. Every `::`-separated segment must be non-empty (`::x`, `x::`, `a::::b`
+are load errors). A namespaced const is read by two more spellings of the same three
+forms:
 
-- **`@ns::NAME`** / **`@{ns::NAME}`** names exactly that const, from anywhere.
-- an **unqualified** reference written *inside* a namespaced definition resolves
-  **local-first**: the local `ns::NAME` when it is declared, otherwise the global
-  `NAME`. The scope is the namespace of the definition whose text is being
-  substituted, so a `const foo::A "@{B}"` resolves `B` as `foo::B` when declared,
-  whoever reads `foo::A`. Declaring `ns::X` therefore **captures** every unqualified
-  `X` written in that namespace, and the global `X` becomes unspellable from there.
+- **`@a::b::NAME`** / **`@{a::b::NAME}`** names exactly that const, from anywhere —
+  a qualified reference is **absolute** and never falls back.
+- an **unqualified** reference written *inside* a namespaced definition **walks
+  outward**: from inside `a::b::c` it tries `a::b::c::NAME`, then `a::b::NAME`, then
+  `a::NAME`, then the global `NAME`, taking the first that is declared. The scope is
+  the namespace of the definition whose text is being substituted, so a
+  `const foo::A "@{B}"` resolves `B` as `foo::B` when declared, whoever reads
+  `foo::A`. Declaring `ns::X` therefore **captures** every unqualified `X` written in
+  that namespace and below it, and the global `X` becomes unspellable from there.
 
 The `@{…}` interpolation form has two **reserved namespaces** beside a plain const
 name — a prefix inside the braces routes the lookup elsewhere:
@@ -295,9 +300,9 @@ of near-identical services from one table (ADR-0061).
   a `const` interpolate the same way. A templated **definition name must be
   quoted**: `service "@{k}"`, never `service @{k}`.
 - **`@{MAP:key}`** reads a single row's values outside any loop — `map`-name,
-  colon, row key. A map may be namespaced like a const, and reads the same way:
-  `@{ns::MAP:key}` names exactly that map, an unqualified `@{MAP:key}` inside a
-  namespaced definition resolves local-first.
+  colon, row key. A map may be namespaced like a const — to any depth — and reads the
+  same way: `@{a::b::MAP:key}` names exactly that map, an unqualified `@{MAP:key}`
+  inside a namespaced definition walks outward to the global one.
 
 ```conf
 map sites {
@@ -507,7 +512,8 @@ A service's dashboard bucket in the `afkd top` tree is **its namespace** (the
 under **ops**, and a bare, non-namespaced `service backup` renders at the **top
 level** — no group header, no `├─`/`└─` connector, drawn as a peer of the group
 headers in config order. There is no separate bucket key; "no bucket" is spelled by
-not namespacing. The namespace is part of the service's **qualified identity**
+not namespacing. A **nested** namespace is not drawn as a nested tree yet: a
+`service a::b::backup` groups under one flat header literally named `a::b`. The namespace is part of the service's **qualified identity**
 (`ns::name`), so re-namespacing a running service is an identity change, not an
 edit: on reload the old qualified name **orphans** (🪦, keeps running detached
 from config, its `runs/old-ns::name` history abandoned) and the new one is

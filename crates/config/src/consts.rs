@@ -75,6 +75,7 @@ use std::path::{Path, PathBuf};
 use crate::env::EnvLookup;
 use crate::error::ConfigError;
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
+use crate::namespace::scope_chain;
 use crate::raw::RawConfig;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -233,10 +234,12 @@ fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
     order
 }
 
-/// The full key an unqualified `name` resolves to from `scope` — ADR-0072 §3's
-/// local-first rule made concrete: the local `scope::name` when `declared` knows it,
-/// else the bare global `name`. Called **only** on a [`NsForm::Plain`] name; a
-/// qualified `ns::NAME` is already its own key and never falls back.
+/// The full key an unqualified `name` resolves to from `scope` — ADR-0073 §2's
+/// outward walk made concrete: the nearest enclosing namespace `declared` knows
+/// `name` in, trying `scope` itself, then each shorter prefix, then the global
+/// `name` (see [`scope_chain`]). Called **only** on a [`NsForm::Plain`] name; a
+/// qualified `ns::NAME` is already its own key and never falls back (§2: a
+/// qualified reference is absolute).
 ///
 /// Membership is judged against the **declared** set, never the *resolved* one: a
 /// local const that turned out cyclic still captures (and stays literal) rather than
@@ -244,13 +247,16 @@ fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
 /// the identity, which is what makes this a provable no-op for a namespace-free
 /// config.
 fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> bool) -> String {
-    if !scope.is_empty() {
-        let local = format!("{scope}::{name}");
-        if declared(&local) {
-            return local;
-        }
-    }
-    name.to_string()
+    scope_chain(scope)
+        .map(|p| {
+            if p.is_empty() {
+                name.to_string()
+            } else {
+                format!("{p}::{name}")
+            }
+        })
+        .find(|key| declared(key))
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// Phase 2: resolve every const to its `@`-free atoms, returning the resolved map
@@ -580,11 +586,27 @@ fn is_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Classify `name`'s leading namespace segment (ADR-0072 §1). The `::`-before-`:`
-/// rule made concrete: the **first** `:` decides — a lone `:` is [`NsForm::Plain`]
-/// (env/run/map keep their existing path), a doubled `::` splits the namespace off
-/// first, then the surviving single `:` splits map from key (§9). A `:` is ASCII, so
-/// byte indexing stays UTF-8-safe.
+/// Whether `s` is a namespace path — `IDENT ("::" IDENT)*`, every `::`-separated
+/// segment an [`is_ident`].
+///
+/// Deliberately **stricter** than the definition side, which checks segments for
+/// non-emptiness only (`cursor::split_namespace`): a reference whose segments are
+/// not identifiers must stay a **literal atom** rather than become a
+/// namespace-qualified reference. Loosening this to non-empty-only would promote
+/// `a:::b` (ns `a:`) and `a::b:c::d` (ns `a::b:c`) out of [`NsForm::Malformed`],
+/// where they would then miss `const_namespaces` and surface as an
+/// `UnknownNamespace` fault instead of surviving literal. `is_ident` rejects the
+/// empty string, so every empty segment is rejected for free.
+fn is_ns_path(s: &str) -> bool {
+    s.split("::").all(is_ident)
+}
+
+/// Classify `name`'s namespace path (ADR-0073 §1). The `::`-before-`:` rule made
+/// concrete: the **first** `:` decides — a lone `:` is [`NsForm::Plain`] (env/run/map
+/// keep their existing path), a doubled `::` splits the namespace off first, then the
+/// surviving single `:` splits map from key (§9). Nesting is uncapped, so the
+/// namespace is everything before the **last** `::`. A `:` is ASCII, so byte indexing
+/// stays UTF-8-safe.
 fn classify_ns(name: &str) -> NsForm<'_> {
     let Some(i) = name.find(':') else {
         return NsForm::Plain;
@@ -592,10 +614,14 @@ fn classify_ns(name: &str) -> NsForm<'_> {
     if name.as_bytes().get(i + 1) != Some(&b':') {
         return NsForm::Plain; // a lone first `:` — reserved/map, untouched.
     }
-    let ns = &name[..i];
-    let rest = &name[i + 2..];
-    if !is_ident(ns) || rest.contains("::") {
-        return NsForm::Malformed; // empty/non-ident ns, or a second `::` (`a::b::c`).
+    // The first `:` gated the form; the *last* `::` cuts the namespace path off, so
+    // `a::b::MAP:key` keeps `a::b` as the namespace and `MAP:key` as the rest. The
+    // gate above found a `::` at `i`, so the fallback is never taken.
+    let j = name.rfind("::").unwrap_or(i);
+    let ns = &name[..j];
+    let rest = &name[j + 2..];
+    if !is_ns_path(ns) {
+        return NsForm::Malformed; // an empty or non-ident segment (`::x`, `a:::b`).
     }
     match rest.split_once(':') {
         Some((map, key)) if is_ident(map) => NsForm::Map { ns, map, key },
@@ -1205,18 +1231,15 @@ fn push_literal_ref(out: &mut String, name: &str) {
 }
 
 /// Whether `atom` is a whole-atom reference — exactly `@` followed by the grammar
-/// `IDENT ("::" IDENT)?` (ADR-0072 §2) — returning the bare (possibly qualified)
-/// name. A glued atom (`@NAME/x`, `git@github.com`, `path/@N`, `@@{U}`) is a literal
-/// word, and so is a malformed qualified atom (`@a::b::c`, `@foo::`, `@::X`): still
-/// whole-atom-only, still one optional namespace segment.
+/// `IDENT ("::" IDENT)*` (ADR-0073 §1) — returning the bare (possibly qualified)
+/// name. Nesting is uncapped, so `@a::b::c` is a reference; a glued atom
+/// (`@NAME/x`, `git@github.com`, `path/@N`, `@@{U}`) is still a literal word, and so
+/// is a malformed qualified atom (`@foo::`, `@::X`, `@a::b::`) — whole-atom-only,
+/// every segment an identifier ([`is_ns_path`], the same predicate `classify_ns`
+/// uses, so the two reference surfaces cannot drift).
 fn as_ref_name(atom: &str) -> Option<&str> {
     let rest = atom.strip_prefix('@')?;
-    match rest.split_once("::") {
-        // Qualified `ns::NAME`: both segments a bare identifier, no third segment.
-        Some((ns, bare)) => (is_ident(ns) && is_ident(bare)).then_some(rest),
-        // Unqualified `NAME`: today's identifier, byte-for-byte.
-        None => is_ident(rest).then_some(rest),
-    }
+    is_ns_path(rest).then_some(rest)
 }
 
 /// A finding for a reference to an undefined const, with a did-you-mean candidate.
@@ -1650,6 +1673,7 @@ mod tests {
     //! [`ConfigLoader::load_collecting`] (gather-all) over a [`MemoryLoader`] — the
     //! same idiom as [`crate::resolve`]'s tests. Each ADR-0051 decision has a test.
 
+    use super::{as_ref_name, classify_ns, NsForm};
     use crate::*;
 
     /// Load a single in-memory main file, returning the first fault on error.
@@ -2777,15 +2801,16 @@ mod tests {
         .unwrap();
         assert_eq!(run_cmd(&cfg), "@{foo::REPO}");
 
-        // A malformed qualified form (empty/non-ident segment, or `a::b::c`) is **not**
-        // a valid reference and **not** a new error class: it degrades to the *ordinary*
-        // `UndefinedConst` it is today — never `UnknownNamespace`, never a parse fault —
-        // and its literal `@{…}` text survives best-effort.
+        // A **syntactically malformed** qualified form (an empty or non-ident segment)
+        // is not a valid reference and not a new error class: it degrades to the
+        // *ordinary* `UndefinedConst` it is today — never `UnknownNamespace`, never a
+        // parse fault — and its literal `@{…}` text survives best-effort. A
+        // *well-formed* deep reference is a different story, asserted below.
         let o = collect(
             "service s { trigger interval { every 1h } \
-             run { run_cmd \"@{foo::} @{::X} @{a::b::c}\" } }",
+             run { run_cmd \"@{foo::} @{::X} @{a:::b} @{a::b:c::d}\" } }",
         );
-        for bad in ["foo::", "::X", "a::b::c"] {
+        for bad in ["foo::", "::X", "a:::b", "a::b:c::d"] {
             assert!(
                 o.errors.iter().any(|f| matches!(
                     &f.error,
@@ -2800,6 +2825,21 @@ mod tests {
                 .iter()
                 .any(|f| matches!(&f.error, ConfigError::UnknownNamespace { .. })),
             "a malformed form must not raise UnknownNamespace: {:?}",
+            o.errors,
+        );
+
+        // Nesting is uncapped (ADR-0073 §1), so `a::b::c` is no longer malformed: it is
+        // a well-formed reference into the namespace `a::b`, which this const-free
+        // config never declares — an honest `UnknownNamespace`, not a literal survivor.
+        // (Which prefix gets blamed is step 3's business; this only pins the class.)
+        let o =
+            collect("service s { trigger interval { every 1h } run { run_cmd \"@{a::b::c}\" } }");
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UnknownNamespace { namespace, .. } if namespace == "a::b"
+            )),
+            "expected UnknownNamespace for a deep reference: {:?}",
             o.errors,
         );
     }
@@ -3043,6 +3083,147 @@ mod tests {
                 assert_eq!(name, "foo::X");
             }
             other => panic!("expected ConstReferencedBeforeDeclared, got {other:?}"),
+        }
+    }
+
+    // --- n-segment namespaces (ADR-0073 §1, §2) ---------------------------------
+
+    #[test]
+    fn a_deep_qualified_reference_resolves() {
+        // All three qualified spellings reach a definition nested two levels
+        // deep, read from **global** scope — a qualified reference is absolute (§2),
+        // so no walk is involved. Values are wide/combining/non-ASCII: substitution is
+        // textual over `char`s, so a byte-index slip in the widened `rfind("::")`
+        // split would show up here.
+        let cfg = load(
+            "const a::b::NAME \"gōd dag ★ — 日本語\"\n\
+             const a::b::ROOT \"/srv/データ\"\n\
+             map a::b::M { k \"★ 日本語\" }\n\
+             service s { work_dir @a::b::ROOT\n\
+               trigger interval { every 1h } \
+               run { run_cmd \"@{a::b::NAME}|@{a::b::M:k}\" } }",
+        )
+        .unwrap();
+        // The bare whole-atom spelling (`@a::b::ROOT`) at a `work_dir` slot, and both
+        // braced spellings interpolated into surrounding text.
+        assert_eq!(cfg.services[0].root.to_string_lossy(), "/srv/データ");
+        assert_eq!(svc_cmd(&cfg, 0), "gōd dag ★ — 日本語|★ 日本語");
+    }
+
+    #[test]
+    fn an_unqualified_reference_walks_the_enclosing_path_outward() {
+        // From inside `a::b::c` (the referencing service is `a::b::c::svc`, so
+        // its scope is the *parent* path `a::b::c`), an unqualified `@{X}` tries
+        // `a::b::c::X`, then `a::b::X`, then `a::X`, then the global `X` — one rung
+        // per assertion, peeled from the inside out. The five loads together prove
+        // both halves of §2: every rung is reachable, and a nearer one shadows a
+        // farther one (each earlier `X` disappears before the next wins).
+        let svc = "service a::b::c::svc { trigger interval { every 1h } \
+                   run { run_cmd \"echo @{X}\" } }";
+        let rungs = [
+            "const a::b::c::X \"innermost ★\"",
+            "const a::b::X \"middle ★\"",
+            "const a::X \"outer ★\"",
+            "const X \"global ★\"",
+        ];
+        for (i, want) in ["innermost ★", "middle ★", "outer ★", "global ★"]
+            .into_iter()
+            .enumerate()
+        {
+            // Every rung from `i` outward is declared; the nearest one must win.
+            let src = format!("{}\n{svc}", rungs[i..].join("\n"));
+            let cfg = load(&src).unwrap();
+            assert_eq!(svc_cmd(&cfg, 0), format!("echo {want}"), "rung {i}");
+        }
+
+        let err = load(svc).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UndefinedConst { name, .. } if name == "X"),
+            "{err:?}",
+        );
+    }
+
+    #[test]
+    fn classify_ns_splits_at_the_last_colon_pair_and_keeps_the_reserved_forms_plain() {
+        // The **first** `:` still decides, so every reserved/map form is `Plain`
+        // — including `env:a::b`, whose key contains a `::` that a naive
+        // `rfind`-first rewrite would mistake for a namespace separator.
+        for plain in [
+            "NAME",
+            "env:X",
+            "run:X",
+            "MAP:key",
+            "env:a::b",
+            "GLYPH:a::b",
+        ] {
+            assert!(
+                matches!(classify_ns(plain), NsForm::Plain),
+                "expected Plain for `{plain}`",
+            );
+        }
+
+        // A doubled first `:` splits the namespace off at the **last** `::`, at any
+        // depth, and the surviving single `:` splits map from key.
+        assert!(matches!(
+            classify_ns("a::NAME"),
+            NsForm::Const {
+                ns: "a",
+                bare: "NAME"
+            }
+        ));
+        assert!(matches!(
+            classify_ns("a::b::c::NAME"),
+            NsForm::Const {
+                ns: "a::b::c",
+                bare: "NAME"
+            }
+        ));
+        assert!(matches!(
+            classify_ns("a::env:X"),
+            NsForm::Map {
+                ns: "a",
+                map: "env",
+                key: "X"
+            }
+        ));
+        assert!(matches!(
+            classify_ns("a::b::env:X"),
+            NsForm::Map {
+                ns: "a::b",
+                map: "env",
+                key: "X"
+            }
+        ));
+
+        // The malformed set, which pins `is_ns_path` to a **per-segment `is_ident`**
+        // rule rather than a non-empty one: under a non-empty-only predicate `a:::b`
+        // (ns `a:`) and `a::b:c::d` (ns `a::b:c`) would classify as references into
+        // namespaces no config can declare, and so would fault instead of surviving
+        // literal.
+        for bad in ["::x", "a:::b", "a::b:c::d", "a::b::", "a::b::1x"] {
+            assert!(
+                matches!(classify_ns(bad), NsForm::Malformed),
+                "expected Malformed for `{bad}`",
+            );
+        }
+    }
+
+    #[test]
+    fn as_ref_name_accepts_a_deep_bare_atom_and_still_rejects_a_broken_one() {
+        assert_eq!(as_ref_name("@a::b::NAME"), Some("a::b::NAME"));
+        assert_eq!(as_ref_name("@NAME"), Some("NAME"));
+        // Every segment must be an identifier, and the atom must be whole: an empty
+        // segment, a glued suffix, or a non-`@` word is a literal word, not a
+        // reference.
+        for bad in [
+            "@",
+            "@foo::",
+            "@::X",
+            "@a::b::",
+            "@a::b::c/x",
+            "git@github.com",
+        ] {
+            assert_eq!(as_ref_name(bad), None, "expected a literal for `{bad}`");
         }
     }
 

@@ -52,6 +52,7 @@ mod lexer;
 mod loader;
 mod loops;
 mod model;
+mod namespace;
 mod raw;
 mod report;
 mod resolve;

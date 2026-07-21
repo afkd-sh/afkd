@@ -700,10 +700,10 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A definition name that is a malformed `ns::name`: more than one `::`
-    /// (`a::b::c`) or an empty segment (`::x`, `x::`, `::`) (ADR-0072 §6). A
-    /// namespace is exactly one `::` with two non-empty segments; anything else is
-    /// a hard parse fault at the definition site.
+    /// A definition name that is a malformed `ns::name`: an empty `::`-separated
+    /// segment (`::x`, `x::`, `::`, `a::::b`) (ADR-0073 §1). Nesting itself is
+    /// uncapped — `a::b::c` is a name in namespace `a::b` — but every segment must
+    /// be non-empty; anything else is a hard parse fault at the definition site.
     #[error("malformed name `{name}` (line {line})")]
     MalformedName {
         /// The offending bare definition name, as written.
@@ -1361,7 +1361,7 @@ impl ConfigError {
                 format!("const `{name}` has no value")
             }
             ConfigError::MalformedName { name, .. } => {
-                format!("malformed name `{name}`: a namespace uses exactly one `::` with non-empty segments")
+                format!("malformed name `{name}`: every `::`-separated segment must be non-empty")
             }
             ConfigError::MapEmpty { name, .. } => format!("map `{name}` has no entries"),
             ConfigError::MapEntryMissingValue { map, key, .. } => {
@@ -1571,7 +1571,7 @@ impl ConfigError {
                 "give it a value: `const NAME value`".to_string()
             }
             ConfigError::MalformedName { .. } => {
-                "write `namespace::name` with exactly one `::` and no empty segment".to_string()
+                "write `a::b::name` — no empty segment".to_string()
             }
             ConfigError::MapEmpty { .. } => "add at least one `<key> <value>…` entry".to_string(),
             ConfigError::MapEntryMissingValue { .. } => {
@@ -2284,16 +2284,16 @@ mod tests {
         );
 
         let malformed = ConfigError::MalformedName {
-            name: "a::b::c".into(),
+            name: "a::::c".into(),
             line: 4,
         };
         assert_eq!(
             malformed.card_message(),
-            "malformed name `a::b::c`: a namespace uses exactly one `::` with non-empty segments"
+            "malformed name `a::::c`: every `::`-separated segment must be non-empty"
         );
         assert_eq!(
             malformed.fix_note(),
-            "write `namespace::name` with exactly one `::` and no empty segment"
+            "write `a::b::name` — no empty segment"
         );
         assert_eq!(malformed.line(), Some(4));
 

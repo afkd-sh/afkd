@@ -233,7 +233,7 @@ pub(crate) struct DefName {
 /// the six top-level definition sites use this; reference sites (`foreach … in`,
 /// `in_sandbox`) stay on [`expect_name`] and never split. A quoted name never
 /// splits (§9): its `namespace` is empty and its `name` is the full decoded
-/// content, even for `"a::b::c"`.
+/// content, even for `"a::b::c"`, which as a bare word would nest.
 pub(crate) fn expect_def_name(cur: &mut Cursor, line: usize) -> Result<DefName, ConfigError> {
     let (name, is_bare_word) = read_name(cur, line)?;
     let namespace = if is_bare_word {
@@ -244,19 +244,26 @@ pub(crate) fn expect_def_name(cur: &mut Cursor, line: usize) -> Result<DefName, 
     Ok(DefName { name, namespace })
 }
 
-/// Split a bare definition name into its namespace (ADR-0072 §1, §6). Exactly one
-/// `::` with two non-empty segments yields the leading segment as the namespace;
-/// no `::` yields an empty namespace. Two or more `::` (`a::b::c`) and any empty
-/// segment (`::x`, `x::`, `::`) are hard [`ConfigError::MalformedName`] faults.
+/// Split a bare definition name into its namespace (ADR-0073 §1). Nesting is
+/// **uncapped**: everything before the **last** `::` is the namespace, so
+/// `a::b::c` sits in `a::b`; no `::` yields an empty namespace. Any empty segment
+/// (`::x`, `x::`, `::`, `a::::b`) is a hard [`ConfigError::MalformedName`] fault.
+///
+/// Segments are checked for non-emptiness **only** — the definition side has never
+/// required an identifier (`service my-svc` loads today), and this widening does
+/// not narrow it. The reference side is stricter; see `consts::is_ns_path`.
 fn split_namespace(text: &str, line: usize) -> Result<String, ConfigError> {
-    match text.split("::").collect::<Vec<_>>().as_slice() {
-        [_] => Ok(String::new()),
-        [ns, rest] if !ns.is_empty() && !rest.is_empty() => Ok((*ns).to_string()),
-        _ => Err(ConfigError::MalformedName {
+    let segs = text.split("::").collect::<Vec<_>>();
+    if segs.iter().any(|s| s.is_empty()) {
+        return Err(ConfigError::MalformedName {
             name: text.to_string(),
             line,
-        }),
+        });
     }
+    Ok(match segs.len() {
+        1 => String::new(),
+        n => segs[..n - 1].join("::"),
+    })
 }
 
 /// Read a required scalar value operand — the accept-both analogue of
@@ -476,9 +483,10 @@ mod tests {
     }
 
     /// `expect_def_name` splits a bare `ns::name` into its namespace and full name
-    /// (ADR-0072 §1): a bare word with one `::` records the leading segment, a bare
-    /// word with none records the empty namespace, and — the §9 lock — a quoted
-    /// name never splits (its `::` is literal content, not a separator).
+    /// (ADR-0073 §1): a bare word records everything before the **last** `::` as its
+    /// namespace at any depth, a bare word with none records the empty namespace,
+    /// and — the §9 lock — a quoted name never splits at all (its `::` is literal
+    /// content, not a separator), so it stays global however deep it looks.
     #[test]
     fn expect_def_name_splits_a_bare_namespace_but_not_a_quoted_name() {
         // A bare `ns::name`: the leading segment is the namespace, the whole word
@@ -496,8 +504,22 @@ mod tests {
         assert_eq!(def.name, "bosse");
         assert_eq!(def.namespace, "");
 
+        // Depth 3 and depth 5: the namespace is the full parent path, uncapped. The
+        // def side never required `IDENT`, so a wide/combining/non-ASCII path splits
+        // like any other.
+        for (text, ns) in [
+            ("räksmörgås::日本::e\u{0301}tage", "räksmörgås::日本"),
+            ("a::b::c::d::e", "a::b::c::d"),
+        ] {
+            let toks = [word(text, 3)];
+            let mut cur = Cursor::new(&toks);
+            let def = expect_def_name(&mut cur, 1).unwrap();
+            assert_eq!(def.name, text);
+            assert_eq!(def.namespace, ns);
+        }
+
         // §9: a quoted name is a single decoded atom, so its `::` never separates —
-        // even a `"a::b::c"` that would fault as a bare word loads as a literal name.
+        // a `"a::b::c"` that would nest as a bare word stays a flat global name.
         let toks = [tok(TokKind::Str("a::b::c".into()), 5)];
         let mut cur = Cursor::new(&toks);
         let def = expect_def_name(&mut cur, 1).unwrap();
@@ -505,12 +527,13 @@ mod tests {
         assert_eq!(def.namespace, "");
     }
 
-    /// `expect_def_name` hard-faults a malformed bare namespace (ADR-0072 §6): more
-    /// than one `::`, or any empty segment. A quoted name is exempt (tested above).
+    /// `expect_def_name` hard-faults a malformed bare namespace (ADR-0073 §1): any
+    /// empty segment. Depth itself is no longer a fault (nesting is uncapped); a
+    /// quoted name is exempt from splitting entirely (tested above).
     #[test]
     fn expect_def_name_faults_a_malformed_bare_namespace() {
-        // Two or more `::` — exactly one level is allowed.
-        for bad in ["a::b::c", "a::b::c::d"] {
+        // Any empty segment — every `::`-separated segment must be non-empty.
+        for bad in ["::x", "x::", "::", "a::::b"] {
             let toks = [word(bad, 3)];
             let mut cur = Cursor::new(&toks);
             match expect_def_name(&mut cur, 7) {
@@ -520,19 +543,6 @@ mod tests {
                 }
                 other => panic!("expected MalformedName for `{bad}`, got {other:?}"),
             }
-        }
-
-        // Any empty segment — a namespace and a name must both be non-empty.
-        for bad in ["::x", "x::", "::"] {
-            let toks = [word(bad, 3)];
-            let mut cur = Cursor::new(&toks);
-            assert!(
-                matches!(
-                    expect_def_name(&mut cur, 7),
-                    Err(ConfigError::MalformedName { .. })
-                ),
-                "expected MalformedName for `{bad}`",
-            );
         }
     }
 

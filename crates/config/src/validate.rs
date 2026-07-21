@@ -21,6 +21,7 @@ use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
     Service, Step, TopSetting, Workflow,
 };
+use crate::namespace::scope_chain;
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
@@ -720,19 +721,22 @@ fn bare_of<'a>(full: &'a str, ns: &str) -> &'a str {
 
 /// Resolve `reference` against `defs` (each `(full-literal, namespace)`) from inside
 /// a definition whose namespace is `enclosing_ns` (`""` at global scope), per the one
-/// resolution rule ADR-0072 §3 fixed.
+/// resolution rule ADR-0073 §2 fixed.
 ///
 /// A **qualified** `ns::bare` reference resolves to the exact def with that full
-/// literal in namespace `ns` — no fallback (§3). If `ns` names no def at all, the
-/// namespace itself is unknown; if it names some but not this one, the name is.
+/// literal in namespace `ns` — no fallback, at any depth (§2: a qualified reference
+/// is absolute). The namespace is everything before the **last** `::`. If `ns` names
+/// no def at all, the namespace itself is unknown; if it names some but not this one,
+/// the name is.
 ///
-/// An **unqualified** reference is **local-first**: inside a namespace it matches a
-/// def in that same namespace by bare name, else falls back to a global
-/// (empty-namespace) def by full literal. It never yields `UnknownNamespace` — an
-/// unqualified name names no namespace. A quoted def carries an empty namespace, so it
-/// can only be reached by an unqualified reference (§9), never a qualified one.
+/// An **unqualified** reference **walks outward**: it matches a def by bare name in
+/// the enclosing namespace, then in each shorter enclosing prefix, and finally a
+/// global (empty-namespace) def by full literal — [`scope_chain`], the same walk
+/// `consts::local_first` folds. It never yields `UnknownNamespace` — an unqualified
+/// name names no namespace. A quoted def carries an empty namespace, so it can only
+/// be reached by an unqualified reference (§9), never a qualified one.
 fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> NameResolution {
-    if let Some((ns, bare)) = reference.split_once("::") {
+    if let Some((ns, bare)) = reference.rsplit_once("::") {
         if defs
             .iter()
             .any(|(full, def_ns)| *def_ns == ns && *full == reference)
@@ -747,20 +751,16 @@ fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> N
             name: bare.to_string(),
         };
     }
-    // Local-first: a same-namespace def by bare name wins over a global one.
-    if !enclosing_ns.is_empty() {
+    // The outward walk: the nearest enclosing namespace holding the bare name wins,
+    // out to the global rung (where `bare_of(full, "")` is the full literal, so the
+    // last rung *is* the old global fallback).
+    for rung in scope_chain(enclosing_ns) {
         if let Some((full, _)) = defs
             .iter()
-            .find(|(full, def_ns)| *def_ns == enclosing_ns && bare_of(full, def_ns) == reference)
+            .find(|(full, def_ns)| *def_ns == rung && bare_of(full, def_ns) == reference)
         {
             return NameResolution::Found((*full).to_string());
         }
-    }
-    if let Some((full, _)) = defs
-        .iter()
-        .find(|(full, def_ns)| def_ns.is_empty() && *full == reference)
-    {
-        return NameResolution::Found((*full).to_string());
     }
     NameResolution::UnknownName
 }
@@ -2122,6 +2122,112 @@ mod tests {
                 namespace: "foo".to_string(),
                 name: "x".to_string(),
             },
+        );
+    }
+
+    /// ADR-0073 §2: an unqualified reference walks the enclosing path **outward** —
+    /// the enclosing namespace, then each shorter prefix, then global. Asserted
+    /// directly on `resolve_name` because `Found` carries the matched literal, so
+    /// *which rung won* is observable (a whole-config load only pass/fails).
+    #[test]
+    fn resolve_name_walks_the_enclosing_path_outward() {
+        // Every rung declares a `prep`; from inside `a::b::c` the innermost wins.
+        let all = [
+            ("a::b::c::prep", "a::b::c"),
+            ("a::b::prep", "a::b"),
+            ("a::prep", "a"),
+            ("prep", ""),
+        ];
+        for i in 0..all.len() {
+            // Peel the nearer rungs away one at a time: the nearest surviving def is
+            // the one the walk must land on.
+            assert_eq!(
+                resolve_name("prep", "a::b::c", &all[i..]),
+                NameResolution::Found(all[i].0.to_string()),
+                "rung {i} must win",
+            );
+        }
+        // Exhausting the chain is `UnknownName`, never a namespace verdict — an
+        // unqualified name names no namespace, however deep the scope it was written in.
+        assert_eq!(
+            resolve_name("prep", "a::b::c", &[("x::prep", "x")]),
+            NameResolution::UnknownName,
+        );
+        // A **qualified** reference is absolute (§2): it never walks outward, so a
+        // deep ref splits at the *last* `::` and matches only that exact def.
+        assert_eq!(
+            resolve_name("a::b::prep", "a::b::c", &all),
+            NameResolution::Found("a::b::prep".to_string()),
+        );
+        assert_eq!(
+            resolve_name("a::b::nope", "a::b::c", &all),
+            NameResolution::UnknownName,
+        );
+    }
+
+    /// The parity lock for ADR-0073 §2: the two resolution surfaces — `consts`'
+    /// `@{NAME}` lookup and this module's sandbox-name resolver — fold the **same**
+    /// `scope_chain`, so one fixture must land both on the same rung.
+    ///
+    /// The fixture is built so a wrong walk is visibly wrong: the winning defs sit at
+    /// a **middle** rung with a global decoy of the same bare name, and *nothing* at
+    /// the innermost rung. A surface that stopped at the innermost rung — today's
+    /// depth-1 local-first — finds nothing there and takes the global decoy; a
+    /// surface that jumped straight to global takes it too. The namespace path is
+    /// wide/combining/non-ASCII, so a prefix cut that slipped a byte would panic.
+    ///
+    /// Each const's **value is the namespace it is declared in**, so the const
+    /// surface reports its winning rung as a string and the two surfaces are compared
+    /// to each other rather than to two hand-written expectations.
+    #[test]
+    fn both_surfaces_pick_the_same_rung() {
+        let outer = "räksmörgås";
+        let middle = "räksmörgås::日本";
+        let cfg = load(&format!(
+            "const X \"\"\n\
+             const {outer}::X \"{outer}\"\n\
+             const {middle}::X \"{middle}\"\n\
+             sandbox X {{ network none\nread_only \"/global\" }}\n\
+             sandbox {outer}::X {{ network none\nread_only \"/outer\" }}\n\
+             sandbox {middle}::X {{ network none\nread_only \"/middle\" }}\n\
+             service {middle}::e\u{0301}tage::svc {{ sandbox X\n\
+               trigger interval {{ every 1h }} run {{ run_cmd \"@{{X}}\" }} }}",
+        ))
+        .unwrap();
+
+        // Surface 1 — the unqualified `@{X}` resolved by `consts::local_first`, which
+        // reports the namespace of the const it landed on.
+        let const_rung = match &cfg.services[0].on_trigger[0] {
+            Step::RunCmd { cmd, .. } => cmd.clone(),
+            other => panic!("expected a run_cmd, got {other:?}"),
+        };
+
+        // Surface 2 — the unqualified `sandbox X` property resolved by `resolve_name`,
+        // over the written name and the def table read back off the *same* load.
+        let written = cfg.services[0].sandbox.as_deref().expect("a sandbox name");
+        let defs: Vec<(&str, &str)> = cfg
+            .sandboxes
+            .iter()
+            .map(|b| (b.name.as_str(), b.namespace.as_str()))
+            .collect();
+        let sandbox_rung = match resolve_name(written, &format!("{middle}::e\u{0301}tage"), &defs) {
+            NameResolution::Found(full) => cfg
+                .sandboxes
+                .iter()
+                .find(|b| b.name == full)
+                .expect("the resolved sandbox")
+                .namespace
+                .clone(),
+            other => panic!("expected the sandbox to resolve, got {other:?}"),
+        };
+
+        assert_eq!(
+            const_rung, sandbox_rung,
+            "both surfaces must land on the same rung",
+        );
+        assert_eq!(
+            const_rung, middle,
+            "and that rung is the middle one, not the innermost or the global decoy",
         );
     }
 

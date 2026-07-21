@@ -126,15 +126,20 @@ splice applies to an agent's `skills @CODE_SKILLS`.
   same rule `map` follows, ADR-0061 §7). Declaring across an `include` is fine as
   long as the declaring file is spliced *before* the use. The **definition** surface
   stays order-free: a `const` may reference a later const, and so may a `map` value.
-- **Namespaced, and resolved local-first.** A const may be named `const ns::NAME`,
-  and `@ns::NAME` / `@{ns::NAME}` names exactly that one from anywhere. An
-  **unqualified** `@NAME` written *inside* a namespaced definition resolves
-  **local-first**: `ns::NAME` when that const is declared, otherwise the global
-  `NAME`. "Inside" means the namespace of the definition whose text is being
-  substituted — a `const foo::A "@{B}"` resolves `B` in `foo` no matter who reads
-  `foo::A`. The price of the shortcut: declaring `ns::X` **captures** every
-  unqualified `X` inside `ns`, and there is no way to spell "the global `X`" from in
-  there — qualify the const, or do not shadow the name.
+- **Namespaced, and resolved from the inside out.** A const may be named
+  `const ns::NAME`, and namespaces **nest to any depth** — `const a::b::c::NAME` is
+  the name `NAME` in the namespace `a::b::c` (everything before the last `::`). Every
+  `::`-separated segment must be non-empty; `::x`, `x::` and `a::::b` are hard
+  errors. A **qualified** `@a::b::NAME` / `@{a::b::NAME}` is **absolute**: it names
+  exactly that one const from anywhere and never falls back. An **unqualified**
+  `@NAME` written *inside* a namespace **walks outward**: from inside `a::b::c` it
+  tries `a::b::c::NAME`, then `a::b::NAME`, then `a::NAME`, then the global `NAME`,
+  and takes the first that is declared. "Inside" means the namespace of the
+  definition whose text is being substituted — a `const foo::A "@{B}"` resolves `B`
+  in `foo` no matter who reads `foo::A`. The price of the shortcut: declaring
+  `ns::X` **captures** every unqualified `X` inside `ns` and below it, and there is
+  no way to spell "the global `X`" from in there — qualify the const, or do not
+  shadow the name.
 - **Immutable — a duplicate name is a hard error**, in one file or across
   includes. There is no shadowing.
 - **An undefined `@NAME`/`@{NAME}` is a hard error**, with a "did you mean …?"
@@ -256,10 +261,11 @@ run_cmd "curl @{repos:blog}"
 the key is unique. An **undefined key is a hard error**, with a "did you mean …?"
 hint.
 
-A map may be namespaced too, and reads the same way a const does: `@{ns::MAP:key}`
-names exactly that map, while an unqualified `@{MAP:key}` written inside a namespaced
-definition resolves **local-first** — `ns::MAP` when it is declared, otherwise the
-global `MAP`. An entry's own value resolves in the map's namespace.
+A map may be namespaced too — to any depth — and reads the same way a const does:
+`@{a::b::MAP:key}` names exactly that map, while an unqualified `@{MAP:key}` written
+inside a namespaced definition **walks outward** from the enclosing namespace to the
+global one, taking the first `MAP` that is declared. An entry's own value resolves in
+the map's namespace.
 
 The one non-error fault lives here: a **`map` named `env` is legal but warns**,
 because its keys shadow the `@{env:…}` environment namespace (the map is consulted
@@ -329,7 +335,8 @@ The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
 A service's **dashboard bucket in the `afkd top` tree view is its namespace**: a
 namespaced `service ops::backup` groups under `ops`, and a bare, non-namespaced
 `service backup` renders at the top level, in no bucket. There is no separate
-bucket key.
+bucket key. A **nested** namespace is not yet drawn as a nested tree — a
+`service a::b::backup` groups under one flat header literally named `a::b`.
 
 ```conf
 service rebuild_docs {

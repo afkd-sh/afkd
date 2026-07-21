@@ -8317,7 +8317,8 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
     /// A bare `ns::name` splits into `(namespace, full-name)` at **all six**
     /// definition sites — const, map, workflow, service, sandbox, agent. The name
     /// stays the whole literal (`ns::x`), so today's resolution is unchanged; the
-    /// namespace is the leading segment.
+    /// namespace is everything before the **last** `::`, at depth 1 and at depth 3
+    /// (ADR-0073 §1: nesting is uncapped).
     #[test]
     fn a_namespaced_name_splits_at_all_six_definition_sites() {
         let src = "const ns::c 1\n\
@@ -8354,6 +8355,45 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert_eq!(cfg.workflows[0].namespace, "foo");
         assert_eq!(cfg.sandboxes[0].namespace, "foo");
         assert_eq!(cfg.agents[0].namespace, "foo");
+
+        // The same six sites record the **full parent
+        // path**. The def side never required `IDENT`, so the namespace here is a
+        // wide/combining/non-ASCII path — the adversarial half of the split.
+        let deep = "räksmörgås::日本";
+        let src = format!(
+            "const {deep}::c 1\n\
+             map {deep}::m {{ k v }}\n\
+             workflow {deep}::w {{ run_cmd \"true\" }}\n\
+             service {deep}::s {{ trigger interval {{ every 1h }} run {{ run_cmd \"true\" }} }}\n\
+             sandbox {deep}::b {{ network none }}\n\
+             agent {deep}::a {{ worker claude {{ model \"opus\" }} }}"
+        );
+        let parsed = super::parse(&crate::lexer::lex(&src)).unwrap();
+        let seen: Vec<(&str, &str)> = parsed.items.iter().filter_map(item_name_ns).collect();
+        let want: Vec<(String, &str)> = ["c", "m", "w", "s", "b", "a"]
+            .iter()
+            .map(|bare| (format!("{deep}::{bare}"), deep))
+            .collect();
+        assert_eq!(
+            seen,
+            want.iter()
+                .map(|(name, ns)| (name.as_str(), *ns))
+                .collect::<Vec<_>>(),
+            "every definition site records the full parent path as its namespace",
+        );
+
+        // The load half at depth 3: nesting survives the full lowering too.
+        let cfg = load(&format!(
+            "service {deep}::bosse {{ trigger interval {{ every 1h }} run {{ run_cmd \"true\" }} }}\n\
+             workflow {deep}::flow {{ run_cmd \"true\" }}\n\
+             sandbox {deep}::box {{ network none }}\n\
+             agent {deep}::coder {{ worker claude {{ model \"opus\" }} }}"
+        ))
+        .unwrap();
+        assert_eq!(cfg.services[0].name, format!("{deep}::bosse"));
+        assert_eq!(cfg.workflows[0].namespace, deep);
+        assert_eq!(cfg.sandboxes[0].namespace, deep);
+        assert_eq!(cfg.agents[0].namespace, deep);
     }
 
     /// A bare name with no `::` records an **empty** namespace and is otherwise
@@ -8368,26 +8408,35 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         assert_eq!(seen, vec![("c", ""), ("bosse", "")]);
     }
 
-    /// A bare name with **two or more** `::` is a hard `MalformedName` parse
-    /// fault at the definition site — exactly one level is allowed (ADR-0072 §6).
+    /// Nesting is **uncapped** (ADR-0073 §1) — the inverse of the one-level cap
+    /// this test used to lock. A name with two or more `::` parses at any depth, with
+    /// everything before the last `::` as its namespace.
     #[test]
-    fn two_or_more_colon_pairs_is_a_malformed_name_fault() {
-        assert!(matches!(
-            load("service a::b::c { trigger interval { every 1h } run { run_cmd \"true\" } }"),
-            Err(ConfigError::MalformedName { name, .. }) if name == "a::b::c"
-        ));
-        // A different site (const) faults identically — the split is one shared seam.
-        assert!(matches!(
-            load("const A::B::C 1"),
-            Err(ConfigError::MalformedName { name, .. }) if name == "A::B::C"
-        ));
+    fn a_deep_name_parses_uncapped() {
+        let cfg = load(
+            "service a::b::c { trigger interval { every 1h } run { run_cmd \"true\" } }\n\
+                  service a::b::c::d::e { trigger interval { every 1h } run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].name, "a::b::c");
+        assert_eq!(cfg.services[1].name, "a::b::c::d::e");
+
+        // A different site (const) nests identically — the split is one shared seam —
+        // and the namespace is the whole parent path, not just the leading segment.
+        let parsed =
+            super::parse(&crate::lexer::lex("const A::B::C 1\nconst A::B::C::D::E 2")).unwrap();
+        let seen: Vec<(&str, &str)> = parsed.items.iter().filter_map(item_name_ns).collect();
+        assert_eq!(
+            seen,
+            vec![("A::B::C", "A::B"), ("A::B::C::D::E", "A::B::C::D")]
+        );
     }
 
-    /// Any **empty segment** (`::x`, `x::`, `::`) is a `MalformedName` fault —
-    /// a namespace is not a valid empty string (ADR-0072 §6).
+    /// Any **empty segment** (`::x`, `x::`, `::`, `a::::b`) is a `MalformedName`
+    /// fault — depth is free, an empty segment is not (ADR-0073 §1).
     #[test]
     fn an_empty_namespace_segment_is_a_malformed_name_fault() {
-        for bad in ["::x", "x::", "::"] {
+        for bad in ["::x", "x::", "::", "a::::b"] {
             let src = format!("sandbox {bad} {{ network none }}");
             assert!(
                 matches!(load(&src), Err(ConfigError::MalformedName { ref name, .. }) if name == bad),
@@ -8430,12 +8479,27 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         // keying, distinct under `(namespace, bare)`.
         let cfg = load(&format!("{}\n{}", svc("\"foo::x\""), svc("foo::x"))).unwrap();
         assert_eq!(cfg.services.len(), 2);
+
+        // The key is the **full** qualified pair, so
+        // `a::b` (`("a", "b")`) and `a::b::c` (`("a::b", "c")`) are distinct defs,
+        // while two `a::b::c` collide on the full path.
+        let cfg = load(&format!("{}\n{}", svc("a::b"), svc("a::b::c"))).unwrap();
+        assert_eq!(cfg.services.len(), 2);
+        assert!(matches!(
+            load(&format!("{}\n{}", svc("a::b::c"), svc("a::b::c"))),
+            Err(ConfigError::DuplicateDefinition { name, .. }) if name == "a::b::c"
+        ));
+
+        // And §9's adversarial pair one level deeper: a quoted global `"a::b::c"`
+        // (`("", "a::b::c")`) beside the nested `a::b::c` (`("a::b", "c")`).
+        let cfg = load(&format!("{}\n{}", svc("\"a::b::c\""), svc("a::b::c"))).unwrap();
+        assert_eq!(cfg.services.len(), 2);
     }
 
     /// A **quoted** definition name never splits — its `::` is literal
     /// content, not a separator — so `service "foo::bosse"` keeps today's behaviour
-    /// (empty namespace, full decoded name) and even a `"a::b::c"` that would fault
-    /// as a bare word loads unchanged.
+    /// (empty namespace, full decoded name) and a `"a::b::c"` that would nest as a
+    /// bare word stays a flat global name.
     #[test]
     fn a_quoted_name_never_splits_its_namespace() {
         let items = |src: &str| super::parse(&crate::lexer::lex(src)).unwrap().items;
@@ -8446,7 +8510,7 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
             }
             other => panic!("expected one Item::Service, got {} items", other.len()),
         }
-        // The two-level form that faults bare is a plain literal name when quoted.
+        // The deep form that nests as a bare word is a plain literal name when quoted.
         match items("workflow \"a::b::c\" { run_cmd \"true\" }").as_slice() {
             [super::Item::Workflow(wf)] => {
                 assert_eq!(wf.name, "a::b::c");
