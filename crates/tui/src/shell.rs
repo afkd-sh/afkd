@@ -692,8 +692,11 @@ impl Shell {
         };
         // The header is the run service's list row through the SHARED `service_row` seam
         // (empty connector — a header sits at column 0, not under a group), so it can never
-        // drift from the list row it mirrors (the header↔list parity guarantee).
-        let header_row = layout::service_row(model, card, "", now);
+        // drift from the list row it mirrors (the header↔list parity guarantee). It keeps the
+        // QUALIFIED name: no group header sits above it, and the split view's pane titles are
+        // fixed `Trace`/`Log · …` labels, so this row is the only thing naming the service —
+        // a leaf alone would leave two namespaces sharing it indistinguishable.
+        let header_row = layout::service_row(model, card, "", layout::NameStyle::Qualified, now);
         let cols: Vec<Column> = visible_columns().collect();
 
         let color = self.color;
@@ -10558,7 +10561,7 @@ mod tests {
             .expect("a tree view");
         let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
         let card = m.tree_card().expect("the run service");
-        let header = layout::service_row(&m, card, "", now);
+        let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
         let cols: Vec<Column> = visible_columns().collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal

@@ -2556,6 +2556,10 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
 /// and `Ctrl-R` is sent: the reconcile does not silently move the row, it **orphans** the
 /// vanished `alpha::svc` (the 🪦 marker lights, the old row survives because the process keeps
 /// running) and **adds** `omega::svc` under a fresh `omega` header.
+///
+/// Over the wire this is also the proof that a member row renders only its **leaf**: the
+/// namespace lives on the header, so the screen never spells `alpha::svc`/`omega::svc` out —
+/// the two `svc` rows are told apart by the header they hang under (and the 🪦 on the orphan).
 #[test]
 fn top_ctrl_r_re_namespaces_a_running_service() {
     let dir = dir_with_config(
@@ -2574,10 +2578,20 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     );
 
     let tui = attach_and_expand(dir.path());
-    // `alpha::svc` settles Idle beneath its (now-expanded) `alpha` namespace header.
+    // `alpha::svc` settles Idle beneath its (now-expanded) `alpha` namespace header — as a
+    // connector-indented `svc` leaf row, the header alone carrying the namespace.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha::svc") && s.contains("Idle")),
-        "the client never rendered `alpha::svc` Idle under the `alpha` group; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("alpha")
+            && s.contains("Idle")
+            && s.lines().any(
+                |l| l.contains("svc") && (l.contains("├─") || l.contains("└─"))
+            )),
+        "the client never rendered `svc` Idle under the `alpha` group; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("alpha::svc"),
+        "the member row repeats its group's namespace; last screen:\n{}",
         tui.screen()
     );
 
@@ -2603,14 +2617,23 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
         "Ctrl-R never re-namespaced svc (no omega header + 🪦 orphan); last screen:\n{}",
         tui.screen()
     );
-    // Expand every group to reveal the re-added `omega::svc` connector-indented under its new
-    // header — the added half of the identity change.
+    // Expand every group to reveal the re-added `svc` connector-indented under its new
+    // header — the added half of the identity change. Both namespaces now hold a `svc` leaf
+    // row (the 🪦 orphan under `alpha`, the fresh one under `omega`), and neither spells its
+    // namespace out on the row: the header above it does.
     tui.send(b"L");
     assert!(
-        tui.wait_until(BUDGET, |s| s.lines().any(
-            |l| l.contains("omega::svc") && (l.contains("├─") || l.contains("└─"))
-        )),
-        "the re-added `omega::svc` never rendered under the `omega` header; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .filter(|l| l.contains("svc") && (l.contains("├─") || l.contains("└─")))
+            .count()
+            == 2),
+        "the re-added `svc` never rendered beside the orphan under `omega`; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("omega::svc") && !tui.screen().contains("alpha::svc"),
+        "a member row repeats its group's namespace; last screen:\n{}",
         tui.screen()
     );
 

@@ -143,11 +143,14 @@ impl Column {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     /// The service cell: `<icon> <name>` prefixed by the tree connector (a group header
-    /// leads it with the collapse chevron + [`group_icon`]).
+    /// leads it with the collapse chevron + [`group_icon`]). Under a group header the name
+    /// is the **leaf** — the header already spells the namespace out ([`NameStyle`]).
     pub service: String,
-    /// The **bare** service name, carried alongside [`service`](Self::service) so the
-    /// footer can name the service without splitting the connector + variable-width icon
-    /// back off the cell. Empty for a group header (whose footer reads the whole
+    /// The **fully qualified** service name (`namespace::leaf`), carried alongside
+    /// [`service`](Self::service) so the footer can name the service without splitting the
+    /// connector + variable-width icon back off the cell — and so selection, control
+    /// dispatch and every `name ==` match read the identity, never the displayed leaf.
+    /// Empty for a group header (whose footer reads the whole
     /// [`service`](Self::service) cell instead).
     pub name: String,
     /// The trigger·cadence label.
@@ -602,7 +605,15 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 } else {
                     TREE_CONNECTOR_MID
                 };
-                service_row(model, card, connector, now)
+                // Off the same `top_level` flag: a member sits under a group header that
+                // already spells its namespace out, so the row shows only the leaf; a
+                // top-level row has no header above it and keeps its whole name.
+                let style = if top_level {
+                    NameStyle::Qualified
+                } else {
+                    NameStyle::Leaf
+                };
+                service_row(model, card, connector, style, now)
             }
             VisibleRow::Peek {
                 line,
@@ -711,6 +722,36 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     }
 }
 
+/// How [`service_row`] spells the service's name in the composed `service` cell. A
+/// display-only choice: [`Row::name`] carries the fully qualified name either way, so
+/// selection, control dispatch, run-dir paths and every `name ==` match are unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameStyle {
+    /// Just the leaf (`self_develop`) — for a row rendered **under its group header**,
+    /// which already spells the namespace out, making the `afkd::` prefix pure noise.
+    Leaf,
+    /// The whole `namespace::leaf` — for a row that stands alone, with no group header
+    /// above it to supply the namespace: a top-level (bare) list row, and the run view's
+    /// pinned header, which is the only thing naming the service in that view.
+    Qualified,
+}
+
+/// The name [`service_row`] renders for `card` under `style`. The redundant prefix is
+/// exactly the card's group + `::` — since ADR-0072 the group *is* the namespace, so that
+/// is the header text sitting above the row. Anything else (an empty group, or a group that
+/// isn't the name's prefix) falls back to the full name rather than guessing at a segment.
+fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
+    match style {
+        NameStyle::Qualified => &card.name,
+        NameStyle::Leaf if card.group.is_empty() => &card.name,
+        NameStyle::Leaf => card
+            .name
+            .strip_prefix(&card.group)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .unwrap_or(&card.name),
+    }
+}
+
 /// Render one service's [`Row`] (ADR-0071) — the **shared** service-row seam used both by
 /// [`list_view`]'s `to_row` (with the tree `connector` prefix) and the combined run view's
 /// pinned list-row header (with an empty `connector`, so its icon sits at column 0). Folding
@@ -720,13 +761,17 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
 /// `connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""` for the
 /// pinned header). It is *not* a "top-level means empty" rule: the list resolves a top-level
 /// (bare, un-namespaced) row to [`TREE_TOP_LEVEL_INDENT`] instead, so only the header renders flush at
-/// column 0. Everything else — the REAL badge (even during a drain, ADR-0026),
+/// column 0. `style` is the second caller-supplied difference, the same shape as `connector`:
+/// how the name is *spelled* in the composed cell ([`NameStyle`]). Neither touches
+/// [`Row::name`], which stays the fully qualified identity every caller matches on.
+/// Everything else — the REAL badge (even during a drain, ADR-0026),
 /// the three-clock badge elapsed, the `Last Activity`/`Next` cells, and the orphan/stale
 /// markers (suppressed while quitting) — is derived here from the card + render `now`.
 pub(crate) fn service_row(
     model: &DashboardModel,
     card: &CardModel,
     connector: &str,
+    style: NameStyle,
     now: Instant,
 ) -> Row {
     // Render each card by its REAL badge, including during a drain (ADR-0026 quit frame): the
@@ -768,7 +813,7 @@ pub(crate) fn service_row(
             "{connector}{}{} {}",
             card_icon(card),
             reconcile_marker(orphan, stale),
-            card.name
+            displayed_name(card, style)
         ),
         name: card.name.clone(),
         trigger: card.trigger_label.clone(),
@@ -1315,9 +1360,11 @@ fn footer(
             // the flag off the selected card so both `control_hints` (suppress `s`) and the
             // dispatch gate (`command_for_card`) read the same source of truth.
             let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
-            // The footer names the bare service, carried on the row alongside the
+            // The footer names the QUALIFIED service, carried on the row alongside the
             // connector + icon + name cell (splitting a variable-width icon back off the
-            // cell would be fragile). Spell the config-state out (the row's compact 🪦
+            // cell would be fragile) — it is the *control* line for the selection and
+            // control takes the qualified name, far from the group header that lets the
+            // cell itself show only the leaf. Spell the config-state out (the row's compact 🪦
             // marker has no room for a word). Lowercase tag. The prefix is a glued `Bare`.
             let name = if orphan {
                 format!("{} (orphan)", row.name)
@@ -2028,6 +2075,134 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectFirst); // back to web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand web.conf
         m
+    }
+
+    /// A post-ADR-0072 **namespaced** seed: one `afkd` namespace over three members whose
+    /// qualified names all lead with `afkd::` — a plain leaf, a leaf that repeats the
+    /// namespace as a substring (`afkd_selfdev`, so a sloppier "cut at the first `::`" or a
+    /// `replace` would show), and a wide-unicode leaf. Expanded and parked, so the members
+    /// render as small 🔹 rows under their header.
+    fn namespaced() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("afkd::self_develop", "trello", false),
+                CardModel::seed("afkd::afkd_selfdev", "manual", false),
+                CardModel::seed("afkd::宽字符服务_夜间构建", "interval·6h", true),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "afkd".to_string();
+        }
+        park(&mut m);
+        m.select_initial(); // row 0 — the `afkd` group header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m
+    }
+
+    #[test]
+    fn a_grouped_members_row_shows_only_its_leaf_name() {
+        // Driven through the real `list_view`, so the `top_level` → `NameStyle` wiring is
+        // covered, not `service_row` in isolation.
+        let m = namespaced();
+        let v = view(&m, m.started);
+
+        assert!(
+            v.rows[0].service.ends_with("afkd (3)"),
+            "the header still carries the namespace: {:?}",
+            v.rows[0].service
+        );
+        let sr = service_rows(&v);
+        assert_eq!(sr.len(), 3, "all three members are visible");
+        for (row, leaf) in sr
+            .iter()
+            .zip(["self_develop", "afkd_selfdev", "宽字符服务_夜间构建"])
+        {
+            assert!(
+                row.service.ends_with(&format!(" {leaf}")),
+                "the member cell ends with its bare leaf: {:?}",
+                row.service
+            );
+            assert!(
+                !row.service.contains("afkd::"),
+                "no namespace prefix survives in the cell: {:?}",
+                row.service
+            );
+            // The identity the rest of the app matches on is untouched.
+            assert_eq!(row.name, format!("afkd::{leaf}"));
+        }
+
+        // With the member selected, the footer —
+        // the control line for the selection — names the qualified service, not the leaf.
+        let mut m = m;
+        m.apply_intent(crate::model::UiIntent::SelectDown); // onto the first member
+        let v = view(&m, m.started);
+        assert!(
+            v.footer_text().starts_with("▸ afkd::self_develop · "),
+            "the footer names the qualified service: {:?}",
+            v.footer_text()
+        );
+    }
+
+    #[test]
+    fn a_top_level_service_renders_its_full_name() {
+        // A bare, un-namespaced service has no group header above it to supply a
+        // namespace, so it renders its whole name after the top-level indent — including a
+        // long one and a wide-unicode one, neither of which carries a `::` to strip.
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("nightly", "interval·1d", true),
+                CardModel::seed(
+                    "a_very_long_bare_service_name_with_no_namespace_at_all",
+                    "manual",
+                    false,
+                ),
+                CardModel::seed("宽字符服务", "manual", false),
+            ],
+        );
+        park(&mut m); // empty group ⇒ top level (ADR-0072); the seed leaves it empty
+        let v = view(&m, m.started);
+        for (row, name) in service_rows(&v).iter().zip([
+            "nightly",
+            "a_very_long_bare_service_name_with_no_namespace_at_all",
+            "宽字符服务",
+        ]) {
+            assert_eq!(
+                row.service,
+                format!(
+                    "{TREE_TOP_LEVEL_INDENT}{DEFAULT_ICON}{} {name}",
+                    reconcile_marker(false, false)
+                ),
+                "a bare service renders its whole name unchanged"
+            );
+            assert_eq!(row.name, name);
+        }
+    }
+
+    #[test]
+    fn the_run_view_header_keeps_the_qualified_name() {
+        let m = namespaced();
+        let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, m.started);
+        assert!(
+            header.service.ends_with(" afkd::self_develop"),
+            "the pinned header carries the qualified name: {:?}",
+            header.service
+        );
+        let v = view(&m, m.started);
+        let list_row = service_rows(&v)
+            .into_iter()
+            .find(|r| r.name == "afkd::self_develop")
+            .expect("the member's list row");
+        assert!(
+            list_row.service.ends_with(" self_develop") && !list_row.service.contains("::"),
+            "the list row under the header shows only the leaf: {:?}",
+            list_row.service
+        );
+        // The divergence is display-only: both rows carry the same identity.
+        assert_eq!(header.name, list_row.name);
     }
 
     #[test]
@@ -6226,7 +6401,7 @@ mod tests {
             .find(|r| r.name == "宽字符服务_afkd_selfdev")
             .expect("the service's list row");
         // The header row through the shared seam (empty connector — a header sits at column 0).
-        let header = service_row(&m, &m.cards[0], "", now);
+        let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
         // Parity holds **modulo the caller-supplied prefix**: the list indents a top-level row to
         // the group-icon column while the pinned header stays flush at column 0, and that is the
         // *only* thing allowed to differ — every other cell must still come out of the one shared
