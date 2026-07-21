@@ -121,9 +121,12 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
 /// with `j` to step off the header onto the first member (`o` drills into the run tree).
 fn attach_and_expand(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
+    // Either chevron proves the attach rendered: a *second* client on a daemon an earlier one
+    // already folded attaches with that fold restored (ADR-0066 amendment), so the header may
+    // already read `⊟`. `l` is GroupExpand, not a toggle, so it expands either way.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains('⊞')),
-        "the collapsed group header never rendered on attach; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+        "the group header never rendered on attach; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"l");
@@ -4187,9 +4190,12 @@ fn top_activity_column_survives_narrow() {
     // (`l`) to reveal the svc row.
     for cols in [86u16, 87u16] {
         let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
+        // Either chevron: the second pass attaches to the daemon the first pass already
+        // expanded, which restores that fold on attach (ADR-0066 amendment). `l` expands
+        // either way.
         assert!(
-            tui.wait_until(BUDGET, |s| s.contains('⊞')),
-            "the collapsed group header never rendered at {cols} cols; last screen:\n{}",
+            tui.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+            "the group header never rendered at {cols} cols; last screen:\n{}",
             tui.screen()
         );
         tui.send(b"l");
@@ -4342,6 +4348,120 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
     );
 
     detach_and_drain(tui, daemon);
+}
+
+/// **Observed end to end**: the dashboard's expand/peek state is held by the
+/// **daemon**, so a re-attach comes back to the board the operator left — and a daemon
+/// *restart* legitimately loses it.
+///
+/// One client expands the `lunchbox` group, steps onto a member and opens its peek, then
+/// detaches. A **second** client against the *same live daemon* is given the fold back in its
+/// attach snapshot: the member row and the `empty` peek row render with **no keys sent**,
+/// while the neighbouring `afkd` group — never expanded — is still collapsed, so this is the
+/// restored fold and not an "expand everything" fallback. Then the daemon is killed and a
+/// fresh one started: the third client boots fully collapsed, which is the observable proof
+/// the blob lived in that process's memory and nowhere on disk.
+#[test]
+fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
+    let dir = dir_with_config(
+        r#"
+        service afkd::prune_runs {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service lunchbox::reports_📈_début {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon1 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Client 1: expand the *second* group (`j` down to it, `l` to expand), step onto its
+    // member and open the peek. `afkd` is left alone.
+    let first = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
+            && s.contains("⊞ 📦 lunchbox")),
+        "the two collapsed group headers never rendered on attach; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"j");
+    first.send(b"l");
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+            && s.contains("Idle")),
+        "the member row never armed Idle under the expanded group; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"j");
+    first.send(b" ");
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("empty")),
+        "the peek never opened on the member row; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0"
+    );
+
+    // Client 2, same daemon, **no keys**: the fold comes back with the attach snapshot.
+    let second = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+            && s.contains("empty")),
+        "a re-attach did not restore the expanded group and its open peek; last screen:\n{}",
+        second.screen()
+    );
+    assert!(
+        second.screen().contains("⊞ 📦 afkd") && !second.screen().contains("prune_runs"),
+        "the group that was never expanded came back expanded; last screen:\n{}",
+        second.screen()
+    );
+    second.send(b"q");
+    assert_eq!(
+        second.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the second client detaches with exit 0"
+    );
+
+    // The daemon holds it in memory only: restart it and the board boots fully collapsed.
+    signal_child(&daemon1, libc::SIGINT);
+    let out = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let daemon2 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the second daemon never re-bound the control socket"
+    );
+
+    let third = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        third.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
+            && s.contains("⊞ 📦 lunchbox")),
+        "a restarted daemon's client never rendered the collapsed board; last screen:\n{}",
+        third.screen()
+    );
+    assert!(
+        !third.screen().contains("reports_📈_début") && !third.screen().contains("empty"),
+        "a daemon restart resurrected a fold it cannot have held; last screen:\n{}",
+        third.screen()
+    );
+
+    detach_and_drain(third, daemon2);
 }
 
 /// **Observed end to end**: with the inline activity-peek held **open**, a real

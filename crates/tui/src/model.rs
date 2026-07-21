@@ -1386,11 +1386,18 @@ pub struct UiState {
     /// full `a::b` identity of a header, so a nested namespace and a same-named root group
     /// fold independently, and a descendant's remembered state survives its ancestor's fold
     /// (absent ⇒ collapsed, so a subtree is only visible while every ancestor is expanded).
-    /// Per-session and client-side: never persisted, never on the wire. A group **absent**
-    /// from the set is collapsed, so a fresh `UiState::default()` (an empty set) is fully
-    /// collapsed — and because a re-attach reseeds the model wholesale, a reconnect boots
-    /// fully collapsed too (a group the user expanded is re-collapsed on reseed; a reload
-    /// fold never touches the set, so an expand survives it — within-session persistence).
+    /// Client-owned and never persisted to disk, never seeded from config — but, under
+    /// `afkd top`, **daemon-held across a reconnect** (ADR-0066 amendment): the app pushes
+    /// the set to the daemon whenever it changes ([`view_state`](DashboardModel::view_state))
+    /// and re-seeds it from the attach snapshot
+    /// ([`restore_view_state`](DashboardModel::restore_view_state)), so a re-attach — which
+    /// otherwise reseeds the model wholesale into a fresh, fully-collapsed `UiState` —
+    /// restores the groups the user had open. The daemon holds it in memory only, so a
+    /// daemon **restart** legitimately loses it and the board boots collapsed. A group
+    /// **absent** from the set is collapsed, so a fresh `UiState::default()` (an empty set)
+    /// is fully collapsed; a restored name no service/group carries is inert (the set is
+    /// lookup-only, so it can never emit a row). A reload fold never touches the set, so an
+    /// expand survives a reload within the session.
     /// A top-level (bare, un-namespaced) service has no group name and never enters the set — its
     /// collapse keys are inert. Mutated only through
     /// [`toggle_collapse`](UiState::toggle_collapse); queried through
@@ -1398,10 +1405,12 @@ pub struct UiState {
     expanded: BTreeSet<String>,
     /// The set of service names whose **activity peek** is expanded (the third expand level):
     /// each such service shows up to [`PEEK_LINES`] non-selectable activity rows beneath it.
-    /// Mirrors [`expanded`](Self::expanded)'s model — per-session, client-side, never
-    /// persisted or on the wire; a service **absent** is closed (the default), so a fresh
-    /// `UiState` boots with every peek closed and a re-attach (which reseeds wholesale) boots
-    /// closed too. A collapsed group hides its members' rows *and* their peek rows, but the set
+    /// Mirrors [`expanded`](Self::expanded)'s model — client-owned, never persisted to
+    /// disk, but carried to the daemon and back across a reconnect (ADR-0066 amendment), so
+    /// a re-attach reopens the peeks that were open; a daemon restart loses them. A service
+    /// **absent** is closed (the default), so a fresh `UiState` boots with every peek closed,
+    /// and a restored name no service carries is inert. A collapsed group hides its members'
+    /// rows *and* their peek rows, but the set
     /// persists, so re-expanding the group restores the peeks. Mutated only through
     /// [`toggle_peek`](Self::toggle_peek); queried through [`is_peeked`](Self::is_peeked).
     peeked: BTreeSet<String>,
@@ -1583,6 +1592,23 @@ impl UiState {
     fn collapse_all_groups(&mut self) {
         self.expanded.clear();
     }
+}
+
+/// The dashboard's **fold state** lifted out of [`UiState`]: the expanded group paths and
+/// the services whose activity peek is open (ADR-0066 amendment). The one piece of UI state
+/// that leaves the client — under `afkd top` the app pushes it to the daemon on every change
+/// and restores it from the attach snapshot, so a reconnect no longer boots fully collapsed.
+///
+/// Deliberately serde-free: `afkd-tui` carries no wire types, so the app converts to and from
+/// its own `proto::ViewState` at the seam (as it already does for the trace/log seams). Both
+/// vectors are in `BTreeSet` order (sorted, deduped), so `==` is a well-defined change test
+/// for the push dedupe.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewState {
+    /// The expanded group paths (absent ⇒ collapsed).
+    pub expanded: Vec<String>,
+    /// The service names whose activity peek is open (absent ⇒ closed).
+    pub peeked: Vec<String>,
 }
 
 /// How long a timed [`Flash`] stays visible before it auto-expires (R1). A single
@@ -1893,6 +1919,31 @@ impl DashboardModel {
     /// re-attach (a fresh [`UiState`] is born `false`), so there is no explicit clear.
     pub fn mark_disconnected(&mut self) {
         self.ui.disconnected = true;
+    }
+
+    /// The dashboard's current fold state — the expanded groups and open peeks, in
+    /// `BTreeSet` order (ADR-0066 amendment). The app reads it after every dispatched
+    /// control and pushes it to the daemon when it differs from the last pushed value, so
+    /// the daemon can hand it back at the next attach.
+    pub fn view_state(&self) -> ViewState {
+        ViewState {
+            expanded: self.ui.expanded.iter().cloned().collect(),
+            peeked: self.ui.peeked.iter().cloned().collect(),
+        }
+    }
+
+    /// Restore a previously-pushed fold state onto a freshly-seeded model (ADR-0066
+    /// amendment) — the re-attach counterpart of [`view_state`](Self::view_state).
+    /// **Replaces** both sets rather than merging: every call site is a model built by the
+    /// snapshot seed moments earlier, so there is nothing to merge with.
+    ///
+    /// The names are taken verbatim and never validated against the card set: both sets are
+    /// lookup-only (`is_collapsed`/`is_peeked`), so a name the config dropped between
+    /// attaches is inert — it renders no row and faults nothing, and if the service comes
+    /// back its fold comes back with it.
+    pub fn restore_view_state(&mut self, view: &ViewState) {
+        self.ui.expanded = view.expanded.iter().cloned().collect();
+        self.ui.peeked = view.peeked.iter().cloned().collect();
     }
 
     /// The names of every still-in-flight service, in config order — the work a forced
@@ -7512,9 +7563,9 @@ mod tests {
     #[test]
     fn an_expanded_group_survives_a_reload() {
         // A group the user expanded stays expanded across a reload
-        // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState` and
-        // is out of this change's model-only scope). Expand web.conf, fold a new service in a
-        // new group, and assert web.conf is still expanded with its member visible.
+        // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState`, whose
+        // fold is restored separately by `restore_view_state`). Expand web.conf, fold a new
+        // service in a new group, and assert web.conf is still expanded with its member visible.
         let mut m = collapsed_grouped();
         m.apply_intent(UiIntent::SelectFirst); // web.conf header
         m.apply_intent(UiIntent::ToggleCollapse); // expand it
@@ -7545,6 +7596,170 @@ mod tests {
                 .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s1")),
             "web.conf's member is still visible",
         );
+    }
+
+    /// A realistic grouped board for the fold-state tests: a nested namespace three levels
+    /// deep, a unicode/emoji group path with a non-ascii member, an implausibly long path,
+    /// and a bare (un-namespaced) top-level service whose collapse key is inert — the shapes
+    /// that break a naive name round-trip, not `foo`/`bar`.
+    fn folded_fixture() -> DashboardModel {
+        let names = [
+            ("api", "infra"),
+            ("replica-01", "infra::db::replicas"),
+            ("wörker", "研究 · агенты 🧪"),
+            (
+                "nightly",
+                "a-very-long-group-path-an-operator-actually-typed::with::three::levels",
+            ),
+            ("loose", ""),
+        ];
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            names
+                .iter()
+                .map(|(name, _)| CardModel::seed(*name, "manual", false))
+                .collect(),
+        );
+        for (card, (_, group)) in m.cards.iter_mut().zip(names.iter()) {
+            card.group = (*group).to_string();
+        }
+        m.select_initial();
+        m
+    }
+
+    /// The board's fold **shape**: one line per visible row, carrying exactly what the fold
+    /// decides (which headers are open, which members and peek rows are emitted, at what
+    /// depth). Derived from `visible_rows()` on both sides of a parity assertion, so neither
+    /// side is a hand-written expectation — and clock-free, so two separately-seeded models
+    /// compare equal when their folds agree.
+    fn fold_shape(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .iter()
+            .map(|row| match row {
+                VisibleRow::Group {
+                    name,
+                    depth,
+                    members,
+                    collapsed,
+                    last,
+                } => format!("group {name} d{depth} n{members} collapsed={collapsed} last={last}"),
+                VisibleRow::Service { card, depth, last } => {
+                    format!("service {} d{depth} last={last}", card.name)
+                }
+                VisibleRow::Peek { line, depth, .. } => {
+                    format!("peek {:?} d{depth}", line.map(|l| l.label.clone()))
+                }
+            })
+            .collect()
+    }
+
+    /// Move the selection onto the visible row whose [`fold_shape`] line starts with
+    /// `prefix` (`"group <path> d"` / `"service <name> d"`), by real `SelectDown` steps from
+    /// the top — so the fold tests drive the board through the same intents the keys do
+    /// rather than poking `ui` directly.
+    fn select_row(m: &mut DashboardModel, prefix: &str) {
+        m.apply_intent(UiIntent::SelectFirst);
+        for _ in 0..m.visible_rows().len() {
+            if fold_shape(m)[m.selected_index()].starts_with(prefix) {
+                return;
+            }
+            m.apply_intent(UiIntent::SelectDown);
+        }
+        panic!("no visible row matching {prefix}");
+    }
+
+    #[test]
+    fn view_state_round_trips_the_fold_across_a_reseed() {
+        // Model A does the expanding and peeking by intent; model B is seeded from the same
+        // cards and only restores A's `view_state()`. The two boards must then be the same
+        // board.
+        let mut a = folded_fixture();
+        // Expand the nested namespace all the way down (each level is its own key), open the
+        // unicode group, and open a peek on a member and on the bare top-level service.
+        for path in [
+            "infra",
+            "infra::db",
+            "infra::db::replicas",
+            "研究 · агенты 🧪",
+        ] {
+            select_row(&mut a, &format!("group {path} d"));
+            a.apply_intent(UiIntent::ToggleCollapse);
+        }
+        select_row(&mut a, "service wörker d");
+        a.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
+        select_row(&mut a, "service loose d");
+        a.apply_intent(UiIntent::ToggleCollapse);
+
+        let view = a.view_state();
+        assert_eq!(
+            view.expanded,
+            vec![
+                "infra",
+                "infra::db",
+                "infra::db::replicas",
+                "研究 · агенты 🧪"
+            ],
+            "the expanded set carries full group paths, sorted",
+        );
+        assert_eq!(view.peeked, vec!["loose", "wörker"]);
+
+        let mut b = folded_fixture();
+        assert_ne!(
+            fold_shape(&b),
+            fold_shape(&a),
+            "a fresh model boots fully collapsed — the state under test is real"
+        );
+        b.restore_view_state(&view);
+        assert_eq!(
+            fold_shape(&b),
+            fold_shape(&a),
+            "a restored fold renders the same board, unicode paths and peeks included",
+        );
+        assert_eq!(
+            b.view_state(),
+            view,
+            "and the restored model reports the same state back for the next push"
+        );
+    }
+
+    #[test]
+    fn restored_unknown_names_are_inert() {
+        // A service (or group) the config dropped between attaches is dead weight in
+        // the restored set — it can never emit a row, because both sets are lookup-only. The
+        // board a restore of "one real name + four ghosts" renders is byte-identical to the
+        // board the real name alone renders, and nothing panics on the way.
+        let known = ViewState {
+            expanded: vec!["infra".into()],
+            peeked: Vec::new(),
+        };
+        let with_ghosts = ViewState {
+            expanded: vec![
+                "infra".into(),
+                "deleted.conf".into(),
+                "研究 · агенты 🧪::gone".into(),
+                "x".repeat(4096),
+            ],
+            peeked: vec!["a-service-the-config-dropped".into(), "🧪".into()],
+        };
+
+        let mut expected = folded_fixture();
+        expected.restore_view_state(&known);
+        let mut ghosted = folded_fixture();
+        ghosted.restore_view_state(&with_ghosts);
+        assert_eq!(
+            fold_shape(&ghosted),
+            fold_shape(&expected),
+            "unknown names add no row and change no row",
+        );
+        // They are *stored*, not pruned: if the service comes back, its fold comes back with
+        // it (and the daemon never has to validate the blob it holds). The restored state
+        // comes back in `BTreeSet` order — the normalization the push dedupe relies on, which
+        // an unsorted blob from the wire lands in on the way through.
+        let mut sorted = with_ghosts.clone();
+        sorted.expanded.sort();
+        sorted.peeked.sort();
+        assert_eq!(ghosted.view_state(), sorted);
     }
 
     #[test]

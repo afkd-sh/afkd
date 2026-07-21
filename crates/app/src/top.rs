@@ -50,7 +50,7 @@ use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::{
     Badge, CardModel, ConfirmVerb, Control, DashboardModel, LogLine, PendingConfirm, ServiceEvent,
-    Shell,
+    Shell, ViewState,
 };
 
 use crate::endpoint::with_default_port;
@@ -236,6 +236,11 @@ struct Attached {
     /// daemon's now-larger uptime rather than resetting to 0. `0` from an older daemon that
     /// omits the field, which falls the header back to the attach instant.
     daemon_uptime_ms: u64,
+    /// The dashboard fold state the daemon was holding at attach (ADR-0066 amendment), or
+    /// `None` if it holds none (a daemon nobody has pushed to yet — including one just
+    /// restarted, which legitimately loses it — or an older daemon). The seed restores it
+    /// onto the fresh model, so a reconnect keeps its expanded groups and open peeks.
+    view: Option<proto::ViewState>,
 }
 
 /// Why an [`attach`] attempt failed, and whether it is worth retrying. `retryable`
@@ -334,19 +339,36 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
     }
 }
 
+/// Everything the attach snapshot seeds the model from, once [`classify_snapshot`] has
+/// unwrapped the frame: a named struct rather than a widening tuple, since the pieces are
+/// unrelated (a service vector, two clock/state scalars, and the daemon-held fold state).
+#[derive(Debug)]
+struct Seed {
+    services: Vec<ServiceState>,
+    quitting: bool,
+    uptime_ms: u64,
+    view: Option<proto::ViewState>,
+}
+
 /// Classify the seed-snapshot frame, pure and testable. A `Snapshot` yields its service
-/// vector **and** its `quitting` flag (so a client attaching after the daemon's drain edge
-/// seeds `Quitting`, not `Running`); any other frame is **fatal** (a protocol breach); a
+/// vector, its `quitting` flag (so a client attaching after the daemon's drain edge
+/// seeds `Quitting`, not `Running`), the daemon uptime, and the fold state the daemon is
+/// holding for its clients (ADR-0066 amendment; `None` from a daemon holding none, or an
+/// older one that omits the field); any other frame is **fatal** (a protocol breach); a
 /// read fault is **retryable** (the daemon dropped mid-attach).
-fn classify_snapshot(
-    reply: Result<Frame, io::Error>,
-) -> Result<(Vec<ServiceState>, bool, u64), AttachError> {
+fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachError> {
     match reply {
         Ok(Frame::Meta(Meta::Snapshot {
             services,
             quitting,
             uptime_ms,
-        })) => Ok((services, quitting, uptime_ms)),
+            view,
+        })) => Ok(Seed {
+            services,
+            quitting,
+            uptime_ms,
+            view,
+        }),
         Ok(_) => Err(AttachError::fatal("daemon did not send an attach snapshot")),
         Err(err) => Err(AttachError::retryable(format!(
             "cannot read the attach snapshot: {err}"
@@ -400,18 +422,18 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         )));
     }
     let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
-    let (services, quitting, daemon_uptime_ms) =
-        classify_snapshot(read_frame::<Frame>(&mut reader))?;
+    let seed = classify_snapshot(read_frame::<Frame>(&mut reader))?;
 
     // Streaming reads block from here on (an idle daemon is silent for long stretches).
     let _ = reader.get_ref().set_read_timeout(None);
     Ok(Attached {
         reader,
         write_half,
-        services,
-        quitting,
+        services: seed.services,
+        quitting: seed.quitting,
         daemon,
-        daemon_uptime_ms,
+        daemon_uptime_ms: seed.uptime_ms,
+        view: seed.view,
     })
 }
 
@@ -537,6 +559,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         &target,
         first.quitting,
         first.daemon_uptime_ms,
+        first.view.as_ref(),
     );
     // On a local attach, seed **every** service's run tree, activity peek, and log view
     // from its latest persisted run on disk (ADR-0068/ADR-0063) — the durable files are the
@@ -600,6 +623,11 @@ fn run_session(
     // stamps, and physical-line-splits each `log` frame's text exactly as the in-process
     // capture does, and the shell drains `log_rx` into the model's per-service `LogRing`.
     let (log_sink_for, log_rx) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
+    // The last fold state pushed to the daemon (ADR-0066 amendment), the dedupe the dispatch
+    // compares each control's after-state against. Initialized from the just-seeded model —
+    // and re-initialized after every reseed below — so the state the daemon just handed back
+    // is never immediately echoed to it.
+    let mut last_view = model.view_state();
     let mut conn = first;
     loop {
         // The reader thread owns this connection's buffered reader (any bytes read past
@@ -618,13 +646,21 @@ fn run_session(
             .spawn(move || read_loop(reader, frame_tx))
             .ok();
 
-        // The wire writer: each operator command is framed and written on the write half;
-        // a broken write ends the drive loop as a *lost connection* (`Step::Lost`).
-        let mut writer = move |command: &proto::Command| {
-            write_frame(&mut write_half, &Frame::Command(command.clone()))
-        };
+        // The wire writer: every inbound frame this client sends — an operator command and
+        // the fold-state push alike — is written on the write half; a broken write ends the
+        // drive loop as a *lost connection* (`Step::Lost`). One closure, not two: both share
+        // the single mutable borrow of the write half.
+        let mut writer = move |frame: &Frame| write_frame(&mut write_half, frame);
 
-        match drive_top(shell, model, &frame_rx, &log_rx, &log_sink_for, &mut writer) {
+        match drive_top(
+            shell,
+            model,
+            &frame_rx,
+            &log_rx,
+            &log_sink_for,
+            &mut writer,
+            &mut last_view,
+        ) {
             // A clean detach (`q`) — the operator is done watching.
             Ended::Quit => return Session::Detached,
             // The daemon went away mid-session: hold the TUI and wait for it to return.
@@ -640,13 +676,19 @@ fn run_session(
                     // worry (a restarted daemon resets its per-service node ids, so a fresh live
                     // fire re-uses a backfilled run's low ids) is now handled by
                     // `TraceTree::open`'s reset-on-reopen, not by refusing to backfill.
+                    // The reseed also restores the fold state the daemon held for us
+                    // (ADR-0066 amendment), so the reconnected board keeps its expanded
+                    // groups and open peeks; `last_view` re-baselines to it so the restore is
+                    // not echoed straight back.
                     *model = seed_from_snapshot(
                         &attached.services,
                         &attached.daemon,
                         target,
                         attached.quitting,
                         attached.daemon_uptime_ms,
+                        attached.view.as_ref(),
                     );
+                    last_view = model.view_state();
                     if target.is_local() {
                         crate::backfill::backfill_latest_runs(
                             model,
@@ -757,7 +799,8 @@ fn drive_top<F>(
     frames: &Receiver<Frame>,
     log_lines: &Receiver<LogLine>,
     log_sink_for: &F,
-    writer: &mut dyn FnMut(&proto::Command) -> io::Result<()>,
+    writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
+    last_view: &mut ViewState,
 ) -> Ended
 where
     F: Fn(&str) -> Arc<dyn LogSink>,
@@ -845,7 +888,7 @@ where
                 model.is_tree_view(),
             )
             .map_err(|_| ());
-        let d = dispatch_top_control(polled, model, writer, now);
+        let d = dispatch_top_control(polled, model, writer, now, last_view);
         match d.step {
             // A clean detach (`q` / a terminal read error).
             Step::Stop => return Ended::Quit,
@@ -1081,9 +1124,12 @@ where
             model.begin_quitting();
             Repaint::Now
         }
-        Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown) | Frame::Command(_) | Frame::Unknown => {
-            Repaint::None
-        }
+        // `View` and `Command` are inbound-only (the client pushes them, the daemon never
+        // sends them); a second `Snapshot` and an unknown type are ignored (§3 skew).
+        Frame::Meta(Meta::Snapshot { .. } | Meta::Unknown)
+        | Frame::Command(_)
+        | Frame::View(_)
+        | Frame::Unknown => Repaint::None,
     }
 }
 
@@ -1277,11 +1323,18 @@ fn command_for_card(
 /// selection/filter `Intent` mutates the model; the five operator keys route through
 /// [`top_command`], write the wire command (a broken write signals a lost connection),
 /// and fold the optimistic edge; everything else is a no-op.
+///
+/// Whatever the control did, the model's fold state is compared against `last_view`
+/// afterwards and pushed as one [`Frame::View`] when it moved (ADR-0066 amendment) — so an
+/// expand/collapse/peek reaches the daemon on the keystroke that made it, not at a detach a
+/// killed connection never gets to make. A control that left the fold alone (every selection
+/// move, every operator verb) pushes nothing.
 fn dispatch_top_control(
     ctl: Result<Control, ()>,
     model: &mut DashboardModel,
-    writer: &mut dyn FnMut(&proto::Command) -> io::Result<()>,
+    writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
     now: Instant,
+    last_view: &mut ViewState,
 ) -> Dispatched {
     let redraw = match &ctl {
         // `q`/`Ctrl-C` detach the client (exit 0) — a pure observer never drains the
@@ -1377,7 +1430,7 @@ fn dispatch_top_control(
             };
             let commands = top_command(&control, model);
             for (command, edge) in commands {
-                if writer(&command).is_err() {
+                if writer(&Frame::Command(command)).is_err() {
                     return Dispatched {
                         step: Step::Lost,
                         redraw: false,
@@ -1415,7 +1468,7 @@ fn dispatch_top_control(
                 // (the daemon went away), not a quit: signal `Lost` so the loop reconnects
                 // rather than exiting.
                 for (command, edge) in commands {
-                    if writer(&command).is_err() {
+                    if writer(&Frame::Command(command)).is_err() {
                         return Dispatched {
                             step: Step::Lost,
                             redraw: false,
@@ -1435,6 +1488,23 @@ fn dispatch_top_control(
         // An idle tick changes nothing — nothing to paint.
         Ok(Control::Continue) => false,
     };
+    // Push the fold state when this control moved it (ADR-0066 amendment). Deduped against
+    // the last pushed value, so the keystroke-rate path writes at most one ~50-byte frame per
+    // *actual* fold change; a broken write is a lost connection, like any other. The early
+    // `Step::Stop`/`Step::Lost` returns above skip this deliberately — the session is over.
+    // The comparison itself is two small vectors off the `BTreeSet`s, cheap enough to run on
+    // every control (the idle tick included) rather than enumerating which controls can move
+    // the fold — a list that would silently rot the next time one is added.
+    let view = model.view_state();
+    if view != *last_view {
+        if writer(&Frame::View(view_to_wire(&view))).is_err() {
+            return Dispatched {
+                step: Step::Lost,
+                redraw: false,
+            };
+        }
+        *last_view = view;
+    }
     Dispatched {
         step: Step::Continue,
         redraw,
@@ -1454,12 +1524,19 @@ fn dispatch_top_control(
 /// post-seed setter that survives a re-attach mid-drain (the `Meta::Quitting` broadcast is
 /// transient, so a late client learns of the drain only from the snapshot). Its
 /// view/filter/help resets are no-ops on a just-built model, so only `run_state` moves.
+///
+/// When `view` is `Some` (the daemon is holding a client's fold state, ADR-0066 amendment),
+/// the fresh model's expanded groups and open peeks are restored from it post-seed, so a
+/// reconnect resumes the board the operator left rather than a fully-collapsed one. The
+/// restore lives here — in the one "seed the model from the snapshot" function — so a future
+/// call site cannot silently skip it.
 fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
     target: &Target,
     quitting: bool,
     daemon_uptime_ms: u64,
+    view: Option<&proto::ViewState>,
 ) -> DashboardModel {
     let now = Instant::now();
     let cards = services
@@ -1577,7 +1654,33 @@ fn seed_from_snapshot(
     if quitting {
         model.begin_quitting();
     }
+    // Restore the fold the daemon was holding (ADR-0066 amendment). After `begin_quitting`,
+    // which resets the *view mode* but never the fold sets — so a re-attach mid-drain keeps
+    // both. Names the config has since dropped are inert.
+    if let Some(view) = view {
+        model.restore_view_state(&view_from_wire(view));
+    }
     model
+}
+
+/// Convert the model's fold state to its wire twin (ADR-0066 amendment) — the client-side
+/// half of the `afkd-tui`/`proto` seam, beside [`trace_to_engine`]'s inverse pair. Both
+/// vectors arrive in `BTreeSet` order, which the wire preserves.
+fn view_to_wire(view: &ViewState) -> proto::ViewState {
+    proto::ViewState {
+        expanded: view.expanded.clone(),
+        peeked: view.peeked.clone(),
+    }
+}
+
+/// Convert a wire fold state to the model's — the inverse of [`view_to_wire`]. The names are
+/// carried verbatim: the daemon never validates them against its service set, and the model
+/// treats an unknown one as inert.
+fn view_from_wire(view: &proto::ViewState) -> ViewState {
+    ViewState {
+        expanded: view.expanded.clone(),
+        peeked: view.peeked.clone(),
+    }
 }
 
 /// Map a coarse wire state label ([`ServiceState::state`], the daemon's Badge string)
@@ -2868,10 +2971,9 @@ mod tests {
     }
 
     /// The model's flattened row sequence as labels — `[group]` for a header, the service
-    /// name for a service row — with every group expanded, so the comparison covers members
-    /// as well as group placement.
-    fn expanded_row_labels(model: &mut DashboardModel) -> Vec<String> {
-        model.apply_intent(UiIntent::GroupExpandAll);
+    /// name for a service row, `<peek>` for an activity-peek row — exactly as the fold left
+    /// it.
+    fn row_labels(model: &DashboardModel) -> Vec<String> {
         model
             .visible_rows()
             .iter()
@@ -2881,6 +2983,13 @@ mod tests {
                 afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_string(),
             })
             .collect()
+    }
+
+    /// [`row_labels`] with every group expanded first, so the comparison covers members as
+    /// well as group placement.
+    fn expanded_row_labels(model: &mut DashboardModel) -> Vec<String> {
+        model.apply_intent(UiIntent::GroupExpandAll);
+        row_labels(model)
     }
 
     #[test]
@@ -2894,11 +3003,11 @@ mod tests {
         let order: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
         let target = Target::Uds("/tmp/sock".into());
 
-        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, false, 0);
+        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, false, 0, None);
 
         let (added, before): (Vec<ServiceState>, Vec<ServiceState>) =
             all.iter().cloned().partition(|s| s.group == "lunchbox");
-        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, false, 0);
+        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, false, 0, None);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
@@ -2921,6 +3030,121 @@ mod tests {
             expanded_row_labels(&mut reloaded),
             expanded_row_labels(&mut booted),
             "a reload-added group renders where a fresh boot of the same config puts it",
+        );
+    }
+
+    #[test]
+    fn a_snapshot_view_seeds_the_folded_state() {
+        // The daemon hands back the fold state at attach, and the seed
+        // — the one path a reconnect reseeds through — applies it, so the board comes back
+        // with the group the operator had open and the peek they were watching. Over the
+        // realistic config fixture (nested groups, an emoji member, a bare top-level
+        // service), and with one name the config has since dropped riding along.
+        let services = reloaded_config();
+        let view = proto::ViewState {
+            expanded: vec!["lunchbox".into()],
+            peeked: vec![
+                "lunchbox::reports_📈_début".into(),
+                "a_service_the_config_dropped".into(),
+            ],
+        };
+        let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+            services: services.clone(),
+            quitting: false,
+            uptime_ms: 0,
+            view: Some(view.clone()),
+        })))
+        .expect("a snapshot yields its seed");
+        assert_eq!(
+            seed.view.as_ref(),
+            Some(&view),
+            "the classifier carries the daemon-held fold state through"
+        );
+
+        let model = seed_from_snapshot(
+            &seed.services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+            seed.view.as_ref(),
+        );
+        assert_eq!(
+            row_labels(&model),
+            vec![
+                "[afkd]",
+                "[lunchbox]",
+                "lunchbox::develop",
+                "lunchbox::reports_📈_début",
+                "<peek>",
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "printouts",
+            ],
+            "the restored fold opens `lunchbox` and its member's peek, leaves `afkd` \
+             collapsed, and the dropped service's peek adds nothing",
+        );
+        // Nothing was restored that the seed did not carry: a fresh seed with no held state
+        // is the fully-collapsed board a daemon restart legitimately falls back to.
+        let cold = seed_from_snapshot(
+            &seed.services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+            None,
+        );
+        assert_eq!(row_labels(&cold), vec!["[afkd]", "[lunchbox]", "printouts"]);
+    }
+
+    #[test]
+    fn a_fold_toggle_pushes_it_and_a_selection_move_does_not() {
+        // A keystroke that moved the fold writes exactly one
+        // `Frame::View` naming the new state; every other keystroke writes nothing (the
+        // dedupe against the last pushed value). A *close* is carried too — the daemon holds
+        // the whole state, not a growing set of opens.
+        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        let mut last_view = ViewState::default();
+        let mut recorded: Vec<Frame> = Vec::new();
+        {
+            let mut writer = |frame: &Frame| -> io::Result<()> {
+                recorded.push(frame.clone());
+                Ok(())
+            };
+            let mut press = |control: Control, model: &mut DashboardModel| {
+                dispatch_top_control(
+                    Ok(control),
+                    model,
+                    &mut writer,
+                    Instant::now(),
+                    &mut last_view,
+                )
+            };
+            // Expand the group (the selection boots on its header), then step onto a member
+            // and open its peek; a plain selection move in between writes nothing.
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::SelectDown), &mut model);
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::SelectUp), &mut model);
+            // …and collapse it again: the push carries the now-empty expanded set.
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+        }
+        assert_eq!(
+            recorded,
+            vec![
+                Frame::View(proto::ViewState {
+                    expanded: vec!["grp".into()],
+                    peeked: Vec::new(),
+                }),
+                Frame::View(proto::ViewState {
+                    expanded: vec!["grp".into()],
+                    peeked: vec!["a".into()],
+                }),
+                Frame::View(proto::ViewState {
+                    expanded: Vec::new(),
+                    peeked: vec!["a".into()],
+                }),
+            ],
+            "one push per real fold change, none for a selection move",
         );
     }
 
@@ -2958,6 +3182,7 @@ mod tests {
             &Target::Uds("/tmp/x.sock".into()),
             false,
             0,
+            None,
         );
         assert!(
             model.cards[0].trace.is_empty(),
@@ -3017,6 +3242,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             0,
+            None,
         );
         assert_eq!(model.cards.len(), 2);
         // A non-draining daemon seeds `Running`, not `Quitting`.
@@ -3096,7 +3322,14 @@ mod tests {
             },
         ];
         let before = Instant::now();
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            false,
+            0,
+            None,
+        );
         let after = Instant::now();
 
         let builder = &model.cards[0];
@@ -3172,7 +3405,14 @@ mod tests {
             },
         ];
         let before = Instant::now();
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            false,
+            0,
+            None,
+        );
         let after = Instant::now();
 
         // The two long-dwelling services anchor at `now − state_ms`, so their badge elapsed
@@ -3226,11 +3466,11 @@ mod tests {
             addr: "198.51.100.4:7777".into(),
             password: Some("pw".into()),
         };
-        let model = seed_from_snapshot(&services, "9.9.9", &tcp, false, 0);
+        let model = seed_from_snapshot(&services, "9.9.9", &tcp, false, 0, None);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
 
         let uds = Target::Uds("/tmp/sock".into());
-        let model = seed_from_snapshot(&services, "9.9.9", &uds, false, 0);
+        let model = seed_from_snapshot(&services, "9.9.9", &uds, false, 0, None);
         assert_eq!(model.target, None);
     }
 
@@ -3286,7 +3526,14 @@ mod tests {
                 poisoned: false,
             },
         ];
-        let model = seed_from_snapshot(&services, "9.9.9", &Target::Uds("/tmp/s".into()), false, 0);
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            false,
+            0,
+            None,
+        );
         let poll = &model.cards[0];
         assert!(
             poll.is_poller,
@@ -3382,6 +3629,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             0,
+            None,
         );
         assert!(
             model.cards[0].orphan,
@@ -3449,6 +3697,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             0,
+            None,
         );
         assert!(
             model.cards[0].stale,
@@ -3486,6 +3735,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             true,
             0,
+            None,
         );
         assert!(
             model.is_quitting(),
@@ -3535,6 +3785,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             3_600_000,
+            None,
         );
         let up = header_up(&model);
         assert!(
@@ -3550,12 +3801,12 @@ mod tests {
         // uptime, emphatically not back to ~0 (the reported reset-on-reconnect bug).
         let services = vec![uptime_seed_service()];
         let target = Target::Uds("/tmp/sock".into());
-        let mut model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_600_000);
+        let mut model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_600_000, None);
         assert!(
             header_up(&model) >= Duration::from_secs(3600),
             "the initial attach reads the daemon's 1h uptime"
         );
-        model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_720_000);
+        model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_720_000, None);
         let up = header_up(&model);
         assert!(
             up >= Duration::from_secs(3720),
@@ -3578,6 +3829,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             0,
+            None,
         );
         assert!(
             header_up(&model) < Duration::from_secs(1),
@@ -3603,6 +3855,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             1_800_000,
+            None,
         );
         let up = header_up(&model);
         assert!(
@@ -3653,6 +3906,7 @@ mod tests {
             &Target::Uds("/tmp/sock".into()),
             false,
             0,
+            None,
         );
         // The header sums the daemon's per-service totals.
         assert_eq!(
@@ -3683,10 +3937,10 @@ mod tests {
         // to 0 (the reported reset-on-reconnect bug) and NOT summed to 600 (no double-count).
         let target = Target::Uds("/tmp/sock".into());
         let first = vec![usage_seed_service("web", 100, 0.10, 1)];
-        let model = seed_from_snapshot(&first, "9.9.9", &target, false, 0);
+        let model = seed_from_snapshot(&first, "9.9.9", &target, false, 0, None);
         assert_eq!(model.total_tokens(), 100, "the initial attach reads 100");
         let second = vec![usage_seed_service("web", 500, 0.50, 5)];
-        let model = seed_from_snapshot(&second, "9.9.9", &target, false, 0);
+        let model = seed_from_snapshot(&second, "9.9.9", &target, false, 0, None);
         assert_eq!(
             model.total_tokens(),
             500,
@@ -3927,15 +4181,13 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::StopSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
             assert!(d.redraw, "a real transition redraws");
@@ -3957,15 +4209,13 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Stopping)]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::StopSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
             assert!(d.redraw, "opening the modal repaints");
@@ -3984,15 +4234,13 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
                 Ok(Control::StopSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
         }
         assert_eq!(
@@ -4013,15 +4261,13 @@ mod tests {
         model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::ConfirmAccepted),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
         }
@@ -4041,15 +4287,13 @@ mod tests {
         model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
                 Ok(Control::ConfirmCancelled),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
         }
         assert!(recorded.is_empty(), "cancel writes nothing");
@@ -4091,15 +4335,13 @@ mod tests {
         ]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
                 Ok(Control::FireSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
         }
         assert_eq!(
@@ -4123,15 +4365,13 @@ mod tests {
         ]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::FireSelected),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
             assert!(d.redraw, "opening the modal repaints");
@@ -4157,19 +4397,18 @@ mod tests {
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
+            &mut ViewState::default(),
         );
         assert!(model.is_confirming(), "the modal is up before y");
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
                 Ok(Control::ConfirmAccepted),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
         }
         assert_eq!(
@@ -4210,6 +4449,7 @@ mod tests {
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
+            &mut ViewState::default(),
         );
         let pending = model.pending_confirm().expect("modal is up");
         assert_eq!(
@@ -4256,6 +4496,7 @@ mod tests {
             &mut model,
             &mut |_| Ok(()),
             Instant::now(),
+            &mut ViewState::default(),
         );
         let pending = model.pending_confirm().expect("modal is up");
         assert_eq!(
@@ -4265,16 +4506,35 @@ mod tests {
         assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 0 });
     }
 
+    /// A dispatch writer that records the [`Command`]s a keystroke put on the wire, ignoring
+    /// every other frame kind (the fold-state push, which these tests are not about — the
+    /// tests that *are* record whole frames instead).
+    fn record_commands(
+        into: &mut Vec<proto::Command>,
+    ) -> impl FnMut(&Frame) -> io::Result<()> + '_ {
+        move |frame: &Frame| {
+            if let Frame::Command(command) = frame {
+                into.push(command.clone());
+            }
+            Ok(())
+        }
+    }
+
     /// Dispatch `control` against `model` with a recording writer, returning what reached
     /// the wire — the fan-out confirm tests below each need "what did this keystroke write",
     /// several times over the same model.
     fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
         let mut recorded: Vec<proto::Command> = Vec::new();
-        let mut writer = |c: &proto::Command| -> io::Result<()> {
-            recorded.push(c.clone());
-            Ok(())
-        };
-        dispatch_top_control(Ok(control), model, &mut writer, Instant::now());
+        {
+            let mut writer = record_commands(&mut recorded);
+            dispatch_top_control(
+                Ok(control),
+                model,
+                &mut writer,
+                Instant::now(),
+                &mut ViewState::default(),
+            );
+        }
         recorded
     }
 
@@ -4632,7 +4892,14 @@ mod tests {
         let mut svc = usage_seed_service("web", 0, 0.0, 0);
         svc.state = "crashed".into();
         svc.poisoned = true;
-        let model = seed_from_snapshot(&[svc], "9.9.9", &Target::Uds("/tmp/sock".into()), false, 0);
+        let model = seed_from_snapshot(
+            &[svc],
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+            None,
+        );
         let card = &model.cards[0];
         assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
         assert!(card.poisoned, "the reconnect re-seeds the poison bit");
@@ -4653,7 +4920,14 @@ mod tests {
         // client then renders 🔸 (asserted in the tui crate's `card_icon` 2×2).
         let mut svc = usage_seed_service("web", 0, 0.0, 0);
         svc.state = "crashed".into();
-        let model = seed_from_snapshot(&[svc], "9.9.9", &Target::Uds("/tmp/sock".into()), false, 0);
+        let model = seed_from_snapshot(
+            &[svc],
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            false,
+            0,
+            None,
+        );
         let card = &model.cards[0];
         assert_eq!(card.badge, Badge::Crashed, "the coarse state seeds Crashed");
         assert_eq!(
@@ -4681,8 +4955,14 @@ mod tests {
     #[test]
     fn dispatch_quit_stops_the_loop() {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut writer = |_: &proto::Command| -> io::Result<()> { Ok(()) };
-        let d = dispatch_top_control(Ok(Control::Quit), &mut model, &mut writer, Instant::now());
+        let mut writer = |_: &Frame| -> io::Result<()> { Ok(()) };
+        let d = dispatch_top_control(
+            Ok(Control::Quit),
+            &mut model,
+            &mut writer,
+            Instant::now(),
+            &mut ViewState::default(),
+        );
         assert_eq!(d.step, Step::Stop);
     }
 
@@ -4691,15 +4971,13 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::Intent(UiIntent::SelectDown)),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
         }
@@ -4716,11 +4994,14 @@ mod tests {
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
-            dispatch_top_control(Ok(Control::Reload), &mut model, &mut writer, Instant::now());
+            let mut writer = record_commands(&mut recorded);
+            dispatch_top_control(
+                Ok(Control::Reload),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+                &mut ViewState::default(),
+            );
         }
         assert_eq!(recorded, vec![Command::Reload]);
     }
@@ -4731,13 +5012,13 @@ mod tests {
         // so the session reconnects (holds the TUI, waits for the daemon) rather than
         // exiting — the mirror of `dispatch_quit_stops_the_loop`, which stays `Step::Stop`.
         let mut model = model_with(vec![card("a", Badge::Idle)]);
-        let mut writer =
-            |_: &proto::Command| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
+        let mut writer = |_: &Frame| -> io::Result<()> { Err(io::Error::other("broken pipe")) };
         let d = dispatch_top_control(
             Ok(Control::StopSelected),
             &mut model,
             &mut writer,
             Instant::now(),
+            &mut ViewState::default(),
         );
         assert_eq!(d.step, Step::Lost);
     }
@@ -4752,15 +5033,13 @@ mod tests {
         assert!(model.is_confirming(), "the group stop is confirm-gated");
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
-            let mut writer = |c: &proto::Command| -> io::Result<()> {
-                recorded.push(c.clone());
-                Ok(())
-            };
+            let mut writer = record_commands(&mut recorded);
             let d = dispatch_top_control(
                 Ok(Control::ConfirmAccepted),
                 &mut model,
                 &mut writer,
                 Instant::now(),
+                &mut ViewState::default(),
             );
             assert_eq!(d.step, Step::Continue);
             assert!(d.redraw, "the fan-out mutated state ⇒ redraw");
@@ -4792,7 +5071,7 @@ mod tests {
         let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
         dispatch_recording(Control::StopSelected, &mut model);
         let mut writes = 0;
-        let mut writer = |_: &proto::Command| -> io::Result<()> {
+        let mut writer = |_: &Frame| -> io::Result<()> {
             writes += 1;
             if writes == 2 {
                 Err(io::Error::other("broken pipe"))
@@ -4805,6 +5084,7 @@ mod tests {
             &mut model,
             &mut writer,
             Instant::now(),
+            &mut ViewState::default(),
         );
         assert_eq!(d.step, Step::Lost);
     }
@@ -4933,30 +5213,39 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
-        let (ok, quitting, uptime_ms) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+        let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
             quitting: false,
             uptime_ms: 3_600_000,
+            view: None,
         })))
         .expect("a snapshot yields its services");
-        assert_eq!(ok, services);
+        assert_eq!(seed.services, services);
         assert!(
-            !quitting,
+            !seed.quitting,
             "a non-draining snapshot classifies quitting=false"
         );
         assert_eq!(
-            uptime_ms, 3_600_000,
+            seed.uptime_ms, 3_600_000,
             "the daemon uptime is carried off the frame"
+        );
+        assert_eq!(
+            seed.view, None,
+            "a daemon holding no fold state seeds none — the board boots collapsed"
         );
 
         // A draining snapshot carries the quitting flag through the classifier.
-        let (_, draining, _) = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
+        let draining = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
             quitting: true,
             uptime_ms: 0,
+            view: None,
         })))
         .expect("a snapshot yields its services");
-        assert!(draining, "a draining snapshot classifies quitting=true");
+        assert!(
+            draining.quitting,
+            "a draining snapshot classifies quitting=true"
+        );
 
         // A non-snapshot frame is a protocol breach (fatal).
         let wrong = classify_snapshot(Ok(Frame::Unknown)).expect_err("a non-snapshot is rejected");

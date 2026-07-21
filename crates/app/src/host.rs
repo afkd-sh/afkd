@@ -407,6 +407,17 @@ struct Inner {
     /// attaching *after* the drain still seeds `Quitting`) and gates the mux (a control
     /// command arriving mid-drain is refused, not forwarded into a loop that drops it).
     quitting: bool,
+    /// The dashboard fold state the attached clients share (ADR-0066 amendment): the last
+    /// [`Frame::View`](proto::Frame::View) any client pushed, replayed on every attach
+    /// snapshot so a reconnect restores its expanded groups and open peeks. **In-memory
+    /// only** — never written to disk, so a daemon restart legitimately loses it — and never
+    /// validated against `services`: the daemon stores the client's names opaquely and the
+    /// restoring client treats an unknown one as inert. One shared, **last-writer-wins**
+    /// blob (afkd has no client identity): two attached dashboards fold each other's boards,
+    /// which a single-operator daemon accepts. `None` until a client pushes one. Bounded by
+    /// the codec's [`MAX_LINE`] cap on the inbound line, and *stored* (not accumulated), so
+    /// an adversarial push costs one capped allocation.
+    view_state: Option<proto::ViewState>,
     /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
     /// handshake refusals, and control commands (with the sending client's id) are
     /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
@@ -491,6 +502,7 @@ impl SocketHost {
                 .collect::<HashMap<_, _>>(),
             started_at: boot,
             next_id: 0,
+            view_state: None,
             quitting: false,
             daemon_log,
         }));
@@ -1679,12 +1691,17 @@ fn handle_connection(
         // daemon `Instant` as `busy_ms` above — one clock, no cross-machine subtraction) so
         // the client can anchor the header `up` to the daemon it watches.
         let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
+        // Replay the fold state a client last pushed (ADR-0066 amendment), under this same
+        // lock, so a reconnecting dashboard restores its expanded groups and open peeks
+        // instead of booting fully collapsed. `None` on a daemon nobody has pushed to yet.
+        let view = inner.view_state.clone();
         let snapshot: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot {
                 services,
                 quitting,
-                uptime_ms
+                uptime_ms,
+                view
             }))
         )
         .into();
@@ -1722,8 +1739,8 @@ fn handle_connection(
         let mut line = String::new();
         match reader.by_ref().take(MAX_LINE as u64).read_line(&mut line) {
             Ok(0) => break, // EOF: the client disconnected
-            Ok(_) => {
-                if let Ok(Frame::Command(command)) = proto::from_line::<Frame>(line.trim_end()) {
+            Ok(_) => match proto::from_line::<Frame>(line.trim_end()) {
+                Ok(Frame::Command(command)) => {
                     // Record the control command acted on, naming this client (ADR-0065);
                     // an unrecognised command tag is not logged (nothing was acted on).
                     if let Some(daemon) = &daemon {
@@ -1773,7 +1790,16 @@ fn handle_connection(
                         }
                     }
                 }
-            }
+                // The client's dashboard fold state (ADR-0066 amendment): store it
+                // verbatim, last-writer-wins, for the next attach snapshot to replay. It is
+                // client view state, not an operator verb — so it is stored while draining
+                // too (there is nothing to refuse) and never recorded to the daemon log,
+                // which stays a log of controls.
+                Ok(Frame::View(view)) => lock(&shared).view_state = Some(view),
+                // Everything else — an outbound frame kind, a meta, an unrecognised type —
+                // is ignored (the §3 skew rule), as is a malformed line.
+                Ok(_) | Err(_) => {}
+            },
             Err(_) => break,
         }
     }
@@ -3658,6 +3684,64 @@ mod tests {
     }
 
     #[test]
+    fn a_pushed_view_state_is_replayed_to_the_next_attach() {
+        // A client's fold-state push is held in memory and replayed
+        // on the *next* attach's snapshot — the half that makes a reconnect come back
+        // expanded. Names the daemon never heard of ride through untouched (it stores the
+        // blob opaquely; the restoring client makes them inert), and the second push wins
+        // outright — one shared, last-writer-wins blob, no client identity.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let pushed = proto::ViewState {
+            expanded: vec![
+                "lunchbox".into(),
+                "lunchbox::reports_📈_début".into(),
+                "a-group-the-config-dropped".into(),
+            ],
+            peeked: vec!["web".into()],
+        };
+
+        let mut first = TestClient::connect(&path);
+        first.attach();
+        first.send(&Frame::View(pushed.clone()));
+        // The push is muxed on the connection's own thread, so wait for the registry to hold
+        // it rather than racing the next connect.
+        wait_until(|| lock(&host.shared).view_state.is_some());
+        drop(first);
+
+        let mut second = TestClient::connect(&path);
+        second.hello(PROTO_VERSION);
+        let _welcome: Handshake = second.read();
+        match second.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { view, .. }) => assert_eq!(
+                view,
+                Some(pushed),
+                "the next attach is handed back exactly what was pushed"
+            ),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
+        // Last writer wins: the second client folds its own board, and a third attach reads
+        // that — not a merge, not the first client's state.
+        let overwritten = proto::ViewState {
+            expanded: vec!["afkd".into()],
+            peeked: Vec::new(),
+        };
+        second.send(&Frame::View(overwritten.clone()));
+        wait_until(|| lock(&host.shared).view_state.as_ref() == Some(&overwritten));
+
+        let mut third = TestClient::connect(&path);
+        third.hello(PROTO_VERSION);
+        let _welcome: Handshake = third.read();
+        match third.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { view, .. }) => {
+                assert_eq!(view, Some(overwritten), "the last push is the one held")
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
     fn draining_broadcasts_quitting_and_stamps_the_attach_snapshot() {
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter));
@@ -4241,6 +4325,7 @@ mod tests {
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
+            view_state: None,
             quitting: false,
             daemon_log: None,
         }));
@@ -4292,6 +4377,7 @@ mod tests {
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
+            view_state: None,
             quitting: false,
             daemon_log: None,
         }));
@@ -4441,6 +4527,7 @@ mod tests {
             state_entered_at: HashMap::new(),
             started_at: Instant::now(),
             next_id: 1,
+            view_state: None,
             quitting: false,
             daemon_log: None,
         }));

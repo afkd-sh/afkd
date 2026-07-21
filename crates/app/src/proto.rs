@@ -170,6 +170,14 @@ pub enum Frame {
     /// A [`ServiceControl`](afkd_engine::control::ServiceControl) intent carried
     /// inbound (the operator subset).
     Command(Command),
+    /// The client's dashboard **fold state** carried inbound (ADR-0066 amendment): the
+    /// expanded groups and open peeks, pushed whenever they change so the daemon can hand
+    /// them back on the next attach ([`Meta::Snapshot`]'s `view`) and a reconnect no longer
+    /// boots fully collapsed. Not a control — the daemon stores it opaquely, acts on
+    /// nothing, and never records it to the daemon log. Additive variant, so an older
+    /// daemon decodes it to [`Unknown`](Frame::Unknown) and ignores it (§3 skew) — **no
+    /// [`PROTO_VERSION`] bump** (it stays `1`), the same rule [`Command::Force`] rode.
+    View(ViewState),
     /// Handshake-adjacent metadata: the attach snapshot and errors.
     Meta(Meta),
     /// A [`LogSink`](afkd_engine::log::LogSink) line carried outbound (ADR-0063):
@@ -393,6 +401,14 @@ pub enum Meta {
         /// [`PROTO_VERSION`] bump.
         #[serde(default)]
         uptime_ms: u64,
+        /// The dashboard fold state the daemon is holding for its clients (ADR-0066
+        /// amendment) — the last [`Frame::View`] any client pushed, replayed here so a
+        /// re-attach restores the expanded groups and open peeks with no user action.
+        /// `None` when the daemon holds none (a fresh daemon, or an older one that omits
+        /// the field), which leaves the client at its fully-collapsed default —
+        /// additive, no [`PROTO_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<ViewState>,
     },
     /// The daemon crossed its drain edge (an interrupt arrived; it is stopping after
     /// in-flight work), broadcast **once** to every attached client so `afkd top` reads
@@ -510,6 +526,25 @@ impl Meta {
             order: Vec::new(),
         }
     }
+}
+
+/// The client's dashboard fold state on the wire (ADR-0066 amendment): which groups are
+/// expanded and which services' activity peeks are open. Pushed inbound as a
+/// [`Frame::View`] whenever it changes and replayed on the attach
+/// [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
+/// such blob in memory and never interprets it — the names are the client's identities
+/// (group **paths** like `a::b`, service **names**), and a name the config has since
+/// dropped is simply inert on the restoring client. Both fields are sorted by
+/// construction on the sending side (they come off a `BTreeSet`), so equality is a
+/// well-defined change test.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewState {
+    /// The expanded group paths (absent ⇒ collapsed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded: Vec<String>,
+    /// The service names whose activity peek is open (absent ⇒ closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peeked: Vec<String>,
 }
 
 /// One service's identity and seed fields in the attach
@@ -1072,6 +1107,7 @@ mod tests {
                 services: Vec::new(),
                 quitting: false,
                 uptime_ms: 0,
+                view: None,
             })
         );
     }
@@ -1331,6 +1367,7 @@ mod tests {
             ],
             quitting: false,
             uptime_ms: 3_600_000,
+            view: None,
         });
         assert_eq!(from_line::<Frame>(&to_line(&snapshot)).unwrap(), snapshot);
         let err = Frame::Meta(Meta::Error {
@@ -1462,6 +1499,7 @@ mod tests {
             }],
             quitting: false,
             uptime_ms: 3_600_000,
+            view: None,
         }));
         assert_eq!(
             line,
@@ -1529,6 +1567,7 @@ mod tests {
             }],
             quitting: false,
             uptime_ms: 0,
+            view: None,
         });
         let line = to_line(&snapshot);
         assert!(
@@ -1567,6 +1606,7 @@ mod tests {
             }],
             quitting: false,
             uptime_ms: 0,
+            view: None,
         });
         let line = to_line(&snapshot);
         assert!(
@@ -1611,6 +1651,7 @@ mod tests {
             }],
             quitting: false,
             uptime_ms: 0,
+            view: None,
         });
         let line = to_line(&snapshot);
         assert!(
@@ -1635,6 +1676,67 @@ mod tests {
             panic!("expected a snapshot frame");
         };
         assert_eq!(services[0].state_ms, Some(6_780_000));
+    }
+
+    #[test]
+    fn a_view_frame_and_a_snapshots_view_round_trip_both_skew_ways() {
+        // The fold state's wire shape (ADR-0066 amendment), over the names a real board
+        // carries: a nested `a::b` group path, a unicode/emoji one, a long one, and service
+        // names with the same shapes — none of which the codec may mangle.
+        let view = ViewState {
+            expanded: vec![
+                "infra".into(),
+                "infra::db::replicas".into(),
+                "研究 · агенты 🧪".into(),
+                "a-very-long-group-path-that-an-operator-actually-typed::with::three::levels"
+                    .into(),
+            ],
+            peeked: vec![
+                "noodles_dev".into(),
+                "研究 · агенты 🧪::wörker".into(),
+                "top-level-service".into(),
+            ],
+        };
+        // (a) The inbound push survives the codec whole.
+        let frame = Frame::View(view.clone());
+        let line = to_line(&frame);
+        assert!(
+            line.contains(r#""type":"view""#),
+            "the push is tagged `view`; got {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
+
+        // (b) …and so does the snapshot's replay of it.
+        let snapshot = Frame::Meta(Meta::Snapshot {
+            services: Vec::new(),
+            quitting: false,
+            uptime_ms: 0,
+            view: Some(view.clone()),
+        });
+        let line = to_line(&snapshot);
+        assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
+
+        // (c) The older-daemon decode direction: a snapshot with no `view` key decodes to
+        // `None`, which leaves the client at its fully-collapsed default.
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"quitting":false,"uptime_ms":0}"#;
+        let Frame::Meta(Meta::Snapshot { view, .. }) = from_line::<Frame>(older).unwrap() else {
+            panic!("expected a snapshot frame");
+        };
+        assert_eq!(view, None, "no `view` key ⇒ no daemon-held fold state");
+        // An empty blob is not spelled on the wire at all (both vecs skip when empty), so a
+        // daemon holding a fully-collapsed board sends the same short line an older one does.
+        assert!(
+            !to_line(&Frame::View(ViewState::default())).contains("expanded"),
+            "an empty fold state carries no keys"
+        );
+
+        // (d) The older-*daemon* skew for the push itself: a `type` a peer does not know
+        // decodes to `Unknown` and is ignored, never faulting the frame — which is exactly
+        // what a pre-amendment daemon does with the `view` line above (no version bump).
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"fold","expanded":["infra"]}"#).unwrap(),
+            Frame::Unknown
+        );
     }
 
     #[test]
@@ -1676,6 +1778,7 @@ mod tests {
                 }],
                 quitting: false,
                 uptime_ms: 0,
+                view: None,
             })
         );
     }
