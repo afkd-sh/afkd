@@ -390,7 +390,14 @@ impl ServiceRunner {
     }
 
     /// Derive the per-run context for one fire from `base`, per the policy.
-    fn context_for(&self, base: &RunContext) -> RunContext {
+    ///
+    /// # Errors
+    ///
+    /// A message naming the variable when the service's `work_dir` or an `env` value
+    /// references a run-injected var (`@{env:AFKD_SCRATCH_DIR}`, …) with no value in
+    /// this fire's environment. The fire faults before a single step runs — a
+    /// reference that validated at load is never used as its own literal text.
+    fn context_for(&self, base: &RunContext) -> Result<RunContext, String> {
         let mut ctx = match &self.scratch {
             ScratchPolicy::PerRunSubdir { manual } => {
                 // Mint the run name from the §5 grammar: the keyless case (no kind/id/
@@ -479,7 +486,28 @@ impl ServiceRunner {
         // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
         // step lines land on every trigger, not just the caller-prepared one.
         ctx.narration.clone_from(&self.narration);
-        ctx
+        // Late-bind the run-injected `@{env:…}` references the config const pass left
+        // literal, now that all three names are in `extra_env` — the context-level half
+        // of the rule the interpreter applies to a step's operands. Bound against a
+        // snapshot taken here, in one pass: afkd's own injected values never carry a
+        // reference themselves, so there is nothing to reach a fixpoint over.
+        let injected = ctx.extra_env.clone();
+        for value in ctx.extra_env.values_mut() {
+            if afkd_config::has_run_injected_ref(value) {
+                *value = afkd_config::late_bind_run_env(value, &injected)?;
+            }
+        }
+        // …and the same for `work_dir`, which is both the spawn cwd and the anchor every
+        // relative step path resolves against, so a literal here would misdirect the
+        // whole fire rather than one step.
+        let raw_working_dir = ctx.working_dir.to_string_lossy().into_owned();
+        if afkd_config::has_run_injected_ref(&raw_working_dir) {
+            ctx.working_dir = PathBuf::from(afkd_config::late_bind_run_env(
+                &raw_working_dir,
+                &ctx.extra_env,
+            )?);
+        }
+        Ok(ctx)
     }
 
     /// Open this run's [`RUN_LOG_FILE`] inside its scratch dir and install it into
@@ -628,7 +656,12 @@ impl StepsRunner for ServiceRunner {
         // so the run's already-computed cost/turns/tokens ride out beside the
         // terminal signal. `duration` stays ZERO here — the ReportingRunner
         // wrapping this runner stamps the authoritative fire span (ADR-0024).
-        let ctx = self.context_for(base);
+        let ctx = match self.context_for(base) {
+            Ok(ctx) => ctx,
+            // An unresolvable run-injected ref in `work_dir` / an `env` value: fault the
+            // whole fire with the diagnostic, before any step runs.
+            Err(msg) => return RunFacts::of(Signal::Fault(msg)),
+        };
         // The dir this fire minted (`context_for` created it on the `PerRunSubdir` path):
         // captured before the guard block so `reap_run_dir` can delete it once the fire
         // ends, symmetric to that create.
@@ -667,7 +700,10 @@ impl StepsRunner for ServiceRunner {
         // registry, so an `init`/`cleanup` spawn is confined identically to an
         // `on_trigger` spawn: a policy is applied only by an `in_sandbox` scope
         // inside the body (ADR-0015 §2/§3), never by a per-service seed.
-        let ctx = self.context_for(base);
+        let ctx = match self.context_for(base) {
+            Ok(ctx) => ctx,
+            Err(msg) => return Signal::Fault(msg),
+        };
         // Open this run's `run.log` inside its scratch dir and point the per-service tee
         // at it for the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on
         // the way out so an early return / panic still closes the handle. Only the keyless
@@ -1111,7 +1147,9 @@ mod tests {
             LinePrefix::plain("svc"),
         )
         .with_naming_clock(fixed_clock());
-        let ctx = unwired.context_for(&base_in(&dir).with_service("svc"));
+        let ctx = unwired
+            .context_for(&base_in(&dir).with_service("svc"))
+            .unwrap();
         assert!(unwired.install_active_run(&ctx).is_none());
     }
 
@@ -1284,7 +1322,7 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             );
-            let ctx = runner.context_for(&base);
+            let ctx = runner.context_for(&base).unwrap();
             assert_eq!(
                 ctx.extra_env.get("SVC").map(String::as_str),
                 Some("base-val")
@@ -1330,7 +1368,7 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             );
-            let ctx = runner.context_for(&base);
+            let ctx = runner.context_for(&base).unwrap();
             assert_eq!(
                 ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
                 Some(ctx.scratch_dir.to_string_lossy().as_ref()),
@@ -1364,7 +1402,7 @@ mod tests {
             ScratchPolicy::CallerPrepared,
             LinePrefix::plain("svc"),
         );
-        let ctx = runner.context_for(&base);
+        let ctx = runner.context_for(&base).unwrap();
         assert_eq!(
             ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
             Some(ctx.scratch_dir.to_string_lossy().as_ref()),
@@ -1373,6 +1411,86 @@ mod tests {
             ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
             Some("/user/override"),
         );
+    }
+
+    #[test]
+    fn context_for_late_binds_work_dir_and_the_service_env_baseline() {
+        let dir = TempDir::new().unwrap();
+        let mut base = base_in(&dir);
+        base.working_dir = PathBuf::from("@{env:AFKD_SCRATCH_DIR}/work-@{env:AFKD_INSTANCE}");
+        base.extra_env.insert("AFKD_INSTANCE".into(), "2".into());
+        base.extra_env
+            .insert("AFKD_INSTANCE_COUNT".into(), "3".into());
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: vec![
+                    EnvBinding {
+                        name: "OUT".into(),
+                        value: "@{env:AFKD_SCRATCH_DIR}/out".into(),
+                        line: 0,
+                    },
+                    EnvBinding {
+                        name: "SHARD".into(),
+                        value: "shard-@{env:AFKD_INSTANCE}-of-@{env:AFKD_INSTANCE_COUNT}".into(),
+                        line: 0,
+                    },
+                ],
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("svc"),
+        );
+        let ctx = runner.context_for(&base).unwrap();
+        let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
+        assert_eq!(ctx.working_dir, PathBuf::from(format!("{scratch}/work-2")));
+        assert_eq!(
+            ctx.extra_env.get("OUT").map(String::as_str),
+            Some(format!("{scratch}/out").as_str())
+        );
+        assert_eq!(
+            ctx.extra_env.get("SHARD").map(String::as_str),
+            Some("shard-2-of-3")
+        );
+        // Nothing anywhere in the fire's environment still wears the literal.
+        for value in ctx.extra_env.values() {
+            assert!(!value.contains("@{env:"), "literal survived: {value}");
+        }
+    }
+
+    #[test]
+    fn an_unresolvable_context_ref_faults_the_fire_before_any_step_runs() {
+        // A `work_dir` naming a run-injected var this fire has
+        // no value for fails the whole fire with a diagnostic naming the variable —
+        // never silently spawning in a directory called `@{env:AFKD_INSTANCE}`.
+        let dir = TempDir::new().unwrap();
+        let mut base = base_in(&dir);
+        base.working_dir = PathBuf::from("/srv/w-@{env:AFKD_INSTANCE}");
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("svc"),
+        );
+        let err = runner.context_for(&base).unwrap_err();
+        assert!(err.contains("AFKD_INSTANCE"), "{err}");
+        // …and the fire itself faults with that same message, through both entries.
+        let Signal::Fault(msg) = runner.run_body(&base, &[]) else {
+            panic!("an unresolvable work_dir must fault the body");
+        };
+        assert_eq!(msg, err);
+        assert_eq!(runner.run_once_facts(&base).outcome, Signal::Fault(err));
     }
 
     #[test]

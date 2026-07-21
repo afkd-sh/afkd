@@ -1178,15 +1178,15 @@ loosens it.
 
 **Naming the per-run scratch dir.** A `read_only`/`read_write` value may reference a
 **run-injected** env var — `@{env:AFKD_SCRATCH_DIR}`, `@{env:AFKD_INSTANCE}`,
-`@{env:AFKD_INSTANCE_COUNT}` — which afkd sets in the child environment at spawn, not in
-the daemon's own environment at load. Such a reference is **deferred**: it is left
-literal at load (so it is exempt from the absolute-path rule, since it is not yet a path)
-and resolved to the fire's real value when the spawn's policy is composed. Name the
-scratch dir with `read_write "@{env:AFKD_SCRATCH_DIR}"` — this is the **only** way a
-confined step reaches it. Omit it and the scratch dir is unreachable like any other path
-the policy does not name, so a step that writes its run artifacts there fails at run time;
-`afkd validate` warns (non-fatally — a sandbox around steps that never touch scratch is
-perfectly valid). Any *other* `@{env:NAME}` in a sandbox path resolves at
+`@{env:AFKD_INSTANCE_COUNT}`. Such a reference is **deferred**: it is left literal at
+load (so it is exempt from the absolute-path rule, since it is not yet a path) and
+resolved to the fire's real value when the spawn's policy is composed — see
+[run-injected variables](#run-injected-variables-late-bind-everywhere) for the general
+rule. Name the scratch dir with `read_write "@{env:AFKD_SCRATCH_DIR}"` — this is the
+**only** way a confined step reaches it. Omit it and the scratch dir is unreachable like
+any other path the policy does not name, so a step that writes its run artifacts there
+fails at run time; `afkd validate` warns (non-fatally — a sandbox around steps that never
+touch scratch is perfectly valid). Any *other* `@{env:NAME}` in a sandbox path resolves at
 load as usual (an unset one is an error at load).
 
 ```conf
@@ -1235,6 +1235,50 @@ service deploy {
   }
 }
 ```
+
+### Run-injected variables late-bind everywhere
+
+Three variables are set by **afkd itself**, per fire, in the environment of every child
+it spawns:
+
+| Variable               | Value                                             |
+|------------------------|---------------------------------------------------|
+| `AFKD_SCRATCH_DIR`     | the run's own scratch directory                   |
+| `AFKD_INSTANCE`        | this copy's index, for a service with `instances` |
+| `AFKD_INSTANCE_COUNT`  | how many copies there are                         |
+
+They are not set in the daemon's environment at load, so a `@{env:…}` reference to one
+is **deferred**: left literal at load, and resolved at the moment the construct is
+used, against that run's actual values. That happens **wherever the reference sits** —
+a filesystem verb's path (`is_file`, `path_exists`, `is_dir`, `create_dir`,
+`delete_file`, `delete_dir`), a `run_cmd` command line, a `run_agent` `prompt` or
+`prompt_file`, an `env` binding's value, a service's `work_dir`, and a sandbox
+`read_only`/`read_write` path.
+
+```conf
+service design {
+  work_dir "/path/to/repo"
+  trigger  interval { every 30m }
+  run {
+    run_agent architect { prompt "Write your design to @{env:AFKD_SCRATCH_DIR}/design.md" }
+    if is_file "@{env:AFKD_SCRATCH_DIR}/design.md" {
+      run_cmd "cp @{env:AFKD_SCRATCH_DIR}/design.md docs/"
+    } else {
+      fail "the architect wrote no design"
+    }
+  }
+}
+```
+
+A reference that has no value at the moment it is used **fails the step** with a
+diagnostic naming the variable — it is never used as its own literal text, and never
+quietly reads as "not found".
+
+Every *other* `@{env:NAME}` is unchanged: it resolves against the daemon's environment
+at load, and an unset one is a load-time error. Note the contrast with shell `$VAR`,
+which afkd never expands: `$AFKD_SCRATCH_DIR` works inside a `run_cmd` because the
+*shell* expands it, but in a step's path operand it is a literal four-token filename.
+Config-side, `@{env:AFKD_SCRATCH_DIR}` is the spelling that works everywhere.
 
 ---
 

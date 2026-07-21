@@ -1154,15 +1154,13 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
 }
 
 /// Whether `atom` carries a **deferred** `@{env:NAME}` reference — one to a
-/// run-injected var ([`crate::consts::RUN_INJECTED_ENV`]) the const pass leaves literal
-/// for the sandbox composer to late-bind (ADR-0011 §4.3). Matched by substring so a
-/// composite path like `@{env:AFKD_SCRATCH_DIR}/out` counts too, even though the shipped
-/// form is the bare token. Any other `@{env:…}` already resolved-or-faulted at load, so
-/// this recognises only the tokens that legitimately survive as literals.
+/// run-injected var ([`crate::env::RUN_INJECTED_ENV`]) the const pass leaves literal for
+/// the run path to late-bind. Any other `@{env:…}` already resolved-or-faulted at load,
+/// so this recognises only the tokens that legitimately survive as literals. A thin
+/// alias over the shared predicate, so this shape rule and the late bind agree on what
+/// a deferred reference *is*.
 fn is_deferred_env_ref(atom: &str) -> bool {
-    crate::consts::RUN_INJECTED_ENV
-        .iter()
-        .any(|var| atom.contains(&format!("@{{env:{var}}}")))
+    crate::env::has_run_injected_ref(atom)
 }
 
 /// Emit one [`ConfigWarning::SandboxOmitsScratch`] per top-level `sandbox` that does
@@ -1218,6 +1216,15 @@ fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<Config
 fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Finding>) {
     for svc in services {
         if let Some(line) = svc.work_dir_line {
+            // A deferred `@{env:AFKD_SCRATCH_DIR}` ref is legal-but-not-yet-a-path, for
+            // the same reason a sandbox path carrying one is (see
+            // [`reject_relative_sandbox_paths`]): it survives the const pass as a
+            // literal and the runner late-binds it per fire, so measuring its
+            // absoluteness here would spuriously fault it. A non-deferred relative
+            // `work_dir` still faults.
+            if is_deferred_env_ref(&svc.root.to_string_lossy()) {
+                continue;
+            }
             if !svc.root.is_absolute() {
                 errors.push(Finding {
                     file: svc.file.clone(),
@@ -2726,6 +2733,26 @@ mod tests {
         // An absolute declared `work_dir` passes the absoluteness rule.
         let cfg = load(r#"service s { work_dir "/srv/app"; trigger interval { } }"#).unwrap();
         assert_eq!(cfg.services.len(), 1);
+    }
+
+    #[test]
+    fn a_deferred_work_dir_is_not_measured_as_a_relative_path() {
+        // The `work_dir` twin of `a_deferred_scratch_ref_is_not_measured_as_a_relative_path`:
+        // a run-injected `@{env:…}` survives the const pass as a literal and the runner
+        // late-binds it per fire, so measuring its absoluteness here would spuriously
+        // fault a config that is legal. The bare and composite forms both load.
+        let cfg = load(
+            "service a { work_dir \"@{env:AFKD_SCRATCH_DIR}\"; trigger interval { } }\n\
+             service b { work_dir \"/srv/w-@{env:AFKD_INSTANCE}\"; trigger interval { } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 2);
+        // …and the exemption is scoped to the deferred token: an ordinary relative
+        // `work_dir` still faults, unchanged.
+        assert!(matches!(
+            load(r#"service s { work_dir "rel/dir"; trigger interval { } }"#),
+            Err(ConfigError::RelativeServiceWorkDir { .. })
+        ));
     }
 
     #[test]

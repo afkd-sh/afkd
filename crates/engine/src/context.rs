@@ -392,10 +392,33 @@ impl RunContext {
         }
     }
 
+    /// Late-bind the run-injected `@{env:NAME}` references in `raw` against **this
+    /// run's** environment — the run-side entry point to
+    /// [`afkd_config::late_bind_run_env`], and the one place "which environment" is
+    /// decided.
+    ///
+    /// The source of truth is [`extra_env`](Self::extra_env) alone: it is the map the
+    /// child spawn is built from (and the one the sandbox composer binds its policy
+    /// paths against), so the operand a step acts on and the confinement around it
+    /// cannot read different values. There is deliberately no fallback to
+    /// [`scratch_dir`](Self::scratch_dir) — one source, one law.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the variable when a referenced run-injected var has no value
+    /// in this run's environment: fail-closed, never the literal.
+    pub fn bind_run_env(&self, raw: &str) -> Result<String, String> {
+        afkd_config::late_bind_run_env(raw, &self.extra_env)
+    }
+
     /// Resolve a path reference: a path is taken **literally** — kept as-is if
     /// absolute, otherwise anchored to the working directory. There is no token
     /// rewriting; `.afkd` (afkd's own runtime dir name) is a plain literal
     /// like any other path component, never substituted for the scratch dir.
+    ///
+    /// It stays **infallible**: a `@{env:…}` operand is already late-bound by the time
+    /// it reaches here (the interpreter binds a step's operands at dispatch), so this
+    /// only ever anchors a real path.
     pub fn resolve_path(&self, raw: &str) -> PathBuf {
         let path = PathBuf::from(raw);
         if path.is_absolute() {

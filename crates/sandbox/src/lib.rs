@@ -557,8 +557,6 @@ fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
 /// VCS path; the worktree adapter chose the carve-outs (ADR-0015 §6).
 /// The `@{env:…}` reference prefix a deferred sandbox path carries (ADR-0011 §4.3),
 /// the same spelling the config const pass leaves literal for a run-injected var.
-const ENV_REF_OPEN: &str = "@{env:";
-
 /// Late-bind any deferred `@{env:NAME}` path in the composed `fs` map against the run's
 /// child `env` (ADR-0011 §4.3): a `read_only`/`read_write` path naming a run-injected
 /// var (`AFKD_SCRATCH_DIR`, …) survives the config const pass as a literal, so the meet
@@ -566,6 +564,11 @@ const ENV_REF_OPEN: &str = "@{env:";
 /// preserving its [`FsMode`]. A path carrying **no** ref is untouched, so the common
 /// (and empty-`env`) case is byte-for-byte unchanged. Ancestor-before-descendant order
 /// is re-established by the `BTreeMap` on re-insert.
+///
+/// The interpolation itself is [`afkd_config::late_bind_run_env`] — the **one**
+/// implementation, shared with the interpreter's step operands and the runner's
+/// `work_dir`/`env` binding, so the composer and those surfaces cannot drift on what a
+/// deferred reference resolves to.
 ///
 /// # Errors
 ///
@@ -579,59 +582,18 @@ fn resolve_deferred_env_paths(
     // Collect the deferred keys first so we can mutate the map without iterating it.
     let deferred: Vec<PathBuf> = fs
         .keys()
-        .filter(|p| p.to_string_lossy().contains(ENV_REF_OPEN))
+        .filter(|p| afkd_config::has_run_injected_ref(&p.to_string_lossy()))
         .cloned()
         .collect();
     for key in deferred {
         let literal = key.to_string_lossy();
-        let resolved = interpolate_env(&literal, env)?;
+        let resolved = afkd_config::late_bind_run_env(&literal, env)
+            .map_err(|msg| PolicyError::new(format!("sandbox path: {msg}"), 0))?;
         if let Some(mode) = fs.remove(&key) {
             fs.insert(PathBuf::from(resolved), mode);
         }
     }
     Ok(())
-}
-
-/// Interpolate `@{env:NAME}` occurrences in `path` from `env`, returning the resolved
-/// string. A sandbox path never needs the config layer's `@@{` escape (it names real
-/// filesystem paths, not literal `@{` text), so this handles only the plain
-/// `@{env:NAME}` form. An unterminated `@{env:` (no `}`) is left verbatim.
-///
-/// # Errors
-///
-/// A [`PolicyError`] if a referenced var is not in `env` — the fail-closed contract.
-fn interpolate_env(path: &str, env: &BTreeMap<String, String>) -> Result<String, PolicyError> {
-    let mut out = String::with_capacity(path.len());
-    let mut rest = path;
-    while let Some(at) = rest.find(ENV_REF_OPEN) {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + ENV_REF_OPEN.len()..];
-        match after.find('}') {
-            Some(end) => {
-                let var = &after[..end];
-                match env.get(var) {
-                    Some(value) => out.push_str(value),
-                    None => {
-                        return Err(PolicyError::new(
-                            format!(
-                                "sandbox path references `@{{env:{var}}}`, but it is not set in \
-                                 the run environment"
-                            ),
-                            0,
-                        ));
-                    }
-                }
-                rest = &after[end + 1..];
-            }
-            // Unterminated `@{env:` — leave it verbatim and stop (no more refs).
-            None => {
-                out.push_str(&rest[at..]);
-                return Ok(out);
-            }
-        }
-    }
-    out.push_str(rest);
-    Ok(out)
 }
 
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {

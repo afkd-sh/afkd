@@ -13,12 +13,15 @@
 //! [`ProcessGroups`] seam and reports [`RunOutcome::CutShort`] — so any worker,
 //! even a hung one, is bounded without the provider owning the deadline itself.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use afkd_config::{Agent, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow};
+use afkd_config::{
+    Agent, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Step, Workflow,
+};
 
 use crate::clock::Clock;
 use crate::command::{CommandOutcome, CommandRunner, CommandStatus};
@@ -213,6 +216,170 @@ fn opt_cost(cost: f64) -> Option<f64> {
         Some(cost)
     } else {
         None
+    }
+}
+
+/// Late-bind a step's own run-time **value** operands against `ctx`'s environment: every
+/// `@{env:AFKD_SCRATCH_DIR}` / `@{env:AFKD_INSTANCE}` / `@{env:AFKD_INSTANCE_COUNT}` the
+/// config const pass deferred is resolved here, at the moment the step is dispatched,
+/// against that run's actual values.
+///
+/// Rewriting the operands **in the step** — rather than at each seam call — is what makes
+/// this exhaustive rather than a game of whack-a-mole: everything downstream (the
+/// `ctx.resolve_path` anchoring, the `[RUN]`/`[OK]`/`[ERR]` narration, the fault messages,
+/// the trace node label) reads the bound operand and so shows and uses the resolved value.
+///
+/// Bound are the value positions: a `run_cmd` command line, the six filesystem verbs'
+/// paths, a `run_agent`'s inline prompt text and `prompt_file` path, an `in_env`
+/// binding's *value*, and every leaf of an `if` guard ([`bind_guard`], so the predicate
+/// is both evaluated and rendered resolved). **Identifier** positions are deliberately
+/// not bound — a `run_workflow`/`run_agent`/`in_sandbox` name and an `in_worktree`
+/// revision resolve against config registries at load, where a run-time env value would
+/// be meaningless and rewriting one would only break the lookup. A container's *body* is
+/// not bound either:
+/// its nested steps are bound when they are themselves dispatched, so an `in_env` body
+/// sees the bindings its parent just installed.
+///
+/// A step carrying no such reference — the overwhelmingly common case — is returned
+/// borrowed, so nothing is cloned and nothing is rewritten.
+///
+/// # Errors
+///
+/// A message naming the variable when an operand references a run-injected var with no
+/// value in this run's environment. The caller faults the step: a reference that
+/// validated but cannot be resolved never falls through to its own literal text.
+fn bind_step<'a>(step: &'a Step, ctx: &RunContext) -> Result<Cow<'a, Step>, String> {
+    if !step_has_ref(step) {
+        return Ok(Cow::Borrowed(step));
+    }
+    let bind = |raw: &String| ctx.bind_run_env(raw);
+    Ok(Cow::Owned(match step {
+        Step::RunCmd {
+            cmd,
+            timeout,
+            detached,
+        } => Step::RunCmd {
+            cmd: bind(cmd)?,
+            timeout: *timeout,
+            detached: *detached,
+        },
+        Step::PathExists { path } => Step::PathExists { path: bind(path)? },
+        Step::IsFile { path } => Step::IsFile { path: bind(path)? },
+        Step::IsDir { path } => Step::IsDir { path: bind(path)? },
+        Step::DeleteFile { path, props } => Step::DeleteFile {
+            path: bind(path)?,
+            props: props.clone(),
+        },
+        Step::DeleteDir { path, props } => Step::DeleteDir {
+            path: bind(path)?,
+            props: props.clone(),
+        },
+        Step::CreateDir { path, props } => Step::CreateDir {
+            path: bind(path)?,
+            props: props.clone(),
+        },
+        Step::RunAgent { name, over } => {
+            let mut over = over.clone();
+            over.prompt = match &over.prompt {
+                Prompt::Inline(text) => Prompt::Inline(bind(text)?),
+                Prompt::File(path) => Prompt::File(bind(path)?),
+                Prompt::Empty => Prompt::Empty,
+            };
+            Step::RunAgent {
+                name: name.clone(),
+                over,
+            }
+        }
+        Step::InEnv { bindings, body } => Step::InEnv {
+            bindings: bindings
+                .iter()
+                .map(|b| {
+                    Ok(EnvBinding {
+                        name: b.name.clone(),
+                        value: bind(&b.value)?,
+                        line: b.line,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?,
+            body: body.clone(),
+        },
+        Step::If {
+            guard,
+            body,
+            else_body,
+        } => Step::If {
+            guard: bind_guard(guard, ctx)?,
+            body: body.clone(),
+            else_body: else_body.clone(),
+        },
+        // `step_has_ref` answered `true`, so the arms above are exhaustive over the
+        // bound variants; nothing else can reach here.
+        other => unreachable!("step with no bindable operand: {other:?}"),
+    }))
+}
+
+/// Whether `step` carries a run-injected reference in one of its own bound operands —
+/// the cheap filter [`bind_step`] answers `Cow::Borrowed` on, and the same enumeration
+/// of value positions, kept beside it so the two cannot fall out of step.
+fn step_has_ref(step: &Step) -> bool {
+    let has = afkd_config::has_run_injected_ref;
+    match step {
+        Step::RunCmd { cmd, .. } => has(cmd),
+        Step::PathExists { path }
+        | Step::IsFile { path }
+        | Step::IsDir { path }
+        | Step::DeleteFile { path, .. }
+        | Step::DeleteDir { path, .. }
+        | Step::CreateDir { path, .. } => has(path),
+        Step::RunAgent { over, .. } => prompt_has_ref(&over.prompt),
+        Step::InEnv { bindings, .. } => bindings.iter().any(|b| has(&b.value)),
+        Step::If { guard, .. } => guard_has_ref(guard),
+        _ => false,
+    }
+}
+
+/// Late-bind every leaf of a guard expression, so `if is_file
+/// "@{env:AFKD_SCRATCH_DIR}/design.ok"` both **evaluates** the resolved path and
+/// **renders** it (the `[if]` decision line and the `Guard` node's label are built off
+/// the guard itself, not off the leaf's dispatch).
+///
+/// # Errors
+///
+/// As [`bind_step`] — and the enclosing `if` then faults. That is deliberate: a predicate
+/// whose operand cannot be resolved was never *evaluated*, so collapsing it to `false`
+/// under the ADR-0033/0039 rule would reinstate exactly the silent wrong answer this late
+/// bind exists to remove. A guard leaf that runs and fails still reads `false`, unchanged.
+fn bind_guard(guard: &Guard, ctx: &RunContext) -> Result<Guard, String> {
+    Ok(match guard {
+        Guard::Cmd(step) => Guard::Cmd(Box::new(bind_step(step, ctx)?.into_owned())),
+        Guard::Not(inner) => Guard::Not(Box::new(bind_guard(inner, ctx)?)),
+        Guard::And(lhs, rhs) => Guard::And(
+            Box::new(bind_guard(lhs, ctx)?),
+            Box::new(bind_guard(rhs, ctx)?),
+        ),
+        Guard::Or(lhs, rhs) => Guard::Or(
+            Box::new(bind_guard(lhs, ctx)?),
+            Box::new(bind_guard(rhs, ctx)?),
+        ),
+    })
+}
+
+/// Whether any leaf of `guard` carries a run-injected reference — [`step_has_ref`]'s
+/// `if` arm, so an expression with none is never rebuilt.
+fn guard_has_ref(guard: &Guard) -> bool {
+    match guard {
+        Guard::Cmd(step) => step_has_ref(step),
+        Guard::Not(inner) => guard_has_ref(inner),
+        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => guard_has_ref(lhs) || guard_has_ref(rhs),
+    }
+}
+
+/// Whether a [`Prompt`]'s text or path carries a run-injected reference — the
+/// [`bind_step`] guard for the `run_agent` arm.
+fn prompt_has_ref(prompt: &Prompt) -> bool {
+    match prompt {
+        Prompt::Inline(text) | Prompt::File(text) => afkd_config::has_run_injected_ref(text),
+        Prompt::Empty => false,
     }
 }
 
@@ -577,6 +744,9 @@ impl<'a> Interpreter<'a> {
             // predicate command runs through the **un-bracketed** `step_flow_inner` and
             // opens no node of its own (a `Cmd`/`Fs` node per predicate leaf would be
             // spurious, and AC#4's "no child node" would fail).
+            // The leaf's operands are already late-bound: `bind_step` binds the whole
+            // guard expression when the enclosing `if` is dispatched, so a leaf reaching
+            // here stats a resolved path, not a `@{env:…}` literal.
             Guard::Cmd(step) => matches!(self.step_flow_inner(step, ctx).signal, Signal::Proceed),
             Guard::Not(inner) => !self.eval_guard(inner, ctx),
             Guard::And(lhs, rhs) => self.eval_guard(lhs, ctx) && self.eval_guard(rhs, ctx),
@@ -597,6 +767,15 @@ impl<'a> Interpreter<'a> {
     /// (`node_elapsed`), else the bracket's `Clock` span; the status is the leaf's
     /// override (`node_status`) when set, else [`status_of`] the terminal signal.
     fn step_flow(&self, step: &Step, ctx: &RunContext) -> Flow {
+        // Late-bind the step's own run-injected `@{env:…}` operands FIRST — before the
+        // trace descriptor and the narration are built off them, so the node label and
+        // every log line show the resolved value. An unresolvable reference faults the
+        // step and opens no node: there is nothing to render for a step that cannot be.
+        let step = match bind_step(step, ctx) {
+            Ok(bound) => bound,
+            Err(msg) => return Flow::of(Signal::Fault(msg)),
+        };
+        let step = step.as_ref();
         let Some((kind, label, detail)) = trace_descriptor(step) else {
             return self.step_flow_inner(step, ctx);
         };
@@ -626,6 +805,10 @@ impl<'a> Interpreter<'a> {
     /// The raw step dispatch: run one step and return its [`Flow`], with no trace node of
     /// its own. [`Self::step_flow`] wraps this with the open/close bracket; only
     /// [`Self::eval_guard`] calls it directly (a guard predicate is not a tree step).
+    ///
+    /// The step's value operands arrive already late-bound ([`bind_step`], run by both
+    /// callers), so every arm here reads a resolved path/command, never a surviving
+    /// `@{env:…}` literal.
     fn step_flow_inner(&self, step: &Step, ctx: &RunContext) -> Flow {
         match step {
             Step::RunAgent { name, over } => {
@@ -1634,7 +1817,7 @@ impl<'a> Interpreter<'a> {
 mod tests {
     use super::*;
     use crate::command::CommandStatus;
-    use crate::context::RunToken;
+    use crate::context::{RunToken, ENV_SCRATCH_DIR};
     use crate::sync::StopToken;
     use crate::testutil::{
         agent, FakeClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees, Tick,
@@ -1803,6 +1986,12 @@ mod tests {
 
         fn run(&self, steps: &[Step]) -> Signal {
             self.interp().run(steps, &ctx())
+        }
+
+        /// Drive `steps` against a caller-supplied context — for the late-bind tests,
+        /// which need one carrying a run's actual `extra_env`.
+        fn run_in(&self, steps: &[Step], c: &RunContext) -> Signal {
+            self.interp().run(steps, c)
         }
 
         /// Drive `steps` through the interpreter against a context carrying a
@@ -5299,6 +5488,509 @@ mod tests {
                 "[svc] [sbox] leave repo-only".to_string(),
             ],
         );
+    }
+
+    // ---- late-binding run-injected `@{env:…}` (card: everywhere, not just sandbox) ----
+
+    /// A realistic per-run scratch dir: the stamped, namespaced run directory afkd
+    /// actually mints (`afkd::selfdev` — note the `::` in the service name).
+    const RUN_DIR: &str = "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
+
+    /// A context shaped like a real instanced fire's: the three run-injected vars in
+    /// `extra_env`, exactly as `context_for` leaves them.
+    fn run_ctx() -> RunContext {
+        let mut c = RunContext::new(
+            "/work",
+            RUN_DIR,
+            RunToken::new("260721-073711-card-RpIanT60-1"),
+        );
+        c.extra_env.insert(ENV_SCRATCH_DIR.into(), RUN_DIR.into());
+        c.extra_env.insert("AFKD_INSTANCE".into(), "2".into());
+        c.extra_env.insert("AFKD_INSTANCE_COUNT".into(), "3".into());
+        c
+    }
+
+    #[test]
+    fn a_guard_late_binds_the_scratch_ref_and_sees_the_file() {
+        // Before the late bind the guard stat'd the literal
+        // `@{env:AFKD_SCRATCH_DIR}/design.ok` and silently read false.
+        let p = Parts::new();
+        p.fs.put(format!("{RUN_DIR}/design.ok"), "");
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run_in(
+            &[Step::If {
+                guard: leaf(Step::IsFile {
+                    path: "@{env:AFKD_SCRATCH_DIR}/design.ok".into(),
+                }),
+                body: vec![Step::RunCmd {
+                    cmd: "echo YES".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+                else_body: vec![Step::RunCmd {
+                    cmd: "echo NO".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+            }],
+            &run_ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["echo YES".to_string()]);
+    }
+
+    #[test]
+    fn every_fs_verb_late_binds_its_path_operand() {
+        // The six filesystem verbs share one path-resolution seam, so one table
+        // over all of them proves the seam saw the RESOLVED path — each verb is driven
+        // to its success outcome against a scratch tree seeded at the real path.
+        let dir = format!("{RUN_DIR}/résumé dir");
+        let file = format!("{dir}/design.ok");
+        for (name, step, expect_signal) in [
+            (
+                "path_exists",
+                Step::PathExists {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                },
+                Signal::Proceed,
+            ),
+            (
+                "is_file",
+                Step::IsFile {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                },
+                Signal::Proceed,
+            ),
+            (
+                "is_dir",
+                Step::IsDir {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                },
+                Signal::Proceed,
+            ),
+            (
+                "create_dir",
+                Step::CreateDir {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/new".into(),
+                    props: SettingsTree::default(),
+                },
+                Signal::Proceed,
+            ),
+            (
+                "delete_file",
+                Step::DeleteFile {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                    props: SettingsTree::default(),
+                },
+                Signal::Proceed,
+            ),
+            (
+                "delete_dir",
+                Step::DeleteDir {
+                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                    props: SettingsTree::default(),
+                },
+                Signal::Proceed,
+            ),
+        ] {
+            let p = Parts::new();
+            p.fs.mkdir(&dir);
+            if name != "delete_dir" {
+                p.fs.put(&file, "");
+            }
+            let signal = p.run_in(std::slice::from_ref(&step), &run_ctx());
+            assert_eq!(
+                signal, expect_signal,
+                "{name} must succeed on the real path"
+            );
+            // …and the seam was reached with the resolved path, never the literal.
+            match name {
+                "create_dir" => assert!(
+                    p.fs.is_dir(Path::new(&format!("{dir}/new"))),
+                    "create_dir must create the resolved path"
+                ),
+                "delete_file" => assert_eq!(p.fs.deleted(), vec![PathBuf::from(&file)]),
+                "delete_dir" => assert!(
+                    !p.fs.exists(Path::new(&dir)),
+                    "delete_dir must remove the resolved path"
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn run_cmd_late_binds_its_command_string_on_both_spawn_paths() {
+        // A ref embedded MID-string in a real-shaped command line, awaited and
+        // detached — both reach the runner resolved.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        p.commands.push_spawn(true);
+        let signal = p.run_in(
+            &[
+                Step::RunCmd {
+                    cmd: "tar -czf @{env:AFKD_SCRATCH_DIR}/out.tgz -C /srv . && echo done".into(),
+                    timeout: None,
+                    detached: false,
+                },
+                Step::RunCmd {
+                    cmd: "tail -F @{env:AFKD_SCRATCH_DIR}/run.log".into(),
+                    timeout: None,
+                    detached: true,
+                },
+            ],
+            &run_ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            p.commands.seen(),
+            vec![format!("tar -czf {RUN_DIR}/out.tgz -C /srv . && echo done")]
+        );
+        assert_eq!(
+            p.commands.detached_seen(),
+            vec![format!("tail -F {RUN_DIR}/run.log")]
+        );
+    }
+
+    #[test]
+    fn run_agent_late_binds_its_inline_prompt_and_its_prompt_file() {
+        // Both prompt forms. The inline text carries a ref mid-sentence; the
+        // `prompt_file` path is composed off scratch, so the file is READ at the
+        // resolved path (a literal one would fault the step as unreadable).
+        use std::sync::Mutex;
+        struct CapturingWorker(Mutex<Vec<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                self.0.lock().unwrap().push(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+        let worker = CapturingWorker(Mutex::new(Vec::new()));
+        let commands = MockCommands::new();
+        let fs = MockFs::new();
+        fs.put(
+            format!("{RUN_DIR}/plan.md"),
+            "# Plan\n\nStep 1 — read the card.\n",
+        );
+        let worktrees = MockWorktrees::new();
+        let process = MockProcessGroups::new();
+        let clock = FakeClock::new([]);
+        let workflows: Vec<Workflow> = Vec::new();
+        let agents = vec![agent("planner")];
+        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
+        let skill_prep = SkillPrep::default();
+        let interp = Interpreter::new(
+            &worker,
+            &commands,
+            &fs,
+            &worktrees,
+            &workflows,
+            &agents,
+            &process,
+            &clock,
+            &sandboxes,
+            &skill_prep,
+        );
+        let signal = interp.run(
+            &[
+                run_agent(
+                    "planner",
+                    Prompt::Inline(
+                        "Write your plan to @{env:AFKD_SCRATCH_DIR}/plan.md,\nthen stop.".into(),
+                    ),
+                ),
+                run_agent(
+                    "planner",
+                    Prompt::File("@{env:AFKD_SCRATCH_DIR}/plan.md".into()),
+                ),
+            ],
+            &run_ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        let tasks = worker.0.lock().unwrap().clone();
+        assert_eq!(
+            tasks[0].prompt,
+            format!("Write your plan to {RUN_DIR}/plan.md,\nthen stop.")
+        );
+        assert_eq!(tasks[1].prompt, "# Plan\n\nStep 1 — read the card.\n");
+    }
+
+    #[test]
+    fn in_env_late_binds_a_binding_value_before_it_reaches_the_spawn() {
+        // An `in_env` value composed off scratch reaches the child env resolved,
+        // so a command reading `$OUT_DIR` writes where afkd actually made a directory.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run_in(
+            &[Step::InEnv {
+                bindings: vec![env_literal("OUT_DIR", "@{env:AFKD_SCRATCH_DIR}/out")],
+                body: vec![Step::RunCmd {
+                    cmd: "mkdir -p $OUT_DIR".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+            }],
+            &run_ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            p.commands.extra_envs()[0]
+                .get("OUT_DIR")
+                .map(String::as_str),
+            Some(format!("{RUN_DIR}/out").as_str())
+        );
+    }
+
+    #[test]
+    fn the_instance_vars_late_bind_wherever_they_are_referenced() {
+        // `AFKD_INSTANCE`/`AFKD_INSTANCE_COUNT` bind by the same rule and in the
+        // same positions as the scratch dir — the instanced-service shape, where a
+        // per-copy path and a per-copy command are the whole point.
+        let p = Parts::new();
+        p.fs.mkdir("/srv/shard-2-of-3");
+        p.commands.push(CommandStatus::ok());
+        let signal = p.run_in(
+            &[Step::InEnv {
+                bindings: vec![env_literal("SHARD", "@{env:AFKD_INSTANCE}")],
+                body: vec![
+                    Step::IsDir {
+                        path: "/srv/shard-@{env:AFKD_INSTANCE}-of-@{env:AFKD_INSTANCE_COUNT}"
+                            .into(),
+                    },
+                    Step::RunCmd {
+                        cmd: "worker --shard @{env:AFKD_INSTANCE} --of @{env:AFKD_INSTANCE_COUNT}"
+                            .into(),
+                        timeout: None,
+                        detached: false,
+                    },
+                ],
+            }],
+            &run_ctx(),
+        );
+        assert_eq!(signal, Signal::Proceed);
+        assert_eq!(
+            p.commands.seen(),
+            vec!["worker --shard 2 --of 3".to_string()]
+        );
+        assert_eq!(
+            p.commands.extra_envs()[0].get("SHARD").map(String::as_str),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn an_unresolvable_ref_faults_the_step_and_never_reaches_a_seam() {
+        // A run-injected ref with no value in THIS run's environment
+        // fails the step naming the variable — it is never used as its own literal text
+        // and no seam is touched with it.
+        let p = Parts::new();
+        let mut c = run_ctx();
+        c.extra_env.remove("AFKD_INSTANCE");
+        let signal = p.run_in(
+            &[
+                Step::DeleteFile {
+                    path: "/srv/shard-@{env:AFKD_INSTANCE}/lock".into(),
+                    props: SettingsTree::default(),
+                },
+                Step::RunCmd {
+                    cmd: "echo unreachable".into(),
+                    timeout: None,
+                    detached: false,
+                },
+            ],
+            &c,
+        );
+        let Signal::Fault(msg) = signal else {
+            panic!("expected a fault, got {signal:?}");
+        };
+        assert!(msg.contains("AFKD_INSTANCE"), "{msg}");
+        assert!(
+            !msg.contains("@{env:"),
+            "the literal must not be echoed: {msg}"
+        );
+        assert!(p.fs.deleted().is_empty(), "no delete may be attempted");
+        assert!(p.commands.seen().is_empty(), "the sequence must stop");
+    }
+
+    #[test]
+    fn an_unresolvable_guard_ref_faults_rather_than_reading_false() {
+        // So the enclosing `if` faults, naming the variable, and neither branch runs.
+        let p = Parts::new();
+        let mut c = run_ctx();
+        c.extra_env.remove(ENV_SCRATCH_DIR);
+        let signal = p.run_in(
+            &[Step::If {
+                guard: leaf(Step::IsFile {
+                    path: "@{env:AFKD_SCRATCH_DIR}/design.ok".into(),
+                }),
+                body: vec![Step::RunCmd {
+                    cmd: "echo YES".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+                else_body: vec![Step::RunCmd {
+                    cmd: "echo NO".into(),
+                    timeout: None,
+                    detached: false,
+                }],
+            }],
+            &c,
+        );
+        let Signal::Fault(msg) = signal else {
+            panic!("expected a fault, got {signal:?}");
+        };
+        assert!(msg.contains("AFKD_SCRATCH_DIR"), "{msg}");
+        assert!(p.commands.seen().is_empty(), "neither branch may run");
+    }
+
+    #[test]
+    fn no_construct_leaves_a_literal_env_ref_at_run_time() {
+        // One body exercising EVERY late-bound
+        // construct — the six fs verbs, an awaited and a detached `run_cmd`, both
+        // `run_agent` prompt forms, an `in_env` value, and a guard — asserts over the
+        // union of every observable surface (the command log, the child env, the worker
+        // task's prompt, the recorded fs paths, every narration line, every trace node
+        // label) that no `@{env:` literal survives and each carries the real run dir.
+        //
+        // The boundary this deliberately does NOT cover: **identifier** positions (a
+        // `run_workflow`/`run_agent`/`in_sandbox` name, an `in_worktree` revision, a
+        // binding's name) are resolved against config registries at load, so a run-time
+        // env value there is meaningless and is left alone by design.
+        use std::sync::Mutex;
+        struct CapturingWorker(Mutex<Vec<WorkerTask>>);
+        impl Worker for CapturingWorker {
+            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                self.0.lock().unwrap().push(task.clone());
+                Ok(RunOutcome::finished())
+            }
+        }
+        let worker = CapturingWorker(Mutex::new(Vec::new()));
+        let mut p = Parts::new();
+        p.agents = vec![agent("planner")];
+        // A realistic scratch tree: a unicode, spaced directory and a composite file.
+        p.fs.mkdir(RUN_DIR);
+        p.fs.mkdir(format!("{RUN_DIR}/résumé dir"));
+        p.fs.put(format!("{RUN_DIR}/résumé dir/design.ok"), "");
+        p.fs.put(format!("{RUN_DIR}/prompt.md"), "read the card");
+        p.commands.push(CommandStatus::ok()); // guard leaf
+        p.commands.push(CommandStatus::ok()); // awaited body command
+        p.commands.push_spawn(true);
+        let body = vec![
+            Step::PathExists {
+                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+            },
+            Step::IsFile {
+                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+            },
+            Step::IsDir {
+                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+            },
+            Step::CreateDir {
+                path: "@{env:AFKD_SCRATCH_DIR}/out-@{env:AFKD_INSTANCE}".into(),
+                props: SettingsTree::default(),
+            },
+            Step::DeleteFile {
+                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                props: SettingsTree::default(),
+            },
+            Step::DeleteDir {
+                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                props: SettingsTree::default(),
+            },
+            run_agent(
+                "planner",
+                Prompt::Inline("write to @{env:AFKD_SCRATCH_DIR}/plan.md".into()),
+            ),
+            run_agent(
+                "planner",
+                Prompt::File("@{env:AFKD_SCRATCH_DIR}/prompt.md".into()),
+            ),
+            Step::RunCmd {
+                cmd: "tail -F @{env:AFKD_SCRATCH_DIR}/run.log".into(),
+                timeout: None,
+                detached: true,
+            },
+        ];
+        let steps = vec![Step::InEnv {
+            bindings: vec![env_literal("OUT_DIR", "@{env:AFKD_SCRATCH_DIR}/out")],
+            body: vec![Step::If {
+                guard: leaf(Step::RunCmd {
+                    cmd: "test -d @{env:AFKD_SCRATCH_DIR}".into(),
+                    timeout: None,
+                    detached: false,
+                }),
+                body: {
+                    let mut b = body;
+                    b.push(Step::RunCmd {
+                        cmd: "cp @{env:AFKD_SCRATCH_DIR}/plan.md $OUT_DIR/".into(),
+                        timeout: None,
+                        detached: false,
+                    });
+                    b
+                },
+                else_body: vec![],
+            }],
+        }];
+
+        let interp = Interpreter::new(
+            &worker,
+            &p.commands,
+            &p.fs,
+            &p.worktrees,
+            &p.workflows,
+            &p.agents,
+            &p.process,
+            &p.clock,
+            &p.sandboxes,
+            &p.skill_prep,
+        );
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = std::sync::Arc::new(RecordingTrace(std::sync::Mutex::new(Vec::new())));
+        let c = run_ctx()
+            .with_narration(Some(crate::log::CapturedOutput {
+                sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+                prefix: std::sync::Arc::from(&b"[svc] "[..]),
+                node: None,
+            }))
+            .with_trace(TraceHandle::new(
+                std::sync::Arc::clone(&rec) as std::sync::Arc<dyn TraceSink>,
+                "svc",
+                std::sync::Arc::new(crate::logclock::EpochLogClock),
+            ));
+        assert_eq!(interp.run(&steps, &c), Signal::Proceed);
+
+        // The union of every surface a step's operand can be observed through.
+        let mut observed: Vec<String> = Vec::new();
+        observed.extend(p.commands.seen());
+        observed.extend(p.commands.detached_seen());
+        observed.extend(
+            p.commands
+                .extra_envs()
+                .iter()
+                .flat_map(|env| env.values().cloned()),
+        );
+        observed.extend(worker.0.lock().unwrap().iter().map(|t| t.prompt.clone()));
+        observed.extend(
+            p.fs.deleted()
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
+        observed.extend(captured.lock().unwrap().iter().cloned());
+        observed.extend(rec.0.lock().unwrap().iter().filter_map(|ev| match ev {
+            TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
+            TraceEvent::Closed { .. } => None,
+        }));
+
+        assert!(
+            observed.iter().any(|s| s.contains(RUN_DIR)),
+            "the resolved run dir must be observable: {observed:#?}"
+        );
+        for line in &observed {
+            assert!(
+                !line.contains("@{env:"),
+                "a literal env ref survived to run time: {line:?}"
+            );
+        }
     }
 
     /// A true `if`-guard emits the `-> true` decision arrow.
