@@ -928,20 +928,23 @@ pub enum ConfigError {
     /// [`Self::UnknownSandbox`]/[`Self::UnknownService`], which fire when the
     /// namespace is known but the name in it is not. Kind-scoped: `kind` names the
     /// registry judged (`sandbox`/`service`/`const`/`map`), so `bar` may be unknown
-    /// for sandboxes yet known for services. `suggestion` is unused this change
-    /// (segment-wise did-you-mean is step 4), reserved so the render arms treat it
-    /// like the sibling typo-faults.
+    /// for sandboxes yet known for services. At n segments `namespace` is the
+    /// **first unresolvable prefix** of the reference's namespace path and
+    /// `suggestion` its nearest sibling namespace (ADR-0073 §3/§4).
     #[error("unknown namespace `{namespace}` for {kind} `{name}` (line {line})")]
     UnknownNamespace {
         /// The registry judged: `sandbox`, `service`, `const`, or `map`.
         kind: &'static str,
         /// The bare name written after the `::`.
         name: String,
-        /// The unresolved namespace segment.
+        /// The unresolved namespace path: the shortest prefix that names nothing,
+        /// so everything above it is real (ADR-0073 §3).
         namespace: String,
         /// Line of the reference (`0` for an `in_sandbox`/service-`sandbox` ref,
         /// which carries no line of its own — matching [`Self::UnknownSandbox`]).
         line: usize,
+        /// The nearest sibling of `namespace` — a namespace at the same depth under
+        /// the same parent — or `None` when no sibling is a plausible typo.
         suggestion: Option<String>,
     },
 
@@ -1749,8 +1752,8 @@ mod tests {
             .suggestion(),
             Some("nightly"),
         );
-        // `UnknownNamespace` carries a suggestion slot too (step 4 fills it); a set
-        // value is exposed like every sibling typo-fault.
+        // `UnknownNamespace` carries a suggestion slot too (its nearest sibling
+        // namespace); a set value is exposed like every sibling typo-fault.
         assert_eq!(
             ConfigError::UnknownNamespace {
                 kind: "service",

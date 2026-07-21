@@ -21,7 +21,7 @@ use crate::model::{
     BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
     Service, Step, TopSetting, Workflow,
 };
-use crate::namespace::scope_chain;
+use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
 use crate::settings::SettingsValue;
@@ -725,9 +725,10 @@ fn bare_of<'a>(full: &'a str, ns: &str) -> &'a str {
 ///
 /// A **qualified** `ns::bare` reference resolves to the exact def with that full
 /// literal in namespace `ns` — no fallback, at any depth (§2: a qualified reference
-/// is absolute). The namespace is everything before the **last** `::`. If `ns` names
-/// no def at all, the namespace itself is unknown; if it names some but not this one,
-/// the name is.
+/// is absolute). The namespace is everything before the **last** `::`. If some prefix
+/// of `ns` names no node — no def sits at it or beneath it — that **first unresolvable
+/// prefix** is the unknown namespace (ADR-0073 §3); if every prefix is a real node but
+/// no def has this full literal, the name is unknown.
 ///
 /// An **unqualified** reference **walks outward**: it matches a def by bare name in
 /// the enclosing namespace, then in each shorter enclosing prefix, and finally a
@@ -743,13 +744,19 @@ fn resolve_name(reference: &str, enclosing_ns: &str, defs: &[(&str, &str)]) -> N
         {
             return NameResolution::Found(reference.to_string());
         }
-        if defs.iter().any(|(_, def_ns)| *def_ns == ns) {
-            return NameResolution::UnknownName;
+        // `defs` is a small per-call slice, so the node oracle is a linear `is_under`
+        // scan here where `consts.rs` can afford a prefix-closed set. A def sitting
+        // exactly in `ns` makes every prefix of `ns` a node, so the old
+        // "some def is in `ns`" hit is subsumed by the `None` arm.
+        if let Some(bad) =
+            first_unknown_prefix(ns, |p| defs.iter().any(|(_, def_ns)| is_under(def_ns, p)))
+        {
+            return NameResolution::UnknownNamespace {
+                namespace: bad.to_string(),
+                name: bare.to_string(),
+            };
         }
-        return NameResolution::UnknownNamespace {
-            namespace: ns.to_string(),
-            name: bare.to_string(),
-        };
+        return NameResolution::UnknownName;
     }
     // The outward walk: the nearest enclosing namespace holding the bare name wins,
     // out to the global rung (where `bare_of(full, "")` is the full literal, so the
@@ -847,7 +854,8 @@ fn reject_unknown_sandbox_name(
             namespace,
             name: bare,
         } => {
-            let suggestion = nearest_namespace(&namespace, sandboxes.iter().map(|s| &s.namespace));
+            let suggestion =
+                nearest_sibling(&namespace, sandboxes.iter().map(|s| s.namespace.as_str()));
             errors.push(ConfigError::UnknownNamespace {
                 kind: "sandbox",
                 name: bare,
@@ -858,24 +866,6 @@ fn reject_unknown_sandbox_name(
             });
         }
     }
-}
-
-/// The nearest declared namespace to a bare `namespace` segment, over the distinct
-/// non-empty namespaces `defs` declares (ADR-0072 §8; step 4). A bare-token
-/// `suggest::nearest`, so it hints the namespace alone — never a whole `ns::name` —
-/// matching the const/map path in `consts.rs`. Candidates are sorted for a
-/// deterministic tie-break.
-fn nearest_namespace<'a>(
-    namespace: &str,
-    defs: impl Iterator<Item = &'a String>,
-) -> Option<String> {
-    let mut cands: Vec<&str> = defs
-        .map(String::as_str)
-        .filter(|ns| !ns.is_empty())
-        .collect();
-    cands.sort_unstable();
-    cands.dedup();
-    crate::suggest::nearest(namespace, &cands)
 }
 
 /// Walk `steps`, recording every `in_sandbox NAME` that references an undefined
@@ -1024,7 +1014,8 @@ fn check_lifecycle_step(
                 namespace,
                 name: bare,
             } => {
-                let suggestion = nearest_namespace(&namespace, names.iter().map(|(_, ns)| ns));
+                let suggestion =
+                    nearest_sibling(&namespace, names.iter().map(|(_, ns)| ns.as_str()));
                 errors.push(ConfigError::UnknownNamespace {
                     kind: "service",
                     name: bare,
@@ -2121,6 +2112,44 @@ mod tests {
             NameResolution::UnknownNamespace {
                 namespace: "foo".to_string(),
                 name: "x".to_string(),
+            },
+        );
+    }
+
+    /// ADR-0073 §3 on this surface: the blamed namespace is the **first prefix that
+    /// names no node**, where a node is any namespace some def sits at *or beneath*.
+    #[test]
+    fn resolve_name_blames_the_first_unresolvable_prefix() {
+        let defs = [("a::b::c::prep", "a::b::c"), ("a::sib::prep", "a::sib")];
+        // `a` and `a::b` are real (defs sit beneath them), so the middle typo is
+        // blamed — the real prefixes above it are not, and neither is the whole path.
+        assert_eq!(
+            resolve_name("a::bb::prep", "", &defs),
+            NameResolution::UnknownNamespace {
+                namespace: "a::bb".to_string(),
+                name: "prep".to_string(),
+            },
+        );
+        // A first-segment typo blames one segment, however deep the reference.
+        assert_eq!(
+            resolve_name("aa::b::c::prep", "", &defs),
+            NameResolution::UnknownNamespace {
+                namespace: "aa".to_string(),
+                name: "prep".to_string(),
+            },
+        );
+        // A real-but-def-less intermediate namespace is a node: the reference is an
+        // unknown *name*, not an unknown namespace.
+        assert_eq!(
+            resolve_name("a::b::prep", "", &defs),
+            NameResolution::UnknownName,
+        );
+        // A namespace that merely shares a *segment prefix* is not an ancestor.
+        assert_eq!(
+            resolve_name("ab::prep", "", &defs),
+            NameResolution::UnknownNamespace {
+                namespace: "ab".to_string(),
+                name: "prep".to_string(),
             },
         );
     }

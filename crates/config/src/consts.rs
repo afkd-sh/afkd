@@ -75,7 +75,7 @@ use std::path::{Path, PathBuf};
 use crate::env::EnvLookup;
 use crate::error::ConfigError;
 use crate::model::{Guard, LifecycleTarget, Prompt, Step};
-use crate::namespace::scope_chain;
+use crate::namespace::{self, scope_chain};
 use crate::raw::RawConfig;
 use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
@@ -103,23 +103,25 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     let defs = collect_defs(raw, &mut errors);
     // The defined names, for `did you mean …?` suggestions on an undefined ref.
     let names: Vec<&str> = defs.keys().map(String::as_str).collect();
-    // The namespaces some `const` / some `map` declares (ADR-0072 §8): a qualified
-    // `@ns::…` reference is `UnknownNamespace` unless the leading segment is a member
-    // of the matching per-kind registry. Kind-scoped, exactly as step 2's
-    // sandbox/service registries — `foo` may host a const yet no map.
+    // The namespace *nodes* some `const` / some `map` declares (ADR-0072 §8): a
+    // qualified `@ns::…` reference is `UnknownNamespace` from its first prefix that
+    // is not a member of the matching per-kind registry (ADR-0073 §3). Kind-scoped,
+    // exactly as step 2's sandbox/service registries — `foo` may host a const yet no
+    // map. **Prefix-closed** (`namespace::prefixes`), because an intermediate
+    // namespace is a real node even when it holds no def directly: with only
+    // `const a::b::X`, both `a` and `a::b` exist. At depth ≤ 1 a path has no proper
+    // prefixes, so the closure is the identity and one-level configs are unaffected.
     // Owned (not borrowed from `raw`) so the sets coexist with phase 3's `&mut raw`
     // walk, exactly as `collect_maps` snapshots the map namespace.
     let const_namespaces: HashSet<String> = raw
         .consts
         .iter()
-        .map(|c| c.item.namespace.clone())
-        .filter(|ns| !ns.is_empty())
+        .flat_map(|c| namespace::prefixes(&c.item.namespace).map(str::to_string))
         .collect();
     let map_namespaces: HashSet<String> = raw
         .maps
         .iter()
-        .map(|m| m.item.namespace.clone())
-        .filter(|ns| !ns.is_empty())
+        .flat_map(|m| namespace::prefixes(&m.item.namespace).map(str::to_string))
         .collect();
     // Each const's declaration point in merged order (first occurrence wins on a
     // duplicate name, matching `collect_defs`), so phase 3 can reject a body reference
@@ -334,13 +336,14 @@ enum Lookup {
     UnknownNamespace {
         /// The registry judged: `"const"` or `"map"`.
         kind: &'static str,
-        /// The unresolved namespace segment (before the `::`).
+        /// The unresolved namespace path: the first prefix (of the path before the
+        /// last `::`) that names no node (ADR-0073 §3).
         namespace: String,
         /// The bare name written after the `::` (the const name, or the map name).
         name: String,
-        /// The nearest declared namespace of `kind`, when `namespace` is a
-        /// plausible typo (ADR-0072 §8; step 4). A bare-segment `nearest`, so it
-        /// hints the namespace alone, never a whole `ns::name`.
+        /// The nearest sibling namespace of `kind`, when `namespace` is a plausible
+        /// typo (ADR-0072 §8, ADR-0073 §3/§4). A namespace-only hint, never a whole
+        /// `ns::name`.
         suggestion: Option<String>,
     },
     /// A `@{run:…}` reference to the finishing run's facts (ADR-0064) — a **reserved**
@@ -693,12 +696,12 @@ impl Resolver for MapResolver<'_> {
         // `env:`/`run:`/`MAP:` forms stay reserved.
         match classify_ns(name) {
             NsForm::Const { ns, bare } => {
-                if !self.const_namespaces.contains(ns) {
+                if let Some(bad) = unknown_prefix(ns, self.const_namespaces) {
                     return Lookup::UnknownNamespace {
                         kind: "const",
-                        namespace: ns.to_string(),
+                        namespace: bad.to_string(),
                         name: bare.to_string(),
-                        suggestion: nearest_namespace(ns, self.const_namespaces),
+                        suggestion: sibling_hint(bad, self.const_namespaces),
                     };
                 }
                 // Known namespace: resolve the full literal `name` through the const
@@ -708,12 +711,12 @@ impl Resolver for MapResolver<'_> {
                 return self.resolve_const(name, site.order);
             }
             NsForm::Map { ns, map, key } => {
-                if !self.map_namespaces.contains(ns) {
+                if let Some(bad) = unknown_prefix(ns, self.map_namespaces) {
                     return Lookup::UnknownNamespace {
                         kind: "map",
-                        namespace: ns.to_string(),
+                        namespace: bad.to_string(),
                         name: map.to_string(),
-                        suggestion: nearest_namespace(ns, self.map_namespaces),
+                        suggestion: sibling_hint(bad, self.map_namespaces),
                     };
                 }
                 // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`).
@@ -894,16 +897,18 @@ impl DefResolver<'_> {
         // stays `Undefined` (a `@{M:k}` in a const value is `UndefinedConst` today,
         // matched here).
         let is_plain = match classify_ns(name) {
-            NsForm::Const { ns, bare } if !self.const_namespaces.contains(ns) => {
-                return Lookup::UnknownNamespace {
-                    kind: "const",
-                    namespace: ns.to_string(),
-                    name: bare.to_string(),
-                    suggestion: nearest_namespace(ns, self.const_namespaces),
-                };
+            NsForm::Const { ns, bare } => {
+                if let Some(bad) = unknown_prefix(ns, self.const_namespaces) {
+                    return Lookup::UnknownNamespace {
+                        kind: "const",
+                        namespace: bad.to_string(),
+                        name: bare.to_string(),
+                        suggestion: sibling_hint(bad, self.const_namespaces),
+                    };
+                }
+                false // qualified const: skip the env/run leaf checks
             }
             NsForm::Map { .. } | NsForm::Malformed => return Lookup::Undefined,
-            NsForm::Const { .. } => false, // qualified const: skip the env/run leaf checks
             NsForm::Plain => true,
         };
         if is_plain {
@@ -1299,9 +1304,9 @@ fn undefined_map_key_finding(
 }
 
 /// A finding for a qualified `@ns::…` reference whose namespace no definition of the
-/// resolved kind declares (ADR-0072 §8), located at the reference. `suggestion` is the
-/// nearest declared namespace of `kind`, computed by the resolver that holds the
-/// registry (step 4).
+/// resolved kind declares (ADR-0072 §8), located at the reference. `namespace` is the
+/// first unresolvable prefix and `suggestion` its nearest sibling (ADR-0073 §3),
+/// both computed by the resolver that holds the registry.
 fn unknown_namespace_finding(
     kind: &'static str,
     namespace: String,
@@ -1321,13 +1326,17 @@ fn unknown_namespace_finding(
     }
 }
 
-/// The nearest declared namespace to a bare namespace segment `ns`, over the `kind`
-/// registry — a bare-token `suggest::nearest`, so it hints the namespace alone
-/// (ADR-0072 §8: `UnknownNamespace` names the namespace, never a whole `ns::name`).
-fn nearest_namespace(ns: &str, namespaces: &HashSet<String>) -> Option<String> {
-    let mut cands: Vec<&str> = namespaces.iter().map(String::as_str).collect();
-    cands.sort_unstable(); // deterministic tie-break over a HashSet's arbitrary order
-    suggest::nearest(ns, &cands)
+/// The prefix of `ns` to blame for an unknown namespace (ADR-0073 §3), judged
+/// against a **prefix-closed** per-kind registry so membership is the node oracle.
+fn unknown_prefix<'a>(ns: &'a str, namespaces: &HashSet<String>) -> Option<&'a str> {
+    namespace::first_unknown_prefix(ns, |prefix| namespaces.contains(prefix))
+}
+
+/// The hint for a blamed namespace prefix, over the `kind` registry — the nearest
+/// **sibling** namespace, so it names a namespace alone and never a whole `ns::name`
+/// (ADR-0072 §8, ADR-0073 §3/§4).
+fn sibling_hint(blamed: &str, namespaces: &HashSet<String>) -> Option<String> {
+    namespace::nearest_sibling(blamed, namespaces.iter().map(String::as_str))
 }
 
 /// A finding for a list const used where a single value is required.
@@ -2760,6 +2769,118 @@ mod tests {
     }
 
     #[test]
+    fn a_deep_unknown_namespace_blames_the_first_unresolvable_prefix() {
+        // The registry is prefix-closed, so `a` and `a::b` are real nodes even
+        // though only their descendants hold consts, and the fault names the
+        // first step that is *not* real.
+        let o = collect(
+            "const a::b::name \"n\"\n\
+             const a::b::deep::X \"x\"\n\
+             const a::sib::name \"s\"\n\
+             const top::X \"t\"\n\
+             service s { trigger interval { every 1h } run { \
+             run_cmd \"@a::b::typo::x\"\n\
+             run_cmd \"@a::b::nmae\"\n\
+             run_cmd \"@a::bb::name\"\n\
+             run_cmd \"@aa::b::name\"\n\
+             run_cmd \"@a::Y\" } }",
+        );
+        let unknown_ns = |ns: &str| match &find(
+            &o,
+            |e| matches!(e, ConfigError::UnknownNamespace { namespace, .. } if namespace == ns),
+        )
+        .error
+        {
+            ConfigError::UnknownNamespace {
+                name, suggestion, ..
+            } => (name.clone(), suggestion.clone()),
+            other => panic!("expected UnknownNamespace for {ns}, got {other:?}"),
+        };
+
+        // `a` and `a::b` are real, so `a::b::typo` is blamed — not the bare
+        // segment, not the whole path. Its only sibling (`a::b::deep`) is four edits
+        // away, so no hint is invented.
+        let (name, suggestion) = unknown_ns("a::b::typo");
+        assert_eq!(name, "x", "the bare tail is unchanged");
+        assert_eq!(suggestion, None);
+        // A typo in the *last* segment is not a namespace fault at all — the
+        // namespace resolves, and the undefined name hints the whole corrected path.
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UndefinedConst { name, suggestion, .. }
+                    if name == "a::b::nmae" && suggestion.as_deref() == Some("a::b::name")
+            )),
+            "{:?}",
+            o.errors,
+        );
+        // A typo in a *middle* segment blames that prefix and hints its sibling
+        // — a namespace, never a whole `ns::name`.
+        assert_eq!(unknown_ns("a::bb"), ("name".into(), Some("a::b".into())));
+        // A typo in the *first* segment blames one segment and hints the
+        // nearest top-level namespace; `top` is far, so `a` wins.
+        assert_eq!(unknown_ns("aa"), ("name".into(), Some("a".into())));
+        // A reference into a real-but-def-less intermediate namespace is the
+        // ordinary undefined-name fault: everything in `a::Y`'s namespace is real.
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UndefinedConst { name, .. } if name == "a::Y"
+            )),
+            "{:?}",
+            o.errors,
+        );
+        assert_eq!(
+            o.errors
+                .iter()
+                .filter(|f| matches!(&f.error, ConfigError::UnknownNamespace { .. }))
+                .count(),
+            3,
+            "exactly the three deep namespace faults: {:?}",
+            o.errors,
+        );
+    }
+
+    #[test]
+    fn a_deep_map_namespace_is_judged_against_the_map_registry_alone() {
+        // The map arm folds the same §3 walk, still kind-scoped: `ax::b` is a real
+        // *const* node and no map node at all, so the map reference is blamed at its
+        // very first segment and hinted from the map registry's top level.
+        let o = collect(
+            "const ax::b::X \"x\"\n\
+             map ap::COLORS { primary \"#fff\" }\n\
+             map ap::deep::GLYPH { star \"★\" }\n\
+             service s { trigger interval { every 1h } run { \
+             run_cmd \"@{ax::b::COLORS:primary}\"\n\
+             run_cmd \"@{ap::dep::GLYPH:star}\" } }",
+        );
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UnknownNamespace { kind, namespace, name, suggestion, .. }
+                    if *kind == "map"
+                        && namespace == "ax"
+                        && name == "COLORS"
+                        && suggestion.as_deref() == Some("ap")
+            )),
+            "{:?}",
+            o.errors,
+        );
+        // …and a deep map namespace typo blames the prefix and hints its sibling.
+        assert!(
+            o.errors.iter().any(|f| matches!(
+                &f.error,
+                ConfigError::UnknownNamespace { kind, namespace, suggestion, .. }
+                    if *kind == "map"
+                        && namespace == "ap::dep"
+                        && suggestion.as_deref() == Some("ap::deep")
+            )),
+            "{:?}",
+            o.errors,
+        );
+    }
+
+    #[test]
     fn a_cross_namespace_reference_cycle_faults_at_load() {
         // A cycle across namespaces is a load-time `ConstCycle` (never a runtime
         // surprise) — cycle detection keys by the full literal, so `foo::A` ⇄ `bar::B`
@@ -2831,13 +2952,14 @@ mod tests {
         // Nesting is uncapped (ADR-0073 §1), so `a::b::c` is no longer malformed: it is
         // a well-formed reference into the namespace `a::b`, which this const-free
         // config never declares — an honest `UnknownNamespace`, not a literal survivor.
-        // (Which prefix gets blamed is step 3's business; this only pins the class.)
+        // The blamed prefix is `a` (ADR-0073 §3): with no const at all, the very first
+        // segment already names nothing, so there is nothing real to walk past.
         let o =
             collect("service s { trigger interval { every 1h } run { run_cmd \"@{a::b::c}\" } }");
         assert!(
             o.errors.iter().any(|f| matches!(
                 &f.error,
-                ConfigError::UnknownNamespace { namespace, .. } if namespace == "a::b"
+                ConfigError::UnknownNamespace { namespace, .. } if namespace == "a"
             )),
             "expected UnknownNamespace for a deep reference: {:?}",
             o.errors,

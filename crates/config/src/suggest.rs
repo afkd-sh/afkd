@@ -14,18 +14,19 @@ const MAX_DISTANCE: usize = 2;
 /// match. Ties resolve to the earliest candidate, keeping the choice
 /// deterministic.
 ///
-/// When `input` is a qualified `ns::name` token (exactly one `::`, both
-/// segments non-empty), the comparison is segment-wise (ADR-0072 §8): a
-/// candidate only matches when one segment is exact and the other is a
-/// within-bound typo, so a single-segment slip earns a hint the flat distance
-/// would refuse and a cross-namespace name typo is refused. Every other input
+/// When `input` is a qualified token (two or more `::`-separated non-empty
+/// segments), the comparison is segment-wise (ADR-0072 §8, generalised to n
+/// segments by ADR-0073 §4): a candidate only matches when it has the **same
+/// segment count** and at most one segment differs, that one a within-bound
+/// typo. So a single-segment slip at any depth earns a hint the flat distance
+/// would refuse, while a cross-namespace name typo is refused. Every other input
 /// takes the flat path unchanged.
 pub fn nearest(input: &str, candidates: &[&str]) -> Option<String> {
     if input.is_empty() {
         return None;
     }
-    if let Some((ns, name)) = split_qualified(input) {
-        return nearest_qualified(ns, name, candidates);
+    if let Some(segments) = split_segments(input) {
+        return nearest_segmented(&segments, candidates);
     }
     let limit = bound(input);
     candidates
@@ -42,38 +43,49 @@ fn bound(segment: &str) -> usize {
     MAX_DISTANCE.min(segment.chars().count().saturating_sub(1))
 }
 
-/// Split `input` into `(namespace, name)` iff it is exactly one `::` with both
-/// segments non-empty; otherwise `None` (a bare token, or a malformed one).
-fn split_qualified(input: &str) -> Option<(&str, &str)> {
-    let (ns, name) = input.split_once("::")?;
-    if ns.is_empty() || name.is_empty() || name.contains("::") {
+/// Split `input` into its `::`-separated segments iff there are **two or more**
+/// and every one is non-empty; otherwise `None` (a bare token, or a malformed
+/// one such as `a::b::` or `::a`).
+fn split_segments(input: &str) -> Option<Vec<&str>> {
+    let segments: Vec<&str> = input.split("::").collect();
+    if segments.len() < 2 || segments.iter().any(|s| s.is_empty()) {
         return None;
     }
-    Some((ns, name))
+    Some(segments)
 }
 
-/// The segment-wise match for a qualified `ns_in::name_in` input. A candidate
-/// scores only when it too is qualified and exactly one segment is exact while
-/// the other is a within-bound typo (or both are exact, score 0); a candidate
-/// with both segments differing, or one that is bare, is skipped. Min score
-/// wins, earliest candidate on a tie, and the whole candidate string is returned
-/// so the hint reads `foo::builder`.
-fn nearest_qualified(ns_in: &str, name_in: &str, candidates: &[&str]) -> Option<String> {
+/// The segment-wise match for a qualified input, over its `segments`. A candidate
+/// scores only when it too is qualified with the **same segment count** and at
+/// most one segment differs, that one within its own [`bound`]; the score is that
+/// distance (all segments exact scores 0). A candidate with two segments
+/// differing, a different arity, or a bare one is skipped. Min score wins,
+/// earliest candidate on a tie, and the whole candidate string is returned so the
+/// hint reads `foo::builder`.
+///
+/// Same arity only is ADR-0073 §4: `a::b` is not a typo of `a::b::c` but a
+/// structurally different name, and proposing one for the other would propose a
+/// different depth of config as a spelling fix.
+fn nearest_segmented(segments: &[&str], candidates: &[&str]) -> Option<String> {
     candidates
         .iter()
         .filter_map(|candidate| {
-            let (cns, cname) = split_qualified(candidate)?;
-            let score = if cns == ns_in && cname == name_in {
-                0
-            } else if cns == ns_in {
-                let d = levenshtein(name_in, cname);
-                (d <= bound(name_in)).then_some(d)?
-            } else if cname == name_in {
-                let d = levenshtein(ns_in, cns);
-                (d <= bound(ns_in)).then_some(d)?
-            } else {
+            let cand = split_segments(candidate)?;
+            if cand.len() != segments.len() {
                 return None;
-            };
+            }
+            // A non-zero score *is* the "one segment already differed" flag: a
+            // differing segment that survives its bound scores at least 1.
+            let mut score = 0;
+            for (input, cand) in segments.iter().zip(&cand) {
+                if input == cand {
+                    continue;
+                }
+                let d = levenshtein(input, cand);
+                if score != 0 || d > bound(input) {
+                    return None;
+                }
+                score = d;
+            }
             Some((*candidate, score))
         })
         .min_by_key(|&(_, score)| score)
@@ -186,5 +198,71 @@ mod tests {
     fn bare_namespace_typo_hints_the_namespace() {
         // `fooo` → `foo`.
         assert_eq!(nearest("fooo", &["foo", "bar"]).as_deref(), Some("foo"));
+    }
+
+    #[test]
+    fn deep_typo_in_any_single_segment_hints_the_whole_path() {
+        // ADR-0073 §4 at n=3: the slip may sit in the last, a middle, or the
+        // first segment — each is one within-bound segment edit, and the hint is
+        // always the whole corrected path.
+        const CANDS: &[&str] = &["a::b::name", "other::b::name"];
+        assert_eq!(nearest("a::b::nmae", CANDS).as_deref(), Some("a::b::name"));
+        assert_eq!(nearest("a::bb::name", CANDS).as_deref(), Some("a::b::name"));
+        assert_eq!(nearest("aa::b::name", CANDS).as_deref(), Some("a::b::name"));
+        // Exact wins over a near miss regardless of candidate order (score 0).
+        assert_eq!(
+            nearest("other::b::name", CANDS).as_deref(),
+            Some("other::b::name"),
+        );
+    }
+
+    #[test]
+    fn deep_two_segments_wrong_earns_no_hint() {
+        // The n-segment form of `qualified_both_segments_wrong_earns_no_hint`:
+        // one slip is a typo, two are a different name.
+        assert_eq!(nearest("aa::bb::name", &["a::b::name"]), None);
+        assert_eq!(nearest("a::bb::nmae", &["a::b::name"]), None);
+    }
+
+    #[test]
+    fn deep_suggestions_never_cross_arity() {
+        // §4's *same arity only* rule, both directions: a shallower and a deeper
+        // candidate are structurally different names, not typos.
+        assert_eq!(nearest("a::b::c", &["a::b"]), None);
+        assert_eq!(nearest("a::b", &["a::b::c"]), None);
+        // …and a bare candidate still never matches a deep input.
+        assert_eq!(nearest("a::b::c", &["abc"]), None);
+    }
+
+    #[test]
+    fn malformed_deep_input_takes_the_flat_path() {
+        // An empty segment anywhere means "not a qualified token", so these fall
+        // back to the flat distance — exactly as they did at one level, where
+        // `split_qualified` refused them too.
+        assert_eq!(nearest("a::b::", &["a::b::c"]).as_deref(), Some("a::b::c"));
+        assert_eq!(nearest("::a::b", &["a::b::c"]), None);
+        // `a:::b` splits into `a` and `:b` — two non-empty segments, so it is
+        // scored segment-wise, and `:b` is one edit from `b`.
+        assert_eq!(nearest("a:::b", &["a::b"]).as_deref(), Some("a::b"));
+    }
+
+    #[test]
+    fn deep_segments_are_bounded_per_segment_over_chars() {
+        // Non-ASCII segments: the bound counts `char`s, not bytes, so a one-char
+        // slip inside a wide segment is still one edit — and a two-char segment
+        // tightens to a bound of 1, refusing the two-edit miss.
+        assert_eq!(
+            nearest(
+                "räksmörgås::日本::étage",
+                &["räksmörgås::日木::étage", "räksmörgås::日本::etage"],
+            )
+            .as_deref(),
+            Some("räksmörgås::日木::étage"),
+        );
+        assert_eq!(
+            nearest("a::日本", &["a::日本語"]).as_deref(),
+            Some("a::日本語")
+        );
+        assert_eq!(nearest("a::日本", &["a::日本語版"]), None);
     }
 }
