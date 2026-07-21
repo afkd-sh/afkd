@@ -1176,10 +1176,22 @@ Paths must be **absolute** — relative paths are rejected. Policies compose by 
 **meet** algebra: nesting or attaching more only ever tightens the ceiling, never
 loosens it.
 
+**Naming the per-run scratch dir.** A `read_only`/`read_write` value may reference a
+**run-injected** env var — `@{env:AFKD_SCRATCH_DIR}`, `@{env:AFKD_INSTANCE}`,
+`@{env:AFKD_INSTANCE_COUNT}` — which afkd sets in the child environment at spawn, not in
+the daemon's own environment at load. Such a reference is **deferred**: it is left
+literal at load (so it is exempt from the absolute-path rule, since it is not yet a path)
+and resolved to the fire's real value when the spawn's policy is composed. Name the
+scratch dir with `read_write "@{env:AFKD_SCRATCH_DIR}"`. Today afkd *also* auto-binds the
+scratch dir read-write regardless, so omitting it still works — but `afkd validate` warns,
+nudging you to name it explicitly. Any *other* `@{env:NAME}` in a sandbox path resolves at
+load as usual (an unset one is an error at load).
+
 ```conf
 sandbox repo_only {
   network    none
   read_write "/path/to/repo"
+  read_write "@{env:AFKD_SCRATCH_DIR}"   # the per-run scratch dir, resolved at spawn
   read_only  "/usr" "/etc/ssl"
 }
 

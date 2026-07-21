@@ -52,6 +52,12 @@ pub(crate) const MAX_ICON_WIDTH: usize = 8;
 const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
+/// The env var naming the per-run scratch dir, injected into every child at spawn
+/// (`crates/engine/src/context.rs`). A sandbox names the scratch dir by referencing it
+/// as `read_write "@{env:AFKD_SCRATCH_DIR}"` — a deferred ref the composer late-binds
+/// (ADR-0011 §4.3); [`warn_unnamed_scratch_sandbox`] nudges a sandbox that omits it.
+const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+
 /// Validate the merged configuration and lower it into a [`Config`], returning it
 /// paired with any non-fatal [`ConfigWarning`]s (currently deprecated `service`-key
 /// spellings) the load raised.
@@ -96,8 +102,10 @@ pub(crate) fn validate_collecting(raw: RawConfig) -> LoadOutcome {
     reject_missing_required_blocks(&raw.missing_required, &mut matrix_findings);
     reject_empty_sandboxes(&raw.sandboxes, &mut matrix_findings);
     // The empty-workflow **nudge** (a warning, not a fault) is likewise validate-surface
-    // only, so the run path's warning stream is unchanged.
-    let matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
+    // only, so the run path's warning stream is unchanged. The unnamed-scratch nudge
+    // rides the same surface — a migration steer, not something to spam a daemon load.
+    let mut matrix_warnings = collect_empty_workflow_warnings(&raw.workflows);
+    warn_unnamed_scratch_sandbox(&raw.sandboxes, &mut matrix_warnings);
 
     let (cfg, mut errors, mut warnings) = collect_semantic(raw);
     // Append the matrix faults after the core semantic ones (the card sorts findings
@@ -1117,6 +1125,16 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
         for key in ["read_only", "read_write"] {
             for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
                 for path in entry_atoms(entry.value.as_ref()) {
+                    // A deferred `@{env:AFKD_SCRATCH_DIR}` ref (a run-injected var the
+                    // composer late-binds at spawn) is legal-but-not-yet-a-path: it
+                    // survives the const pass as a literal, so measuring its
+                    // absoluteness here would spuriously fault it (ADR-0011 §4.3). A
+                    // non-deferred `@{env:TYPO}` never reaches here as a value — it
+                    // already faulted `UndefinedEnv` in the const pass — so skipping
+                    // only the deferred tokens leaves the shape rule otherwise intact.
+                    if is_deferred_env_ref(path) {
+                        continue;
+                    }
                     if !Path::new(path).is_absolute() {
                         errors.push(Finding {
                             file: sb.file.clone(),
@@ -1130,6 +1148,55 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
                     }
                 }
             }
+        }
+    }
+}
+
+/// Whether `atom` carries a **deferred** `@{env:NAME}` reference — one to a
+/// run-injected var ([`crate::consts::RUN_INJECTED_ENV`]) the const pass leaves literal
+/// for the sandbox composer to late-bind (ADR-0011 §4.3). Matched by substring so a
+/// composite path like `@{env:AFKD_SCRATCH_DIR}/out` counts too, even though the shipped
+/// form is the bare token. Any other `@{env:…}` already resolved-or-faulted at load, so
+/// this recognises only the tokens that legitimately survive as literals.
+fn is_deferred_env_ref(atom: &str) -> bool {
+    crate::consts::RUN_INJECTED_ENV
+        .iter()
+        .any(|var| atom.contains(&format!("@{{env:{var}}}")))
+}
+
+/// Emit one [`ConfigWarning::SandboxOmitsScratch`] per top-level `sandbox` that does
+/// **not** name the per-run scratch dir in a `read_write` path. Every fire exports
+/// `AFKD_SCRATCH_DIR` and afkd still auto-binds the scratch dir read-write regardless
+/// (ADR-0011 §4.3), so this is a **non-fatal** migration nudge — the config loads and
+/// runs unchanged — steering the author to name it explicitly ahead of the follow-up
+/// change that removes the auto-bind. Static, off `raw.sandboxes`, the same locus as
+/// [`reject_relative_sandbox_paths`]. Read-only scratch is nonsensical, so only a
+/// `read_write` atom counts as naming it.
+///
+/// Only a sandbox that actually **confines the filesystem** (states a `read_only` or
+/// `read_write` grant) can sensibly name scratch, so a grant-less sandbox is skipped:
+/// an empty `sandbox { }` is already a fatal [`ConfigError::EmptySandbox`], and a
+/// network-only sandbox binds no paths — nudging either to name a path is noise.
+fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<ConfigWarning>) {
+    let token = format!("@{{env:{ENV_SCRATCH_DIR}}}");
+    for sb in sandboxes {
+        let confines_fs = sb.policy.has("read_only") || sb.policy.has("read_write");
+        if !confines_fs {
+            continue;
+        }
+        let names_scratch = sb
+            .policy
+            .entries()
+            .iter()
+            .filter(|e| e.key == "read_write")
+            .flat_map(|e| entry_atoms(e.value.as_ref()))
+            .any(|atom| atom == token);
+        if !names_scratch {
+            warnings.push(ConfigWarning::SandboxOmitsScratch {
+                sandbox: sb.name.clone(),
+                line: sb.line,
+                file: sb.file.clone(),
+            });
         }
     }
 }
@@ -2593,6 +2660,22 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_scratch_ref_is_not_measured_as_a_relative_path() {
+        // `read_write "@{env:AFKD_SCRATCH_DIR}"` survives the const pass as a
+        // literal (a run-injected var, late-bound at spawn), so the §4 absolute-path
+        // check must SKIP it — it is legal-but-deferred, not a relative path. The load
+        // succeeds; a composite `@{env:…}/sub` form is tolerated the same way.
+        let cfg = load(
+            r#"
+            sandbox scratch-rw { network none; read_write "@{env:AFKD_SCRATCH_DIR}" "@{env:AFKD_SCRATCH_DIR}/cache" }
+            workflow w { in_sandbox scratch-rw { run_cmd "true" } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sandboxes.len(), 1);
+    }
+
+    #[test]
     fn a_valueless_sandbox_path_key_contributes_no_atoms() {
         // A `read_only`/`read_write` written as a bare flag (no value) carries no path
         // atoms, so the absolute-path ban has nothing to check and the config loads —
@@ -3493,6 +3576,105 @@ mod tests {
             .warnings
             .iter()
             .any(|w| matches!(w, ConfigWarning::EmptyWorkflow { .. })));
+    }
+
+    #[test]
+    fn collecting_warns_a_sandbox_that_omits_scratch_but_stays_valid() {
+        // A sandbox that does NOT name the run scratch dir gets exactly one
+        // non-fatal `SandboxOmitsScratch` nudge — the config still lowers (auto-bind
+        // keeps it working this slice). Naming scratch explicitly suppresses the nudge.
+        let omitting = collect(
+            "sandbox repo-only { network none; read_write \"/repo\" }\n\
+             workflow w { in_sandbox repo-only { run_cmd \"true\" } }\n",
+        );
+        assert!(omitting.errors.is_empty(), "{:?}", omitting.errors);
+        assert!(omitting.config.is_some(), "still valid (auto-bind intact)");
+        let nudges: Vec<_> = omitting
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. }))
+            .collect();
+        assert_eq!(
+            nudges.len(),
+            1,
+            "exactly one nudge: {:?}",
+            omitting.warnings
+        );
+
+        let naming = collect(
+            "sandbox repo-only { network none; read_write \"/repo\" \"@{env:AFKD_SCRATCH_DIR}\" }\n\
+             workflow w { in_sandbox repo-only { run_cmd \"true\" } }\n",
+        );
+        assert!(naming.config.is_some());
+        assert!(
+            !naming
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "naming scratch suppresses the nudge: {:?}",
+            naming.warnings
+        );
+    }
+
+    #[test]
+    fn a_grant_less_sandbox_emits_no_scratch_nudge_only_an_empty_error() {
+        // A sandbox with no `read_only`/`read_write` grant confines no filesystem, so it
+        // cannot sensibly name scratch: the empty `{ }` block is already a fatal
+        // `EmptySandbox`, and a network-only sandbox binds no paths. Either way the
+        // scratch nudge must stay silent — nudging a block with zero fs grants is noise.
+        let empty = collect("sandbox a { }\nworkflow w { }\n");
+        assert!(
+            empty
+                .errors
+                .iter()
+                .any(|e| matches!(e.error, ConfigError::EmptySandbox { .. })),
+            "empty sandbox still faults: {:?}",
+            empty.errors
+        );
+        assert!(
+            !empty
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "no scratch nudge on a grant-less sandbox: {:?}",
+            empty.warnings
+        );
+
+        // A network-only sandbox is valid but binds no paths — still no nudge.
+        let net_only = collect(
+            "sandbox net { network none }\n\
+             workflow w { in_sandbox net { run_cmd \"true\" } }\n",
+        );
+        assert!(net_only.errors.is_empty(), "{:?}", net_only.errors);
+        assert!(
+            !net_only
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "no scratch nudge on a network-only sandbox: {:?}",
+            net_only.warnings
+        );
+    }
+
+    #[test]
+    fn scratch_nudge_is_validate_surface_only_not_the_run_path() {
+        // Mirrors the empty-workflow/matrix nudges: the migration steer rides the
+        // `validate` (collecting) surface, so a plain run/reload's warning stream is
+        // unchanged and a daemon load is not spammed. The first-`Err` `validate` path
+        // (via `load_with_warnings`) never emits it.
+        let (_cfg, warnings) = load_with_warnings(
+            r#"
+            sandbox repo-only { network none; read_write "/repo" }
+            workflow w { in_sandbox repo-only { run_cmd "true" } }
+            "#,
+        )
+        .unwrap();
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "the run path carries no scratch nudge: {warnings:?}"
+        );
     }
 
     #[test]

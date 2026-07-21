@@ -30,6 +30,7 @@
 //! (ADR-0006 §5 / ADR-0007 §5.1) — it carries an *opaque* stack, not interpreted
 //! keys. The engine reads nothing inside the policy; only `afkd-sandbox` does.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use afkd_config::SettingsTree;
@@ -74,6 +75,13 @@ pub struct SpawnDirs {
     /// subpaths of a backing store to carve out and why (ADR-0015 §6); the engine
     /// and the policy algebra stay blind to that decision.
     pub read_only_carveouts: Vec<PathBuf>,
+    /// The **child environment** the composer late-binds any deferred `@{env:NAME}`
+    /// sandbox path against (ADR-0011 §4.3): a `read_only`/`read_write` path that names
+    /// a run-injected var (`AFKD_SCRATCH_DIR`, …) resolves against this map at spawn,
+    /// not at config load. Plain carried data like the dirs above — the composer reads
+    /// it, the engine interprets nothing. **Empty ⇒ no deferral**: a path carrying no
+    /// deferred ref is untouched, so the default/no-policy spawn path is unchanged.
+    pub env: BTreeMap<String, String>,
 }
 
 impl SpawnDirs {
@@ -85,6 +93,7 @@ impl SpawnDirs {
             working_dir,
             granted_dirs,
             read_only_carveouts: Vec::new(),
+            env: BTreeMap::new(),
         }
     }
 
@@ -94,6 +103,15 @@ impl SpawnDirs {
     /// applies them after the read-write forcing.
     pub fn with_carveouts(mut self, read_only_carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = read_only_carveouts;
+        self
+    }
+
+    /// A copy of these structural dirs carrying `env` — the child environment the
+    /// composer late-binds a deferred `@{env:NAME}` sandbox path against (ADR-0011
+    /// §4.3). The spawn chokepoint hands the actual child env here so a named scratch
+    /// dir resolves to the current fire's path. Empty (the default) ⇒ no deferral.
+    pub fn with_env(mut self, env: BTreeMap<String, String>) -> Self {
+        self.env = env;
         self
     }
 }

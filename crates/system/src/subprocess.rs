@@ -176,6 +176,10 @@ impl SpawnSpec {
     fn spawn_dirs(&self) -> SpawnDirs {
         SpawnDirs::new(self.cwd.clone(), self.granted_dirs.clone())
             .with_carveouts(self.read_only_carveouts.clone())
+            // The child env so the composer late-binds a deferred `@{env:NAME}` sandbox
+            // path (e.g. `read_write "@{env:AFKD_SCRATCH_DIR}"`) to this fire's actual
+            // value at spawn (ADR-0011 §4.3), not to a frozen load-time literal.
+            .with_env(self.env.clone())
     }
 
     /// Build the real `Command` for this spec, applying `plan`'s launcher prefix:
@@ -816,6 +820,22 @@ mod tests {
         assert!(
             seen.lock().unwrap_or_else(|p| p.into_inner()).is_empty(),
             "the confiner is not consulted for an unsandboxed spawn"
+        );
+    }
+
+    #[test]
+    fn spawn_dirs_carry_the_child_env_for_late_binding() {
+        // ADR-0011 §4.3: the chokepoint hands the child env down on `SpawnDirs` so the
+        // composer can late-bind a deferred `@{env:AFKD_SCRATCH_DIR}` sandbox path to
+        // this fire's real scratch dir. Proves the spawn wiring carries it, not that the
+        // composer resolves it (that is the `afkd-sandbox` unit test's job).
+        let spec =
+            SpawnSpec::new("true").envs([("AFKD_SCRATCH_DIR", "/home/u/.afkd/runs/build/STAMP")]);
+        let dirs = spec.spawn_dirs();
+        assert_eq!(
+            dirs.env.get("AFKD_SCRATCH_DIR").map(String::as_str),
+            Some("/home/u/.afkd/runs/build/STAMP"),
+            "the composer receives the run's child env"
         );
     }
 

@@ -547,6 +547,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
     for line in open_bind_lines(warnings) {
         write_severity_line(out, &line)?;
     }
+    for line in sandbox_omits_scratch_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
     Ok(())
 }
 
@@ -746,6 +749,18 @@ pub(crate) fn open_bind_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
         .filter(|w| matches!(w, ConfigWarning::UnauthenticatedBind { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// Render each unnamed-scratch nudge ([`ConfigWarning::SandboxOmitsScratch`], ADR-0011
+/// §4.3) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
+/// sandbox that omits `read_write "@{env:AFKD_SCRATCH_DIR}"` validates *and* says out
+/// loud that scratch is auto-bound today and should be named. Mirrors [`open_bind_lines`].
+pub(crate) fn sandbox_omits_scratch_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. }))
         .map(|w| format!("  ⚠ {w}"))
         .collect()
 }
@@ -1822,6 +1837,29 @@ mod tests {
         );
         // A slice with no open bind contributes nothing (an unrelated warning is inert).
         assert!(open_bind_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    #[test]
+    fn sandbox_omits_scratch_lines_renders_the_variant() {
+        // A `SandboxOmitsScratch` renders as one self-contained `  ⚠ …` line whose text
+        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
+        // glyph — the warnings-only `✓` migration nudge (ADR-0011 §4.3).
+        let omit = ConfigWarning::SandboxOmitsScratch {
+            sandbox: "repo-only".to_string(),
+            line: 7,
+            file: std::path::PathBuf::from("/home/u/.afkd/afkd.conf"),
+        };
+        assert_eq!(
+            sandbox_omits_scratch_lines(&[omit]),
+            vec![
+                "  ⚠ /home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run \
+                 scratch dir — it is auto-bound today  → add `read_write \
+                 \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly"
+                    .to_string()
+            ]
+        );
+        // A slice with no unnamed-scratch sandbox contributes nothing.
+        assert!(sandbox_omits_scratch_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
     #[test]

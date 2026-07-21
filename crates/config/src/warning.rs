@@ -195,6 +195,22 @@ pub enum ConfigWarning {
         /// (like [`ConfigWarning::MapNamedReserved`]'s `file`).
         file: PathBuf,
     },
+    /// A top-level `sandbox` that does **not** name the per-run scratch dir in a
+    /// `read_write` path (ADR-0011 §4.3). afkd still auto-binds the scratch dir
+    /// read-write regardless, so this is a **non-fatal** migration nudge — the config
+    /// loads and runs unchanged — steering the author to name it explicitly as
+    /// `read_write "@{env:AFKD_SCRATCH_DIR}"` ahead of the follow-up change that removes
+    /// the auto-bind. Emitted statically off `raw.sandboxes` by [`crate::validate`],
+    /// reported against the `sandbox` block line.
+    SandboxOmitsScratch {
+        /// The sandbox's name (the `sandbox NAME { … }` header).
+        sandbox: String,
+        /// Line of the `sandbox` keyword.
+        line: usize,
+        /// The source file the `sandbox` block was written in, stamped through
+        /// `include`s (like [`ConfigWarning::UnauthenticatedBind`]'s `file`).
+        file: PathBuf,
+    },
 }
 
 /// A reserved `@{…}` namespace a top-level `map` can shadow (ADR-0061 §5,
@@ -296,7 +312,8 @@ impl ConfigWarning {
             | ConfigWarning::WeakWebhookId { file, line, .. }
             | ConfigWarning::MapNamedReserved { file, line, .. }
             | ConfigWarning::KeySteal { file, line, .. }
-            | ConfigWarning::UnauthenticatedBind { file, line, .. } => {
+            | ConfigWarning::UnauthenticatedBind { file, line, .. }
+            | ConfigWarning::SandboxOmitsScratch { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -318,7 +335,8 @@ impl ConfigWarning {
             | ConfigWarning::WeakWebhookId { file, .. }
             | ConfigWarning::MapNamedReserved { file, .. }
             | ConfigWarning::KeySteal { file, .. }
-            | ConfigWarning::UnauthenticatedBind { file, .. } => *file = source,
+            | ConfigWarning::UnauthenticatedBind { file, .. }
+            | ConfigWarning::SandboxOmitsScratch { file, .. } => *file = source,
         }
         self
     }
@@ -372,6 +390,9 @@ impl ConfigWarning {
                  unauthenticated"
                     .to_string()
             }
+            ConfigWarning::SandboxOmitsScratch { sandbox, .. } => {
+                format!("sandbox `{sandbox}` does not name the run scratch dir — it is auto-bound today")
+            }
         }
     }
 
@@ -417,6 +438,9 @@ impl ConfigWarning {
                 "anyone who can reach `listen` can attach; keep it on a trusted network \
                  (afkd speaks plaintext)"
                     .to_string()
+            }
+            ConfigWarning::SandboxOmitsScratch { .. } => {
+                "add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly".to_string()
             }
         }
     }
@@ -573,6 +597,17 @@ impl std::fmt::Display for ConfigWarning {
             // `listen` can attach; …` — the same body→fix shape as the other single-line
             // warnings.
             ConfigWarning::UnauthenticatedBind { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // An unnamed-scratch nudge reads `<file>:<line>  sandbox `s` does not name
+            // the run scratch dir — it is auto-bound today  → add `read_write
+            // "@{env:AFKD_SCRATCH_DIR}"` to name it explicitly` — the same body→fix shape
+            // as the other single-line warnings.
+            ConfigWarning::SandboxOmitsScratch { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -951,6 +986,36 @@ mod tests {
         );
         let restamped = w.with_source_file(PathBuf::from("other.conf"));
         assert_eq!(restamped.location(), "other.conf:12");
+    }
+
+    /// The unnamed-scratch nudge (ADR-0011 §4.3) names the sandbox in its body and the
+    /// explicit-naming fix in its `→` tail. Pins `location()`/`card_body()`/`card_fix()`
+    /// and the `Display` render, and re-stamps the file, mirroring the
+    /// `unauthenticated_bind` pair.
+    #[test]
+    fn sandbox_omits_scratch_renders() {
+        let w = ConfigWarning::SandboxOmitsScratch {
+            sandbox: "repo-only".to_string(),
+            line: 7,
+            file: PathBuf::from("/home/u/.afkd/afkd.conf"),
+        };
+        assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:7");
+        assert_eq!(
+            w.card_body(),
+            "sandbox `repo-only` does not name the run scratch dir — it is auto-bound today"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly"
+        );
+        assert_eq!(
+            w.to_string(),
+            "/home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run scratch dir \
+             — it is auto-bound today  → add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name \
+             it explicitly",
+        );
+        let restamped = w.with_source_file(PathBuf::from("other.conf"));
+        assert_eq!(restamped.location(), "other.conf:7");
     }
 
     /// The key-steal warning stamps its own source file at emit time (unlike the

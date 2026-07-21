@@ -250,6 +250,21 @@ const ENV_PREFIX: &str = "env:";
 /// substitutes it at run end (`afkd_engine::run_ref`).
 const RUN_PREFIX: &str = "run:";
 
+/// The environment variables afkd itself injects into **every** child it spawns
+/// (`AFKD_SCRATCH_DIR` = the per-run scratch dir, `AFKD_INSTANCE` /
+/// `AFKD_INSTANCE_COUNT` = the fire's copy index and total). A `@{env:NAME}`
+/// reference to one of these resolves at **spawn** against the run's child
+/// environment — the sandbox composer late-binds it (ADR-0011 §4.3) — not at config
+/// load against the daemon's own env, where the var is not yet set and a load-time
+/// resolve would both fault and freeze the wrong value. So this pass leaves such a
+/// reference **literal** ([`Lookup::Deferred`], like [`Lookup::Reserved`]'s `@{run:…}`
+/// survival) instead of faulting `UndefinedEnv`. Any *other* `@{env:…}` keeps today's
+/// load-time resolve (a typo still errors at load). The pass is location-blind, so the
+/// deferral is scoped by variable **name**, not by where the reference sits; only the
+/// sandbox composer actually resolves the surviving literal.
+pub(crate) const RUN_INJECTED_ENV: [&str; 3] =
+    ["AFKD_SCRATCH_DIR", "AFKD_INSTANCE", "AFKD_INSTANCE_COUNT"];
+
 /// The outcome of looking a const name up during substitution.
 enum Lookup {
     /// The name resolves to these `@`-free atoms.
@@ -299,6 +314,12 @@ enum Lookup {
     /// vendor settings parser owns its legality (a claim-time reference, an unknown
     /// key). This pass is vendor-blind (ADR-0006) and cannot judge either.
     Reserved,
+    /// An `@{env:NAME}` reference to a run-injected variable ([`RUN_INJECTED_ENV`]) —
+    /// left **literal** exactly like [`Lookup::Reserved`], never faulted here, because
+    /// afkd sets these vars in the child env at spawn, not in the daemon env at load.
+    /// The sandbox composer resolves the surviving literal against the run's child
+    /// environment (ADR-0011 §4.3); anywhere else it passes through unresolved.
+    Deferred,
     /// A **body** reference (usage surface) to a `const` declared later in merged order
     /// — a forward reference and a hard [`ConfigError::ConstReferencedBeforeDeclared`]
     /// (ADR-0051). Only ever raised for a `Some`-order site; a definition-side
@@ -314,6 +335,14 @@ enum Lookup {
 /// whole-atom reference (`as_ref_name` rejects the `:`).
 fn env_lookup(name: &str, env: &dyn EnvLookup) -> Option<Lookup> {
     let var = name.strip_prefix(ENV_PREFIX)?;
+    // A run-injected var (`AFKD_SCRATCH_DIR`, …) is set in the child env at spawn, not
+    // in the daemon env at load — so defer it (leave the ref literal) rather than
+    // resolve or fault against the wrong environment. The sandbox composer late-binds
+    // it. This runs *before* `env.get`, so a run-injected name never touches the
+    // daemon env; every other `@{env:…}` keeps today's load-time resolve/fault.
+    if RUN_INJECTED_ENV.contains(&var) {
+        return Some(Lookup::Deferred);
+    }
     Some(match env.get(var) {
         Some(value) => Lookup::Found(vec![value]),
         None => Lookup::UndefinedEnv(var.to_string()),
@@ -880,9 +909,9 @@ fn splice_atoms(
                     out.push(atom.clone());
                 }
                 Lookup::Cycle => out.push(atom.clone()),
-                // Unreachable for a whole atom (a `run:` name carries a `:`, so
+                // Unreachable for a whole atom (a `run:`/`env:` name carries a `:`, so
                 // `as_ref_name` rejects it); left literal for exhaustiveness (ADR-0064).
-                Lookup::Reserved => out.push(atom.clone()),
+                Lookup::Reserved | Lookup::Deferred => out.push(atom.clone()),
             },
             None => out.push(interpolate(atom, resolver, names, site, errors)),
         }
@@ -947,9 +976,9 @@ fn subst_scalar(
             )),
             Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
             Lookup::Cycle => {}
-            // Unreachable for a whole atom (a `run:` name carries a `:`); left literal
-            // for exhaustiveness — `*s` keeps its verbatim `@run:…` text (ADR-0064).
-            Lookup::Reserved => {}
+            // Unreachable for a whole atom (a `run:`/`env:` name carries a `:`); left
+            // literal for exhaustiveness — `*s` keeps its verbatim text (ADR-0064).
+            Lookup::Reserved | Lookup::Deferred => {}
         }
         return;
     }
@@ -1031,8 +1060,10 @@ fn interpolate(
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
                         // The real `@{run:KEY}` path (ADR-0064): reserved, left
                         // literal and **not** faulted, so the vendor sees it intact and
-                        // resolves it at run end against the run's facts.
-                        Lookup::Reserved => push_literal_ref(&mut out, &name),
+                        // resolves it at run end against the run's facts. A `@{env:NAME}`
+                        // to a run-injected var (`AFKD_SCRATCH_DIR`, …) survives the same
+                        // way, for the sandbox composer to late-bind at spawn.
+                        Lookup::Reserved | Lookup::Deferred => push_literal_ref(&mut out, &name),
                     }
                     i += 2 + rel + 1; // past the closing `}`
                 }
@@ -1737,6 +1768,53 @@ mod tests {
             "sandbox path should be expanded: {:?}",
             cfg.sandboxes[0]
         );
+    }
+
+    #[test]
+    fn a_run_injected_env_ref_defers_at_load_and_survives_literal() {
+        // `@{env:AFKD_SCRATCH_DIR}` names a var afkd injects into the child at
+        // spawn, not the daemon env at load — so the const pass DEFERS it, leaving the
+        // ref literal (no `UndefinedEnv`, no absolute-path fault) for the sandbox
+        // composer to late-bind. `load` pins nothing, so this holds whether or not the
+        // runner happens to export the var: deferral is unconditional, by name.
+        let cfg = load(
+            "sandbox box { network none; read_write \"@{env:AFKD_SCRATCH_DIR}\" }\n\
+             service s { sandbox box; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_write"),
+            vec!["@{env:AFKD_SCRATCH_DIR}"],
+            "the run-injected ref is left literal for the composer, not resolved at load"
+        );
+    }
+
+    #[test]
+    fn a_non_injected_env_ref_in_a_sandbox_still_resolves_or_faults_at_load() {
+        // The deferral is scoped to the run-injected set. Any OTHER `@{env:…}` in a
+        // sandbox path keeps today's load-time behaviour — it resolves when set, and a
+        // typo still faults `UndefinedEnv` when unset (never silently deferred).
+        let cfg = load_env(
+            "sandbox box { network none; read_write \"@{env:MY_ABS_DIR}\" }\n\
+             service s { sandbox box; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+            &[("MY_ABS_DIR", "/srv/abs")],
+        )
+        .unwrap();
+        assert_eq!(cfg.sandboxes[0].policy.list("read_write"), vec!["/srv/abs"]);
+
+        let err = load_env(
+            "sandbox box { network none; read_write \"@{env:MY_ABS_DIR}\" }\n\
+             service s { sandbox box; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+            &[],
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UndefinedEnv { name, .. } => assert_eq!(name, "MY_ABS_DIR"),
+            other => panic!("expected UndefinedEnv for a non-injected typo, got {other:?}"),
+        }
     }
 
     #[test]

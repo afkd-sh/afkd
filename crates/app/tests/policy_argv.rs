@@ -132,6 +132,41 @@ fn a_read_write_grant_binds_read_write() {
 }
 
 #[test]
+fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
+    // ADR-0011 §4.3 amendment: a `read_write "@{env:AFKD_SCRATCH_DIR}"` grant survives
+    // config load as a literal ref; the composer late-binds it against the fire's child
+    // env, so it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — not
+    // the literal `@{env:…}` text. Observed all the way through the compose→argv seam.
+    let dirs = SpawnDirs::new(None, Vec::new()).with_env(
+        [(
+            "AFKD_SCRATCH_DIR".to_string(),
+            "/home/u/.afkd/runs/build/260721-024129-card-1".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let argv = argv(
+        &stack(&[
+            ("network", scalar("none")),
+            ("read_write", scalar("@{env:AFKD_SCRATCH_DIR}")),
+        ]),
+        &dirs,
+    );
+    assert!(
+        has_flag_arg(
+            &argv,
+            "--bind",
+            "/home/u/.afkd/runs/build/260721-024129-card-1"
+        ),
+        "the named scratch dir binds read-write at its resolved path; argv={argv:?}"
+    );
+    assert!(
+        !argv.iter().any(|a| a.contains("@{env:")),
+        "no literal `@{{env:…}}` ref leaks into the argv; argv={argv:?}"
+    );
+}
+
+#[test]
 fn a_read_only_grant_binds_read_only() {
     let argv = argv(
         &stack(&[

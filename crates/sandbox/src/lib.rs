@@ -302,6 +302,12 @@ pub fn compose(
     let network = meet_network(&levels);
     let mut fs = meet_fs(&levels);
 
+    // §4.3: BEFORE forcing the structural dirs, late-bind any deferred `@{env:NAME}`
+    // path against the run's child env. A `read_write "@{env:AFKD_SCRATCH_DIR}"` reaches
+    // here as a literal `PathBuf` key (the config const pass deferred it); rewrite it to
+    // the real path, keeping the meet's mode. Fails closed on a missing var.
+    resolve_deferred_env_paths(&mut fs, &dirs.env)?;
+
     // §4.3: AFTER the fs meet, force the structural dirs to ReadWrite, overriding
     // whatever the meet produced for those paths. Never narrowable, at every level.
     force_structural_dirs(&mut fs, dirs);
@@ -549,6 +555,85 @@ fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
 /// as a read-only island inside its read-write parent — the security property
 /// (proven by the live escape test). The carry is **generic**: this layer names no
 /// VCS path; the worktree adapter chose the carve-outs (ADR-0015 §6).
+/// The `@{env:…}` reference prefix a deferred sandbox path carries (ADR-0011 §4.3),
+/// the same spelling the config const pass leaves literal for a run-injected var.
+const ENV_REF_OPEN: &str = "@{env:";
+
+/// Late-bind any deferred `@{env:NAME}` path in the composed `fs` map against the run's
+/// child `env` (ADR-0011 §4.3): a `read_only`/`read_write` path naming a run-injected
+/// var (`AFKD_SCRATCH_DIR`, …) survives the config const pass as a literal, so the meet
+/// keys it on that literal `PathBuf`; here we rewrite that key to the resolved path,
+/// preserving its [`FsMode`]. A path carrying **no** ref is untouched, so the common
+/// (and empty-`env`) case is byte-for-byte unchanged. Ancestor-before-descendant order
+/// is re-established by the `BTreeMap` on re-insert.
+///
+/// # Errors
+///
+/// A [`PolicyError`] (line `0` — the spawn-time env, not a source line) if a referenced
+/// var is absent from `env`: a named-but-unresolvable scratch dir **fails closed**
+/// rather than binding a literal `@{env:…}` path.
+fn resolve_deferred_env_paths(
+    fs: &mut BTreeMap<PathBuf, FsMode>,
+    env: &BTreeMap<String, String>,
+) -> Result<(), PolicyError> {
+    // Collect the deferred keys first so we can mutate the map without iterating it.
+    let deferred: Vec<PathBuf> = fs
+        .keys()
+        .filter(|p| p.to_string_lossy().contains(ENV_REF_OPEN))
+        .cloned()
+        .collect();
+    for key in deferred {
+        let literal = key.to_string_lossy();
+        let resolved = interpolate_env(&literal, env)?;
+        if let Some(mode) = fs.remove(&key) {
+            fs.insert(PathBuf::from(resolved), mode);
+        }
+    }
+    Ok(())
+}
+
+/// Interpolate `@{env:NAME}` occurrences in `path` from `env`, returning the resolved
+/// string. A sandbox path never needs the config layer's `@@{` escape (it names real
+/// filesystem paths, not literal `@{` text), so this handles only the plain
+/// `@{env:NAME}` form. An unterminated `@{env:` (no `}`) is left verbatim.
+///
+/// # Errors
+///
+/// A [`PolicyError`] if a referenced var is not in `env` — the fail-closed contract.
+fn interpolate_env(path: &str, env: &BTreeMap<String, String>) -> Result<String, PolicyError> {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find(ENV_REF_OPEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + ENV_REF_OPEN.len()..];
+        match after.find('}') {
+            Some(end) => {
+                let var = &after[..end];
+                match env.get(var) {
+                    Some(value) => out.push_str(value),
+                    None => {
+                        return Err(PolicyError::new(
+                            format!(
+                                "sandbox path references `@{{env:{var}}}`, but it is not set in \
+                                 the run environment"
+                            ),
+                            0,
+                        ));
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            // Unterminated `@{env:` — leave it verbatim and stop (no more refs).
+            None => {
+                out.push_str(&rest[at..]);
+                return Ok(out);
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     if let Some(working_dir) = &dirs.working_dir {
         fs.insert(working_dir.clone(), FsMode::ReadWrite);
@@ -652,6 +737,128 @@ mod tests {
                 fs_entry("/work", FsMode::ReadWrite),
             ]
         );
+    }
+
+    // --- deferred `@{env:…}` late-bind (ADR-0011 §4.3) ---------------------
+
+    /// A `SpawnDirs` carrying only the child `env` (no structural dirs), so a late-bind
+    /// test isolates the deferral from the auto-bind forcing.
+    fn env_only(pairs: &[(&str, &str)]) -> SpawnDirs {
+        SpawnDirs::default().with_env(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn deferred_scratch_ref_resolves_to_the_current_run_at_spawn() {
+        // A `read_write "@{env:AFKD_SCRATCH_DIR}"` reaches compose as a literal
+        // path; the composer late-binds it against the child env, so it lands as the
+        // fire's real scratch dir bound read-write — and re-firing with a different
+        // stamp resolves to the NEW dir (proves it is per-fire, not frozen at load).
+        let level = || attach(vec![("read_write", scalar("@{env:AFKD_SCRATCH_DIR}"), 2)]);
+
+        let a = compose_with_dirs(
+            vec![level()],
+            env_only(&[(
+                "AFKD_SCRATCH_DIR",
+                "/home/u/.afkd/runs/build/260721-024129-A",
+            )]),
+        );
+        assert_eq!(
+            a.fs,
+            vec![fs_entry(
+                "/home/u/.afkd/runs/build/260721-024129-A",
+                FsMode::ReadWrite
+            )],
+            "the literal ref is gone; the resolved scratch dir is bound rw"
+        );
+
+        let b = compose_with_dirs(
+            vec![level()],
+            env_only(&[(
+                "AFKD_SCRATCH_DIR",
+                "/home/u/.afkd/runs/build/260721-030000-B",
+            )]),
+        );
+        assert_eq!(
+            b.fs,
+            vec![fs_entry(
+                "/home/u/.afkd/runs/build/260721-030000-B",
+                FsMode::ReadWrite
+            )],
+            "a second fire resolves to its own stamp, not the first"
+        );
+    }
+
+    #[test]
+    fn deferred_ref_inside_a_composite_path_interpolates() {
+        // The shipped form is the bare token, but a composite `@{env:…}/sub` path must
+        // interpolate too — the ref is a substring, not the whole atom.
+        let rp = compose_with_dirs(
+            vec![attach(vec![(
+                "read_only",
+                scalar("@{env:AFKD_SCRATCH_DIR}/cache"),
+                2,
+            )])],
+            env_only(&[("AFKD_SCRATCH_DIR", "/runs/svc/STAMP")]),
+        );
+        assert_eq!(
+            rp.fs,
+            vec![fs_entry("/runs/svc/STAMP/cache", FsMode::ReadOnly)]
+        );
+    }
+
+    #[test]
+    fn a_named_scratch_missing_from_the_env_fails_closed() {
+        // AC (fail-closed): if a sandbox names scratch but the run env lacks the var,
+        // the spawn must fail rather than bind a literal `@{env:…}` path.
+        let err = compose(
+            &SandboxStack(vec![attach(vec![(
+                "read_write",
+                scalar("@{env:AFKD_SCRATCH_DIR}"),
+                2,
+            )])]),
+            &env_only(&[]),
+        )
+        .expect_err("a missing run-injected var fails closed");
+        assert!(
+            err.message().contains("AFKD_SCRATCH_DIR"),
+            "the error names the unresolved var: {}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn auto_bind_still_forces_scratch_when_unnamed() {
+        // A sandbox that does NOT name scratch still gets it bound read-write by
+        // the still-present auto-bind (`granted_dirs`), so nothing breaks this slice.
+        let rp = compose_with_dirs(
+            vec![attach(vec![("read_write", scalar("/repo"), 2)])],
+            SpawnDirs::new(
+                Some(PathBuf::from("/work")),
+                vec![PathBuf::from("/runs/svc/STAMP")],
+            ),
+        );
+        assert!(
+            rp.fs
+                .contains(&fs_entry("/runs/svc/STAMP", FsMode::ReadWrite)),
+            "the unnamed scratch dir is still auto-bound rw: {:?}",
+            rp.fs
+        );
+    }
+
+    #[test]
+    fn a_path_with_no_deferred_ref_is_untouched() {
+        // The common case: a plain absolute path carries no ref, so a non-empty child
+        // env changes nothing — the resolve pass is a no-op over it.
+        let rp = compose_with_dirs(
+            vec![attach(vec![("read_write", scalar("/repo"), 2)])],
+            env_only(&[("AFKD_SCRATCH_DIR", "/runs/svc/STAMP")]),
+        );
+        assert_eq!(rp.fs, vec![fs_entry("/repo", FsMode::ReadWrite)]);
     }
 
     // --- network meet (§4.1 table) -----------------------------------------
