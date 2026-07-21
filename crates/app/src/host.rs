@@ -1357,7 +1357,8 @@ impl TraceSink for BroadcastTraceSink {
 
 /// Map an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its proto wire mirror —
 /// the inverse of `top::trace_to_engine`, kept inline like `BroadcastLogSink`'s stream map.
-/// `Opened` carries the node's identity + civil stamp; `Closed` its outcome + usage.
+/// `Opened` carries the node's identity + civil stamp; `Closed` its outcome + usage;
+/// `Relabeled` an open node's new headline label.
 fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
     match ev {
         EngineTraceEvent::Opened { node, at } => TraceEvent::Opened {
@@ -1381,6 +1382,7 @@ fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
             turns,
             tokens,
         },
+        EngineTraceEvent::Relabeled { id, label } => TraceEvent::Relabeled { id, label },
     }
 }
 
@@ -4396,6 +4398,25 @@ mod tests {
                             detail: String::new(),
                         },
                         at: trace_stamp_wire(),
+                    },
+                })
+            );
+        }
+
+        // The same fan-out carries a mid-step `Relabeled` — a running `times` loop's pass
+        // counter — so an attached client's tree tracks the loop live.
+        sink.emit(afkd_engine::trace::TraceEvent::Relabeled {
+            id: 1,
+            label: "times 2/3".into(),
+        });
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Trace(Trace {
+                    service: "web".into(),
+                    event: TraceEvent::Relabeled {
+                        id: 1,
+                        label: "times 2/3".into(),
                     },
                 })
             );

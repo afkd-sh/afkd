@@ -1494,12 +1494,20 @@ impl<'a> Interpreter<'a> {
                 }
             }
             Step::Repeat { times, body } => {
-                // No dedicated line — loop repetition is visible as repeated body
-                // lines — but the body's agent usage still sums across passes.
+                // No dedicated line — loop repetition is visible as repeated body lines —
+                // but the loop's own trace node carries the pass counter (`times 2/3`), so
+                // a long-running loop shows how far through it is, and the body's agent
+                // usage still sums across passes.
                 let mut cost = 0.0;
                 let mut turns = None;
                 let mut tokens = None;
-                for _ in 0..*times {
+                for pass in 1..=*times {
+                    // Relabel at pass *start*, so the number shown is the pass currently
+                    // executing; the last one emitted is also the settled label at close,
+                    // so a `break`-shortened loop never claims the full `N`.
+                    if let Some(id) = ctx.trace_node {
+                        ctx.trace.relabeled(id, format!("times {pass}/{times}"));
+                    }
                     let flow = self.run_seq(body, ctx);
                     cost += flow.cost;
                     turns = add_opt(turns, flow.turns);
@@ -4345,6 +4353,138 @@ mod tests {
         assert_eq!(p.commands.seen().len(), 0); // body never ran
     }
 
+    /// One trace event as a compact script line — so a `times` test can pin *when* a
+    /// relabel lands relative to the body's own opens and closes, not just that it landed.
+    fn trace_script(events: &[TraceEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => {
+                    format!("open #{} {:?} {}", node.id, node.kind, node.label)
+                }
+                TraceEvent::Relabeled { id, label } => format!("relabel #{id} {label}"),
+                TraceEvent::Closed { id, status, .. } => format!("close #{id} {status:?}"),
+            })
+            .collect()
+    }
+
+    /// Just the relabel labels, in emit order.
+    fn relabels(events: &[TraceEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Relabeled { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn times_relabels_the_loop_node_with_the_pass_it_is_on() {
+        // The loop node opens `times 3` and is relabelled at the *start* of every pass, so
+        // the tree reads the pass currently executing. Pin the whole interleaving: each
+        // `times k/3` lands before that pass's body node opens, and the counter advances.
+        let p = Parts::new();
+        for _ in 0..3 {
+            p.commands.push(CommandStatus::ok());
+        }
+        let events = p.traced(&[Step::Repeat {
+            times: 3,
+            body: vec![run_cmd("cargo test --workspace --locked")],
+        }]);
+        assert_eq!(
+            trace_script(&events),
+            vec![
+                "open #1 Repeat times 3",
+                "relabel #1 times 1/3",
+                "open #2 Cmd cargo test --workspace --locked",
+                "close #2 Ok",
+                "relabel #1 times 2/3",
+                "open #3 Cmd cargo test --workspace --locked",
+                "close #3 Ok",
+                "relabel #1 times 3/3",
+                "open #4 Cmd cargo test --workspace --locked",
+                "close #4 Ok",
+                "close #1 Ok",
+            ],
+        );
+    }
+
+    #[test]
+    fn times_break_settles_on_the_pass_it_stopped_on() {
+        // A `break` on the second pass leaves `times 2/5` as the last relabel before the
+        // close — the settled label never claims the full count.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::ok()); // pass 1: tick
+        p.commands.push(CommandStatus::code(1)); // pass 1: guard false, keep looping
+        p.commands.push(CommandStatus::ok()); // pass 2: tick
+        p.commands.push(CommandStatus::ok()); // pass 2: guard true → break
+        let events = p.traced(&[Step::Repeat {
+            times: 5,
+            body: vec![
+                run_cmd("tick"),
+                if_cmd("test -f done", vec![Step::Break { line: 0 }]),
+            ],
+        }]);
+        assert_eq!(relabels(&events), vec!["times 1/5", "times 2/5"]);
+        assert_eq!(
+            only_close_of(&events, 1),
+            NodeStatus::Ok,
+            "the broken-out loop still closes Ok",
+        );
+    }
+
+    #[test]
+    fn times_one_relabels_once_and_times_zero_never_relabels() {
+        // No special case for the degenerate counts: `times 1` reads `times 1/1` (the pass
+        // did run), and `times 0` runs no pass, so it keeps the `times 0` it opened with.
+        let one = Parts::new();
+        one.commands.push(CommandStatus::ok());
+        let events = one.traced(&[Step::Repeat {
+            times: 1,
+            body: vec![run_cmd("tick")],
+        }]);
+        assert_eq!(relabels(&events), vec!["times 1/1"]);
+        assert_eq!(only_close_of(&events, 1), NodeStatus::Ok);
+
+        let zero = Parts::new();
+        let events = zero.traced(&[Step::Repeat {
+            times: 0,
+            body: vec![run_cmd("tick")],
+        }]);
+        assert_eq!(relabels(&events), Vec::<String>::new());
+        assert_eq!(only_close_of(&events, 1), NodeStatus::Ok);
+    }
+
+    #[test]
+    fn times_first_pass_fault_relabels_once_and_closes_failed() {
+        // A body that faults on pass 1 emits `times 1/3` and nothing more; the node still
+        // closes `Failed` and the fault still propagates.
+        let p = Parts::new();
+        p.commands.push(CommandStatus::code(1));
+        let events = p.traced(&[Step::Repeat {
+            times: 3,
+            body: vec![run_cmd("boom")],
+        }]);
+        assert_eq!(relabels(&events), vec!["times 1/3"]);
+        assert_eq!(only_close_of(&events, 1), NodeStatus::Failed);
+    }
+
+    /// The status of the single `Closed` for node `id` in `events`.
+    fn only_close_of(events: &[TraceEvent], id: u64) -> NodeStatus {
+        let closes: Vec<NodeStatus> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed {
+                    id: got, status, ..
+                } if *got == id => Some(*status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closes.len(), 1, "expected one Closed for #{id}: {events:?}");
+        closes[0]
+    }
+
     // ---- sleep (ADR-0009 §7) ------------------------------------------------
 
     #[test]
@@ -5978,6 +6118,7 @@ mod tests {
         observed.extend(captured.lock().unwrap().iter().cloned());
         observed.extend(rec.0.lock().unwrap().iter().filter_map(|ev| match ev {
             TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
+            TraceEvent::Relabeled { label, .. } => Some(label.clone()),
             TraceEvent::Closed { .. } => None,
         }));
 

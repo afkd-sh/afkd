@@ -180,6 +180,8 @@ enum JsonlEvent {
         turns: Option<u32>,
         tokens: Option<u64>,
     },
+    /// An open node's headline label changing mid-step (a `times` loop's pass counter).
+    Relabeled { id: u64, label: String },
 }
 
 /// A `Closed` line's `out` object — externally tagged, mirroring `push_out_size`'s
@@ -234,6 +236,7 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
             turns,
             tokens,
         },
+        JsonlEvent::Relabeled { id, label } => TraceEvent::Relabeled { id, label },
     })
 }
 
@@ -404,6 +407,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_relabeled_line_to_an_engine_event() {
+        // The reader mirror of `render_event`'s `Relabeled` shape — including a label that
+        // carries escapes and wide/unicode chars, which must survive the JSON decode.
+        assert_eq!(
+            trace_line_to_engine("{\"ev\":\"relabeled\",\"id\":7,\"label\":\"times 2/3\"}"),
+            Some(TraceEvent::Relabeled {
+                id: 7,
+                label: "times 2/3".into(),
+            })
+        );
+        assert_eq!(
+            trace_line_to_engine(
+                "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"🚀 \\\"部署\\\"\\tstep\\n2\"}"
+            ),
+            Some(TraceEvent::Relabeled {
+                id: 7,
+                label: "🚀 \"部署\"\tstep\n2".into(),
+            })
+        );
+    }
+
+    #[test]
     fn a_malformed_line_is_dropped() {
         // Garbage, a truncated (partial) object, and an unknown `ev` all yield `None`.
         assert!(trace_line_to_engine("not json at all").is_none());
@@ -468,6 +493,50 @@ mod tests {
             lines[1].contains("0 ln"),
             "a silent cmd shows 0 ln OUT: {}",
             lines[1]
+        );
+    }
+
+    /// A pinned `Relabeled` line copied verbatim from the engine writer's shape.
+    fn relabeled_line(id: u64, label: &str) -> String {
+        format!("{{\"ev\":\"relabeled\",\"id\":{id},\"label\":\"{label}\"}}")
+    }
+
+    #[test]
+    fn render_run_tree_shows_a_loops_final_pass_count() {
+        // An offline `afkd trace` of a past run shows the loop's settled pass count.
+        // The run is a `times 3` loop that `break`s after two passes, so the last relabel
+        // on disk is `times 2/3` — the row must read that, never the `times 3` it opened
+        // with (which would claim a pass that never ran).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let body = [
+            opened_line(1, "null", "workflow", "retry-until-green"),
+            opened_line(2, "1", "repeat", "times 3"),
+            relabeled_line(2, "times 1/3"),
+            opened_line(3, "2", "cmd", "cargo test --workspace"),
+            closed_line(3, "failed", 40),
+            relabeled_line(2, "times 2/3"),
+            opened_line(4, "2", "cmd", "cargo test --workspace"),
+            closed_line(4, "ok", 40),
+            closed_line(2, "ok", 0),
+            closed_line(1, "ok", 0),
+        ]
+        .join("\n");
+        std::fs::write(&path, body).expect("write trace");
+
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("a well-formed trace renders");
+        let loop_row = lines
+            .iter()
+            .find(|l| l.contains("times"))
+            .unwrap_or_else(|| panic!("no loop row: {lines:?}"));
+        assert!(
+            loop_row.contains("times 2/3"),
+            "the loop row reads its settled pass count: {loop_row}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("times 3 ")),
+            "the as-opened `times 3` is not shown once relabelled: {lines:?}"
         );
     }
 

@@ -117,10 +117,11 @@ pub enum OutSize {
     },
 }
 
-/// One event on the trace seam: a node opening (with its identity, stamped at the open)
-/// or closing (with its outcome). The two halves split on *when the fact is known*: the
-/// tree shape is fixed at open, the outcome/duration/usage only at close (ADR-0068
-/// decision 7).
+/// One event on the trace seam: a node opening (with its identity, stamped at the open),
+/// closing (with its outcome), or — for the one fact that changes *while* a node is open —
+/// being relabelled. The open/close halves split on *when the fact is known*: the tree
+/// shape is fixed at open, the outcome/duration/usage only at close (ADR-0068 decision 7,
+/// amended).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TraceEvent {
     /// A node was opened — its step began.
@@ -146,6 +147,20 @@ pub enum TraceEvent {
         turns: Option<u32>,
         /// The subtree's confirmed agent token total, or `None`.
         tokens: Option<u64>,
+    },
+    /// An **open** node's headline label changed — a fact that only becomes true partway
+    /// through the step, so it rides neither the open nor the close. A `times` loop emits
+    /// one per pass (`times 2/3`), so the tree shows how far through a long loop is.
+    ///
+    /// Loss-tolerant like the rest of the seam (ADR-0068 decision 4): a dropped relabel
+    /// leaves a stale count that the next pass's relabel corrects, and the last one to
+    /// arrive before the node's [`Closed`](TraceEvent::Closed) is also its settled value.
+    Relabeled {
+        /// The id of the open node being relabelled (matching a prior
+        /// [`Opened`](TraceEvent::Opened)).
+        id: u64,
+        /// The node's new headline label, replacing the one it opened with.
+        label: String,
     },
 }
 
@@ -287,6 +302,12 @@ impl TraceHandle {
     /// from — the same civil-time source [`opened`](Self::opened) reads.
     pub fn clock(&self) -> Arc<dyn LogClock> {
         Arc::clone(&self.clock)
+    }
+
+    /// Emit a [`TraceEvent::Relabeled`] giving the still-open node `id` a new headline
+    /// label — the `times` loop's per-pass counter.
+    pub fn relabeled(&self, id: u64, label: String) {
+        self.sink.emit(TraceEvent::Relabeled { id, label });
     }
 
     /// Emit an [`TraceEvent::Closed`] for `id` with its terminal outcome.

@@ -371,6 +371,13 @@ fn render_event(ev: &TraceEvent) -> String {
             push_opt_u64(&mut out, *tokens);
             out.push('}');
         }
+        TraceEvent::Relabeled { id, label } => {
+            out.push_str("{\"ev\":\"relabeled\",\"id\":");
+            out.push_str(&id.to_string());
+            out.push_str(",\"label\":");
+            push_json_string(&mut out, label);
+            out.push('}');
+        }
     }
     out
 }
@@ -1253,6 +1260,40 @@ mod tests {
             "{\"ev\":\"closed\",\"id\":2,\"status\":\"failed\",\"elapsed_ms\":0,\
              \"out\":null,\"cost\":null,\"turns\":null,\"tokens\":null}"
         );
+    }
+
+    /// A `Relabeled` renders its own two-field line, with the label escaped through the
+    /// same `push_json_string` an `Opened` uses — pinned here because `tracefile.rs`'s
+    /// reader mirrors this shape.
+    #[test]
+    fn renders_a_relabeled_line() {
+        let sink = JsonlTraceSink::new();
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        sink.install(counting_factory(&buf, &calls));
+
+        sink.emit(TraceEvent::Relabeled {
+            id: 7,
+            label: "times 2/3".into(),
+        });
+        // A label needing escapes (a quote, a tab, a newline) and wide/unicode chars —
+        // the writer must not emit a raw control byte into the JSONL.
+        sink.emit(TraceEvent::Relabeled {
+            id: 7,
+            label: "🚀 \"部署\"\tstep\n2".into(),
+        });
+
+        let written = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(
+            lines[0],
+            "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"times 2/3\"}"
+        );
+        assert_eq!(
+            lines[1],
+            "{\"ev\":\"relabeled\",\"id\":7,\"label\":\"🚀 \\\"部署\\\"\\tstep\\n2\"}"
+        );
+        assert_eq!(lines.len(), 2, "one physical line per event: {written}");
     }
 
     /// A fire that opens no node never calls the factory, so no (empty) file is

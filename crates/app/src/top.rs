@@ -1705,6 +1705,7 @@ fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
             turns,
             tokens,
         },
+        TraceEvent::Relabeled { id, label } => EngineTraceEvent::Relabeled { id, label },
         // An unknown op is dropped: a `Closed` for id 0 is a no-op (the fold ignores a close
         // of an id it never opened — the per-service id allocator starts at 1).
         TraceEvent::Unknown => EngineTraceEvent::Closed {
@@ -2339,6 +2340,21 @@ mod tests {
             event: TraceEvent::Unknown,
         });
         assert!(matches!(unknown, EngineTraceEvent::Closed { id: 0, .. }));
+        // A `Relabeled` (a running `times` loop's pass counter) carries across intact.
+        let (_, relabeled) = trace_to_engine(Trace {
+            service: "web".into(),
+            event: TraceEvent::Relabeled {
+                id: 2,
+                label: "times 2/3".into(),
+            },
+        });
+        assert_eq!(
+            relabeled,
+            EngineTraceEvent::Relabeled {
+                id: 2,
+                label: "times 2/3".into(),
+            }
+        );
     }
 
     #[test]

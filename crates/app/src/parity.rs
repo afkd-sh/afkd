@@ -77,6 +77,15 @@ fn opened(id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &st
     }
 }
 
+/// Build one [`TraceEvent::Relabeled`] for the fixture — a still-open node's headline text
+/// changing mid-step (a `times` loop's pass counter).
+fn relabeled(id: u64, label: &str) -> TraceEvent {
+    TraceEvent::Relabeled {
+        id,
+        label: label.into(),
+    }
+}
+
 /// Build one [`TraceEvent::Closed`] for the fixture.
 fn closed(
     id: u64,
@@ -112,6 +121,9 @@ fn closed(
 ///   class the backfill dropped after a restart.
 /// - **id6** `Agent` "reviewer", closed Ok carrying **cost/turns/tokens**.
 /// - **id7** `Cmd` "tail -f log" — a **still-open** (ticking) leaf, never closed.
+/// - **id8** `Repeat` "times 3", **relabelled** `times 1/3` then `times 2/3` and closed `Ok`
+///   — a `break`-shortened loop: the mid-step-relabel class, whose settled headline differs
+///   from the label it opened with.
 ///
 /// id1 (root) and id7 are deliberately never closed, so no rule-3/4 cascade flips them; the
 /// closed nodes exercise `Ok`/`Skipped`, `Lines`/`Bytes`/`None` output, and the usage fields.
@@ -136,6 +148,10 @@ fn parity_events() -> Vec<TraceEvent> {
         opened(5, Some(1), NodeKind::Guard, "test -f blocked", ""),
         opened(6, Some(1), NodeKind::Agent, "reviewer", ""),
         opened(7, Some(1), NodeKind::Cmd, "tail -f log", ""),
+        opened(8, Some(1), NodeKind::Repeat, "times 3", ""),
+        relabeled(8, "times 1/3"),
+        relabeled(8, "times 2/3"),
+        closed(8, NodeStatus::Ok, 52_000, None, None, None, None),
         closed(
             2,
             NodeStatus::Ok,
@@ -240,6 +256,15 @@ fn peek_label_equals_tree_label_for_every_node() {
             "row label is node_line(node)"
         );
     }
+
+    // Not vacuously equal: the relabelled loop node (id8) reads its *live* pass counter on
+    // both surfaces, not the `times 3` it opened with — so a surface that dropped the
+    // overlay would fail the equality above rather than agree on a stale label.
+    assert_eq!(
+        tree_labels.get(&8).map(String::as_str),
+        Some("times 2/3"),
+        "the loop row shows the pass it settled on"
+    );
 }
 
 /// Write `events` to a `trace.jsonl` under `dir` through the **real** [`JsonlTraceSink`]

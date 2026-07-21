@@ -726,8 +726,10 @@ pub struct Trace {
 
 /// A proto-local mirror of the engine's
 /// [`TraceEvent`](afkd_engine::trace::TraceEvent), internally tagged on the `op` key: a
-/// node [`Opened`](TraceEvent::Opened) (its identity + open stamp) or
-/// [`Closed`](TraceEvent::Closed) (its outcome + usage). An unknown `op` decodes to
+/// node [`Opened`](TraceEvent::Opened) (its identity + open stamp),
+/// [`Closed`](TraceEvent::Closed) (its outcome + usage), or
+/// [`Relabeled`](TraceEvent::Relabeled) (an open node's label changing mid-step). An
+/// unknown `op` decodes to
 /// [`Unknown`](TraceEvent::Unknown) so a newer daemon's event never faults an older
 /// client (§3 skew rule).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -760,6 +762,16 @@ pub enum TraceEvent {
         /// The subtree's confirmed agent token total, omitted when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens: Option<u64>,
+    },
+    /// An **open** node's headline label changed mid-step (a `times` loop's pass counter).
+    /// Additive, so it needs no [`PROTO_VERSION`] bump: an older client decodes the
+    /// unknown `op` to [`Unknown`](TraceEvent::Unknown) and ignores it (§3 skew rule),
+    /// leaving the node's as-opened label — a stale count, not a broken fold.
+    Relabeled {
+        /// The id of the open node being relabelled (matching a prior [`Opened`](TraceEvent::Opened)).
+        id: u64,
+        /// The node's new headline label.
+        label: String,
     },
     /// An unrecognised `op` — ignored by the receiver (§3 skew rule).
     #[serde(other)]
@@ -1937,7 +1949,16 @@ mod tests {
                 tokens: Some(2048),
             },
         });
-        for frame in [opened, closed] {
+        let relabeled = Frame::Trace(Trace {
+            service: "deploy_stage".into(),
+            event: TraceEvent::Relabeled {
+                id: 2,
+                // A label with a quote, a tab and wide/unicode chars: the round-trip must
+                // stay one line, so the escaping is not cosmetic.
+                label: "times 2/3 \"\u{90e8}\u{7f72}\"\tstep".into(),
+            },
+        });
+        for frame in [opened, closed, relabeled] {
             let line = to_line(&frame);
             assert!(!line.contains('\n'), "line has interior newline: {line}");
             assert_eq!(from_line::<Frame>(&line).unwrap(), frame);
@@ -1980,6 +2001,17 @@ mod tests {
         assert_eq!(
             closed,
             r#"{"type":"trace","service":"svc","event":{"op":"closed","id":2,"status":"ok","elapsed_ms":128,"out":{"out":"lines","n":5},"cost":0.05,"turns":3,"tokens":2048}}"#
+        );
+        let relabeled = to_line(&Frame::Trace(Trace {
+            service: "svc".into(),
+            event: TraceEvent::Relabeled {
+                id: 2,
+                label: "times 2/3".into(),
+            },
+        }));
+        assert_eq!(
+            relabeled,
+            r#"{"type":"trace","service":"svc","event":{"op":"relabeled","id":2,"label":"times 2/3"}}"#
         );
     }
 

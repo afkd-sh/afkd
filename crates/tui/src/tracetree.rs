@@ -83,8 +83,17 @@ pub struct Node {
     pub parent: Option<u64>,
     /// Which kind of step this node represents.
     pub kind: NodeKind,
-    /// The node's headline label (the command line, agent/workflow name, …).
+    /// The node's headline label **as it opened** (the command line, agent/workflow name,
+    /// …). Immutable once folded: [`open`](TraceTree::open)'s replay-dedup compares it to
+    /// tell an identical backfill/live replay from a daemon restart (and wipes the tree on
+    /// a mismatch), so a mid-step relabel must not touch it — it lands in
+    /// [`relabel`](Node::relabel) instead.
     pub label: String,
+    /// The live overlay on [`label`](Node::label): a `Relabeled` event's newer headline
+    /// text (a `times` loop's pass counter), or `None` while the node still reads as it
+    /// opened. The renderer shows this when set; the last one folded before the close is
+    /// also the node's settled label.
+    pub relabel: Option<String>,
     /// A secondary detail shown after the label; empty when there is nothing extra.
     pub detail: String,
     /// The civil time the node opened.
@@ -134,6 +143,7 @@ impl TraceTree {
                 turns,
                 tokens,
             } => self.close(id, status, elapsed_ms, out, cost, turns, tokens),
+            TraceEvent::Relabeled { id, label } => self.relabel(id, label),
         }
     }
 
@@ -298,6 +308,7 @@ impl TraceTree {
                 parent,
                 kind: node.kind,
                 label: node.label,
+                relabel: None,
                 detail: node.detail,
                 at,
                 children: Vec::new(),
@@ -341,6 +352,16 @@ impl TraceTree {
             node.cost = cost;
             node.turns = turns;
             node.tokens = tokens;
+        }
+    }
+
+    /// Fold a `Relabeled`: overlay the node's live headline text. A relabel for an id we
+    /// never opened is ignored (rule 1's posture — the fold drops what it cannot place),
+    /// and the as-opened [`label`](Node::label) is deliberately left untouched so the
+    /// replay-dedup in [`open`](Self::open) keeps comparing the same fact.
+    fn relabel(&mut self, id: u64, label: String) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.relabel = Some(label);
         }
     }
 
@@ -463,6 +484,56 @@ mod tests {
         assert_eq!(root.children, vec![2, 3]);
         assert_eq!(root.status, NodeStatus::Ok);
         assert_eq!(tree.get(2).expect("child a").status, NodeStatus::Ok);
+    }
+
+    /// A `Relabeled` for node `id`.
+    fn relabeled(id: u64, label: &str) -> TraceEvent {
+        TraceEvent::Relabeled {
+            id,
+            label: label.into(),
+        }
+    }
+
+    #[test]
+    fn a_relabel_overlays_the_label_without_touching_it() {
+        // A running `times` loop relabels once per pass. The overlay lands in `relabel`,
+        // the as-opened `label` is untouched (the replay-dedup in `open` compares it), the
+        // node stays `Running`, and the last overlay survives the close as the settled
+        // label — a `break` on pass 2 of 3 never claims the full count.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "times 3"));
+        tree.apply(relabeled(2, "times 1/3"));
+        tree.apply(relabeled(2, "times 2/3"));
+
+        let loop_node = tree.get(2).expect("loop node");
+        assert_eq!(
+            loop_node.label, "times 3",
+            "the as-opened label is immutable"
+        );
+        assert_eq!(loop_node.relabel.as_deref(), Some("times 2/3"));
+        assert_eq!(loop_node.status, NodeStatus::Running);
+
+        tree.apply(closed(2));
+        let closed_node = tree.get(2).expect("loop node");
+        assert_eq!(
+            closed_node.relabel.as_deref(),
+            Some("times 2/3"),
+            "the last live relabel is the closed node's settled label",
+        );
+        assert_eq!(closed_node.status, NodeStatus::Ok);
+    }
+
+    #[test]
+    fn a_relabel_for_an_unknown_id_is_ignored() {
+        // Rule 1's posture: an event for an id the fold never opened (its `Opened` was
+        // dropped, or the id was evicted) is silently discarded — no panic, no phantom.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(relabeled(99, "times 2/3"));
+
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree.get(1).expect("root").relabel, None);
     }
 
     #[test]
@@ -821,6 +892,30 @@ mod tests {
         tree.apply(closed(2));
         assert_eq!(tree.len(), 2, "the close did not add a sibling");
         assert_eq!(tree.get(2).expect("leaf").status, NodeStatus::Ok);
+    }
+
+    #[test]
+    fn replaying_an_opened_after_a_relabel_is_still_a_noop() {
+        // The hazard the overlay field exists for: a busy service's in-progress `times`
+        // loop is backfilled (opened + relabels) and then replayed live (the same
+        // `Opened`). Because the relabel never touches `label`, the dedup still compares
+        // `times 3 == times 3` and no-ops — a relabel that overwrote `label` would compare
+        // `times 2/3 != times 3` and wipe the whole tree.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "times 3"));
+        tree.apply(relabeled(2, "times 2/3"));
+
+        tree.apply(opened(1, None, "wf"));
+        tree.apply(opened(2, Some(1), "times 3"));
+
+        assert_eq!(tree.roots(), &[1], "no wipe across the overlap");
+        assert_eq!(tree.len(), 2, "no duplicate loop node");
+        assert_eq!(
+            tree.get(2).expect("loop node").relabel.as_deref(),
+            Some("times 2/3"),
+            "the replayed open left the live pass counter in place",
+        );
     }
 
     #[test]

@@ -1002,15 +1002,20 @@ pub(crate) fn split_footer(
     hints
 }
 
-/// The text after the kind glyph for one node: its `label`, or `label detail` when the node
+/// The text after the kind glyph for one node: its label, or `label detail` when the node
 /// carries a detail. Shared by the run-tree render ([`flatten`]) and the service-view peek
 /// (`model::refresh_peek`) so the two surfaces cannot drift. Each caller prepends
 /// [`kind_glyph`] itself (the tree row carries `kind` separately; the peek stringifies it).
+///
+/// The headline is the node's live [`relabel`](Node::relabel) when it carries one (a
+/// `times` loop's pass counter, `times 2/3`), else the label it opened with — so both
+/// surfaces track a running loop through this one seam.
 pub fn node_line(node: &Node) -> String {
+    let label = node.relabel.as_deref().unwrap_or(&node.label);
     let composed = if node.detail.is_empty() {
-        node.label.clone()
+        label.to_string()
     } else {
-        format!("{} {}", node.label, node.detail)
+        format!("{label} {}", node.detail)
     };
     sanitize_label(&composed)
 }
@@ -1641,6 +1646,54 @@ mod tests {
         });
         assert_eq!(node_line(tree.get(1).unwrap()), "builder 20-plan-build.md");
         assert_eq!(node_line(tree.get(2).unwrap()), "test -f blocked");
+    }
+
+    #[test]
+    fn node_line_prefers_the_live_relabel() {
+        // A running `times` loop: the node opened `times 3` and has since been relabelled
+        // to the pass it is on, so both surfaces read the live counter. A node with no
+        // relabel still reads its as-opened label, and a relabelled node with a detail
+        // still composes `label detail` off the overlay.
+        let mut tree = TraceTree::default();
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Repeat,
+                label: "times 3".into(),
+                detail: String::new(),
+            },
+            at: stamp(),
+        });
+        tree.apply(TraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 2,
+                parent: None,
+                kind: NodeKind::Agent,
+                label: "builder".into(),
+                detail: "20-plan-build.md".into(),
+            },
+            at: stamp(),
+        });
+        assert_eq!(node_line(tree.get(1).unwrap()), "times 3", "no relabel yet");
+
+        tree.apply(TraceEvent::Relabeled {
+            id: 1,
+            label: "times 2/3".into(),
+        });
+        tree.apply(TraceEvent::Relabeled {
+            id: 2,
+            label: "builder (retry)".into(),
+        });
+        assert_eq!(node_line(tree.get(1).unwrap()), "times 2/3");
+        assert_eq!(
+            node_line(tree.get(2).unwrap()),
+            "builder (retry) 20-plan-build.md",
+            "the detail still rides behind the overlaid label",
+        );
+        // The tree row is built from the same helper, so it reads the live counter too.
+        let rows = flatten(&tree, &none(), None);
+        assert_eq!(rows[0].label, "times 2/3");
     }
 
     #[test]

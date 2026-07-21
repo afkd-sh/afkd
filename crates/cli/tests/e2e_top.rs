@@ -4569,6 +4569,93 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
     detach_and_drain(tui, daemon);
 }
 
+/// **Observed end to end**: a running `times` loop's node carries the pass it is on, and a
+/// `break` settles it on the pass that actually ran. A service's `init` runs a `times 3` loop
+/// whose body sleeps a second per pass and bumps a counter, breaking once the counter reaches
+/// 2 — so a real trace folds `⟳ times 3` open, then `times 1/3`, then `times 2/3`, then the
+/// close. The client watches the row advance live and settle on `times 2/3`: it never claims
+/// the third pass the `break` skipped. The unit tests pin the emit order and the fold; this
+/// proves the whole chain (interpreter → wire → fold → tree render) paints it.
+#[test]
+fn top_tree_view_shows_a_running_loops_pass_and_settles_on_the_break() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger interval { every 1h }
+          init {
+            times 3 {
+              run_cmd "sleep 1; c=$(cat pass.count 2>/dev/null || echo 0); echo $((c+1)) > pass.count"
+              if run_cmd "test $(cat pass.count) -ge 2" { break }
+            }
+          }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc")),
+        "the svc row never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"o");
+
+    // The loop node reads the pass it is executing, and the number advances as passes run.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("times 1/3")),
+        "the loop node never showed its first pass; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("times 2/3")),
+        "the loop node never advanced to its second pass; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The `break` on pass 2 closes the node on `times 2/3` — the settled label is the count
+    // that actually ran, never the full `times 3` it opened with. Match the loop's OWN row
+    // (its label and its `✓` ST cell on one line), not just a `✓` anywhere on the screen.
+    let loop_row_closed = |s: &str| {
+        s.lines()
+            .any(|line| line.contains("times 2/3") && line.contains('✓'))
+    };
+    assert!(
+        tui.wait_until(BUDGET, loop_row_closed),
+        "the broken-out loop never settled closed on its second pass; last screen:\n{}",
+        tui.screen()
+    );
+    let settled = tui.screen();
+    assert!(
+        !settled.contains("times 3/3"),
+        "a break-shortened loop must not claim the third pass; last screen:\n{settled}"
+    );
+
+    // The **second** surface: back on the list (`Esc`), the service's `Enter` peek mini-tree
+    // reads the same settled `times 2/3` — the two render paths share one label seam.
+    tui.send(b"\x1b");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Service")),
+        "the tree view never returned to the list; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"\r");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("times 2/3")),
+        "the peek mini-tree never showed the loop's settled pass; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// A daemon runs one service whose fire writes a sentinel then **blocks** (`sleep 300`), so a
 /// single SIGTERM leaves the daemon draining with in-flight work for the whole test window.
 /// Once the sentinel proves the fire is in flight, SIGTERM drains the daemon — **no wire signal
