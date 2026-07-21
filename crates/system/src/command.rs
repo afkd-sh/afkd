@@ -3,6 +3,7 @@
 
 use std::io::BufReader;
 use std::sync::Arc;
+use std::time::Duration;
 
 use afkd_engine::command::{CommandOutcome, CommandRunner, CommandStatus};
 use afkd_engine::context::RunContext;
@@ -111,12 +112,84 @@ impl ShellCommandRunner {
 }
 
 /// How a `run_cmd` ended, carried from the single exit site to the result
-/// narration: a coded exit (success or not) or termination by a real signal.
+/// narration: a coded exit (success or not), termination by a real signal, or a
+/// host failure where no process ever ran to completion.
 enum Exit {
-    /// Process exited with this status code (`0` = clean; `127` = host failure).
+    /// Process exited with this status code (`0` = clean).
     Coded(i32),
     /// Process was terminated by this signal number (no exit code).
     Signalled(i32),
+    /// The OS, not the command, failed: the shell could not be launched or the
+    /// child could not be reaped. Carries the underlying `io::Error`'s text so
+    /// the narration names the real fault instead of fabricating an exit code.
+    HostFailure { stage: HostStage, err: String },
+}
+
+/// Which half of the spawn/reap round-trip the host failed at.
+enum HostStage {
+    Spawn,
+    Reap,
+}
+
+impl HostStage {
+    /// The narration phrase naming what the host could not do.
+    fn describe(&self) -> &'static str {
+        match self {
+            HostStage::Spawn => "could not launch /bin/sh",
+            HostStage::Reap => "could not reap the child",
+        }
+    }
+}
+
+/// The longest host-error text a result line carries, in chars.
+const HOST_ERROR_MAX: usize = 200;
+
+/// An `io::Error`'s message, made safe to interpolate into a narration line: its
+/// text is untrusted for shape (a `ConfinementError` can be long or multi-line)
+/// while `narrate` promises exactly one bounded line per event, so newlines
+/// collapse to spaces and the result is truncated to `HOST_ERROR_MAX` chars.
+fn host_error_text(err: &std::io::Error) -> String {
+    let flat: String = err
+        .to_string()
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    match flat.char_indices().nth(HOST_ERROR_MAX) {
+        Some((cut, _)) => format!("{}…", &flat[..cut]),
+        None => flat,
+    }
+}
+
+/// The `(tag, text)` a finished `run_cmd` narrates, given how it ended: a coded
+/// exit reads `[OK]`/`[ERR]` (OK only for `0`) with `(exit N, <dur>)`; a
+/// signalled one reads `[SIG]` with `(killed by <signal>)` and no code; a host
+/// failure reads `[ERR]` with the OS error in place of any code, so `exit 127`
+/// can never appear on a line where nothing exited.
+fn result_narration(cmd: &str, exit: &Exit, dur: Duration) -> (&'static str, String) {
+    match exit {
+        Exit::Coded(code) => (
+            if *code == 0 { "OK" } else { "ERR" },
+            format!(
+                "run_cmd: {cmd} (exit {code}, {})",
+                afkd_engine::narrate::format_duration(dur)
+            ),
+        ),
+        Exit::Signalled(sig) => (
+            "SIG",
+            format!(
+                "run_cmd: {cmd} (killed by {})",
+                afkd_engine::narrate::signal_name(*sig)
+            ),
+        ),
+        Exit::HostFailure { stage, err } => (
+            "ERR",
+            format!(
+                "run_cmd: {cmd} (host failure: {}: {err}, {})",
+                stage.describe(),
+                afkd_engine::narrate::format_duration(dur)
+            ),
+        ),
+    }
 }
 
 /// The source token a `run_cmd` line is tagged with: the command's first
@@ -273,45 +346,43 @@ impl CommandRunner for ShellCommandRunner {
                             }
                         },
                         // Waiting on the child failed: treat as a failed command rather than
-                        // success.
+                        // success, and carry the OS error into the narration — the status
+                        // code below is inert (private, unread), so the truth lives in the
+                        // `Exit`.
                         // coverage: host-failure arm — the OS could not reap the child; not
-                        // forceable portably.
-                        Err(_) => (CommandStatus::code(127), Exit::Coded(127), lines),
+                        // forceable portably, so its wording is covered against
+                        // `result_narration` directly.
+                        Err(e) => (
+                            CommandStatus::code(127),
+                            Exit::HostFailure {
+                                stage: HostStage::Reap,
+                                err: host_error_text(&e),
+                            },
+                            lines,
+                        ),
                     }
                 }
-                // The shell itself could not be launched: treat as a failed command
-                // (the conventional "command not found" code) rather than success.
-                // coverage: host-failure arm — the OS could not launch /bin/sh; not
-                // forceable portably (a missing *inner* command exits sh with 127 via
-                // the covered Some(127) arm above, a different path).
-                Err(_) => (CommandStatus::code(127), Exit::Coded(127), 0),
+                // The shell itself could not be launched: treat as a failed command rather
+                // than success. Like the reap arm, the code is inert and the underlying
+                // `io::Error` rides out on the `Exit` so the operator can tell a host
+                // failure from a real `exit 127` (a missing *inner* command exits sh with
+                // 127 via the `Some(127)` arm above, a different path).
+                Err(e) => (
+                    CommandStatus::code(127),
+                    Exit::HostFailure {
+                        stage: HostStage::Spawn,
+                        err: host_error_text(&e),
+                    },
+                    0,
+                ),
             };
 
-        // Narrate the truthful result once, at the single exit site: a coded exit
-        // reads `[OK]`/`[ERR]` (OK only for `0`) with `(exit N, <dur>)`; a
-        // signalled one reads `[SIG]` with `(killed by <signal>)` and no code.
+        // Narrate the truthful result once, at the single exit site; the rendering
+        // itself lives in `result_narration` so every ending's wording is assertable
+        // without forcing the ending.
         let dur = started.elapsed();
-        match exit {
-            Exit::Coded(code) => {
-                let tag = if code == 0 { "OK" } else { "ERR" };
-                self.narrate(
-                    tag,
-                    &format!(
-                        "run_cmd: {cmd} (exit {code}, {})",
-                        afkd_engine::narrate::format_duration(dur)
-                    ),
-                );
-            }
-            Exit::Signalled(sig) => {
-                self.narrate(
-                    "SIG",
-                    &format!(
-                        "run_cmd: {cmd} (killed by {})",
-                        afkd_engine::narrate::signal_name(sig)
-                    ),
-                );
-            }
-        }
+        let (tag, text) = result_narration(cmd, &exit, dur);
+        self.narrate(tag, &text);
         // The same `dur` the narration line reported, plus the drained line count, ride
         // out to the trace node (ADR-0068); the narration format above is unchanged.
         CommandOutcome {
@@ -712,15 +783,161 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_inner_command_exits_the_shell_with_127() {
-        // The covered Some(127) arm: /bin/sh launches fine but the inner program is
-        // missing, so the shell exits 127 — distinct from the host-failure Err arms.
+    fn a_missing_inner_command_narrates_a_real_exit_127() {
+        // The covered Some(127) arm — /bin/sh launches fine but the inner program
+        // is missing, so the shell exits 127. That honest code must still read
+        // `(exit 127,` and must NOT be smeared with the host-failure wording.
+        let lines = capture_run(LinePrefix::plain("svc"), "this-command-does-not-exist-xyz");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("[ERR]") && l.contains("(exit 127,")),
+            "a missing inner command still narrates a real exit 127: {lines:?}",
+        );
+        assert!(
+            !lines.iter().any(|(_, l)| l.contains("host failure")),
+            "the shell's own 127 is not a host failure: {lines:?}",
+        );
+
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
         assert!(!runner
             .run("this-command-does-not-exist-xyz", &ctx_in(&dir))
             .status
             .succeeded());
+    }
+
+    /// Drive the real `run` through `mutate`d context and return the captured ring
+    /// plus the outcome — the spawn-failure tests' shared driver.
+    fn capture_run_with(
+        cmd: &str,
+        mutate: impl FnOnce(&mut RunContext),
+    ) -> (Vec<(LogStream, String)>, CommandOutcome) {
+        let dir = TempDir::new().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        let mut ctx = ctx_in(&dir);
+        mutate(&mut ctx);
+        let outcome = runner.run(cmd, &ctx);
+        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        (lines, outcome)
+    }
+
+    /// Each result line must name the launch stage AND its own OS error, and must
+    /// never fabricate an exit code.
+    #[test]
+    fn spawn_failure_narrates_the_host_error_not_exit_127() {
+        let cmd = "docker start lunchbox-mongodb";
+        for (label, fragment, mutate) in [
+            (
+                "missing working dir",
+                "No such file or directory (os error 2)",
+                &(|ctx: &mut RunContext| ctx.working_dir = ctx.working_dir.join("gone"))
+                    as &dyn Fn(&mut RunContext),
+            ),
+            (
+                "fail-closed sandbox",
+                "refusing to spawn unconfined",
+                &|ctx: &mut RunContext| ctx.sandbox = sandboxed_stack(),
+            ),
+        ] {
+            let (lines, outcome) = capture_run_with(cmd, mutate);
+            assert!(
+                !outcome.status.succeeded(),
+                "{label}: a host failure is still a failure",
+            );
+            assert_eq!(
+                lines.len(),
+                2,
+                "{label}: the RUN line plus one result line: {lines:?}"
+            );
+            let stage = format!("[ERR] run_cmd: {cmd} (host failure: could not launch /bin/sh: ");
+            assert!(
+                lines[1].1.contains(&stage) && lines[1].1.contains(fragment),
+                "{label}: the result line names the stage and the OS error: {lines:?}",
+            );
+            assert!(
+                !lines.iter().any(|(_, l)| l.contains("exit ")),
+                "{label}: a host failure never reports an exit code: {lines:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn host_failure_narration_is_distinguishable_from_a_real_exit_127() {
+        // The reap arm is not portably
+        // forceable, so its wording is asserted through the `result_narration` seam —
+        // alongside the spawn stage and a genuine `Exit::Coded(127)`, so the three
+        // renderings are compared over one call site.
+        let dur = Duration::from_millis(2);
+        let cmd = "docker start lunchbox-mongodb";
+        let os_err = std::io::Error::from_raw_os_error(10); // ECHILD: No child processes
+        let reap = result_narration(
+            cmd,
+            &Exit::HostFailure {
+                stage: HostStage::Reap,
+                err: host_error_text(&os_err),
+            },
+            dur,
+        );
+        let spawn = result_narration(
+            cmd,
+            &Exit::HostFailure {
+                stage: HostStage::Spawn,
+                err: host_error_text(&os_err),
+            },
+            dur,
+        );
+        let coded = result_narration(cmd, &Exit::Coded(127), dur);
+
+        assert_eq!(reap.0, "ERR");
+        assert_eq!(spawn.0, "ERR");
+        assert_eq!(coded.0, "ERR");
+        assert!(
+            reap.1.starts_with(&format!(
+                "run_cmd: {cmd} (host failure: could not reap the child: No child processes"
+            )),
+            "the reap line names the reap stage and the OS error: {}",
+            reap.1,
+        );
+        assert!(
+            !reap.1.contains("exit") && !spawn.1.contains("exit"),
+            "neither host line fabricates an exit code: {} / {}",
+            reap.1,
+            spawn.1,
+        );
+        assert_ne!(reap.1, spawn.1, "the two host stages read differently");
+        assert!(
+            coded.1.contains("(exit 127,") && !coded.1.contains("host failure"),
+            "a real shell 127 is unchanged: {}",
+            coded.1,
+        );
+    }
+
+    #[test]
+    fn host_error_text_flattens_and_bounds_the_message() {
+        // The narration budget is one bounded line per event, but an `io::Error` from a
+        // confiner carries arbitrary text: multi-line, unicode, or very long.
+        let multi =
+            std::io::Error::other("seccomp: rule 3 rejected\nnote: `öppna` blocked\r\ndone");
+        assert_eq!(
+            host_error_text(&multi),
+            "seccomp: rule 3 rejected note: `öppna` blocked  done",
+        );
+
+        // Wide chars are counted as chars, and the cut lands on a char boundary.
+        let long = std::io::Error::other("äpple ".repeat(300));
+        let bounded = host_error_text(&long);
+        assert_eq!(bounded.chars().count(), HOST_ERROR_MAX + 1);
+        assert!(bounded.ends_with('…'));
+
+        // A real OS error is well under the bound and passes through verbatim.
+        let plain = std::io::Error::from_raw_os_error(2);
+        assert_eq!(
+            host_error_text(&plain),
+            "No such file or directory (os error 2)"
+        );
     }
 
     #[test]
