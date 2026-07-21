@@ -364,7 +364,8 @@ pub enum Command {
 /// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
 /// drain announcement, an out-of-band [`Error`](Meta::Error), and the
 /// [`Reloaded`](Meta::Reloaded) outcome the daemon broadcasts after a `reload` so
-/// `Ctrl-R` lands in the client footer.
+/// `Ctrl-R` lands in the client footer — plus the one frame addressed to a **single**
+/// client, [`ControlNoOp`](Meta::ControlNoOp), the outcome of a command it issued.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
@@ -399,6 +400,24 @@ pub enum Meta {
     /// alike, not only the last. Additive unit variant, so an older client decodes it to
     /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
     Quitting,
+    /// A `start`/`stop`/`restart` the daemon resolved
+    /// [`NoOp`](afkd_engine::control::LifecycleOutcome::NoOp) — it did nothing at all
+    /// (an unknown service, a gated state, a poisoned entry). Sent **only to the client
+    /// that issued the command**, because the optimistic transitional badge it undoes
+    /// (ADR-0026) exists only there: it is the losing branch of the bet `[s]`/`[x]`/`[r]`
+    /// makes, without which the card sits mid-transition forever. Not an
+    /// [`Event`](Frame::Event) — the `Event` variants are the
+    /// [`Reporter`](afkd_engine::report::Reporter) surface 1:1
+    /// and a command outcome is not a reporter call ([`Reloaded`](Meta::Reloaded), the
+    /// outcome of a `reload`, is the precedent). The verb is deliberately absent: the
+    /// client's revert is keyed on the card's pending optimistic edge, and only the three
+    /// edge-minting verbs ever produce this frame. Additive variant, so an older client
+    /// decodes it to [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no
+    /// [`PROTO_VERSION`] bump.
+    ControlNoOp {
+        /// The service the no-op'd command named.
+        service: String,
+    },
     /// An out-of-band error message the server sends to a client.
     Error {
         /// The error text.
@@ -1010,6 +1029,23 @@ mod tests {
         let line = to_line(&quitting);
         assert_eq!(line, r#"{"type":"meta","meta":"quitting"}"#);
         assert_eq!(from_line::<Frame>(&line).unwrap(), quitting);
+    }
+
+    #[test]
+    fn meta_control_no_op_wire_tag_and_round_trips() {
+        // The losing branch of the client's optimistic edge: one `service` field, tagged
+        // `control_no_op`, additive (an older client decodes `Meta::Unknown` and keeps
+        // today's wedge — no PROTO_VERSION bump). A namespaced name, the shape the report
+        // was filed against, so the tag survives a `::` in the payload.
+        let no_op = Frame::Meta(Meta::ControlNoOp {
+            service: "lunchbox::develop".to_string(),
+        });
+        let line = to_line(&no_op);
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"control_no_op","service":"lunchbox::develop"}"#
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), no_op);
     }
 
     #[test]

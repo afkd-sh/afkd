@@ -151,6 +151,16 @@ pub enum ServiceEvent {
         /// The service being stopped.
         service: String,
     },
+    /// The daemon resolved the command that minted one of the two edges above a **no-op**
+    /// — it did nothing, and will therefore never send the `Armed` / `Paused(true)` that
+    /// would settle the badge. The bet's losing branch: restore the card to the state the
+    /// optimistic `enter` overwrote, rather than leave it mid-transition forever. Driven
+    /// by the daemon's own outcome (a `control_no_op` frame), never by a client-side
+    /// timeout; inert on a card whose badge a real event already moved.
+    ControlNoOp {
+        /// The service whose command no-op'd.
+        service: String,
+    },
     // --- reconcile group (ADR-0028): app-synthesized, never Reporter-transcribed,
     // never channel-carried; folded app-side via `DashboardModel::apply`. ---
     /// A new service from a reload (the reconcile "added" case): append a card seeded

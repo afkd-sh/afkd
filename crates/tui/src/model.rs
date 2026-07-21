@@ -226,6 +226,29 @@ pub(crate) const PEEK_EMPTY: &str = "empty";
 /// they stay aligned with the force-abandon confirm modal in `shell.rs`).
 pub(crate) const POISON_RECOVERY: &str = "force-abandoned; restart the daemon to reclaim it";
 
+/// The card fields one **optimistic** transitional edge overwrote (ADR-0026), kept so a
+/// daemon `NoOp` can put them back — the losing branch of the bet `[s]`/`[x]`/`[r]` makes
+/// when it mints `Starting`/`Stopping` locally and waits for the daemon to confirm.
+#[derive(Debug, Clone, Copy)]
+struct OptimisticEdge {
+    /// The optimistic badge that was applied. The revert is inert unless the card *still*
+    /// carries it: a real daemon edge that landed first wins, whatever order the two
+    /// seams (the event broadcast and the per-client outcome frame) deliver in.
+    applied: Badge,
+    /// The badge the card held before the edge — its last daemon-known state.
+    badge: Badge,
+    /// The pre-edge value of [`CardModel::state_entered_at`], so a reverted card reports
+    /// the duration it has *really* been in this state, not the age of the keypress.
+    state_entered_at: Option<Instant>,
+    /// The pre-edge value of [`CardModel::started_at`] — the `Starting` edge re-anchors
+    /// it, so a no-op'd `[s]` must not leave the info view's `Started` row claiming a
+    /// restart that never happened.
+    started_at: Option<Instant>,
+    /// The pre-edge value of [`CardModel::next_fire_at`], which [`CardModel::enter`]
+    /// cleared: a no-op'd command must not cost a parked card its `Next` countdown.
+    next_fire_at: Option<Instant>,
+}
+
 /// One service's card in the dashboard.
 #[derive(Debug, Clone)]
 pub struct CardModel {
@@ -404,6 +427,13 @@ pub struct CardModel {
     /// clock-free `Instant`, so the layout owns the clock (the ADR-0025 boundary), mirroring
     /// [`in_flight_since`](Self::in_flight_since).
     pub last_activity_at: Option<Instant>,
+    /// The snapshot the pending optimistic edge overwrote, or `None` if the card never
+    /// took one. Written only by [`enter_optimistic`](Self::enter_optimistic) and read
+    /// only by [`revert_optimistic`](Self::revert_optimistic) — private, because it is
+    /// fold bookkeeping and no render surface reads it. A stale snapshot (the edge won)
+    /// is left in place and made inert by its `applied`-badge guard, rather than cleared
+    /// from every settling arm.
+    optimistic: Option<OptimisticEdge>,
 }
 
 impl CardModel {
@@ -423,6 +453,44 @@ impl CardModel {
             // rather than a stuck `0s`; the next attach snapshot re-anchors it.
             self.next_fire_at = None;
         }
+    }
+
+    /// [`enter`](Self::enter) an **optimistic** transitional badge (ADR-0026), first
+    /// snapshotting every field the transition overwrites so a daemon `NoOp` can undo it
+    /// ([`revert_optimistic`](Self::revert_optimistic)). Used only by the two app-side
+    /// bets — the engine-transcribed `Draining` enters plainly, because it is daemon-known
+    /// truth and has nothing to take back.
+    fn enter_optimistic(&mut self, badge: Badge, at: Instant) {
+        self.optimistic = Some(OptimisticEdge {
+            applied: badge,
+            badge: self.badge,
+            state_entered_at: self.state_entered_at,
+            started_at: self.started_at,
+            next_fire_at: self.next_fire_at,
+        });
+        self.enter(badge, at);
+    }
+
+    /// Put back what the pending optimistic edge overwrote, the daemon having resolved the
+    /// command that minted it a no-op. The one sanctioned badge write outside
+    /// [`enter`](Self::enter): it *restores* a prior badge instead of entering a new one,
+    /// which is exactly why it must not re-stamp `state_entered_at` — the card was never
+    /// really in the transitional state, so its duration-in-state resumes where it left off.
+    ///
+    /// A no-op unless the card still wears the badge that was applied: a real daemon event
+    /// that already settled the card is the truth, and a late no-op frame must not drag it
+    /// back.
+    fn revert_optimistic(&mut self) {
+        let Some(edge) = self.optimistic.take() else {
+            return;
+        };
+        if self.badge != edge.applied {
+            return;
+        }
+        self.badge = edge.badge;
+        self.state_entered_at = edge.state_entered_at;
+        self.started_at = edge.started_at;
+        self.next_fire_at = edge.next_fire_at;
     }
 
     /// Seed a card from config (badges/counters start empty; the service is `Starting`
@@ -483,6 +551,8 @@ impl CardModel {
             // Never active until the first `apply_log`/`apply_trace` fold (live) or a
             // backfill `seed_activity` — a bare seed renders a blank `Liveness` cell.
             last_activity_at: None,
+            // No keypress has bet on this card yet.
+            optimistic: None,
         }
     }
 
@@ -3527,7 +3597,8 @@ impl DashboardModel {
                     // The dashboard sent a `Start` (gated to a stopped/crashed card):
                     // reflect it arming until `Armed` settles it `idle`. A `Start` is a
                     // (re)start, so it re-anchors the info view's `Started` row (ADR-0034).
-                    card.enter(Badge::Starting, at);
+                    // Optimistic: snapshot what it overwrites, so a daemon `NoOp` can undo it.
+                    card.enter_optimistic(Badge::Starting, at);
                     card.started_at = Some(at);
                 }
             }
@@ -3535,7 +3606,14 @@ impl DashboardModel {
                 if let Some(card) = self.card_mut(&service) {
                     // The dashboard sent a `Stop` (gated to an idle/busy card): reflect it
                     // draining until `Paused(true)` settles it `stopped`.
-                    card.enter(Badge::Stopping, at);
+                    card.enter_optimistic(Badge::Stopping, at);
+                }
+            }
+            ServiceEvent::ControlNoOp { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The daemon did nothing, so no settle event is coming: take the
+                    // optimistic edge back rather than tick a transitional badge forever.
+                    card.revert_optimistic();
                 }
             }
             // --- reconcile group (ADR-0028): app-synthesized, folded here so every
@@ -8798,6 +8876,184 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(card(&m, "svc").badge, Badge::Stopped);
+    }
+
+    /// A model holding one card under the real namespaced name the strand was reported
+    /// against (`lunchbox::develop`), seeded at `at` so the timing anchors are known.
+    fn no_op_model(at: Instant) -> DashboardModel {
+        DashboardModel::seed(
+            "afkd.conf",
+            at,
+            vec![CardModel::seed("lunchbox::develop", "interval 30s", false)],
+        )
+    }
+
+    #[test]
+    fn a_no_op_reverts_the_optimistic_starting_badge() {
+        // The general strand fix: `[s]` mints `Starting` optimistically, and a daemon that
+        // no-op'd the `Start` sends no event at all — so without the revert the card ticks
+        // `Starting` forever (11m 21s against a daemon reading `crashed`, as reported).
+        // The `ControlNoOp` frame puts the card back where the press found it.
+        let crashed_at = Instant::now();
+        let mut m = no_op_model(crashed_at);
+        m.apply(
+            ServiceEvent::Crashed {
+                service: "lunchbox::develop".into(),
+                reason: "init faulted: test -f ready".into(),
+                poisoned: false,
+            },
+            crashed_at,
+        );
+        let before = card(&m, "lunchbox::develop").clone();
+        assert_eq!(before.badge, Badge::Crashed);
+
+        // The keypress lands eleven minutes later, so a revert that re-`enter`ed the badge
+        // (rather than restoring it) would be caught by the anchors below.
+        let pressed_at = crashed_at + Duration::from_secs(681);
+        m.apply(
+            ServiceEvent::Starting {
+                service: "lunchbox::develop".into(),
+            },
+            pressed_at,
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: "lunchbox::develop".into(),
+            },
+            pressed_at + Duration::from_millis(3),
+        );
+        let after = card(&m, "lunchbox::develop");
+        assert_eq!(
+            after.badge,
+            Badge::Crashed,
+            "the pre-press state is restored"
+        );
+        assert_eq!(
+            after.state_entered_at, before.state_entered_at,
+            "a restore, not a fresh enter: duration-in-state resumes from the crash",
+        );
+        assert_eq!(
+            after.started_at, before.started_at,
+            "the `Started` row must not claim a restart that never happened",
+        );
+    }
+
+    #[test]
+    fn a_no_op_reverts_the_optimistic_stopping_badge() {
+        // The `[x]`/`[r]` mirror, from a parked `Idle` card carrying a live `Next`
+        // countdown — the deadline `enter` clears is restored too, so a command that did
+        // nothing costs the card nothing.
+        let armed_at = Instant::now();
+        let mut m = no_op_model(armed_at);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "lunchbox::develop".into(),
+            },
+            armed_at,
+        );
+        let next = armed_at + Duration::from_secs(30);
+        m.stamp_next_fire("lunchbox::develop", Some(next));
+        let before = card(&m, "lunchbox::develop").clone();
+        assert_eq!(before.badge, Badge::Idle);
+
+        let pressed_at = armed_at + Duration::from_secs(7);
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "lunchbox::develop".into(),
+            },
+            pressed_at,
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopping);
+        assert_eq!(card(&m, "lunchbox::develop").next_fire_at, None);
+
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: "lunchbox::develop".into(),
+            },
+            pressed_at + Duration::from_millis(3),
+        );
+        let after = card(&m, "lunchbox::develop");
+        assert_eq!(after.badge, Badge::Idle);
+        assert_eq!(after.state_entered_at, before.state_entered_at);
+        assert_eq!(
+            after.next_fire_at,
+            Some(next),
+            "the `Next` countdown survives a command that did nothing",
+        );
+    }
+
+    #[test]
+    fn a_no_op_that_arrives_after_a_real_edge_does_not_revert() {
+        // The two seams are independent — the reporter broadcast and the per-client outcome
+        // frame — so a `Stop` the engine settles with `service_paused(true)` may be followed
+        // by the `ControlNoOp` for the same command. The real edge won: the late frame is
+        // inert and must not drag the card back to `Idle`.
+        let at = Instant::now();
+        let mut m = no_op_model(at);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "lunchbox::develop".into(),
+            },
+            at,
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "lunchbox::develop".into(),
+            },
+            at + Duration::from_secs(1),
+        );
+        m.apply(
+            ServiceEvent::Paused {
+                service: "lunchbox::develop".into(),
+                paused: true,
+            },
+            at + Duration::from_secs(2),
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Stopped);
+
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: "lunchbox::develop".into(),
+            },
+            at + Duration::from_secs(3),
+        );
+        assert_eq!(
+            card(&m, "lunchbox::develop").badge,
+            Badge::Stopped,
+            "a settled card keeps the daemon's truth",
+        );
+    }
+
+    #[test]
+    fn a_no_op_with_no_pending_edge_is_inert() {
+        // A `Restart` on a stopped/crashed card mints no optimistic edge, and an unknown
+        // service names no card at all: neither may move anything.
+        let at = Instant::now();
+        let mut m = no_op_model(at);
+        m.apply(
+            ServiceEvent::Armed {
+                service: "lunchbox::develop".into(),
+            },
+            at,
+        );
+        let before = card(&m, "lunchbox::develop").clone();
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: "lunchbox::develop".into(),
+            },
+            at + Duration::from_secs(1),
+        );
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: "lunchbox::staging".into(),
+            },
+            at + Duration::from_secs(1),
+        );
+        let after = card(&m, "lunchbox::develop");
+        assert_eq!(after.badge, before.badge);
+        assert_eq!(after.state_entered_at, before.state_entered_at);
     }
 
     #[test]

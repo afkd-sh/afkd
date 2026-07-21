@@ -55,14 +55,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use afkd_config::BindSetting;
-use afkd_engine::control::{ControlSender, ServiceControl};
+use afkd_engine::control::{
+    AckWaiter, ControlRequest, ControlSender, LifecycleOutcome, ServiceControl,
+};
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::report::Reporter;
+use afkd_engine::sync::StopToken;
 use afkd_engine::trace::{
     NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
 };
+use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::config_order_rank;
 
@@ -85,6 +89,14 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 /// evicting a non-authenticating peer promptly. Cleared the instant the handshake
 /// succeeds — an idle *attached* client is legitimately silent for long stretches.
 const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long an ack thread parks on an awaited `start`/`stop`/`restart` before giving up.
+/// It never decides the outcome we act on: a
+/// [`NoOp`](afkd_engine::control::LifecycleOutcome::NoOp) is resolved **synchronously**
+/// inside the supervisor's `dispatch_control`, so it lands long before this. The bound
+/// only caps the life of a thread parked on a genuinely long-running (or wedged) stop,
+/// whose non-`NoOp` outcome the thread discards anyway.
+const CONTROL_ACK_WAIT: Duration = Duration::from_secs(30);
 
 /// A daemon-level config-reload trigger (ADR-0060 §2): the host calls it when a
 /// client sends a `reload` command, and it feeds the daemon's config-reload path
@@ -1700,7 +1712,10 @@ fn handle_connection(
     //    to a `ServiceControl` and is funneled into the shared receiver; everything else
     //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule). Each read is
     //    capped at `MAX_LINE`: an over-cap line is drained in bounded chunks (each failing
-    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM.
+    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM. The
+    //    three edge-minting verbs additionally carry an ack (see `spawn_ack_watch`), whose
+    //    waits hang off this connection's own stop token so they die with the connection.
+    let conn_stop = StopToken::new();
     loop {
         let mut line = String::new();
         match reader.by_ref().take(MAX_LINE as u64).read_line(&mut line) {
@@ -1737,7 +1752,21 @@ fn handle_connection(
                         Command::Reload => reload(),
                         other => {
                             if let Some(control_command) = to_service_control(other) {
-                                control.send(control_command);
+                                match awaited_service(&control_command).map(str::to_string) {
+                                    // One of the three verbs the client mints an optimistic
+                                    // badge for: await the outcome so a `NoOp` — which emits
+                                    // no event at all, and would otherwise leave that badge
+                                    // ticking forever — is reported back to *this* client.
+                                    Some(service) => spawn_ack_watch(
+                                        control_command,
+                                        service,
+                                        &control,
+                                        &conn_stop,
+                                        refuse_tx.clone(),
+                                    ),
+                                    // Every other verb mints no edge: fire and forget.
+                                    None => control.send(control_command),
+                                }
                             }
                         }
                     }
@@ -1748,7 +1777,10 @@ fn handle_connection(
     }
 
     // The client is gone: remove it by id. Dropping its `tx` disconnects the writer
-    // thread's `rx`, which exits its loop.
+    // thread's `rx`, which exits its loop. Flip the connection's stop first, so any ack
+    // thread still parked on a slow command wakes and exits instead of outliving the
+    // client it would have written to.
+    conn_stop.stop();
     lock(&shared).clients.retain(|c| c.id != id);
     if let Some(daemon) = &daemon {
         daemon.client(Some(id), "detached", None);
@@ -1829,6 +1861,65 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         Command::Reload => None,
         Command::Unknown => None,
     }
+}
+
+/// The service named by a command the client mints an **optimistic** transitional badge
+/// for (`start`/`stop`/`restart`, ADR-0026) — the only commands whose outcome the host
+/// awaits, because they are the only ones a `NoOp` can leave a card wedged in.
+/// `Fire`/`Force` (and the engine-internal `Crashed`) resolve `NoOp` routinely but mint no
+/// edge, so awaiting them would only risk reverting an unrelated pending edge for the same
+/// service.
+fn awaited_service(control: &ServiceControl) -> Option<&str> {
+    match control {
+        ServiceControl::Start { name, .. } | ServiceControl::Restart { name } => Some(name),
+        ServiceControl::Stop(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// Send one awaited command with a completion handle and watch its outcome on a detached
+/// thread, writing `Meta::ControlNoOp` back to the **issuing** client if the supervisor
+/// resolved it a no-op. Only that client applied the optimistic badge, so only it has
+/// something to revert — this is deliberately not a broadcast.
+///
+/// The wait must not run on the mux thread: a `Stop`'s ack parks until the service thread
+/// joins, which would stall every later key from this client. A thread per awaited command
+/// matches the host's other detached-thread seams and is bounded by operator keypress rate,
+/// by [`CONTROL_ACK_WAIT`], and by `conn_stop`.
+fn spawn_ack_watch(
+    command: ServiceControl,
+    service: String,
+    control: &ControlSender,
+    conn_stop: &StopToken,
+    tx: SyncSender<Arc<str>>,
+) {
+    let (ack, waiter) = AckWaiter::pair(conn_stop);
+    control.send_request(ControlRequest {
+        command,
+        ack: Some(ack),
+    });
+    let stop = conn_stop.clone();
+    std::thread::Builder::new()
+        .name("afkd-host-ack".into())
+        .spawn(move || {
+            // Only `NoOp` is actionable: every other outcome (a real `Completed`, a
+            // `Superseded`, the drop-resolved `Undelivered`, an `Interrupted` from the
+            // connection going away, a `TimedOut`) either settles the card through the
+            // event stream or leaves nothing to say.
+            if waiter.wait(&SystemClock::new(), &stop, Some(CONTROL_ACK_WAIT))
+                == LifecycleOutcome::NoOp
+            {
+                let frame: Arc<str> = format!(
+                    "{}\n",
+                    proto::to_line(&Frame::Meta(Meta::ControlNoOp { service }))
+                )
+                .into();
+                // `try_send` like every other write to a client queue: a full queue drops
+                // the frame rather than back-pressuring.
+                let _ = tx.try_send(frame);
+            }
+        })
+        .ok();
 }
 
 /// Lock a mutex, recovering the guard if a previous holder panicked. The registry
@@ -3424,6 +3515,119 @@ mod tests {
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
 
+        drop(host);
+    }
+
+    /// Receive one control **request** (command + ack) within a bounded window — the
+    /// ack-carrying twin of [`recv`], which drops the handle.
+    fn recv_request(rx: &Receiver<ControlRequest>) -> ControlRequest {
+        rx.recv_timeout(Duration::from_secs(2)).unwrap()
+    }
+
+    #[test]
+    fn a_no_op_start_tells_only_the_originating_client() {
+        // The daemon half of the strand fix: a `start` the supervisor resolves `NoOp` emits
+        // no event whatsoever, so the issuing client's optimistic `Starting` badge would tick
+        // forever. The host awaits the outcome and answers that client — and *only* that
+        // client, since no other applied the badge.
+        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let mut presser = TestClient::connect(&path);
+        presser.attach();
+        let mut observer = TestClient::connect(&path);
+        observer.attach();
+
+        presser.send(&Frame::Command(Command::Start {
+            service: "lunchbox::develop".into(),
+        }));
+        let request = recv_request(&rx);
+        assert!(
+            matches!(&request.command, ServiceControl::Start { name, .. } if name == "lunchbox::develop"),
+        );
+        // Stand in for the supervisor's `dispatch_control`, which resolves an unknown /
+        // gated / poisoned `Start` `NoOp` synchronously.
+        request
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::NoOp);
+
+        assert_eq!(
+            presser.read::<Frame>(),
+            Frame::Meta(Meta::ControlNoOp {
+                service: "lunchbox::develop".into(),
+            }),
+        );
+        // The observer never applied the badge, so it is told nothing. Prove it by pushing a
+        // frame it *must* see and reading that instead: the no-op frame would be ahead of it.
+        let broadcast = host.reporter(Arc::new(NoopReporter));
+        broadcast.service_armed("lunchbox::develop");
+        assert_eq!(
+            observer.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "lunchbox::develop".into(),
+            }),
+            "the no-op is not broadcast",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_settled_or_undelivered_command_sends_no_no_op_frame() {
+        // Only `NoOp` is actionable. A `Completed` stop settles the card through the event
+        // stream, and a request that dies undispatched (the `Drop`-resolved `Undelivered`,
+        // the shape every other host test produces) says nothing either — either would
+        // otherwise revert a badge that is doing exactly what it should.
+        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        client.send(&Frame::Command(Command::Stop {
+            service: "lunchbox::develop".into(),
+        }));
+        recv_request(&rx)
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::Completed);
+
+        client.send(&Frame::Command(Command::Restart {
+            service: "lunchbox::develop".into(),
+        }));
+        drop(recv_request(&rx)); // undelivered
+
+        // The next frame the client reads is the pushed event, not a revert.
+        let broadcast = host.reporter(Arc::new(NoopReporter));
+        broadcast.service_armed("lunchbox::develop");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "lunchbox::develop".into(),
+            }),
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn fire_and_force_carry_no_ack() {
+        // The two verbs that resolve `NoOp` routinely but mint no optimistic edge: awaiting
+        // them would risk reverting an unrelated pending edge for the same service, so they
+        // keep the fire-and-forget path.
+        let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        for command in [
+            Command::Fire {
+                service: "lunchbox::develop".into(),
+            },
+            Command::Force {
+                service: "lunchbox::develop".into(),
+            },
+        ] {
+            client.send(&Frame::Command(command));
+            assert!(
+                recv_request(&rx).ack.is_none(),
+                "a non-edge-minting verb is fire-and-forget",
+            );
+        }
         drop(host);
     }
 

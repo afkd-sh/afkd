@@ -992,6 +992,14 @@ where
             model.flash(message, Instant::now());
             Repaint::Now
         }
+        // The daemon no-op'd a `start`/`stop`/`restart` this client sent: the settle event
+        // the optimistic edge was waiting for will never come, so revert the card instead of
+        // leaving it mid-transition with a ticking clock. A lifecycle edge like the other
+        // `Meta` arms — repaint now.
+        Frame::Meta(Meta::ControlNoOp { service }) => {
+            model.apply(ServiceEvent::ControlNoOp { service }, Instant::now());
+            Repaint::Now
+        }
         Frame::Meta(Meta::Reloaded {
             message,
             added,
@@ -2236,7 +2244,8 @@ mod tests {
     /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
     /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
     /// (`Added`/`Orphaned`/`Adopted`/`Staled`) is constructed by [`apply_frame`]'s `Reloaded` arm; the
-    /// optimistic group (`Starting`/`Stopping`) is minted by the control dispatch. The
+    /// optimistic group (`Starting`/`Stopping`, and the `ControlNoOp` that takes one back)
+    /// is minted by the control dispatch and [`apply_frame`]'s `ControlNoOp` arm. The
     /// reconcile group here includes `Changed` (a drifted service's fresh metadata).
     #[allow(dead_code)]
     fn every_service_event_is_constructable(e: ServiceEvent) {
@@ -2254,6 +2263,7 @@ mod tests {
             | ServiceEvent::QuitRequested { .. }
             | ServiceEvent::Starting { .. }
             | ServiceEvent::Stopping { .. }
+            | ServiceEvent::ControlNoOp { .. }
             | ServiceEvent::Added { .. }
             | ServiceEvent::Changed { .. }
             | ServiceEvent::Orphaned { .. }
@@ -2612,6 +2622,15 @@ mod tests {
             fold(
                 Frame::Meta(Meta::Error {
                     message: "write failed".into()
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::ControlNoOp {
+                    service: "デプロイ".into()
                 }),
                 &mut model,
             ),
@@ -4241,6 +4260,60 @@ mod tests {
         };
         dispatch_top_control(Ok(control), model, &mut writer, Instant::now());
         recorded
+    }
+
+    #[test]
+    fn a_no_op_outcome_reverts_the_optimistic_badge() {
+        // The strand the card was filed for, end to end through the client's two halves:
+        // `[s]` writes a `Start` and paints `Starting` optimistically; the daemon no-ops it
+        // and — emitting no event of its own — answers with `Meta::ControlNoOp`, which is
+        // the only thing that can take the card back out of `Starting`. The mirrored half:
+        // a start that really happened settles from its real event, untouched by any of this.
+        let mut model = model_with(vec![card("lunchbox::develop", Badge::Crashed)]);
+        model.apply_intent(UiIntent::SelectFirst);
+        let svc = |m: &DashboardModel| m.cards[0].badge;
+
+        let recorded = dispatch_recording(Control::StartSelected, &mut model);
+        assert_eq!(
+            recorded,
+            vec![Command::Start {
+                service: "lunchbox::develop".to_string()
+            }],
+            "the keypress reached the wire"
+        );
+        assert_eq!(svc(&model), Badge::Starting, "the optimistic edge folded");
+
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let repaint = apply_frame(
+            Frame::Meta(Meta::ControlNoOp {
+                service: "lunchbox::develop".to_string(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(repaint, Repaint::Now, "a lifecycle edge repaints now");
+        assert_eq!(
+            svc(&model),
+            Badge::Crashed,
+            "the no-op puts the card back where the press found it"
+        );
+
+        // The winning branch is untouched: press again, and the daemon's real `armed` event
+        // settles the card `Idle` exactly as before.
+        let recorded = dispatch_recording(Control::StartSelected, &mut model);
+        assert_eq!(recorded.len(), 1, "the reverted card takes [s] again");
+        assert_eq!(svc(&model), Badge::Starting);
+        apply_frame(
+            Frame::Event(Event::ServiceArmed {
+                service: "lunchbox::develop".to_string(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(svc(&model), Badge::Idle, "a real start still settles idle");
     }
 
     #[test]

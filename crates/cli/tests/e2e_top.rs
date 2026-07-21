@@ -87,6 +87,31 @@ fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(".afkd").join("sock")
 }
 
+/// Poll the daemon's **own** transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until `needle`
+/// has been recorded at least `count` times, returning whether it was inside [`BUDGET`].
+/// A daemon-side observable, independent of what the client's screen happens to show at a
+/// given poll — the way a crash-window test pins "the daemon has reached this point" without
+/// racing a badge that only lives for a few milliseconds.
+fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool {
+    let log = dir.join(".afkd").join("daemon.log");
+    let seen = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .matches(needle)
+            .count()
+    };
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        if seen() >= count {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Attach `afkd top` and expand the leading namespace group header so its member rows
 /// render. Groups default **collapsed** (ADR-0066) and boot selects the header, so the
 /// client opens on a `⊞ 📦 grp` header with its members hidden — most render/control
@@ -187,11 +212,11 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 ///
 /// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `cleanup` (a `sleep 3`, the
 ///    `docker stop`-shaped teardown of the field case) is still running.
-/// 2. `s` **inside that crash window** → the optimistic `Starting` badge, whose `Start` met
-///    the still-`Running` entry and was silently refused. Pre-fix the card sits there
-///    forever — on `Starting` every one of `[s]`/`[x]`/`[r]` is gated off, so the card is
-///    unrecoverable short of reattaching. The park's re-announced crash folds it back to
-///    the startable `Crashed`.
+/// 2. `s` **inside that crash window** → the `Start` meets the still-`Running` entry and is
+///    silently refused, so the optimistic `Starting` badge has no event to settle it. The
+///    card comes back to the startable `Crashed` anyway: the daemon's `control_no_op`
+///    answer reverts it at once (see [`top_reverts_a_stranded_starting_badge_on_a_no_op`],
+///    which proves that edge in isolation), with the park's re-announced crash behind it.
 /// 3. `ready` created, `s` → `Idle`: the entry really was parked `Stopped`, so the `Start`
 ///    is admitted and the service arms on a genuinely fresh thread.
 #[test]
@@ -231,21 +256,27 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
     );
 
     // Leg 2 — `[s]` inside the crash window. The `Start` is refused (the entry is still
-    // `Running` over the dead thread) and emits nothing, so the card is left holding the
-    // dashboard's optimistic `Starting`...
+    // `Running` over the dead thread) and emits no event, so the optimistic `Starting` the
+    // keypress painted has nothing to settle it — on `Starting` every one of `[s]`/`[x]`/`[r]`
+    // is gated off, so the card would be unrecoverable short of reattaching. The daemon's
+    // `control_no_op` answer takes the badge straight back (the fast path); the park's
+    // re-announced crash is the backstop behind it. The optimistic badge is now too short-lived
+    // to observe reliably, so this waits on the settled end state, not the transient.
     tui.send(b"s");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Starting")),
-        "the racing `s` never applied its optimistic Starting; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Crashed")),
-        "the park never folded the stranded Starting card back to Crashed; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Crashed") && !s.contains("Starting")),
+        "the racing `s` left the card wedged mid-transition; last screen:\n{}",
         tui.screen()
     );
 
-    // Leg 3 — the operator fixes what `init` needed and starts it for real.
+    // Leg 3 — the operator fixes what `init` needed and starts it for real. The re-`Start` is
+    // only admissible once the crash window has *closed*: wait for the park to join the dead
+    // thread, which the daemon logs as its second announcement of the same crash.
+    assert!(
+        wait_for_log_count(dir.path(), "service grp::svc: crashed", 2),
+        "the park never joined the crashed thread; last screen:\n{}",
+        tui.screen()
+    );
     std::fs::write(dir.path().join("ready"), b"").expect("create the init's precondition");
     tui.send(b"s");
     assert!(
@@ -254,6 +285,83 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         tui.screen()
     );
 
+    detach_and_drain(tui, daemon);
+}
+
+/// `[s]` mints `Starting` locally the moment it is pressed; a `Start` the daemon resolves
+/// `NoOp` emits **no** event, so before this fix nothing could supersede that badge.
+///
+/// The no-op is made **deterministic**, not raced: the service's `init` faults, and its
+/// crashed arm's `cleanup` blocks on a `go` sentinel that does not exist. So the supervisor
+/// entry is stuck `Running` on the dead thread for as long as the test wants — every `[s]` in
+/// that window is a guaranteed `NoOp`, and the park (the *other* edge that could clear the
+/// badge) provably cannot happen, because the thread it would join is still in `cleanup`.
+/// The card returning to `Crashed` while `go` is absent therefore has exactly one
+/// explanation: the daemon's `control_no_op` frame reverted it.
+#[test]
+fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          autostart false
+          trigger interval { every 1h }
+          init { run_cmd "test -f ready" }
+          cleanup { run_cmd "until [ -f go ]; do sleep 0.05; done" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    tui.send(b"j"); // step off the group header onto the service row
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
+        "the parked svc row never rendered Stopped; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Arm it: `init` faults, the crash alarm lands, and the arm's `cleanup` now blocks on the
+    // absent `go` sentinel — the crash window is open until this test closes it.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Crashed")),
+        "the init fault never surfaced as the Crashed alarm; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The press whose `Start` the daemon can only no-op. Wait for the daemon's own transcript
+    // to record the second `start` control (ADR-0065): that is proof the keypress crossed the
+    // socket and reached `dispatch_control`, independent of anything on screen — the client
+    // paints its optimistic badge and the revert lands within a few milliseconds of each
+    // other, far inside one screen poll.
+    tui.send(b"s");
+    assert!(
+        wait_for_log_count(dir.path(), "start grp::svc", 2),
+        "the second `s` never reached the daemon as a control; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The card is back on the badge the press found it on — while `cleanup` is provably still
+    // blocked, so the park cannot be what cleared it.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Crashed") && !s.contains("Starting")),
+        "the no-op'd `Start` left the card wedged in Starting; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !dir.path().join("go").exists(),
+        "the cleanup gate is still shut: the crashed thread was never joined, so no park \
+         could have folded this card"
+    );
+
+    // Release the gate so the arm's `cleanup` finishes and the daemon can drain inside BUDGET.
+    std::fs::write(dir.path().join("go"), b"").expect("release the cleanup gate");
     detach_and_drain(tui, daemon);
 }
 
