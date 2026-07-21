@@ -991,6 +991,7 @@ where
             adopted,
             dropped,
             stale,
+            order,
         }) => {
             let now = Instant::now();
             model.flash(message, now);
@@ -1050,6 +1051,11 @@ where
             for service in dropped {
                 model.apply(ServiceEvent::Dropped { service }, now);
             }
+            // Last, over the settled card set: normalize back to the daemon's config order,
+            // so a service the `Added` fold appended lands at its config position (ADR-0066)
+            // instead of after every card the boot seed knew. A no-change/failed reload (or
+            // an older daemon) states no order and this is a no-op.
+            model.apply_config_order(&order);
             Repaint::Now
         }
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
@@ -2087,6 +2093,7 @@ mod tests {
                 adopted: Vec::new(),
                 dropped: vec!["ghost".into()],
                 stale: Vec::new(),
+                order: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -2154,6 +2161,7 @@ mod tests {
                 adopted: vec!["gone".into()],
                 dropped: Vec::new(),
                 stale: Vec::new(),
+                order: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -2188,6 +2196,7 @@ mod tests {
                 adopted: Vec::new(),
                 dropped: Vec::new(),
                 stale: vec!["web".into()],
+                order: Vec::new(),
             }),
             &mut model,
             &sink_for,
@@ -2709,6 +2718,7 @@ mod tests {
                 adopted: Vec::new(),
                 dropped: Vec::new(),
                 stale: Vec::new(),
+                order: Vec::new(),
             }),
             Frame::Meta(Meta::Quitting),
         ];
@@ -2765,6 +2775,107 @@ mod tests {
                 .into_iter()
                 .fold(Repaint::None, Repaint::max),
             Repaint::Coalesced
+        );
+    }
+
+    /// One `ServiceState` in the post-reload config, with the fields the ordering assertion
+    /// reads and inert defaults elsewhere — the fixture builder both models below share, so
+    /// neither side hand-writes an expected row list.
+    fn state(name: &str, group: &str) -> ServiceState {
+        ServiceState {
+            name: name.into(),
+            state: "stopped".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: true,
+            busy_ms: 0,
+            group: group.into(),
+            icon: String::new(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        }
+    }
+
+    /// The post-reload config, in **config order**: two namespaced groups with the second
+    /// written *between* the first and a bare top-level service (a shape a reorder pass can
+    /// get wrong), including a wide/emoji member name and a long one.
+    fn reloaded_config() -> Vec<ServiceState> {
+        vec![
+            state("afkd::selfdev", "afkd"),
+            state("afkd::prune_runs", "afkd"),
+            state("lunchbox::develop", "lunchbox"),
+            state("lunchbox::reports_📈_début", "lunchbox"),
+            state(
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "lunchbox",
+            ),
+            state("printouts", ""),
+        ]
+    }
+
+    /// The model's flattened row sequence as labels — `[group]` for a header, the service
+    /// name for a service row — with every group expanded, so the comparison covers members
+    /// as well as group placement.
+    fn expanded_row_labels(model: &mut DashboardModel) -> Vec<String> {
+        model.apply_intent(UiIntent::GroupExpandAll);
+        model
+            .visible_rows()
+            .iter()
+            .map(|row| match row {
+                afkd_tui::model::VisibleRow::Group { name, .. } => format!("[{name}]"),
+                afkd_tui::model::VisibleRow::Service { card, .. } => card.name.clone(),
+                afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reload_add_lands_in_the_same_order_a_fresh_boot_produces() {
+        // Boot-order == reload-order for the *same* config. Model A attaches to a daemon
+        // already carrying the whole config (the fresh-boot seed, which is in config order by
+        // construction). Model B attaches before the `lunchbox` include exists and folds the
+        // reload that adds it — the path that used to append the group past `printouts`. One
+        // shared fixture, two surfaces, no hand-written expected row list.
+        let all = reloaded_config();
+        let order: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+        let target = Target::Uds("/tmp/sock".into());
+
+        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, false, 0);
+
+        let (added, before): (Vec<ServiceState>, Vec<ServiceState>) =
+            all.iter().cloned().partition(|s| s.group == "lunchbox");
+        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, false, 0);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        apply_frame(
+            Frame::Meta(Meta::Reloaded {
+                message: "Config reloaded: 3 added".into(),
+                added,
+                changed: Vec::new(),
+                orphaned: Vec::new(),
+                adopted: Vec::new(),
+                dropped: Vec::new(),
+                stale: Vec::new(),
+                order,
+            }),
+            &mut reloaded,
+            &sink_for,
+            &mut sinks,
+        );
+
+        assert_eq!(
+            expanded_row_labels(&mut reloaded),
+            expanded_row_labels(&mut booted),
+            "a reload-added group renders where a fresh boot of the same config puts it",
         );
     }
 

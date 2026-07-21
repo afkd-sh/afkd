@@ -426,7 +426,8 @@ pub struct ListView {
     /// it into the pinned title row via [`plan_header`], which sheds whole telemetry segments
     /// and right-flushes the pane. Version + skew live inside it (they are header-only).
     pub header: HeaderView,
-    /// One row per **visible** (filtered) service, renumbered `1..N` over the matches.
+    /// One row per **visible** (filtered) service — plus the group headers they nest under —
+    /// in the model's config order, each service appearing exactly once.
     pub rows: Vec<Row>,
     /// The widest `Service`-cell content over the **fully-expanded** tree (every group's
     /// members, whether or not currently collapsed — the `/` filter still applies). The shell

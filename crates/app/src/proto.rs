@@ -420,6 +420,11 @@ pub enum Meta {
     /// it. All four are `#[serde(default, skip_serializing_if)]`, so a
     /// no-change/failed reload (and an older daemon) omits them and an older client
     /// ignores them — additive, no [`PROTO_VERSION`] bump.
+    ///
+    /// An applied reload also carries the post-reload **config order** (`order`), so a
+    /// reload-added service lands at its config position rather than appended (ADR-0066:
+    /// a group appears where its first member appears in config order). The daemon is the
+    /// single source of truth for that order; each consumer normalizes against it.
     Reloaded {
         /// The reload-outcome text to flash.
         message: String,
@@ -454,6 +459,13 @@ pub enum Meta {
         /// Empty otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dropped: Vec<String>,
+        /// Every service in the **post-reload config**, in config order — the order the
+        /// consumers normalize their card/snapshot list against so a reload-added service
+        /// lands at its config position instead of at the end (ADR-0066). Empty for a
+        /// no-change/failed reload (and from an older daemon), which leaves the existing
+        /// order alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        order: Vec<String>,
     },
     /// An unrecognised meta tag — decoded to this catch-all rather than failing
     /// the frame, so a new daemon's `Meta` variant does not break an older
@@ -476,6 +488,7 @@ impl Meta {
             adopted: Vec::new(),
             dropped: Vec::new(),
             stale: Vec::new(),
+            order: Vec::new(),
         }
     }
 }
@@ -1338,6 +1351,7 @@ mod tests {
             adopted: vec!["cron".into()],
             dropped: vec!["ghost".into()],
             stale: Vec::new(),
+            order: Vec::new(),
         });
         assert_eq!(from_line::<Frame>(&to_line(&rich)).unwrap(), rich);
     }
@@ -1356,6 +1370,7 @@ mod tests {
             adopted: Vec::new(),
             dropped: Vec::new(),
             stale: Vec::new(),
+            order: Vec::new(),
         });
         let line = to_line(&no_changed);
         assert!(

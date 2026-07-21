@@ -2281,8 +2281,11 @@ fn top_late_attach_snapshots_an_orphan() {
     // the orphan broadcast, so its 🪦/`(orphan)` can only come from the snapshot's durable
     // bit. Without the fix `victim` snapshots unmarked and this fails (the exact regression).
     let late = attach_and_expand(dir.path());
-    // Select `victim` (the first member) so the footer names it from the snapshot's marker.
-    late.send(b"j");
+    // Select `victim` so the footer names it from the snapshot's marker. It is the **second**
+    // member now: the reload re-sorted the registry into config order (ADR-0066) and an orphan
+    // — a name the config no longer holds, so with no config position — sorts after the
+    // configured `keep`.
+    late.send(b"jj");
     assert!(
         late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
         "a late attach never lit the orphan marker from the snapshot; last screen:\n{}",
@@ -2863,6 +2866,91 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
     assert!(
         !tui.screen().contains("(ungrouped)"),
         "the reload-added service hoisted into a synthetic `(ungrouped)` bucket; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// ADR-0066 regression: a reload that adds services must land them at their **config
+/// position**, not appended past everything the boot seed knew. This drives the whole
+/// producer chain from the config file — the daemon reads the post-reload config order off
+/// its freshly-built `Config`, ships it on `Meta::Reloaded`, and the client normalizes its
+/// cards against it — so a hand-fed order list could not stand in. A daemon runs the
+/// `workshop` group then a bare `zeta`; the config is rewritten to insert a whole new
+/// `lunchbox` group **and** a bare `notices` before `zeta`, and after `Ctrl-R` the rows read
+/// in config order rather than with the additions tacked on the end.
+#[test]
+fn top_reload_added_service_lands_at_its_config_position() {
+    let dir = dir_with_config(
+        r#"
+        service workshop::service {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service zeta {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("workshop") && s.contains("zeta")),
+        "the client never rendered the boot config; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Insert a whole new group *and* a bare service, both before the existing bare `zeta`.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service workshop::service {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service lunchbox::develop {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service notices {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service zeta {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config to insert a group and a bare service before zeta");
+
+    tui.send(b"\x12");
+    // Only rows that always render are asserted — a group **header** (drawn whether or not the
+    // group is collapsed, and the reload-added `lunchbox` is collapsed) and a bare top-level
+    // service — so this never depends on expanding a group that appeared mid-session.
+    let row = |s: &str, name: &str| s.lines().position(|l| l.contains(name));
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            match (
+                row(s, "workshop"),
+                row(s, "lunchbox"),
+                row(s, "notices"),
+                row(s, "zeta"),
+            ) {
+                (Some(v), Some(h), Some(n), Some(z)) => v < h && h < n && n < z,
+                _ => false,
+            }
+        }),
+        "the reload-added group and service did not land at their config position; last \
+         screen:\n{}",
         tui.screen()
     );
 

@@ -1116,6 +1116,21 @@ impl TreeScroll {
     }
 }
 
+/// Where the service `name` sorts under the daemon's post-reload **config order**
+/// `order` — its position in the list, or `usize::MAX` for a name the config no longer
+/// names (an orphan: removed from config but still running). Paired with a **stable** sort
+/// that gives the one rule both order-normalizing surfaces share: configured services in
+/// config order, unconfigured ones last in their existing relative order. An orphan has no
+/// config position and ADR-0066 orders by config, so it cannot be placed among the
+/// configured names; sorting it last is the one statement of that both surfaces make.
+///
+/// Shared by the client's [`DashboardModel::apply_config_order`] (the live fold) and the
+/// daemon's attach-snapshot registry, so a reconnect after a reload-add cannot render an
+/// order the live view does not.
+pub fn config_order_rank(order: &[String], name: &str) -> usize {
+    order.iter().position(|n| n == name).unwrap_or(usize::MAX)
+}
+
 /// The half-page scroll step (`Ctrl-U`/`Ctrl-D`) for a `viewport` of rows: half the
 /// viewport, at least one line so a zero/one-row viewport still moves.
 fn half_page(viewport: usize) -> usize {
@@ -1843,8 +1858,9 @@ impl DashboardModel {
     /// does not force-expand: the collapse state stands.
     ///
     /// This is the sequence selection indexes over ([`selected_index`], [`selected_card`],
-    /// the `apply_intent` clamping) and the layout renders `#`-numbered `1..N` over its
-    /// service rows. Recomputed per call, matching [`visible_cards`]'s recompute pattern (N
+    /// the `apply_intent` clamping) and the sequence the layout renders: every visible
+    /// service exactly once, in config order, contiguous under its group's header.
+    /// Recomputed per call, matching [`visible_cards`]'s recompute pattern (N
     /// is small; the `Vec` is negligible).
     ///
     /// [`selected_index`]: Self::selected_index
@@ -3043,6 +3059,33 @@ impl DashboardModel {
         }
     }
 
+    /// Normalize the card list back to the daemon's **config order** after a reload batch
+    /// (ADR-0066: a group appears where its first member appears in config order). The
+    /// `Added` fold appends, so a reload that adds a service leaves the list diverged from
+    /// the config until this pass runs; a stable sort by [`config_order_rank`] restores it,
+    /// group placement included — [`build_rows`](Self::build_rows) derives group order from
+    /// first appearance in `self.cards`, so moving a group's first member moves the group.
+    ///
+    /// Idempotent, so the caller runs it on **every** applied reload rather than only on one
+    /// that added something: a list already diverged by an earlier reload is repaired too.
+    /// An empty `order` (a no-change/failed reload, or an older daemon that states none)
+    /// leaves the list alone. The selection is anchored on the *service* (or group header)
+    /// it rests on and re-pointed afterwards, so a reorder moves the cursor with its row
+    /// rather than leaving it on whatever slid into that index.
+    ///
+    /// This is a direct model method rather than a [`ServiceEvent`] because it is a batch
+    /// operation over the whole card set, not a per-service transition — the same shape as
+    /// [`stamp_next_fire`](Self::stamp_next_fire).
+    pub fn apply_config_order(&mut self, order: &[String]) {
+        if order.is_empty() {
+            return;
+        }
+        let anchor = self.fold_anchor();
+        self.cards
+            .sort_by_key(|card| config_order_rank(order, &card.name));
+        self.settle_after_group_fold(anchor);
+    }
+
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
     /// Unknown service names (a card we were not seeded with) are ignored. A **following**
     /// log view auto-scrolls to the new bottom on the next render (the scroll state is
@@ -3409,6 +3452,9 @@ impl DashboardModel {
                 // `state_entered_at` as the badge moves Starting → Stopped.
                 card.started_at = Some(at);
                 card.enter(Badge::Stopped, at);
+                // Appended, not positioned: the card's place in config order is settled for
+                // the whole batch by the reload's `apply_config_order` pass, so this fold
+                // stays a per-service transition and the order rule lives in one place.
                 self.cards.push(card);
             }
             ServiceEvent::Changed {
@@ -6906,6 +6952,229 @@ mod tests {
                 .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s2")),
             "its member is hidden",
         );
+    }
+
+    /// A post-reload config order that a reorder pass can get wrong: the
+    /// `afkd` group, then a `lunchbox` group written **between** it and the bare top-level
+    /// `printouts`. Its members are deliberately awkward — a wide/emoji name and a long one —
+    /// so the ordering pass is exercised on real names rather than `s1`/`s2`.
+    const RELOADED_ORDER: [&str; 6] = [
+        "afkd::selfdev",
+        "afkd::prune_runs",
+        "lunchbox::develop",
+        "lunchbox::reports_📈_début",
+        "lunchbox::print_weekly_résumé_for_every_subscribers",
+        "printouts",
+    ];
+
+    /// The model **before** that reload: the `lunchbox` include does not exist yet, so the
+    /// cards are `afkd`'s two members and the bare `printouts`, in config order. Both groups
+    /// are expanded, so a member's position is visible in [`DashboardModel::visible_rows`].
+    fn pre_reload_dashboard() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("afkd::selfdev", "interval 30s", false),
+                CardModel::seed("afkd::prune_runs", "cron 0 4 * * *", false),
+                CardModel::seed("printouts", "manual", false),
+            ],
+        );
+        m.cards[0].group = "afkd".to_string();
+        m.cards[1].group = "afkd".to_string();
+        m.ui.set_collapsed("afkd".to_string(), false);
+        m.ui.set_collapsed("lunchbox".to_string(), false);
+        m.select_initial();
+        m
+    }
+
+    /// Fold the reload's three `lunchbox` adds — the whole new group — into `m`, exactly as
+    /// the `Meta::Reloaded` fold does (which appends them past `printouts`).
+    fn add_lunchbox(m: &mut DashboardModel) {
+        for service in &RELOADED_ORDER[2..5] {
+            m.apply(
+                ServiceEvent::Added {
+                    service: (*service).into(),
+                    trigger_label: "interval 1h".into(),
+                    trigger_detail: "interval · every 1h".into(),
+                    trigger_fields: Vec::new(),
+                    confined: true,
+                    group: "lunchbox".into(),
+                    icon: String::new(),
+                    is_poller: false,
+                },
+                Instant::now(),
+            );
+        }
+    }
+
+    /// The flattened row sequence as labels — `[group]` for a header, the service name for a
+    /// service row — so an ordering assertion reads as the screen does.
+    fn row_labels(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .iter()
+            .map(|row| match row {
+                VisibleRow::Group { name, .. } => format!("[{name}]"),
+                VisibleRow::Service { card, .. } => card.name.clone(),
+                VisibleRow::Peek { .. } => "<peek>".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reload_added_service_lands_at_its_config_position() {
+        // The `Added` fold appends, so a reload that adds the mid-list `lunchbox`
+        // group leaves it past the bare `printouts`; `apply_config_order` puts the whole
+        // group back where its first member sits in config order — before `printouts`.
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        assert_eq!(
+            row_labels(&m).last().map(String::as_str),
+            Some("lunchbox::print_weekly_résumé_for_every_subscribers"),
+            "the fold appended the added group past the top-level service",
+        );
+
+        let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_string()).collect();
+        m.apply_config_order(&order);
+
+        assert_eq!(
+            row_labels(&m),
+            vec![
+                "[afkd]",
+                "afkd::selfdev",
+                "afkd::prune_runs",
+                "[lunchbox]",
+                "lunchbox::develop",
+                "lunchbox::reports_📈_début",
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "printouts",
+            ],
+            "the reload-added group renders at its config position, not appended",
+        );
+    }
+
+    #[test]
+    fn a_reload_reorder_enumerates_every_service_exactly_once() {
+        // The `#` column is gone, the enumeration invariant it exposed is
+        // not): after the reorder the flattened rows still enumerate the service set — one
+        // row per card, no duplicate, and every group's members contiguous under its header.
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_string()).collect();
+        m.apply_config_order(&order);
+
+        let rows = m.visible_rows();
+        let services: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Service { card, .. } => Some(card.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(services.len(), m.cards.len(), "one service row per card");
+        let unique: std::collections::HashSet<&str> = services.iter().copied().collect();
+        assert_eq!(unique.len(), services.len(), "no service row is duplicated");
+
+        // Each group's member rows form one unbroken run: the row indices of a group's
+        // members are consecutive, so nothing was interleaved by the sort.
+        for group in ["afkd", "lunchbox"] {
+            let idx: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| match row {
+                    VisibleRow::Service { card, .. } if card.group == group => Some(i),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                idx.windows(2).all(|w| w[1] == w[0] + 1),
+                "{group}'s members are contiguous: {idx:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_reload_reorder_keeps_the_selection_on_its_service() {
+        // The cursor follows the *service* across the reorder, not the index —
+        // `printouts` is row 3 before the added group lands and row 7 after it.
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        let printouts = row_labels(&m)
+            .iter()
+            .position(|l| l == "printouts")
+            .expect("printouts renders");
+        m.ui.select_to(printouts);
+
+        let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_string()).collect();
+        m.apply_config_order(&order);
+
+        assert_eq!(
+            m.selected_card().map(|c| c.name.as_str()),
+            Some("printouts"),
+            "the selection stayed on its service across the reorder",
+        );
+        assert_eq!(m.selected_index(), 7, "…at its shifted row index");
+    }
+
+    #[test]
+    fn a_reload_reorder_keeps_the_selection_on_its_group_header() {
+        // A selected **group header** is re-found by name, so a
+        // cursor resting on `[afkd]`'s header does not slide onto the inserted group's.
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        m.apply_intent(UiIntent::SelectFirst); // the `[afkd]` header
+                                               // Put a group *before* it in config order, so the header genuinely moves.
+        let order: Vec<String> = ["printouts"]
+            .iter()
+            .chain(RELOADED_ORDER[..5].iter())
+            .map(|n| (*n).to_string())
+            .collect();
+        m.apply_config_order(&order);
+
+        let rows = m.visible_rows();
+        assert!(
+            matches!(
+                rows[m.selected_index()],
+                VisibleRow::Group { name: "afkd", .. }
+            ),
+            "the selection stayed on its group header: {:?}",
+            row_labels(&m),
+        );
+        assert_ne!(m.selected_index(), 0, "…which the reorder moved down");
+    }
+
+    #[test]
+    fn a_card_the_config_no_longer_names_sorts_last() {
+        // The documented rule for a card with no config position — an orphan (removed from
+        // config but still running, ADR-0028): it cannot be placed among the configured
+        // names, so it sorts after them, keeping its relative order. Both the client fold and
+        // the daemon's snapshot registry state it the same way (`config_order_rank`).
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        // `printouts` was removed from the config but is still running: it is absent from
+        // the order the reload sends.
+        let order: Vec<String> = RELOADED_ORDER[..5]
+            .iter()
+            .map(|n| (*n).to_string())
+            .collect();
+        m.apply_config_order(&order);
+
+        assert_eq!(
+            row_labels(&m).last().map(String::as_str),
+            Some("printouts"),
+            "the orphan sorts after every configured service",
+        );
+    }
+
+    #[test]
+    fn an_empty_config_order_leaves_the_cards_alone() {
+        // A no-change/failed reload (and an older daemon) states no order: the pass is a
+        // no-op rather than a sort that would drop every card into the "unnamed" bucket.
+        let mut m = pre_reload_dashboard();
+        add_lunchbox(&mut m);
+        let before = row_labels(&m);
+        m.apply_config_order(&[]);
+        assert_eq!(row_labels(&m), before);
     }
 
     #[test]

@@ -582,6 +582,11 @@ fn headless_reload(
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
             let stale = result.stale.clone();
+            // The post-reload config order, read off `new.services` (the same *before the
+            // move* constraint the `added` build above respects), so a reload-added service
+            // lands at its config position on the client instead of appended (ADR-0066).
+            // The daemon is the one place that knows this order; the client applies it.
+            let order: Vec<String> = new.services.iter().map(|s| s.name.clone()).collect();
 
             let msg = reload_summary(
                 result.added.len(),
@@ -603,7 +608,7 @@ fn headless_reload(
             daemon.reload(&msg);
             if let Some(host) = host {
                 host.broadcast_reload_result(
-                    msg, added, changed, orphaned, adopted, dropped, stale,
+                    msg, added, changed, orphaned, adopted, dropped, stale, order,
                 );
             }
         }

@@ -63,6 +63,8 @@ use afkd_engine::trace::{
     NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
 };
+// The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
+use afkd_tui::config_order_rank;
 
 use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
@@ -619,10 +621,14 @@ impl SocketHost {
     /// `dropped` names (removed-and-not-running services)
     /// ride the frame *and* are **retained out** of the seed registry under the same
     /// lock — so a *late attach* / reconnect no longer re-seeds the ghost row a
-    /// live-event-only fix would leave behind. Best-effort fan-out, pruning a full or
+    /// live-event-only fix would leave behind. The post-reload `order` (every configured
+    /// service name in config order) rides the frame *and* re-sorts the seed registry under
+    /// the same lock, so neither the live view nor a late attach renders an added service
+    /// appended past its config position (ADR-0066). Best-effort fan-out, pruning a full or
     /// gone client on a failed `try_send`.
-    // Six reconcile verdict lists + the message: one param per independent verdict class
-    // (added/changed/orphaned/adopted/dropped/stale), mirroring `Meta::Reloaded`'s fields.
+    // Six reconcile verdict lists + the config order + the message: one param per independent
+    // verdict class (added/changed/orphaned/adopted/dropped/stale), mirroring
+    // `Meta::Reloaded`'s fields.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn broadcast_reload_result(
         &self,
@@ -633,6 +639,7 @@ impl SocketHost {
         adopted: Vec<String>,
         dropped: Vec<String>,
         stale: Vec<String>,
+        order: Vec<String>,
     ) {
         let line: Arc<str> = format!(
             "{}\n",
@@ -644,6 +651,7 @@ impl SocketHost {
                 adopted: adopted.clone(),
                 dropped: dropped.clone(),
                 stale: stale.clone(),
+                order: order.clone(),
             }))
         )
         .into();
@@ -718,6 +726,16 @@ impl SocketHost {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
                 entry.stale = true;
             }
+        }
+        // Finally, with every upsert/merge/prune settled, restore the registry to the
+        // post-reload **config order** — the same stable sort by `config_order_rank` the
+        // client's live fold runs, so a late attach / reconnect snapshots the order the
+        // attached clients already render rather than the append order the upserts left
+        // (ADR-0066). An empty `order` (no-change/failed reload) leaves the registry alone.
+        if !order.is_empty() {
+            inner
+                .services
+                .sort_by_key(|svc| config_order_rank(&order, &svc.name));
         }
         inner
             .clients
@@ -2416,6 +2434,7 @@ mod tests {
             vec!["back".into()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2427,6 +2446,7 @@ mod tests {
                 adopted: vec!["back".into()],
                 dropped: Vec::new(),
                 stale: Vec::new(),
+                order: Vec::new(),
             })
         );
 
@@ -2517,6 +2537,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         let inner = lock(&host.shared);
         let workers: Vec<&ServiceState> = inner
@@ -2587,6 +2608,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2598,6 +2620,7 @@ mod tests {
                 adopted: Vec::new(),
                 dropped: Vec::new(),
                 stale: Vec::new(),
+                order: Vec::new(),
             }),
             "the broadcast frame carries the changed service's fresh metadata"
         );
@@ -2620,6 +2643,75 @@ mod tests {
         assert!(web.confined, "the new sandbox flag merged in");
         assert_eq!(web.state, "busy", "the live coarse state is preserved");
         assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
+        drop(inner);
+        drop(host);
+    }
+
+    #[test]
+    fn a_reload_result_restores_the_snapshot_registry_to_config_order() {
+        // The snapshot half of the ordering fix (ADR-0066): the added upsert *appends*, so
+        // without the sort a client attaching after the reload would re-render the very order
+        // the live fold just corrected. The registry ends in the config order the reload sent,
+        // with the orphan — a name the config no longer holds — last.
+        let (host, path, _rx, _dir) = started(&["afkd::selfdev", "printouts", "older::chore"]);
+        let mut a = TestClient::connect(&path);
+        a.attach();
+
+        let added = ServiceState {
+            name: "lunchbox::develop".into(),
+            state: "stopped".into(),
+            trigger_label: "interval 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: true,
+            busy_ms: 0,
+            group: "lunchbox".into(),
+            icon: String::new(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        };
+        // Config order puts the added `lunchbox` service *between* the two seeded services;
+        // `older::chore` was removed from the config but is still running, so it is orphaned
+        // and the order names it nowhere.
+        let order: Vec<String> = ["afkd::selfdev", "lunchbox::develop", "printouts"]
+            .iter()
+            .map(|n| (*n).to_string())
+            .collect();
+        host.broadcast_reload_result(
+            "Config reloaded: 1 added, 1 orphaned".to_string(),
+            vec![added],
+            Vec::new(),
+            vec!["older::chore".into()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            order.clone(),
+        );
+        assert!(
+            matches!(a.read::<Frame>(), Frame::Meta(Meta::Reloaded { order: o, .. }) if o == order),
+            "the broadcast frame carries the post-reload config order",
+        );
+
+        let inner = lock(&host.shared);
+        let names: Vec<&str> = inner.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "afkd::selfdev",
+                "lunchbox::develop",
+                "printouts",
+                "older::chore"
+            ],
+            "the registry is back in config order, the orphan last",
+        );
         drop(inner);
         drop(host);
     }
@@ -2667,6 +2759,7 @@ mod tests {
             Vec::new(),
             vec!["ghost".into()],
             Vec::new(),
+            Vec::new(),
         );
         assert_eq!(
             a.read::<Frame>(),
@@ -2678,6 +2771,7 @@ mod tests {
                 adopted: Vec::new(),
                 dropped: vec!["ghost".into()],
                 stale: Vec::new(),
+                order: Vec::new(),
             }),
             "the broadcast frame carries the dropped name"
         );
@@ -2708,6 +2802,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         );
         {
             let inner = lock(&host.shared);
@@ -2729,6 +2824,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -2761,6 +2857,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
+            Vec::new(),
         );
         {
             let inner = lock(&host.shared);
@@ -3134,6 +3231,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["worker".into()],
+            Vec::new(),
             Vec::new(),
         );
         let inner = lock(&host.shared);

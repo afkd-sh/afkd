@@ -61,8 +61,8 @@ pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY, SEAM_GUARD_LINES};
 pub use logsink::{sanitize_log_line, ChannelLogSink, LogLine};
 pub use logview::{log_view, LogView, Scrollbar};
 pub use model::{
-    Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane, PendingConfirm,
-    RunState, UiIntent, UiState, ViewMode,
+    config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane,
+    PendingConfirm, RunState, UiIntent, UiState, ViewMode,
 };
 pub use shell::{quitting_refuses, Control, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
