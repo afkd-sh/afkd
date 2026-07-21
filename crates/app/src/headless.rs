@@ -173,8 +173,9 @@ pub fn run_headless(
     // like the status file below. When it starts, `observer` is a broadcasting reporter
     // that fans every engine event out to attached clients while still forwarding to the
     // `HeadlessReporter` (status file + running set + restart latch); it is the one Arc
-    // handed to BOTH `build_first` (trigger-origin diagnostics) and `Supervisor` (the
-    // fire/lifecycle events), so neither seam bypasses clients. `socket_host` is kept in
+    // handed to `build_first` (trigger-origin diagnostics), to `Supervisor` (the
+    // fire/lifecycle events), and to every `headless_reload` build below, so no seam —
+    // and no reload-added service — bypasses clients. `socket_host` is kept in
     // scope for the whole run — a reload broadcasts its outcome through it, and its `Drop`
     // unlinks the socket after a clean drain.
     // Compute the attach seed app-side from `service_state`'s config helpers
@@ -370,6 +371,7 @@ pub fn run_headless(
             &active_runs,
             &control_sender,
             &reporter,
+            &observer,
             &mut cor,
             format,
             socket_host.as_ref(),
@@ -428,8 +430,8 @@ pub fn run_headless(
 /// its new recipe (so the reload actually applies to it — headless has no
 /// interactive per-service `r`), reports removed services, and swaps the
 /// config-of-record. Every action is narrated to stderr for the operator.
-// One collaborator per concern (chokepoint, control, reporter, config-of-record, format,
-// client host, daemon log) — a wiring seam, not a data clump worth a struct.
+// One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
+// format, client host, daemon log) — a wiring seam, not a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
@@ -437,17 +439,23 @@ fn headless_reload(
     active_runs: &Arc<ActiveRuns>,
     control: &ControlSender,
     reporter: &Arc<HeadlessReporter>,
+    observer: &Arc<dyn Reporter>,
     cor: &mut ConfigOfRecord,
     format: LogFormat,
     host: Option<&SocketHost>,
     daemon: &Arc<DaemonLog>,
 ) {
+    // Bind the SAME Arc `build_first` was handed at boot, not the bare `HeadlessReporter`:
+    // the reporter passed here becomes each built service's `ReportHandle`, and that is what
+    // its trigger reports the countdown and its own diagnostics through. Handing the bare
+    // reporter would fan those out to nobody, leaving a reload-added service's `Next Run`
+    // permanently blank on an attached client while its supervisor-origin events arrive.
     let build = build_reload(
         config_path,
         process_groups,
         active_runs,
         None,
-        Some(Arc::clone(reporter) as Arc<dyn Reporter>),
+        Some(Arc::clone(observer)),
         format,
     );
     // Narrate one outcome to stderr (the operator's log), record it in the daemon log
@@ -1080,6 +1088,7 @@ impl Reporter for HeadlessReporter {
 mod tests {
     use super::*;
     use afkd_config::{ConfigLoader, MemoryLoader};
+    use afkd_engine::sync::StopToken;
 
     fn load_src(src: &str) -> Config {
         ConfigLoader::builder()
@@ -1672,5 +1681,198 @@ mod tests {
 
         sup.inbox.raise();
         assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
+    }
+
+    // --- ADR-0070 fan-out: the reload build binds the SAME observer boot does ---------
+
+    /// A reporter probe recording the two trigger-origin report kinds a reload-added
+    /// service must still reach an attached client with: the next-fire countdown
+    /// (`Next Run`) and the trigger's own diagnostics (a vendor poll/claim fault lands on
+    /// `service_error`). Both travel through the SAME per-service `ReportHandle` the build
+    /// path stamps onto the trigger, so recording both catches a future split between them.
+    #[derive(Default)]
+    struct ReportProbe {
+        events: Mutex<Vec<String>>,
+    }
+
+    impl ReportProbe {
+        fn record(&self, event: String) {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(event);
+        }
+
+        fn events(&self) -> Vec<String> {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    impl Reporter for ReportProbe {
+        fn service_armed(&self, _service: &str) {}
+        fn service_paused(&self, _service: &str, _paused: bool) {}
+        fn service_stopping(&self, _service: &str) {}
+        fn fire_started(&self, _service: &str) {}
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, service: &str, reason: &str) {
+            self.record(format!("error:{service}:{reason}"));
+        }
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+        fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+            // The instant itself is wall-clock-dependent (and jittered by the fixture);
+            // what the client needs is that a countdown arrived at all, with a value.
+            let value = if remaining.is_some() { "some" } else { "none" };
+            self.record(format!("next_fire:{service}:{value}"));
+        }
+    }
+
+    /// The one fixture both halves build from, shaped like a real config rather than a
+    /// placeholder: **namespaced** services (one of them nested) on **jittered range**
+    /// intervals (`lun::refine`,
+    /// `poll_interval 1m..3m`), plus a fixed-cadence sibling so the countdown is asserted
+    /// over more than one trigger shape.
+    const NAMESPACED_FIXTURE: &str = r#"
+        service lun::refine {
+          work_dir "/repo"
+          trigger interval { every "1m..3m" }
+          run { run_cmd "true" }
+        }
+        service lun::vendor::sweep {
+          work_dir "/repo"
+          trigger interval { every "45s" }
+          run { run_cmd "true" }
+        }
+        "#;
+
+    /// Drive exactly one trigger beat of `recipe`. An already-stopped token makes the beat
+    /// deterministic and instant: `IntervalTrigger::drive` reports its countdown *before*
+    /// the wait (ADR-0070), and a born-stopped child token returns `Interrupted` from
+    /// `wait_or_fire` at once — so no run, no child process, and no sleeping.
+    fn drive_one_beat(recipe: &SupervisedService) {
+        let stop = StopToken::new();
+        stop.stop();
+        recipe
+            .trigger
+            .drive(recipe.runner.as_ref(), recipe.clock.as_ref(), &stop);
+    }
+
+    /// The recipes a **reload** hands the supervisor for `src`, built with `observer` as the
+    /// build path's reporter. The config-of-record starts empty, so every service in `src`
+    /// reconciles as *added* — the reload-added case the fan-out bug was about.
+    fn reload_recipes(src: &str, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(&path, src).expect("write config");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        let (control, control_rx) = control_channel();
+        let mut cor = ConfigOfRecord::default();
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &control,
+            &reporter,
+            observer,
+            &mut cor,
+            LogFormat::Console,
+            None,
+            &daemon,
+        );
+        // Drop the sender so the drain below terminates; the added services' `Insert`
+        // commands carry the recipes the supervisor would arm, in config order.
+        drop(control);
+        control_rx
+            .into_iter()
+            .filter_map(|req| match req.command {
+                ServiceControl::Insert(recipe) => Some(*recipe),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The recipes **boot** builds for `src` with the same observer — the reference path.
+    fn boot_recipes(src: &str, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
+        let config = load_src(src);
+        match build_first(
+            &config,
+            None,
+            Some(Arc::clone(observer)),
+            LogFormat::Console,
+        )
+        .expect("builds")
+        {
+            FirstBuild::Ready { services, .. } => services,
+            FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        }
+    }
+
+    #[test]
+    fn a_reload_built_service_reports_to_the_same_reporter_as_a_boot_built_one() {
+        // The drift guard: over ONE fixture, the reload build path and the start-up build
+        // path must bind the same reporter, so a client sees the same trigger-origin
+        // events either way. Compared probe-to-probe rather than against a hand-written
+        // string — an edit to either call site fails here. Before the fix the reload half
+        // recorded nothing (its services' `ReportHandle`s wrapped the bare
+        // `HeadlessReporter`, which fans out to no client) while boot recorded a countdown.
+        let reload_probe = Arc::new(ReportProbe::default());
+        let boot_probe = Arc::new(ReportProbe::default());
+        let reload_observer = Arc::clone(&reload_probe) as Arc<dyn Reporter>;
+        let boot_observer = Arc::clone(&boot_probe) as Arc<dyn Reporter>;
+
+        for recipe in reload_recipes(NAMESPACED_FIXTURE, &reload_observer) {
+            drive_one_beat(&recipe);
+        }
+        for recipe in boot_recipes(NAMESPACED_FIXTURE, &boot_observer) {
+            drive_one_beat(&recipe);
+        }
+
+        let boot = boot_probe.events();
+        assert_eq!(
+            reload_probe.events(),
+            boot,
+            "a reload-built service must report through the same observer a boot-built one does",
+        );
+        assert_eq!(
+            boot,
+            vec![
+                "next_fire:lun::refine:some".to_string(),
+                "next_fire:lun::vendor::sweep:some".to_string(),
+            ],
+            "the shared value must be the namespaced services' countdowns, not nothing",
+        );
+    }
+
+    #[test]
+    fn a_reload_added_services_countdown_reaches_the_observer() {
+        let probe = Arc::new(ReportProbe::default());
+        let observer = Arc::clone(&probe) as Arc<dyn Reporter>;
+        for recipe in reload_recipes(NAMESPACED_FIXTURE, &observer) {
+            drive_one_beat(&recipe);
+        }
+        assert!(
+            probe
+                .events()
+                .contains(&"next_fire:lun::refine:some".to_string()),
+            "a reload-added service's countdown never reached the observer: {:?}",
+            probe.events(),
+        );
     }
 }
