@@ -274,6 +274,16 @@ pub struct CardModel {
     /// without rewriting that history. Do not "deduplicate" the two: they answer different
     /// questions (the resettable per-arm signal vs. the durable session total).
     pub faulted_since_arm: bool,
+    /// Whether the **current** crash alarm has already been counted in [`errors`](Self::errors).
+    /// The engine announces one init crash *twice*: once the instant the `init` faults, and
+    /// again when the supervisor has joined the crashed thread and parked the service — the
+    /// settle edge that folds a racing `Start`'s optimistic `Starting` badge back to the
+    /// startable `Crashed`. Both name the same alarm, so only the first bumps the Errors
+    /// column. Cleared on the (re-)arm edges — `Armed` and the `Paused(false)` a re-arm
+    /// emits — not on any badge change, so a crash that repeats after a restart counts
+    /// again even when its reason is identical, while the operator's optimistic `Starting`
+    /// in between does not re-open the count.
+    pub crash_counted: bool,
     /// afkd's own swallowed trigger/service diagnostics ([`ServiceEvent::Errored`]):
     /// poll/claim/lifecycle/scratch faults that are **not** fires, counted separately so
     /// a swallowed trigger error reads as a visible non-idle signal without inflating the
@@ -441,6 +451,7 @@ impl CardModel {
             fires: 0,
             fail: 0,
             faulted_since_arm: false,
+            crash_counted: false,
             errors: 0,
             in_flight_since: None,
             last_error: None,
@@ -3347,6 +3358,9 @@ impl DashboardModel {
                     // on restart"). The cumulative `fail` is left alone — the info view's
                     // `Failures`/`Stats` keep their true since-seed story.
                     card.faulted_since_arm = false;
+                    // A fresh arm also re-opens the crash count: the next crash is a new
+                    // alarm, even if it faults on the same `init` for the same reason.
+                    card.crash_counted = false;
                     // The engine confirms the service is armed: settle it `Idle`. Lift
                     // from `Starting` (the launch/restart transitional) — and recover a
                     // `Stopped`/`Crashed` card a re-arm landed on — but never downgrade a
@@ -3362,6 +3376,12 @@ impl DashboardModel {
                     // the (optimistically `Stopping`) card to the terminal `Stopped`.
                     // `paused == false` is the resume mirror → back to `Idle`.
                     let badge = if paused { Badge::Stopped } else { Badge::Idle };
+                    if !paused {
+                        // The re-arm edge (`rearm` emits this before spawning the thread):
+                        // re-open the crash count, since a service whose `init` faults again
+                        // never reaches `Armed` and would otherwise go uncounted.
+                        card.crash_counted = false;
+                    }
                     card.enter(badge, at);
                 }
             }
@@ -3463,8 +3483,15 @@ impl DashboardModel {
                     // force-abandon is not — the `poisoned` flag gates `[s]` off at the two
                     // sites that read it (the footer and the dispatch, Decision 2). Also bump
                     // the Errors count + record the reason so it is legible in the Errors
-                    // column and the info view's "last error" line.
-                    card.errors += 1;
+                    // column and the info view's "last error" line — **once per alarm**
+                    // (`crash_counted`), because the engine announces the same crash a second
+                    // time when it parks the crashed thread. The badge/reason folds below are
+                    // idempotent, and re-taking them is exactly what pulls a card whose
+                    // `Start` raced the crash back out of its optimistic `Starting`.
+                    if !card.crash_counted {
+                        card.errors += 1;
+                        card.crash_counted = true;
+                    }
                     card.enter(Badge::Crashed, at);
                     card.in_flight_since = None;
                     // Set-only: a poisoned card never un-poisons (the leaked thread is never
@@ -5624,6 +5651,73 @@ mod tests {
         assert_eq!(c.last_error.as_deref(), Some("init failed: boom"));
         // An init-fault crash is NOT poisoned — it stays re-armable.
         assert!(!c.poisoned, "a plain init-fault crash is not poisoned");
+    }
+
+    #[test]
+    fn the_park_s_re_announced_crash_un_strands_a_starting_card_and_counts_once() {
+        // The engine announces one init crash twice: at the fault, and again when it has
+        // joined the crashed thread and parked the service (the settle). Between the two an
+        // operator can press `[s]` — `can_start()` admits `Crashed` — and the dashboard
+        // stamps its optimistic `Starting`; that `Start` meets a still-`Running` entry and
+        // is silently refused, so without the re-announcement the card sits in `Starting`
+        // forever, where `[s]`/`[x]`/`[r]` are all gated off. The second announcement folds
+        // it back to the startable `Crashed` — and must NOT bill the Errors column twice for
+        // the one alarm.
+        let reason = "init step 2 (docker start lunchbox-mongodb) failed: exit status 1";
+        let mut m = model();
+        let crash = || ServiceEvent::Crashed {
+            service: "svc".into(),
+            reason: reason.into(),
+            poisoned: false,
+        };
+        m.apply(crash(), Instant::now());
+        assert_eq!(card(&m, "svc").errors, 1);
+
+        // The operator's `[s]`, applied optimistically front-end side.
+        m.card_mut("svc")
+            .unwrap()
+            .enter(Badge::Starting, Instant::now());
+
+        m.apply(crash(), Instant::now());
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Crashed, "the settle un-strands `Starting`");
+        assert!(c.badge.can_start());
+        assert_eq!(c.errors, 1, "one crash bills the Errors column once");
+        assert_eq!(c.last_error.as_deref(), Some(reason));
+    }
+
+    #[test]
+    fn a_crash_that_repeats_after_a_re_arm_is_counted_again() {
+        // The dedupe is scoped to the *current* alarm, not to the reason: a service whose
+        // `init` faults identically on the re-arm crashed twice and owes two errors. The
+        // re-arm edge that re-opens the count is `Paused(false)` — a second faulting `init`
+        // never reaches `Armed`, so keying only on that would lose the count.
+        let reason = "init step 2 (docker start lunchbox-mongodb) failed: exit status 1";
+        let mut m = model();
+        let crash = || ServiceEvent::Crashed {
+            service: "svc".into(),
+            reason: reason.into(),
+            poisoned: false,
+        };
+        m.apply(crash(), Instant::now());
+        m.apply(crash(), Instant::now()); // the park's re-announcement
+        assert_eq!(card(&m, "svc").errors, 1);
+
+        // `[s]` → the engine re-arms (`service_paused(false)`) → the same `init` faults again.
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: false,
+            },
+            Instant::now(),
+        );
+        m.apply(crash(), Instant::now());
+        m.apply(crash(), Instant::now()); // and its park
+        assert_eq!(
+            card(&m, "svc").errors,
+            2,
+            "a second crash with an identical reason is a second alarm"
+        );
     }
 
     #[test]

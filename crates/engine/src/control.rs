@@ -78,6 +78,16 @@ use crate::sync::StopToken;
 ///   daemon to reclaim that thread. A no-op on any state that is not mid-stop (a
 ///   `Running`/`Idle` service takes a plain `Stop`; a `Stopped` one has nothing to force),
 ///   on an unknown name, or when the wedged fire's child already exited (no group to cut).
+/// - [`Crashed`](ServiceControl::Crashed) — the **engine-internal** notice a service
+///   thread posts when its `init` faulted: "this arm is over, join it and park it". Never
+///   sent by a front-end. The supervisor joins that exact thread (matched by
+///   [`ThreadId`](std::thread::ThreadId), so a notice that arrives after an operator
+///   `[r]` already re-armed cannot park the fresh thread) and settles the entry
+///   `Stopped`, so a later `Start` re-arms it. The settle **re-announces the crash**
+///   (`service_crashed` with the carried `reason`) rather than emitting
+///   `service_paused(true)`: the card keeps its `Crashed` alarm, and a `Start` that
+///   raced the crash window — refused while the entry was still `Running` — is folded
+///   out of its optimistic `Starting` badge by that edge instead of stranding there.
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
@@ -121,6 +131,18 @@ pub enum ServiceControl {
     /// then leak its (possibly wedged) thread rather than waiting on the join. A no-op
     /// unless the service is `Stopping`/`Restarting`.
     Force(String),
+    /// Engine-internal: the named service's arm ended because its `init` faulted, on the
+    /// thread identified by `thread`. Join that thread and park the entry `Stopped` so a
+    /// later `Start` re-arms it, re-announcing the crash on the settle. A no-op unless the
+    /// entry is still `Running` on that exact thread.
+    Crashed {
+        /// The service whose arm crashed.
+        name: String,
+        /// The fault that downed the `init`, re-announced on the settle.
+        reason: String,
+        /// The crashed arm's own thread, so a stale notice cannot park a fresh one.
+        thread: std::thread::ThreadId,
+    },
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
@@ -151,6 +173,16 @@ impl std::fmt::Debug for ServiceControl {
             }
             ServiceControl::Fire { name } => f.debug_struct("Fire").field("name", name).finish(),
             ServiceControl::Force(name) => f.debug_tuple("Force").field(name).finish(),
+            ServiceControl::Crashed {
+                name,
+                reason,
+                thread,
+            } => f
+                .debug_struct("Crashed")
+                .field("name", name)
+                .field("reason", reason)
+                .field("thread", thread)
+                .finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
             ServiceControl::Restage { name, .. } => f
                 .debug_struct("Restage")
@@ -492,6 +524,24 @@ mod tests {
 
         let force = format!("{:?}", ServiceControl::Force("web".into()));
         assert_eq!(force, r#"Force("web")"#);
+
+        // The internal crash notice names the service, the fault it re-announces, and the
+        // crashed arm's thread; the `ThreadId`'s printed value is not deterministic, so
+        // only the prefix is pinned.
+        let crashed = format!(
+            "{:?}",
+            ServiceControl::Crashed {
+                name: "web".into(),
+                reason: "init step 1 failed: exit status 1".into(),
+                thread: std::thread::current().id(),
+            }
+        );
+        assert!(
+            crashed.starts_with(
+                r#"Crashed { name: "web", reason: "init step 1 failed: exit status 1", thread: "#
+            ),
+            "the crash notice names its service and thread, got {crashed}"
+        );
 
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);

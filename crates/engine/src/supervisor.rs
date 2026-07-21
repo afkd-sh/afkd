@@ -275,6 +275,12 @@ struct RetainedSpec {
     /// capturing sink so a fault line never corrupts the alternate screen. Shared
     /// (`Arc`) so every (re-)arm of this service routes faults the same way.
     sink: Arc<dyn LogSink>,
+    /// The supervisor's **own** control sender (ADR-0052 §5) — the same channel the
+    /// [`ReportingRunner`]'s [`ControlHandle`] wraps. Retained (like `report`/`sink`) so
+    /// every (re-)arm's thread can post its terminal
+    /// [`Crashed`](ServiceControl::Crashed) notice back to the dispatch when its `init`
+    /// faults, whatever arm it is.
+    control: ControlSender,
 }
 
 impl RetainedSpec {
@@ -305,6 +311,7 @@ impl RetainedSpec {
                     &spec.lifecycle_base,
                     &spec.report,
                     spec.sink.as_ref(),
+                    &spec.control,
                 )
             })
             // Spawning a handful of supervision threads not succeeding is
@@ -366,6 +373,22 @@ enum ServiceState {
     /// these `acks` (its terminal state is the same re-arm). Like `Stopping`, it is
     /// unbounded — the re-arm waits for the in-flight stop's join however long it takes.
     Restarting { acks: Vec<AckSender> },
+    /// This arm's thread **crashed on `init`** and announced itself via
+    /// [`Crashed`](ServiceControl::Crashed): its join is off-loaded to a joiner exactly as
+    /// `Stopping`'s is, and the terminal [`Event::Stopped`] parks the service `Stopped`
+    /// while **re-announcing** the carried `reason` as `service_crashed` — not
+    /// `service_paused(true)`, which would fold the card's alarm (and `afkd status`) to a
+    /// plain `stopped`. The re-announcement is the settle's state edge: a `Start` that
+    /// raced the crash window (refused, silently, while the entry was still `Running` and
+    /// the crashed thread was in its `cleanup`) would otherwise leave the front-end's
+    /// optimistic `Starting` badge stranded with no event to fold it. Holds no `acks`:
+    /// nothing *requests* this state (the thread announces it, and the notice carries no
+    /// completion handle). Its token is never flipped — the thread is already exiting on
+    /// its own — so an init-fault `cleanup` runs uninterrupted, as it always has. An
+    /// operator `Stop` landing here is a no-op that emits the idempotent
+    /// `service_paused(true)`, folding the alarm to `stopped`: that erasure is what the
+    /// operator asked for, so it is left alone.
+    Crashing { reason: String },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
     /// **Force-abandoned** ([`Force`](ServiceControl::Force)): the operator gave up on a
@@ -662,6 +685,7 @@ fn build_retained(
         lifecycle_base,
         report,
         sink,
+        control: control.clone(),
     })
 }
 
@@ -883,6 +907,16 @@ fn drain_or_force(
                 service.state = ServiceState::Stopping { acks: Vec::new() };
                 draining += 1;
             }
+            // An init-crashed arm is being joined by its dispatch-time joiner, which posts
+            // the same terminal `Event::Stopped(name)` on this channel. Count it and leave
+            // it in place, exactly like the already-`Stopping` arm — restored as `Crashing`
+            // (not downgraded to `Stopping`) so the settle still re-announces the crash
+            // rather than reporting a paused service. No `service_stopping()` emit,
+            // matching that arm: this stop was not requested.
+            prev @ ServiceState::Crashing { .. } => {
+                service.state = prev;
+                draining += 1;
+            }
             // Already joined via its off-loaded joiner; contributes nothing.
             ServiceState::Stopped => service.state = ServiceState::Stopped,
             // Force-abandoned (Decision 3): its thread is leaked, not joined, so the drain
@@ -983,6 +1017,19 @@ fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
             resolve_acks(acks, LifecycleOutcome::Completed);
             true
         }
+        // The init-crash park: the `Stopped` placeholder left by the `mem::replace` *is* the
+        // parked state, and the edge that announces it is the crash itself, re-announced now
+        // that the entry is genuinely re-startable — never `service_paused(true)`, which
+        // would fold the card's `Crashed` alarm (and `afkd status`) to a plain `stopped`.
+        // Re-announcing rather than staying silent is what keeps a `Start` that raced the
+        // crash window — refused while the entry was still `Running`, emitting nothing —
+        // from stranding the front-end's optimistic `Starting` badge: this edge folds it
+        // back to `Crashed`, which is startable again. No acks to resolve (the notice never
+        // carries one). `true` so the drain's bookkeeping is uniform.
+        ServiceState::Crashing { reason } => {
+            service.spec.report.service_crashed(&reason);
+            true
+        }
         // A late/racing `Stopped`: nothing to transition — restore what was there.
         prev => {
             service.state = prev;
@@ -1071,6 +1118,14 @@ fn spawn_join_notifier(
 ///   `service_abandoned`. The thread is leaked, not joined; a later `Event::Stopped` from it
 ///   lands on `Abandoned` and is swallowed by `finish_stop`. A no-op on any other state (a
 ///   plain `Stop` handles a live service; a `Stopped` one has nothing to force) or unknown name.
+/// - `Crashed { name, reason, thread }`: the engine-internal init-crash park — join the
+///   thread that announced it (off-loaded like every other exit) and settle the entry
+///   `Stopped` via [`finish_stop`], which re-announces `reason` as `service_crashed`, so a
+///   later `Start` re-arms the service and a `Start` that raced the crash window is folded
+///   out of its optimistic `Starting` badge. Guarded on the announcing thread's identity: a
+///   notice that lands after the service was already re-armed finds a different
+///   `JoinHandle` and is dropped. A no-op on every non-`Running` state — `Abandoned` in
+///   particular stays poisoned — and on an unknown name.
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
@@ -1286,6 +1341,42 @@ fn dispatch_control(
                 }
             }
         }
+        ServiceControl::Crashed {
+            name,
+            reason,
+            thread,
+        } => {
+            // The init-crash park: a service thread whose `init` faulted announced that its
+            // arm is over. Nothing else ever joins that thread, so without this the entry
+            // stays `Running` on a dead handle and the `Start` guard refuses every later
+            // re-arm — the bug this arm fixes. Off-load the join like every other exit
+            // (never block the select loop) and let `finish_stop` park it, re-announcing
+            // `reason` on that edge. Only ever constructed by `run_service_lifecycle`, so
+            // its ack is always `None`; resolved for totality, never observed.
+            let Some(service) = services.get_mut(&name) else {
+                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                return;
+            };
+            match std::mem::replace(&mut service.state, ServiceState::Crashing { reason }) {
+                // Still armed on the *announcing* thread: join it. The thread-id match is
+                // what makes a late notice safe — the crash notice is asynchronous (it is
+                // posted after the crashed arm's `cleanup`, which can run for seconds), so
+                // an operator `[r]` may already have drained and re-armed this service in
+                // the meantime. Parking *that* fresh thread would wedge a healthy service.
+                // `ThreadId`s are never reused within a process, so the match is exact.
+                // The crashed arm's `stop` is dropped unflipped: its thread is already one
+                // statement from exiting.
+                ServiceState::Running { handle, .. } if handle.thread().id() == thread => {
+                    spawn_join_notifier(format!("supervisor-crashed-{name}"), handle, name, tx);
+                }
+                // Every other state restores itself, which is what keeps this arm from
+                // widening anything: `Abandoned` stays poisoned, a racing `Stop`/`Restart`
+                // keeps its own joiner and its own settle, a `Stopped` entry is untouched,
+                // and a stale notice (a thread id that is not the live handle's) is dropped.
+                prev => service.state = prev,
+            }
+            resolve_ack(ack, LifecycleOutcome::NoOp);
+        }
         ServiceControl::Start { name, recipe } => {
             let Some(service) = services.get_mut(&name) else {
                 resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
@@ -1359,7 +1450,10 @@ fn dispatch_control(
 ///   fault is logged, and the thread proceeds straight to `cleanup`. This downs
 ///   only *this* service: it is a normal thread exit, not a panic, so the
 ///   supervisor and every other service thread are unaffected (thread-per-service
-///   isolation, ADR-0005).
+///   isolation, ADR-0005). On its way out — after `cleanup` — the thread posts a
+///   [`Crashed`](ServiceControl::Crashed) notice so the supervisor **joins it and parks
+///   the entry `Stopped`**; without that the entry stays `Running` over a dead handle and
+///   the `Start` guard silently refuses to re-arm the service ever again.
 /// - **`cleanup` always runs (§5).** It runs on every exit path — a clean drive
 ///   return, a faulted drive, **and** a faulted/partial `init`. Its faults are
 ///   **best-effort**: logged and otherwise ignored, because nothing runs after
@@ -1398,6 +1492,7 @@ fn run_service_lifecycle(
     lifecycle_base: &RunContext,
     report: &ReportHandle,
     sink: &dyn LogSink,
+    control: &ControlSender,
 ) {
     // Lifecycle runs observe this loop's stop — the *same* token the trigger
     // waits on and the supervisor flips on the first interrupt (all clones share
@@ -1408,7 +1503,9 @@ fn run_service_lifecycle(
 
     // init → only drive if it succeeded (§5: an init fault skips the drive loop
     // entirely; an empty init is success and gates nothing).
-    let init_ok = match runner.run_body(&lifecycle_base, init) {
+    // `Some(reason)` iff `init` faulted — the reason is retained past the drive/cleanup so
+    // the terminal `Crashed` notice can re-announce it on the park.
+    let init_fault = match runner.run_body(&lifecycle_base, init) {
         Signal::Fault(reason) => {
             // Logged, not fatal: this service goes down, others keep running. Routed
             // through the sink (ADR-0027) so the default StdioSink prints it to stderr
@@ -1425,16 +1522,16 @@ fn run_service_lifecycle(
             // (ADR-0024) so the front-end shows a `crashed` alarm a restart recovers —
             // distinct from a transient fire fault or a voluntary control stop.
             report.service_crashed(&reason);
-            false
+            Some(reason)
         }
         // Proceed or a body-level Break both mean "init finished without faulting";
         // the trigger arms. (A lexical `break` in a lifecycle body is a load-time
         // error; a Break can only reach here via a `run_workflow` body and is not a
         // failure, mirroring how `in_parallel` treats a branch Break.)
-        Signal::Proceed | Signal::Break => true,
+        Signal::Proceed | Signal::Break => None,
     };
 
-    if init_ok {
+    if init_fault.is_none() {
         // The service armed: `init` succeeded and the trigger is about to drive
         // (ADR-0024). Emitted directly here — arming is a lifecycle event between
         // `init` and `drive`, not a fire boundary — and *only* on this arm, so a
@@ -1456,6 +1553,25 @@ fn run_service_lifecycle(
             name,
             &format!("cleanup failed (best-effort, ignored): {reason}"),
         );
+    }
+
+    if let Some(reason) = init_fault {
+        // This arm is over and nothing else would ever join this thread, so the supervisor
+        // would keep a `Running` entry over a dead handle and refuse every later `Start`.
+        // Announce the crash exit so the dispatch joins *this* thread (named by id, so a
+        // notice arriving after an operator restart cannot park the fresh one) and parks
+        // the entry `Stopped`, re-announcing `reason` on that edge — which is also what
+        // un-strands a `[s]` the operator pressed while this `cleanup` was still running,
+        // whose `Start` met the still-`Running` entry and was silently refused. Posted
+        // **after** `cleanup`, deliberately: the token is never flipped on this path, so an
+        // init-fault `cleanup` still runs in full, and by the time the joiner picks the
+        // thread up it is one statement from exiting. Best-effort like every other send on
+        // this seam — a closed channel (the run wound down) is inert.
+        control.send(ServiceControl::Crashed {
+            name: name.to_string(),
+            reason,
+            thread: thread::current().id(),
+        });
     }
 }
 
@@ -5246,6 +5362,363 @@ mod tests {
             *events.lock().unwrap()
         );
         assert_eq!(count_of(&events, "armed:svc"), 1);
+    }
+
+    /// An idle `none`-triggered service whose drive returns **at once** (the first tick is
+    /// `Interrupted` with no fire pending, which `wait_or_fire` reads as a drain), so a
+    /// state-level test can arm a real thread and have it finish on its own — no token to
+    /// flip, nothing left blocked.
+    fn self_terminating_service(name: &str) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            trigger: Arc::new(NoneTrigger::new(base())),
+            runner: Arc::new(RecordingRunner::new()),
+            clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+        }
+    }
+
+    /// Dispatch one ack-less command straight against `services` — the state-level seam the
+    /// crash-park tests drive, without racing a live supervisor loop.
+    fn dispatch(
+        command: ServiceControl,
+        services: &mut HashMap<String, Service>,
+        tx: &mpsc::Sender<Event>,
+        reporter: &Arc<dyn Reporter>,
+        sender: &ControlSender,
+    ) {
+        dispatch_control(
+            ControlRequest { command, ack: None },
+            services,
+            tx,
+            reporter,
+            sender,
+            &MockProcessGroups::new(),
+            &ActiveRuns::new(),
+        );
+    }
+
+    #[test]
+    fn an_init_fault_parks_the_service_so_a_start_re_arms_it() {
+        // Now the crashed arm announces itself, the supervisor joins it and parks the entry
+        // `Stopped`, and a `Start` genuinely re-arms: the operator fixes the dependency the
+        // `init` needed and starts the service again. The name is a qualified one, `::` and
+        // all.
+        let runner = RecordingRunner::faulting_once_on("init");
+        let log = runner.log();
+        let svc = recording_service(
+            "lunchbox::develop",
+            runner,
+            // The second arm's `init` succeeds, so its drive parks until the shutdown.
+            vec![Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            confined_stack(),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // The first arm crashed on its `init` — the alarm the operator sees, emitted the
+        // instant the fault lands, while the crashed thread is still in its `cleanup`.
+        let crash = "crashed:lunchbox::develop:scripted fault in init";
+        wait_for(&events, crash);
+
+        // The **park** re-announces that same crash once the thread is joined — and it is
+        // emitted *after* the entry has been set `Stopped`, so a `Start` sent in response to
+        // it is deterministically admitted. That ordering is the whole point: it is what a
+        // client's optimistic `Starting` badge folds on, and it is why no retry loop is
+        // needed here. **Pre-fix this wait never returns** — nothing joins the crashed
+        // thread, so the entry never leaves `Running`. That is the regression value.
+        wait_for_count(&events, crash, 2);
+        sender.send(ServiceControl::Start {
+            name: "lunchbox::develop".into(),
+            recipe: None,
+        });
+        wait_for(&events, "armed:lunchbox::develop");
+
+        // The second `init` can only follow the first `cleanup`: the re-arm rode a genuine
+        // join of the crashed thread, not a second thread spawned over a live one.
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "init".to_string()
+            ],
+        );
+        // The re-arm's own edge — and NOT `paused(true)`: the park never reports the crashed
+        // service as merely paused, so the card keeps its `Crashed` alarm (and `afkd status`
+        // its `crashed` word) right up to the re-arm.
+        assert!(count_of(&events, "paused:lunchbox::develop:false") >= 1);
+        assert_eq!(
+            count_of(&events, "paused:lunchbox::develop:true"),
+            0,
+            "the crash park must not fold the alarm to stopped; saw {:?}",
+            *events.lock().unwrap()
+        );
+
+        // A crashed-then-restarted service does not wedge the drain.
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "init".to_string(),
+                "cleanup".to_string()
+            ],
+        );
+    }
+
+    const INIT_FAULT: &str = "init step 2 (docker start lunchbox-mongodb) failed: exit status 1";
+
+    #[test]
+    fn a_crash_notice_joins_the_matching_thread_and_parks_it_stopped() {
+        // The notice hands the crashed arm's handle to a joiner
+        // (`Running → Crashing`) and the terminal `Event::Stopped` parks the entry
+        // `Stopped`, re-announcing the crash rather than reporting a paused service. And
+        // the identity guard: the crash notice is asynchronous (it is posted after the
+        // crashed arm's `cleanup`, which can run for seconds), so a *stale* one can arrive
+        // after an operator `[r]` already re-armed the service. Parking that fresh thread
+        // would wedge a healthy service, so a notice naming a different thread is dropped.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+
+        let spec = build_retained(
+            self_terminating_service("lunchbox::develop"),
+            &reporter,
+            &sender,
+        );
+        let (handle, stop) = spec.arm();
+        let armed = handle.thread().id();
+        let mut services = HashMap::new();
+        services.insert(
+            "lunchbox::develop".to_string(),
+            Service {
+                spec,
+                state: ServiceState::Running { stop, handle },
+            },
+        );
+        // The arm's own `service_armed` is this test's only pre-existing event; wait it out
+        // so what the dispatches below emit can be read exactly.
+        wait_for(&events, "armed:lunchbox::develop");
+
+        // A stale notice — this is the *test's* thread, not the armed one — parks nothing.
+        dispatch(
+            ServiceControl::Crashed {
+                name: "lunchbox::develop".into(),
+                reason: INIT_FAULT.into(),
+                thread: thread::current().id(),
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert!(
+            matches!(
+                services["lunchbox::develop"].state,
+                ServiceState::Running { .. }
+            ),
+            "a notice naming another thread must not park the live arm",
+        );
+
+        // The matching notice: the join is off-loaded and the entry goes `Crashing`.
+        dispatch(
+            ServiceControl::Crashed {
+                name: "lunchbox::develop".into(),
+                reason: INIT_FAULT.into(),
+                thread: armed,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert!(matches!(
+            services["lunchbox::develop"].state,
+            ServiceState::Crashing { .. }
+        ));
+
+        // The joiner reports the thread joined; the settle parks it `Stopped` — so a
+        // `Start` is now admitted — and re-announces the crash, never a paused service, so
+        // the card keeps its `Crashed` alarm (and `afkd status` its `crashed` word).
+        let Ok(Event::Stopped(name)) = rx.recv() else {
+            panic!("the crash park must off-load a joiner that reports the join");
+        };
+        assert_eq!(name, "lunchbox::develop");
+        assert!(finish_stop(&name, &mut services));
+        assert!(matches!(services[&name].state, ServiceState::Stopped));
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "armed:lunchbox::develop".to_string(),
+                format!("crashed:lunchbox::develop:{INIT_FAULT}"),
+            ],
+            "the park re-announces the crash and nothing else",
+        );
+    }
+
+    #[test]
+    fn a_start_racing_the_crash_window_is_answered_by_the_park() {
+        // The crash is announced the instant `init` faults, but the notice only lands after
+        // the crashed arm's `cleanup` — a `docker stop`-shaped cleanup runs for seconds. An
+        // operator who sees the `Crashed` alarm and presses `[s]` in that window sends a
+        // `Start` that meets a still-`Running` entry: refused, silently. The front-end has
+        // already applied its optimistic `Starting` badge, and on `Starting` every one of
+        // `[s]`/`[x]`/`[r]` is gated off — so with a silent park that card is unrecoverable
+        // short of reattaching. The park's re-announcement is the edge that folds it back
+        // to the startable `Crashed`.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+
+        let spec = build_retained(
+            self_terminating_service("lunchbox::develop"),
+            &reporter,
+            &sender,
+        );
+        let (handle, stop) = spec.arm();
+        let armed = handle.thread().id();
+        let mut services = HashMap::new();
+        services.insert(
+            "lunchbox::develop".to_string(),
+            Service {
+                spec,
+                state: ServiceState::Running { stop, handle },
+            },
+        );
+
+        // The arm's own `service_armed` is this test's only pre-existing event.
+        wait_for(&events, "armed:lunchbox::develop");
+
+        // `[s]` inside the crash window: the notice has not been dispatched yet, so this
+        // meets `Running` and is refused without a word — the card is now stranded in its
+        // optimistic `Starting`, waiting for an edge that must come from the park.
+        dispatch(
+            ServiceControl::Start {
+                name: "lunchbox::develop".into(),
+                recipe: None,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["armed:lunchbox::develop".to_string()],
+            "a Start refused mid-crash emits nothing",
+        );
+
+        // `cleanup` finished: the notice lands, the thread is joined, and the settle speaks.
+        dispatch(
+            ServiceControl::Crashed {
+                name: "lunchbox::develop".into(),
+                reason: INIT_FAULT.into(),
+                thread: armed,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        let Ok(Event::Stopped(name)) = rx.recv() else {
+            panic!("the crash park must off-load a joiner that reports the join");
+        };
+        assert!(finish_stop(&name, &mut services));
+
+        // The edge that takes the stranded card out of `Starting` — and lands it on the
+        // one terminal badge `can_start()` admits, so the operator's next `[s]` works
+        // against an entry that is genuinely `Stopped`.
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "armed:lunchbox::develop".to_string(),
+                format!("crashed:lunchbox::develop:{INIT_FAULT}"),
+            ],
+        );
+        assert!(matches!(services[&name].state, ServiceState::Stopped));
+    }
+
+    #[test]
+    fn a_crash_notice_never_resurrects_an_abandoned_service() {
+        // The crash park must not widen the poison gate. A force-abandoned service's
+        // leaked thread could still post a crash notice; it must leave `Abandoned` exactly
+        // as it found it, so the subsequent `Start` is refused just as it was before.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+
+        let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
+        let mut services = HashMap::new();
+        services.insert(
+            "svc".to_string(),
+            Service {
+                spec,
+                state: ServiceState::Abandoned,
+            },
+        );
+
+        dispatch(
+            ServiceControl::Crashed {
+                name: "svc".into(),
+                reason: INIT_FAULT.into(),
+                thread: thread::current().id(),
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert!(matches!(services["svc"].state, ServiceState::Abandoned));
+
+        dispatch(
+            ServiceControl::Start {
+                name: "svc".into(),
+                recipe: None,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert!(
+            matches!(services["svc"].state, ServiceState::Abandoned),
+            "the poison gate still refuses a re-Start",
+        );
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "a poisoned service neither re-arms nor reports; saw {:?}",
+            *events.lock().unwrap()
+        );
     }
 
     #[test]

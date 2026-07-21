@@ -180,6 +180,83 @@ fn top_attaches_seeds_and_round_trips_a_control() {
     );
 }
 
+/// A parked service's `init` faults (`test -f ready` with no `ready` file), so its thread
+/// reports `crashed` and exits — and nothing joined it, so the supervisor entry stayed
+/// `Running` and the `Start` guard turned every later `[s]` into a silent no-op. Three
+/// legs, all observed on the client's screen:
+///
+/// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `cleanup` (a `sleep 3`, the
+///    `docker stop`-shaped teardown of the field case) is still running.
+/// 2. `s` **inside that crash window** → the optimistic `Starting` badge, whose `Start` met
+///    the still-`Running` entry and was silently refused. Pre-fix the card sits there
+///    forever — on `Starting` every one of `[s]`/`[x]`/`[r]` is gated off, so the card is
+///    unrecoverable short of reattaching. The park's re-announced crash folds it back to
+///    the startable `Crashed`.
+/// 3. `ready` created, `s` → `Idle`: the entry really was parked `Stopped`, so the `Start`
+///    is admitted and the service arms on a genuinely fresh thread.
+#[test]
+fn top_s_recovers_a_service_that_crashed_on_init() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          autostart false
+          trigger interval { every 1h }
+          init { run_cmd "test -f ready" }
+          cleanup { run_cmd "sleep 3" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    tui.send(b"j"); // step off the group header onto the service row
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
+        "the parked svc row never rendered Stopped; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Leg 1 — `s` arms it, `init` faults, the alarm lands (its `cleanup` is still running).
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Crashed")),
+        "the init fault never surfaced as the Crashed alarm; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Leg 2 — `[s]` inside the crash window. The `Start` is refused (the entry is still
+    // `Running` over the dead thread) and emits nothing, so the card is left holding the
+    // dashboard's optimistic `Starting`...
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Starting")),
+        "the racing `s` never applied its optimistic Starting; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Crashed")),
+        "the park never folded the stranded Starting card back to Crashed; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Leg 3 — the operator fixes what `init` needed and starts it for real.
+    std::fs::write(dir.path().join("ready"), b"").expect("create the init's precondition");
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle")),
+        "the re-`Start` never re-armed the crashed service; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// Keybindings slice 2, end-to-end: a `keys { }` rebind in the client's own `afkd.conf`
 /// **actually drives dispatch**. The config binds `overview.service_stop` to `d` (moving it
 /// off the stock `x`); the client reads that block into its `Keymap` at boot

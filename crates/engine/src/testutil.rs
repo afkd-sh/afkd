@@ -990,6 +990,10 @@ pub struct RecordingRunner {
     seen: Arc<Mutex<Vec<String>>>,
     /// Tags whose run must return [`Signal::Fault`] (e.g. a faulting `init`).
     faulting: HashSet<String>,
+    /// Tags whose **first** run must fault and whose later runs proceed — the
+    /// "broken dependency, then fixed" shape a re-arm test needs. Shared across
+    /// (re-)arms via the retained spec, and drained as each such tag first runs.
+    faulting_once: Arc<Mutex<HashSet<String>>>,
     /// The sandbox stack stamped on each run's context, in call order.
     sandboxes: Arc<Mutex<Vec<crate::sandbox::SandboxStack>>>,
 }
@@ -1000,6 +1004,7 @@ impl RecordingRunner {
         Self {
             seen: Arc::new(Mutex::new(Vec::new())),
             faulting: HashSet::new(),
+            faulting_once: Arc::new(Mutex::new(HashSet::new())),
             sandboxes: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -1012,6 +1017,15 @@ impl RecordingRunner {
             faulting,
             ..Self::new()
         }
+    }
+
+    /// A runner where the **first** run of a body tagged `tag` faults and every later
+    /// one proceeds — the operator's "the dependency was down, now it is fixed" shape,
+    /// so a re-arm after an `init` crash can be observed *succeeding*.
+    pub fn faulting_once_on(tag: &str) -> Self {
+        let this = Self::new();
+        lock(&this.faulting_once).insert(tag.to_string());
+        this
     }
 
     /// A handle to the ordered tag log (shared with the runner so a test reads it
@@ -1045,7 +1059,8 @@ impl RecordingRunner {
         };
         lock(&self.seen).push(tag.clone());
         lock(&self.sandboxes).push(base.sandbox.clone());
-        if self.faulting.contains(&tag) {
+        // `faulting_once` is drained on its tag's first run, so a re-arm sees it succeed.
+        if self.faulting.contains(&tag) || lock(&self.faulting_once).remove(&tag) {
             Signal::Fault(format!("scripted fault in {tag}"))
         } else {
             Signal::Proceed
