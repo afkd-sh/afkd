@@ -115,6 +115,12 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 
 /// A pure seam — the env read (`home_dir()`) lives in the caller, mirroring
 /// [`crate::runs_base`], so the resolution is deterministically testable.
+///
+/// The service is named as the user knows it, so its segment is encoded by
+/// [`crate::run_dir_segment`] (`afkd::prune_runs` → `afkd__prune_runs`) to reach the dir the
+/// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
+/// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
+/// must keep resolving verbatim.
 fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadError> {
     let raw = Path::new(arg);
     if raw.is_file() {
@@ -124,7 +130,11 @@ fn resolve_target(arg: &str, home: Option<&Path>) -> Result<PathBuf, TraceReadEr
         return Ok(raw.join(TRACE_FILE));
     }
     let home = home.ok_or(TraceReadError::HomeUnset)?;
-    let path = home.join(RUNS_SUBDIR).join(arg).join(TRACE_FILE);
+    let qualified = match arg.rsplit_once('/') {
+        Some((service, run)) => Path::new(&crate::run_dir_segment(service)).join(run),
+        None => PathBuf::from(crate::run_dir_segment(arg)),
+    };
+    let path = home.join(RUNS_SUBDIR).join(qualified).join(TRACE_FILE);
     if path.is_file() {
         Ok(path)
     } else {
@@ -656,6 +666,49 @@ mod tests {
         assert_eq!(
             resolve_target(&dir.path().display().to_string(), None).unwrap(),
             file
+        );
+        // Adversarial: a real directory whose own name contains `::` (a legacy run dir, or any
+        // path that happens to carry the separator) passed directly resolves **verbatim** — the
+        // regression guard against the service-segment encoding blanket-replacing `::`.
+        let legacy = dir.path().join("afkd::prune_runs");
+        std::fs::create_dir(&legacy).expect("mkdir legacy");
+        assert_eq!(
+            resolve_target(&legacy.display().to_string(), None).unwrap(),
+            legacy.join(TRACE_FILE)
+        );
+    }
+
+    #[test]
+    fn resolve_target_encodes_the_service_segment() {
+        // `afkd trace <service>/<run>` takes the service name as the user knows it —
+        // qualified with `::` — and must reach the `__`-encoded dir the writer minted. The
+        // expected path is spelled literally (not re-derived through the seam), over an
+        // n-segment name and a realistic stamped run leaf.
+        let home = tempfile::tempdir().expect("tempdir");
+        let run_dir = home
+            .path()
+            .join(RUNS_SUBDIR)
+            .join("a__b__c")
+            .join("260721-171415-card-4uXsZDD0-1");
+        std::fs::create_dir_all(&run_dir).expect("mkdir run");
+        let trace = run_dir.join(TRACE_FILE);
+        std::fs::write(&trace, "").expect("touch trace");
+
+        assert_eq!(
+            resolve_target("a::b::c/260721-171415-card-4uXsZDD0-1", Some(home.path())).unwrap(),
+            trace
+        );
+        // A flat name is unaffected, and only the segment before the **last** `/` is encoded.
+        let flat = home
+            .path()
+            .join(RUNS_SUBDIR)
+            .join("prune_runs")
+            .join("260721-171415-m");
+        std::fs::create_dir_all(&flat).expect("mkdir flat run");
+        std::fs::write(flat.join(TRACE_FILE), "").expect("touch trace");
+        assert_eq!(
+            resolve_target("prune_runs/260721-171415-m", Some(home.path())).unwrap(),
+            flat.join(TRACE_FILE)
         );
     }
 

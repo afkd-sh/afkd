@@ -21,6 +21,10 @@
 //!    the live capture and to the run's `run.log` must reach the ring as byte-identical text, so
 //!    a mid-fire attach's backfilled scrollback reads exactly as the live stream would have
 //!    rendered it (and so the ring's content-keyed seam can match at all).
+//! 5. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
+//!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
+//!    ([`backfill_latest_runs`]) derive a namespaced service's path segment independently, so
+//!    they must land on the same `__`-encoded directory over one shared fixture.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -659,4 +663,73 @@ fn backfilled_log_text_equals_live_folded_log_text() {
             && !t.contains('\n')),
         "the backfilled text is printable-cell, like the live path's: {backfill_texts:?}",
     );
+}
+
+#[test]
+fn namespaced_service_writes_and_reads_one_segment() {
+    // Criterion 5: a namespaced service's run dir is derived twice — by the
+    // **writer** (`scratch_root`'s `runs_base(..).join(run_dir_segment(name))`) and by the
+    // on-attach **reader** (`backfill_latest_runs`). They must not drift, or a service writes
+    // to one dir and attaches to an empty pane from another. Assert it over one shared
+    // fixture: compose the writer's dir, write the run *there*, then let the real reader find
+    // it from the qualified `ns::name` alone — no hand-written path on the reader side.
+    use afkd_config::{ConfigLoader, MemoryLoader};
+
+    // An n-segment name with the classes a `foo::bar` fixture hides: a dash, a digit, and a
+    // unicode segment — all of which must survive the encoding byte-for-byte.
+    const SERVICE: &str = "lunchbox::eu-1::部署2";
+
+    let config = ConfigLoader::builder()
+        .loader(MemoryLoader::new().with(
+            "afkd.conf",
+            format!(
+                "service {SERVICE} {{\n  trigger interval {{ every 1s }}\n  \
+                 run {{ run_cmd \"true\" }}\n}}\n"
+            ),
+        ))
+        .root("afkd.conf")
+        .load()
+        .expect("config");
+    let svc = &config.services[0];
+    assert_eq!(svc.name, SERVICE, "identity keeps its `::` spelling");
+
+    // Writer side: the exact composition `scratch_root` performs, minus its env read.
+    let home = tempfile::tempdir().expect("tempdir");
+    let written = crate::runs_base(&config, Some(home.path()), &svc.root)
+        .join(crate::run_dir_segment(&svc.name));
+    assert_eq!(
+        written,
+        home.path().join(RUNS_SUBDIR).join("lunchbox__eu-1__部署2"),
+        "the writer encodes every `::`, and nothing else, into one path segment",
+    );
+
+    // Plant a real run under the dir the *writer* chose, with the adversarial fixture.
+    let run = written.join("260721-171415-card-4uXsZDD0-1");
+    std::fs::create_dir_all(&run).expect("mkdir run");
+    write_trace_jsonl(&run, &parity_events());
+    std::fs::write(
+        run.join(RUN_LOG_FILE),
+        "260721 17:14:15.250 [lunchbox::eu-1::部署2] 🚀 deploy ok\n",
+    )
+    .expect("write log");
+    set_mtime(&run, 2_000);
+
+    // Reader side: the real on-attach backfill, given only the qualified wire name.
+    let mut model = seed_model(SERVICE);
+    backfill_latest_runs(&mut model, &[service_state(SERVICE)], Some(home.path()));
+
+    // The reader found the writer's dir: the whole fixture tree and the log line are folded.
+    let live = fold_tree(&parity_events());
+    assert_eq!(
+        all_nodes(card_trace(&model, SERVICE)),
+        all_nodes(&live),
+        "the on-attach reader folds the run the writer's dir composition wrote",
+    );
+    let card = model
+        .cards
+        .iter()
+        .find(|c| c.name == SERVICE)
+        .expect("card");
+    let log: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(log, vec!["[lunchbox::eu-1::部署2] 🚀 deploy ok"]);
 }

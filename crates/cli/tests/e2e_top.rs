@@ -1148,7 +1148,8 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     firing.send(b"j");
     firing.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
-    let runs = dir.path().join(".afkd").join("runs").join("grp::svc");
+    // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
+    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
     let run_log_has_mark = || {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1249,7 +1250,8 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     );
 
     // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
-    let runs = dir.path().join(".afkd").join("runs").join("grp::svc");
+    // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
+    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1372,7 +1374,8 @@ fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
 
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential).
-    let runs = dir.path().join(".afkd").join("runs").join("grp::busy");
+    // The namespaced service writes under the `__`-encoded segment (`grp::busy` → `grp__busy`).
+    let runs = dir.path().join(".afkd").join("runs").join("grp__busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()

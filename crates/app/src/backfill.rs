@@ -71,7 +71,9 @@ pub(crate) fn backfill_latest_runs(
     let runs_base = home.join(RUNS_SUBDIR);
     for svc in services {
         let busy = svc.busy_ms != 0;
-        let service_runs = runs_base.join(&svc.name);
+        // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
+        // reader lands on the exact dir `scratch_root` writes (`crate::run_dir_segment`).
+        let service_runs = runs_base.join(crate::run_dir_segment(&svc.name));
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
         // offline reader and the live fold — for **every** service, busy included. A busy
         // service's in-progress run dir is the newest, so a client attaching mid-fire
@@ -1226,6 +1228,78 @@ mod tests {
         assert!(
             a.1.iter().any(|(_, label, _)| label.contains(".git")),
             "the clone-path guard child folded into the peek window",
+        );
+    }
+
+    #[test]
+    fn a_namespaced_service_backfills_from_the_encoded_dir() {
+        // A namespaced service (`ns::name`, ADR-0072) keeps its qualified identity on the wire
+        // but writes to the `__`-encoded dir, so the on-attach reader must look there. Plant the
+        // real run under the **literal** `lunchbox__digest` (no re-derivation through the seam)
+        // with an adversarial multi-line/unicode label, and a decoy under the legacy literal
+        // `lunchbox::digest` — the migration decision says old dirs simply stop being read, so
+        // nothing of the decoy may reach the card.
+        let home = tempfile::tempdir().expect("tempdir");
+        let run = "260721-171415-card-4uXsZDD0-1";
+        let encoded = write_trace_run(
+            home.path(),
+            "lunchbox__digest",
+            run,
+            &root_events(
+                1,
+                NodeKind::Cmd,
+                "cd /srv/lunchbox; \\\n    ./bin/digest --since 昨日 🚀",
+                NodeStatus::Ok,
+            ),
+        );
+        std::fs::write(
+            encoded.join(RUN_LOG_FILE),
+            "260721 17:14:15.250 [lunchbox::digest] digest ok — 12 rows\n",
+        )
+        .expect("write log");
+        let decoy = write_trace_run(
+            home.path(),
+            "lunchbox::digest",
+            "260720-090000-stale",
+            &root_events(9, NodeKind::Cmd, "STALE-LEGACY-DIR", NodeStatus::Failed),
+        );
+        std::fs::write(
+            decoy.join(RUN_LOG_FILE),
+            "260720 09:00:00.000 [lunchbox::digest] STALE-LEGACY-LINE\n",
+        )
+        .expect("write decoy log");
+        // The decoy is the newer dir by mtime, so a reader still pointed at `::` would prefer it.
+        set_mtime(&encoded, 1_000);
+        set_mtime(&decoy, 2_000);
+
+        let mut model = model_with_card("lunchbox::digest");
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("lunchbox::digest", 0)],
+            Some(home.path()),
+        );
+
+        let card = model
+            .cards
+            .iter()
+            .find(|c| c.name == "lunchbox::digest")
+            .expect("card");
+        assert_eq!(card.trace.roots(), &[1], "the encoded dir's run folded");
+        assert!(
+            card.trace.get(1).expect("root").label.contains("昨日"),
+            "the multi-line/unicode label survived the round-trip: {:?}",
+            card.trace.get(1).expect("root").label,
+        );
+        let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(lines, vec!["[lunchbox::digest] digest ok — 12 rows"]);
+        // Nothing from the legacy `::` dir: it is orphaned, not read (no migration pass).
+        assert!(
+            card.trace.get(9).is_none(),
+            "the legacy `::` dir's run is not folded",
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("STALE-LEGACY")),
+            "the legacy `::` dir's log is not tailed: {lines:?}",
         );
     }
 }
