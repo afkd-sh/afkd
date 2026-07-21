@@ -378,8 +378,8 @@ pub(crate) struct RawConst {
     /// The const identifier (a bare `Word`; uppercase is convention, not enforced).
     pub name: String,
     /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
-    /// quoted name. Recorded here, first read by qualified lookup (step 2).
-    #[allow(dead_code)]
+    /// quoted name. Read by scope-aware lookup (§3): a reference inside this const's
+    /// own value resolves in this namespace first, then globally.
     pub namespace: String,
     /// The raw atom run written as the value, verbatim — before any substitution.
     /// One atom is a scalar, many a list; a reference (`@OTHER`) is still literal

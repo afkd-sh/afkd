@@ -8,6 +8,16 @@
 //! and before [`crate::validate`] lowers it — because the namespace is global, so
 //! no complete const set exists until the walk finishes.
 //!
+//! The name space is flat but **scoped** (ADR-0072 §3): a definition may be named
+//! `ns::NAME`, and an unqualified reference written *inside* a namespaced definition
+//! resolves **local-first** — `ns::NAME` when that const/map is declared, else the
+//! bare global `NAME`. A qualified `@ns::NAME` reference names exactly that const,
+//! with no fallback. "Inside" means the namespace of the definition whose *text* is
+//! being substituted: a `const foo::A "@{B}"` resolves `B` in `foo` no matter who
+//! reads `foo::A`. The price, recorded in ADR-0072's *Consequences*: adding `ns::X`
+//! captures every unqualified `X` inside `ns`, and there is no spelling for "the
+//! global `X`" from in there.
+//!
 //! The namespace is global but **not** order-free at the usage surface: a
 //! config-body reference (a service / workflow / agent / sandbox / bind / top /
 //! runs_dir) to a `const` declared **later in merged order** is a hard
@@ -121,6 +131,10 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
     // are out of scope (a `@{MAP:key}` in a `const` value stays `UndefinedConst`).
     let map_data = collect_maps(raw);
 
+    // Every declared const name, phase 3's membership oracle for the local-first rule
+    // (ADR-0072 §3). Declared, not resolved: a cyclic local still captures.
+    let declared: HashSet<String> = defs.keys().cloned().collect();
+
     // Phase 2: resolve every const to its `@`-free atoms (or mark it cyclic).
     let (resolved, cyclic) = resolve_defs(&defs, &names, &const_namespaces, env, &mut errors);
 
@@ -133,6 +147,7 @@ pub(crate) fn resolve_collecting(raw: &mut RawConfig, env: &dyn EnvLookup) -> Ve
         decl_order: &decl_order,
         const_namespaces: &const_namespaces,
         map_namespaces: &map_namespaces,
+        declared: &declared,
         resolving: HashSet::new(),
     };
     substitute_tree(raw, &mut resolver, &names, &mut errors);
@@ -148,6 +163,9 @@ struct ConstDef {
     line: usize,
     /// The file the const was defined in.
     file: PathBuf,
+    /// The namespace the const was declared in (empty = global), so its own value's
+    /// unqualified references resolve local-first in it (ADR-0072 §3).
+    namespace: String,
 }
 
 /// The source location a substitution fault is attributed to.
@@ -157,6 +175,10 @@ struct Site {
     /// The line the reference lives on (the enclosing construct's line when the
     /// leaf carries none of its own).
     line: usize,
+    /// The namespace of the definition whose text is being substituted (empty =
+    /// global). An unqualified reference in that text resolves `scope::NAME` first,
+    /// then the bare global `NAME` (ADR-0072 §3).
+    scope: String,
     /// The merged order of the construct the reference lives in, when the reference is
     /// on the **usage** surface (a config body). `Some(n)` = a body reference,
     /// direction-checked against a const's declaration order; `None` = a
@@ -180,6 +202,7 @@ fn collect_defs(raw: &RawConfig, errors: &mut Vec<Finding>) -> HashMap<String, C
                         atoms: c.atoms.clone(),
                         line: c.line,
                         file: located.file.clone(),
+                        namespace: c.namespace.clone(),
                     },
                 );
             }
@@ -210,6 +233,26 @@ fn collect_decl_order(raw: &RawConfig) -> HashMap<String, usize> {
     order
 }
 
+/// The full key an unqualified `name` resolves to from `scope` — ADR-0072 §3's
+/// local-first rule made concrete: the local `scope::name` when `declared` knows it,
+/// else the bare global `name`. Called **only** on a [`NsForm::Plain`] name; a
+/// qualified `ns::NAME` is already its own key and never falls back.
+///
+/// Membership is judged against the **declared** set, never the *resolved* one: a
+/// local const that turned out cyclic still captures (and stays literal) rather than
+/// falling through to a global of the same name. From global scope the function is
+/// the identity, which is what makes this a provable no-op for a namespace-free
+/// config.
+fn local_first(name: &str, scope: &str, declared: impl Fn(&str) -> bool) -> String {
+    if !scope.is_empty() {
+        let local = format!("{scope}::{name}");
+        if declared(&local) {
+            return local;
+        }
+    }
+    name.to_string()
+}
+
 /// Phase 2: resolve every const to its `@`-free atoms, returning the resolved map
 /// and the set of names that turned out to be part of a cycle (so phase 3 can
 /// leave references to them literal without re-reporting).
@@ -230,8 +273,10 @@ fn resolve_defs(
     };
     // Resolving is memoized and order-independent, so simply touching every name
     // fully populates the map (a name a later const depends on resolves on demand).
+    // Each key already **is** a full literal, so the seed goes straight to
+    // `ensure_def` — there is no unqualified name to scope-resolve here.
     for name in defs.keys() {
-        resolver.ensure(name, names, errors);
+        resolver.ensure_def(name, names, errors);
     }
     (resolver.resolved, resolver.cyclic)
 }
@@ -313,7 +358,13 @@ enum Lookup {
     /// — a forward reference and a hard [`ConfigError::ConstReferencedBeforeDeclared`]
     /// (ADR-0051). Only ever raised for a `Some`-order site; a definition-side
     /// reference (order `None`) stays order-free.
-    BeforeDeclared,
+    BeforeDeclared {
+        /// The **resolved** const the reference bound to — `ns::NAME` when an
+        /// unqualified reference was captured by its enclosing namespace (ADR-0072
+        /// §3), so the fault names the const actually declared late rather than the
+        /// bare spelling. Identical to the written name outside a namespace.
+        name: String,
+    },
 }
 
 /// Resolve `name` as an environment reference when it carries the [`ENV_PREFIX`].
@@ -395,6 +446,8 @@ fn collect_maps(raw: &RawConfig) -> MapData {
                     Site {
                         file: located.file.clone(),
                         line: entry.line,
+                        // An entry's own value resolves in the *map's* namespace (§3).
+                        scope: m.namespace.clone(),
                         // A map entry value is a definition-side reference: order-free.
                         order: None,
                     },
@@ -411,6 +464,11 @@ enum MapClass<'a> {
     /// `name` is `<map>:<key>` naming a defined map that holds `key`: the entry's
     /// raw value atoms + its source site.
     Value {
+        /// The canonical `map:key` text of the reference, with the map name
+        /// **resolved** (`foo::M:k` for a local-first hit inside `foo`) — the
+        /// resolver's cycle key, so the same entry reached by an unqualified and a
+        /// qualified spelling guards under one name.
+        cycle_key: String,
         /// The entry's raw (pre-substitution) value atoms.
         atoms: &'a [String],
         /// The entry's site, so a fault in the value points at the entry's line.
@@ -434,24 +492,36 @@ enum MapClass<'a> {
 /// Classify `name` against the map namespace, splitting on the first `:` into
 /// `<map>:<key>`. A bare const name (no `:`) is [`MapClass::NotAMap`]; a defined
 /// `map env` missing its key is too (the env fall-through, §5).
-fn classify_map<'a>(maps: &'a MapData, name: &str) -> MapClass<'a> {
-    let Some((ns, key)) = name.split_once(':') else {
+///
+/// The written map name resolves **local-first** from `scope` (ADR-0072 §3), so an
+/// unqualified `@{M:k}` inside `foo` reads `map foo::M` when it exists. Two
+/// invariants survive that step: the `env` fall-through is keyed on the **written**
+/// token (so `@{env:X}` inside `foo` still reaches the real environment unless a
+/// `map foo::env` holds the key), and a missing-key fault names the **resolved** map
+/// — the one actually consulted.
+fn classify_map<'a>(maps: &'a MapData, name: &str, scope: &str) -> MapClass<'a> {
+    let Some((written, key)) = name.split_once(':') else {
         return MapClass::NotAMap;
     };
-    let Some(map) = maps.maps.get(ns) else {
+    let full = local_first(written, scope, |k| maps.maps.contains_key(k));
+    let Some(map) = maps.maps.get(&full) else {
         return MapClass::NotAMap;
     };
     if let Some((atoms, site)) = map.entries.get(key) {
-        return MapClass::Value { atoms, site };
+        return MapClass::Value {
+            cycle_key: format!("{full}:{key}"),
+            atoms,
+            site,
+        };
     }
     // A defined map lacks the key. A `map env` falls through to the real environment
     // (map first, then env); any other map is a hard `UndefinedMapKey`.
-    if ns == ENV_PREFIX.trim_end_matches(':') {
+    if written == ENV_PREFIX.trim_end_matches(':') {
         return MapClass::NotAMap;
     }
     let candidates: Vec<&str> = map.keys.iter().map(String::as_str).collect();
     MapClass::MissingKey {
-        map: ns.to_string(),
+        map: full,
         key: key.to_string(),
         suggestion: suggest::nearest(key, &candidates),
     }
@@ -467,7 +537,11 @@ fn classify_map_ns<'a>(maps: &'a MapData, map_full: &str, key: &str) -> MapClass
         return MapClass::NotAMap;
     };
     if let Some((atoms, site)) = map.entries.get(key) {
-        return MapClass::Value { atoms, site };
+        return MapClass::Value {
+            cycle_key: format!("{map_full}:{key}"),
+            atoms,
+            site,
+        };
     }
     let candidates: Vec<&str> = map.keys.iter().map(String::as_str).collect();
     MapClass::MissingKey {
@@ -534,16 +608,18 @@ fn classify_ns(name: &str) -> NsForm<'_> {
 /// The lookup seam the substitution primitives call to resolve a referenced
 /// name — a plain map read in phase 3, an on-demand DFS in phase 2.
 trait Resolver {
-    /// Resolve `name` to its `@`-free atoms. `ref_order` is the reference's merged
-    /// order when it is on the usage surface (`Some`) or `None` for a definition-side
-    /// reference; the phase-3 resolver uses it to raise
-    /// [`Lookup::BeforeDeclared`], the phase-2 resolver ignores it. `names`/`errors`
-    /// let the on-demand phase-2 resolver record a [`ConfigError::ConstCycle`] as it
-    /// recurses; the phase-3 map resolver ignores them.
+    /// Resolve `name` to its `@`-free atoms, in `site`'s context: `site.scope` is the
+    /// namespace an unqualified `name` resolves local-first in (ADR-0072 §3, read by
+    /// both resolvers), and `site.order` the reference's merged order when it is on
+    /// the usage surface (`Some`) or `None` for a definition-side reference — the
+    /// phase-3 resolver uses it to raise [`Lookup::BeforeDeclared`], the phase-2
+    /// resolver ignores it. `names`/`errors` let the on-demand phase-2 resolver record
+    /// a [`ConfigError::ConstCycle`] as it recurses; the phase-3 map resolver ignores
+    /// them.
     fn lookup(
         &mut self,
         name: &str,
-        ref_order: Option<usize>,
+        site: &Site,
         names: &[&str],
         errors: &mut Vec<Finding>,
     ) -> Lookup;
@@ -568,6 +644,10 @@ struct MapResolver<'a> {
     /// The namespaces some `map` declares, for the `@{ns::MAP:key}` unknown-namespace
     /// check (ADR-0072 §8, §9).
     map_namespaces: &'a HashSet<String>,
+    /// Every **declared** const name (phase 1's keys, cyclic ones included), the
+    /// membership oracle [`local_first`] asks whether a `scope::NAME` exists. Not
+    /// `resolved`, whose cyclic names are absent — a cyclic local must still capture.
+    declared: &'a HashSet<String>,
     /// The `@{MAP:key}` references currently being resolved — a cycle bound. A
     /// pathological self/mutual map value (`map m { a "@{m:a}" }`, out of scope §14)
     /// leaves the ref literal via [`Lookup::Cycle`] rather than recursing forever.
@@ -578,7 +658,7 @@ impl Resolver for MapResolver<'_> {
     fn lookup(
         &mut self,
         name: &str,
-        ref_order: Option<usize>,
+        site: &Site,
         names: &[&str],
         errors: &mut Vec<Finding>,
     ) -> Lookup {
@@ -597,7 +677,9 @@ impl Resolver for MapResolver<'_> {
                 }
                 // Known namespace: resolve the full literal `name` through the const
                 // tail — never as a map/env/run — since `defs` keys by full literal.
-                return self.resolve_const(name, ref_order);
+                // No local-first step: a qualified reference names exactly one const
+                // and never falls back (§3).
+                return self.resolve_const(name, site.order);
             }
             NsForm::Map { ns, map, key } => {
                 if !self.map_namespaces.contains(ns) {
@@ -610,18 +692,22 @@ impl Resolver for MapResolver<'_> {
                 }
                 // Maps are keyed by their full literal `ns::MAP` (matching `collect_maps`).
                 let map_full = format!("{ns}::{map}");
-                return self.resolve_map(&map_full, key, name, names, errors);
+                return self.resolve_map(&map_full, key, names, errors);
             }
             NsForm::Malformed => return Lookup::Undefined, // literal survival (§2).
             NsForm::Plain => {}
         }
         // The map namespace is checked **before** env so a `map env` entry shadows a
         // real environment variable of the same name (ADR-0061 §5, map first).
-        match classify_map(self.maps, name) {
-            MapClass::Value { atoms, site } => {
+        match classify_map(self.maps, name, &site.scope) {
+            MapClass::Value {
+                cycle_key,
+                atoms,
+                site: entry,
+            } => {
                 let atoms = atoms.to_vec();
-                let site = clone_def_site(site);
-                return self.resolve_map_value(name, &atoms, site, names, errors);
+                let entry = clone_def_site(entry);
+                return self.resolve_map_value(&cycle_key, &atoms, entry, names, errors);
             }
             MapClass::MissingKey {
                 map,
@@ -644,7 +730,12 @@ impl Resolver for MapResolver<'_> {
         if let Some(reserved) = run_lookup(name) {
             return reserved;
         }
-        self.resolve_const(name, ref_order)
+        // An unqualified const resolves local-first (§3). Scope selection happens
+        // **before** the declare-before-use check, so declaration order can never
+        // silently change *which* const a name means: the chosen const is the one
+        // ADR-0051 then judges.
+        let key = local_first(name, &site.scope, |k| self.declared.contains(k));
+        self.resolve_const(&key, site.order)
     }
 }
 
@@ -663,7 +754,9 @@ impl MapResolver<'_> {
         // otherwise resolves — never masking a `ConstCycle`.
         if let (Some(r), Some(&decl)) = (ref_order, self.decl_order.get(name)) {
             if decl > r {
-                return Lookup::BeforeDeclared;
+                return Lookup::BeforeDeclared {
+                    name: name.to_string(),
+                };
             }
         }
         match self.resolved.get(name) {
@@ -672,23 +765,25 @@ impl MapResolver<'_> {
         }
     }
 
-    /// Classify and resolve a qualified `@{ns::MAP:key}` reference (§9). `cycle_key`
-    /// is the whole reference name, guarding a pathological map-value cycle exactly as
-    /// the plain path does; a known namespace but absent map/key faults symmetrically
-    /// with the plain form.
+    /// Classify and resolve a qualified `@{ns::MAP:key}` reference (§9), guarding a
+    /// pathological map-value cycle exactly as the plain path does; a known namespace
+    /// but absent map/key faults symmetrically with the plain form.
     fn resolve_map(
         &mut self,
         map_full: &str,
         key: &str,
-        cycle_key: &str,
         names: &[&str],
         errors: &mut Vec<Finding>,
     ) -> Lookup {
         match classify_map_ns(self.maps, map_full, key) {
-            MapClass::Value { atoms, site } => {
+            MapClass::Value {
+                cycle_key,
+                atoms,
+                site,
+            } => {
                 let atoms = atoms.to_vec();
                 let site = clone_def_site(site);
-                self.resolve_map_value(cycle_key, &atoms, site, names, errors)
+                self.resolve_map_value(&cycle_key, &atoms, site, names, errors)
             }
             MapClass::MissingKey {
                 map,
@@ -724,11 +819,14 @@ impl MapResolver<'_> {
 }
 
 /// Clone a map-entry site as a **definition-side** reference (order-free): its own
-/// `@{CONST}` stays order-free (§5, the value resolves once here).
+/// `@{CONST}` stays order-free (§5, the value resolves once here). The scope rides
+/// along unchanged — a `map foo::M`'s entry value resolves in `foo`, whoever reads it
+/// (ADR-0072 §3).
 fn clone_def_site(site: &Site) -> Site {
     Site {
         file: site.file.clone(),
         line: site.line,
+        scope: site.scope.clone(),
         order: None,
     }
 }
@@ -750,10 +848,17 @@ struct DefResolver<'a> {
 }
 
 impl DefResolver<'_> {
-    /// Ensure `name` is resolved (memoized), returning its lookup outcome. A name
-    /// already on the resolution stack closes a [`ConfigError::ConstCycle`] naming
-    /// every member from the first occurrence onward.
-    fn ensure(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
+    /// Ensure the const that `name` names **from `scope`** is resolved, returning its
+    /// lookup outcome: dispatch the reserved leaves, apply ADR-0072 §3's local-first
+    /// rule to an unqualified name, then resolve the full key it chose through
+    /// [`Self::ensure_def`].
+    fn ensure(
+        &mut self,
+        name: &str,
+        scope: &str,
+        names: &[&str],
+        errors: &mut Vec<Finding>,
+    ) -> Lookup {
         // A qualified `@ns::…` reference is classified first (ADR-0072 §1). A known
         // const namespace resolves through the DFS below keyed by the full literal
         // `name` (so a cross-namespace cycle is detected like any other) — but **not**
@@ -787,6 +892,25 @@ impl DefResolver<'_> {
                 return reserved;
             }
         }
+        // An unqualified name resolves local-first in the *defining* const's namespace
+        // (§3): inside `const foo::A "@{B}"`, `B` is `foo::B` when declared, else the
+        // global `B`. A qualified name is already its own key.
+        let key = if is_plain {
+            local_first(name, scope, |k| self.defs.contains_key(k))
+        } else {
+            name.to_string()
+        };
+        self.ensure_def(&key, names, errors)
+    }
+
+    /// Ensure the const keyed by `name` — always a **full literal** (`ns::NAME`, or a
+    /// bare global one), never a written spelling still awaiting scope resolution — is
+    /// resolved (memoized), returning its lookup outcome. A key already on the
+    /// resolution stack closes a [`ConfigError::ConstCycle`] naming every member from
+    /// the first occurrence onward. Keying by the resolved full name is what keeps two
+    /// same-named consts in different namespaces from aliasing, while the *same* const
+    /// reached by a local and a qualified spelling shares one memo entry.
+    fn ensure_def(&mut self, name: &str, names: &[&str], errors: &mut Vec<Finding>) -> Lookup {
         if let Some(atoms) = self.resolved.get(name) {
             return Lookup::Found(atoms.clone());
         }
@@ -815,6 +939,9 @@ impl DefResolver<'_> {
         let site = Site {
             file: def.file.clone(),
             line: def.line,
+            // A const's own value resolves in the const's own namespace (§3),
+            // whatever scope the reference that reached it was written in.
+            scope: def.namespace.clone(),
             // A const value is a definition-side reference: a const may reference a
             // later const (order-free), which is what keeps mutual-cycle detection
             // intact (ADR-0051).
@@ -836,17 +963,17 @@ impl DefResolver<'_> {
 }
 
 impl Resolver for DefResolver<'_> {
-    /// Ignores `ref_order`: a const value is a definition-side reference, so const→const
-    /// stays order-free (never [`Lookup::BeforeDeclared`]) and cycle detection is
-    /// untouched (ADR-0051).
+    /// Reads only `site.scope`, never `site.order`: a const value is a definition-side
+    /// reference, so const→const stays order-free (never [`Lookup::BeforeDeclared`])
+    /// and cycle detection is untouched (ADR-0051).
     fn lookup(
         &mut self,
         name: &str,
-        _ref_order: Option<usize>,
+        site: &Site,
         names: &[&str],
         errors: &mut Vec<Finding>,
     ) -> Lookup {
-        self.ensure(name, names, errors)
+        self.ensure(name, &site.scope, names, errors)
     }
 }
 
@@ -865,7 +992,7 @@ fn splice_atoms(
     let mut out: Vec<String> = Vec::with_capacity(atoms.len());
     for atom in atoms {
         match as_ref_name(atom) {
-            Some(name) => match resolver.lookup(name, site.order, names, errors) {
+            Some(name) => match resolver.lookup(name, site, names, errors) {
                 Lookup::Found(vals) => out.extend(vals),
                 Lookup::Undefined => {
                     errors.push(undefined_finding(name, names, site));
@@ -883,8 +1010,8 @@ fn splice_atoms(
                     errors.push(undefined_map_key_finding(map, key, suggestion, site));
                     out.push(atom.clone());
                 }
-                Lookup::BeforeDeclared => {
-                    errors.push(before_declared_finding(name, site));
+                Lookup::BeforeDeclared { name } => {
+                    errors.push(before_declared_finding(&name, site));
                     out.push(atom.clone());
                 }
                 Lookup::UnknownNamespace {
@@ -942,7 +1069,7 @@ fn subst_scalar(
     errors: &mut Vec<Finding>,
 ) {
     if let Some(name) = as_ref_name(s) {
-        match resolver.lookup(name, site.order, names, errors) {
+        match resolver.lookup(name, site, names, errors) {
             Lookup::Found(vals) if vals.len() == 1 => {
                 if let Some(only) = vals.into_iter().next() {
                     *s = only;
@@ -964,7 +1091,7 @@ fn subst_scalar(
             } => errors.push(unknown_namespace_finding(
                 kind, namespace, name, suggestion, site,
             )),
-            Lookup::BeforeDeclared => errors.push(before_declared_finding(name, site)),
+            Lookup::BeforeDeclared { name } => errors.push(before_declared_finding(&name, site)),
             Lookup::Cycle => {}
             // Unreachable for a whole atom (a `run:`/`env:` name carries a `:`); left
             // literal for exhaustiveness — `*s` keeps its verbatim text (ADR-0064).
@@ -1008,7 +1135,7 @@ fn interpolate(
             match chars[i + 2..].iter().position(|&c| c == '}') {
                 Some(rel) => {
                     let name: String = chars[i + 2..i + 2 + rel].iter().collect();
-                    match resolver.lookup(&name, site.order, names, errors) {
+                    match resolver.lookup(&name, site, names, errors) {
                         Lookup::Found(vals) if vals.len() == 1 => {
                             out.push_str(&vals[0]);
                         }
@@ -1043,8 +1170,8 @@ fn interpolate(
                             ));
                             push_literal_ref(&mut out, &name);
                         }
-                        Lookup::BeforeDeclared => {
-                            errors.push(before_declared_finding(&name, site));
+                        Lookup::BeforeDeclared { name: bound } => {
+                            errors.push(before_declared_finding(&bound, site));
                             push_literal_ref(&mut out, &name);
                         }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
@@ -1193,6 +1320,32 @@ fn not_scalar_finding(name: &str, site: &Site) -> Finding {
 
 // --- the phase-3 tree walk ---------------------------------------------------
 
+/// The enclosing definition's substitution context, threaded down the walk: where its
+/// text lives, whose namespace its unqualified references resolve in (ADR-0072 §3),
+/// and its merged order. One borrowed struct rather than three loose parameters, which
+/// would push [`walk_step`] past clippy's `too_many_arguments`.
+struct Ctx<'a> {
+    /// The file the definition was written in.
+    file: &'a Path,
+    /// The definition's namespace (empty = global).
+    scope: &'a str,
+    /// The definition's merged order — every reference in its body is a usage-surface
+    /// reference at this order, direction-checked against a const's declaration order.
+    order: usize,
+}
+
+impl Ctx<'_> {
+    /// The [`Site`] of a reference on `line` of this definition's body.
+    fn site(&self, line: usize) -> Site {
+        Site {
+            file: self.file.to_path_buf(),
+            line,
+            scope: self.scope.to_string(),
+            order: Some(self.order),
+        }
+    }
+}
+
 /// Walk every stringly-typed leaf of the merged tree, substituting references in
 /// place. Rides the one vendor-blind layer (ADR-0006): it substitutes at the
 /// generic `RawConfig`/`SettingsTree`/`Step` string level and never learns a
@@ -1205,111 +1358,79 @@ fn substitute_tree(
 ) {
     for svc in &mut raw.services {
         let file = svc.file.clone();
+        let scope = svc.namespace.clone();
         let def_line = svc.line;
-        // The service's merged order: every reference in its body is a usage-surface
-        // reference at this order, direction-checked against a const's declaration order.
-        let order = svc.order;
-        // The `work_dir`/`root` path (a single-value slot).
-        let root_site = Site {
-            file: file.clone(),
-            line: svc.work_dir_line.unwrap_or(def_line),
-            order: Some(order),
+        let ctx = Ctx {
+            file: &file,
+            scope: &scope,
+            order: svc.order,
         };
+        // The `work_dir`/`root` path (a single-value slot).
+        let root_site = ctx.site(svc.work_dir_line.unwrap_or(def_line));
         subst_path(&mut svc.root, resolver, names, &root_site, errors);
         // The trigger's opaque settings tree.
         if let Some(trigger) = &mut svc.trigger {
-            walk_settings(&mut trigger.settings, resolver, names, &file, order, errors);
+            walk_settings(&mut trigger.settings, resolver, names, &ctx, errors);
         }
         // The service-level env bindings (each a single-value slot).
         for b in &mut svc.env {
-            let site = Site {
-                file: file.clone(),
-                line: b.line,
-                order: Some(order),
-            };
-            subst_scalar(&mut b.value, resolver, names, &site, errors);
+            subst_scalar(&mut b.value, resolver, names, &ctx.site(b.line), errors);
         }
         // The whole-service `sandbox NAME` reference (a definition name; included
         // for uniformity — a bare name never starts with `@`, so it is a no-op).
         if let Some(name) = &mut svc.sandbox {
-            let site = Site {
-                file: file.clone(),
-                line: def_line,
-                order: Some(order),
-            };
-            subst_scalar(name, resolver, names, &site, errors);
+            subst_scalar(name, resolver, names, &ctx.site(def_line), errors);
         }
         // The `icon STRING` is an interpolable scalar, so an `icon "@{PREFIX}"`
         // resolves its `@CONST` like any other value.
         if let Some(i) = &mut svc.icon {
-            let site = Site {
-                file: file.clone(),
-                line: def_line,
-                order: Some(order),
-            };
-            subst_scalar(i, resolver, names, &site, errors);
+            subst_scalar(i, resolver, names, &ctx.site(def_line), errors);
         }
-        walk_steps(
-            &mut svc.init,
-            resolver,
-            names,
-            &file,
-            def_line,
-            order,
-            errors,
-        );
-        walk_steps(
-            &mut svc.on_trigger,
-            resolver,
-            names,
-            &file,
-            def_line,
-            order,
-            errors,
-        );
-        walk_steps(
-            &mut svc.cleanup,
-            resolver,
-            names,
-            &file,
-            def_line,
-            order,
-            errors,
-        );
+        walk_steps(&mut svc.init, resolver, names, &ctx, def_line, errors);
+        walk_steps(&mut svc.on_trigger, resolver, names, &ctx, def_line, errors);
+        walk_steps(&mut svc.cleanup, resolver, names, &ctx, def_line, errors);
     }
     for wf in &mut raw.workflows {
         let file = wf.file.clone();
+        let scope = wf.item.namespace.clone();
         let def_line = wf.item.line;
-        let order = wf.order;
-        walk_steps(
-            &mut wf.item.steps,
-            resolver,
-            names,
-            &file,
-            def_line,
-            order,
-            errors,
-        );
+        let ctx = Ctx {
+            file: &file,
+            scope: &scope,
+            order: wf.order,
+        };
+        walk_steps(&mut wf.item.steps, resolver, names, &ctx, def_line, errors);
     }
     for ag in &mut raw.agents {
         let file = ag.file.clone();
+        let scope = ag.item.namespace.clone();
         let def_line = ag.item.line;
-        let order = ag.order;
-        walk_settings(&mut ag.item.settings, resolver, names, &file, order, errors);
+        let ctx = Ctx {
+            file: &file,
+            scope: &scope,
+            order: ag.order,
+        };
+        walk_settings(&mut ag.item.settings, resolver, names, &ctx, errors);
         // The promoted typed `skills` list is a value string-list (B1): splice it
         // exactly as a settings list, so `skills @CODE_SKILLS` de-duplicates like
         // `read_only @TRUST_BASE` rather than surviving literal to the engine.
-        let site = Site {
-            file: file.clone(),
-            line: def_line,
-            order: Some(order),
-        };
-        ag.item.skills = splice_atoms(&ag.item.skills, resolver, names, &site, errors);
+        ag.item.skills = splice_atoms(
+            &ag.item.skills,
+            resolver,
+            names,
+            &ctx.site(def_line),
+            errors,
+        );
     }
     for sb in &mut raw.sandboxes {
         let file = sb.file.clone();
-        let order = sb.order;
-        walk_settings(&mut sb.policy, resolver, names, &file, order, errors);
+        let scope = sb.namespace.clone();
+        let ctx = Ctx {
+            file: &file,
+            scope: &scope,
+            order: sb.order,
+        };
+        walk_settings(&mut sb.policy, resolver, names, &ctx, errors);
     }
     // The process-global `runs_dir` path (a single-value slot), substituted like a
     // service `work_dir` so `@{HOME}/runs` resolves before validate collapses it.
@@ -1317,6 +1438,9 @@ fn substitute_tree(
         let site = Site {
             file: rd.file.clone(),
             line: rd.item.line,
+            // A `runs_dir`/`bind`/`top` is process-global: it carries no namespace, so
+            // its references resolve in global scope.
+            scope: String::new(),
             order: Some(rd.order),
         };
         subst_scalar(&mut rd.item.value, resolver, names, &site, errors);
@@ -1326,13 +1450,21 @@ fn substitute_tree(
     // `password @{env:AFKD_TOP_PASSWORD}` and any `@const` resolve uniformly.
     for b in &mut raw.binds {
         let file = b.file.clone();
-        let order = b.order;
-        walk_settings(&mut b.item.settings, resolver, names, &file, order, errors);
+        let ctx = Ctx {
+            file: &file,
+            scope: "",
+            order: b.order,
+        };
+        walk_settings(&mut b.item.settings, resolver, names, &ctx, errors);
     }
     for t in &mut raw.tops {
         let file = t.file.clone();
-        let order = t.order;
-        walk_settings(&mut t.item.settings, resolver, names, &file, order, errors);
+        let ctx = Ctx {
+            file: &file,
+            scope: "",
+            order: t.order,
+        };
+        walk_settings(&mut t.item.settings, resolver, names, &ctx, errors);
     }
 }
 
@@ -1342,21 +1474,15 @@ fn walk_settings(
     tree: &mut SettingsTree,
     resolver: &mut dyn Resolver,
     names: &[&str],
-    file: &Path,
-    order: usize,
+    ctx: &Ctx<'_>,
     errors: &mut Vec<Finding>,
 ) {
     for entry in tree.entries_mut() {
         if let Some(value) = &mut entry.value {
-            let site = Site {
-                file: file.to_path_buf(),
-                line: entry.line,
-                order: Some(order),
-            };
-            subst_settings_value(value, resolver, names, &site, errors);
+            subst_settings_value(value, resolver, names, &ctx.site(entry.line), errors);
         }
         if let Some(block) = &mut entry.block {
-            walk_settings(block, resolver, names, file, order, errors);
+            walk_settings(block, resolver, names, ctx, errors);
         }
     }
 }
@@ -1366,13 +1492,12 @@ fn walk_steps(
     steps: &mut [Step],
     resolver: &mut dyn Resolver,
     names: &[&str],
-    file: &Path,
+    ctx: &Ctx<'_>,
     def_line: usize,
-    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     for step in steps {
-        walk_step(step, resolver, names, file, def_line, order, errors);
+        walk_step(step, resolver, names, ctx, def_line, errors);
     }
 }
 
@@ -1382,17 +1507,16 @@ fn walk_guard(
     guard: &mut Guard,
     resolver: &mut dyn Resolver,
     names: &[&str],
-    file: &Path,
+    ctx: &Ctx<'_>,
     def_line: usize,
-    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     match guard {
-        Guard::Cmd(step) => walk_step(step, resolver, names, file, def_line, order, errors),
-        Guard::Not(inner) => walk_guard(inner, resolver, names, file, def_line, order, errors),
+        Guard::Cmd(step) => walk_step(step, resolver, names, ctx, def_line, errors),
+        Guard::Not(inner) => walk_guard(inner, resolver, names, ctx, def_line, errors),
         Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
-            walk_guard(lhs, resolver, names, file, def_line, order, errors);
-            walk_guard(rhs, resolver, names, file, def_line, order, errors);
+            walk_guard(lhs, resolver, names, ctx, def_line, errors);
+            walk_guard(rhs, resolver, names, ctx, def_line, errors);
         }
     }
 }
@@ -1405,19 +1529,13 @@ fn walk_step(
     step: &mut Step,
     resolver: &mut dyn Resolver,
     names: &[&str],
-    file: &Path,
+    ctx: &Ctx<'_>,
     def_line: usize,
-    order: usize,
     errors: &mut Vec<Finding>,
 ) {
     // The line most leaf steps carry none of their own, so their references
-    // locate to the enclosing construct's header. Every step operand is a
-    // usage-surface reference at the enclosing definition's merged `order`.
-    let at = |line: usize| Site {
-        file: file.to_path_buf(),
-        line,
-        order: Some(order),
-    };
+    // locate to the enclosing construct's header.
+    let at = |line: usize| ctx.site(line);
     match step {
         Step::RunAgent { name: _, over } => {
             match &mut over.prompt {
@@ -1431,7 +1549,7 @@ fn walk_step(
             if let Some(list) = &mut over.skills {
                 *list = splice_atoms(list, resolver, names, &at(def_line), errors);
             }
-            walk_settings(&mut over.worker, resolver, names, file, order, errors);
+            walk_settings(&mut over.worker, resolver, names, ctx, errors);
         }
         Step::RunWorkflow { name } => subst_scalar(name, resolver, names, &at(def_line), errors),
         Step::RunCmd {
@@ -1444,15 +1562,15 @@ fn walk_step(
         Step::IsDir { path } => subst_scalar(path, resolver, names, &at(def_line), errors),
         Step::DeleteFile { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, order, errors);
+            walk_settings(props, resolver, names, ctx, errors);
         }
         Step::DeleteDir { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, order, errors);
+            walk_settings(props, resolver, names, ctx, errors);
         }
         Step::CreateDir { path, props } => {
             subst_scalar(path, resolver, names, &at(def_line), errors);
-            walk_settings(props, resolver, names, file, order, errors);
+            walk_settings(props, resolver, names, ctx, errors);
         }
         Step::Break { .. }
         | Step::AfkdQuit { .. }
@@ -1468,34 +1586,30 @@ fn walk_step(
         }
         Step::InWorktree { rev, body } => {
             subst_scalar(rev, resolver, names, &at(def_line), errors);
-            walk_steps(body, resolver, names, file, def_line, order, errors);
+            walk_steps(body, resolver, names, ctx, def_line, errors);
         }
         Step::InSandbox { name, body } => {
             // A definition-name reference (like `sandbox NAME`); a bare name never
             // starts with `@`, so this is a no-op, included for uniformity (N1).
             subst_scalar(name, resolver, names, &at(def_line), errors);
-            walk_steps(body, resolver, names, file, def_line, order, errors);
+            walk_steps(body, resolver, names, ctx, def_line, errors);
         }
         Step::If {
             guard,
             body,
             else_body,
         } => {
-            walk_guard(guard, resolver, names, file, def_line, order, errors);
-            walk_steps(body, resolver, names, file, def_line, order, errors);
-            walk_steps(else_body, resolver, names, file, def_line, order, errors);
+            walk_guard(guard, resolver, names, ctx, def_line, errors);
+            walk_steps(body, resolver, names, ctx, def_line, errors);
+            walk_steps(else_body, resolver, names, ctx, def_line, errors);
         }
-        Step::Repeat { times: _, body } => {
-            walk_steps(body, resolver, names, file, def_line, order, errors)
-        }
-        Step::InParallel { body } => {
-            walk_steps(body, resolver, names, file, def_line, order, errors)
-        }
+        Step::Repeat { times: _, body } => walk_steps(body, resolver, names, ctx, def_line, errors),
+        Step::InParallel { body } => walk_steps(body, resolver, names, ctx, def_line, errors),
         Step::InEnv { bindings, body } => {
             for b in bindings {
                 subst_scalar(&mut b.value, resolver, names, &at(b.line), errors);
             }
-            walk_steps(body, resolver, names, file, def_line, order, errors);
+            walk_steps(body, resolver, names, ctx, def_line, errors);
         }
         Step::Fail {
             reason,
@@ -1509,9 +1623,7 @@ fn walk_step(
         // Dead post-expansion: the loop pass ([`crate::loops`]) runs before this one
         // and leaves no `Step::ForEach`. Walk the body rather than panic, so a future
         // ordering bug degrades gracefully instead of crashing this walker.
-        Step::ForEach { body, .. } => {
-            walk_steps(body, resolver, names, file, def_line, order, errors)
-        }
+        Step::ForEach { body, .. } => walk_steps(body, resolver, names, ctx, def_line, errors),
     }
 }
 
@@ -2710,6 +2822,228 @@ mod tests {
             "{:?}",
             o.errors,
         );
+    }
+
+    // --- scope-aware lookup (ADR-0072 §3) --------------------------------------
+
+    /// The first `run_cmd` of the `i`th loaded service — the scope tests load several
+    /// services at once so one config can be read from several vantage points.
+    fn svc_cmd(cfg: &Config, i: usize) -> &str {
+        match &cfg.services[i].on_trigger[0] {
+            Step::RunCmd { cmd, .. } => cmd,
+            other => panic!("expected a run_cmd, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unqualified_reference_resolves_in_its_own_namespace() {
+        // Each writes `@{GREET}` / `@SKILLS` unqualified from inside `foo`, and each
+        // must find the `foo::…` const without repeating the namespace. The values are
+        // wide/combining/non-ASCII on purpose: substitution is textual over `char`s, so
+        // a multi-byte value is where a byte-index slip would show.
+        let cfg = load(
+            "const foo::GREET \"gōd dag ★ — 日本語\"\n\
+             const foo::ROOT \"/srv/データ\"\n\
+             const foo::SKILLS review lint\n\
+             sandbox foo::box { read_write \"@{ROOT}/w\"\nnetwork none }\n\
+             agent foo::a { worker claude { model opus\nskills @SKILLS } }\n\
+             workflow foo::w { run_agent a { prompt \"@{GREET}\" } }\n\
+             service foo::bosse { work_dir \"@{ROOT}\"; sandbox box\n\
+               trigger interval { every 1h }\n\
+               run { run_cmd \"echo @{GREET}\" } }",
+        )
+        .unwrap();
+        assert_eq!(svc_cmd(&cfg, 0), "echo gōd dag ★ — 日本語"); // a step operand
+        assert_eq!(cfg.services[0].root.to_string_lossy(), "/srv/データ"); // work_dir
+        assert_eq!(
+            cfg.sandboxes[0].policy.list("read_write"),
+            vec!["/srv/データ/w"]
+        );
+        assert_eq!(cfg.agents[0].skills, vec!["review", "lint"]); // typed skills splice
+        match &cfg.workflows[0].steps[0] {
+            Step::RunAgent { over, .. } => match &over.prompt {
+                Prompt::Inline(p) => assert_eq!(p, "gōd dag ★ — 日本語"),
+                other => panic!("expected an inline prompt, got {other:?}"),
+            },
+            other => panic!("expected a run_agent step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unqualified_reference_falls_back_to_the_global_const() {
+        // No `foo::GREET` exists, so the same unqualified reference inside `foo`
+        // reads the global one — the fallback half of §3.
+        let cfg = load(
+            "const GREET \"gōd dag ★\"\n\
+             service foo::bosse { trigger interval { every 1h } \
+             run { run_cmd \"echo @{GREET}\" } }",
+        )
+        .unwrap();
+        assert_eq!(svc_cmd(&cfg, 0), "echo gōd dag ★");
+    }
+
+    #[test]
+    fn a_local_const_shadows_a_global_of_the_same_name() {
+        // A local `foo::GREET` wins over a
+        // global `GREET` for every unqualified reference inside `foo`, and there is no
+        // spelling for "the global one" from in there. That is decided and recorded in
+        // ADR-0072's *Consequences* — this test exists so it can never be
+        // re-diagnosed as a bug. Read from three vantage points in **one** load, which
+        // also proves the capture does not leak into a sibling namespace or global
+        // scope.
+        let cfg = load(
+            "const GREET \"global ★\"\n\
+             const foo::GREET \"local ★\"\n\
+             service foo::inside { trigger interval { every 1h } run { run_cmd \"@{GREET}\" } }\n\
+             service bar::sibling { trigger interval { every 1h } run { run_cmd \"@{GREET}\" } }\n\
+             service plain { trigger interval { every 1h } run { run_cmd \"@{GREET}\" } }",
+        )
+        .unwrap();
+        assert_eq!(svc_cmd(&cfg, 0), "local ★"); // inside `foo`: captured
+        assert_eq!(svc_cmd(&cfg, 1), "global ★"); // a sibling namespace: untouched
+        assert_eq!(svc_cmd(&cfg, 2), "global ★"); // global scope: untouched
+    }
+
+    #[test]
+    fn a_const_value_resolves_in_the_consts_own_namespace() {
+        // The scope is the **defining** const's, not the reference site's. Both
+        // `foo::A` and the global `C` are read from a bare (global) service, yet
+        // `foo::A`'s own `@{B}` finds `foo::B` while `C`'s finds the global `B`.
+        let cfg = load(
+            "const foo::A \"@{B}\"\n\
+             const foo::B \"local ★\"\n\
+             const B \"global ★\"\n\
+             const C \"@{B}\"\n\
+             service s { trigger interval { every 1h } \
+             run { run_cmd \"@{foo::A}|@{C}\" } }",
+        )
+        .unwrap();
+        assert_eq!(svc_cmd(&cfg, 0), "local ★|global ★");
+    }
+
+    #[test]
+    fn an_unqualified_map_reference_is_local_first() {
+        // `@{MAP:key}` follows the same rule at both spellings — and a map entry's
+        // own value resolves in the **map's** namespace, exactly as a const's does.
+        let cfg = load(
+            "map foo::M { k \"local ★\" }\n\
+             map M { k \"global ★\" }\n\
+             const GREET \"global 日本語\"\n\
+             const foo::GREET \"local 日本語\"\n\
+             map foo::N { k \"@{GREET}\" }\n\
+             service foo::inside { trigger interval { every 1h } \
+               run { run_cmd \"@{M:k}|@{N:k}\" } }\n\
+             service plain { trigger interval { every 1h } \
+               run { run_cmd \"@{M:k}|@{foo::M:k}\" } }",
+        )
+        .unwrap();
+        // Inside `foo`: the unqualified map is `foo::M`, and `foo::N`'s entry value
+        // resolves its unqualified `@{GREET}` in `foo` too.
+        assert_eq!(svc_cmd(&cfg, 0), "local ★|local 日本語");
+        // From global scope: the unqualified map is the global one, and the qualified
+        // spelling still reaches the local — a qualified reference never falls back.
+        assert_eq!(svc_cmd(&cfg, 1), "global ★|local ★");
+    }
+
+    #[test]
+    fn the_reserved_forms_are_unchanged_inside_a_namespace() {
+        // The new scope step runs *after* the `::`-before-`:` classification, so
+        // every reserved form still behaves as it does globally when the reference sits
+        // inside a namespace: `@{env:…}` reads the environment, `@{run:…}` stays
+        // literal, `@{GLYPH:a::b}` keeps a `::` *inside a key* on the map path, and
+        // `@{env::TOKEN}` is the const `env::TOKEN`, not a variable.
+        //
+        // The genuinely new corner is the last pair: a local `map foo::env` captures
+        // the unqualified `env` map inside `foo`, so `@{env:OTHER}` reads the map row —
+        // but a key the map lacks still falls through to the **real** environment,
+        // because the fall-through is keyed on the *written* token.
+        let cfg = load_env(
+            "const env::TOKEN abc\n\
+             map GLYPH { a::b \"★\" }\n\
+             map foo::env { OTHER \"shadowed ★\" }\n\
+             service foo::s { trigger interval { every 1h } run { run_cmd \
+             \"@{env:HOME}|@{run:duration}|@{GLYPH:a::b}|@{env::TOKEN}|@{env:OTHER}\" } }",
+            &[("HOME", "/home/me"), ("OTHER", "from-the-environment")],
+        )
+        .unwrap();
+        assert_eq!(
+            svc_cmd(&cfg, 0),
+            "/home/me|@{run:duration}|★|abc|shadowed ★",
+        );
+    }
+
+    #[test]
+    fn same_named_consts_in_two_namespaces_never_alias() {
+        // The memo key is the **resolved** full name, so the same unqualified
+        // spelling read from two namespaces in one load resolves to two different
+        // consts. A memo keyed by the written spelling would hand the second reference
+        // the first's text.
+        let cfg = load(
+            "const foo::V \"α — first\"\n\
+             const bar::V \"β — second\"\n\
+             service foo::s { trigger interval { every 1h } run { run_cmd \"@{V}\" } }\n\
+             service bar::t { trigger interval { every 1h } run { run_cmd \"@{V}\" } }",
+        )
+        .unwrap();
+        assert_eq!(svc_cmd(&cfg, 0), "α — first");
+        assert_eq!(svc_cmd(&cfg, 1), "β — second");
+    }
+
+    #[test]
+    fn a_reference_cycle_faults_within_and_across_namespaces() {
+        // Cycle detection survives the local-first step in both directions —
+        // within one namespace (both references unqualified and captured)…
+        let err = load(
+            "const foo::A \"@{B}\"\n\
+             const foo::B \"@{A}\"\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{foo::A}\" } }",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ConstCycle { names, .. } => {
+                assert!(names.contains(&"foo::A".to_string()), "{names:?}");
+                assert!(names.contains(&"foo::B".to_string()), "{names:?}");
+            }
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+
+        // …and across them, closed by an unqualified reference that **fell back** to
+        // the global (`foo::A` is not declared, so `foo::B`'s `@{A}` is the global `A`).
+        let err = load(
+            "const A \"@{foo::B}\"\n\
+             const foo::B \"@{A}\"\n\
+             service s { trigger interval { every 1h } run { run_cmd \"@{A}\" } }",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ConstCycle { names, .. } => {
+                assert!(names.contains(&"A".to_string()), "{names:?}");
+                assert!(names.contains(&"foo::B".to_string()), "{names:?}");
+            }
+            other => panic!("expected ConstCycle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_later_declared_local_const_captures_and_faults_before_declared() {
+        // Scope selection happens **first**, and ADR-0051's
+        // declare-before-use rule is then applied to the const the scope chose. So an
+        // unqualified `@{X}` inside `foo` binds to the later-declared `foo::X` and
+        // faults — it does *not* silently fall back to the global `X` declared above
+        // it, which would make declaration order change what a name *means*.
+        // The fault names the resolved `foo::X`, the const actually declared late.
+        let err = load(
+            "const X \"global ★\"\n\
+             service foo::s { trigger interval { every 1h } run { run_cmd \"@{X}\" } }\n\
+             const foo::X \"local ★\"",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::ConstReferencedBeforeDeclared { name, .. } => {
+                assert_eq!(name, "foo::X");
+            }
+            other => panic!("expected ConstReferencedBeforeDeclared, got {other:?}"),
+        }
     }
 
     // --- load_collecting co-reporting -----------------------------------------

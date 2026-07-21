@@ -187,6 +187,17 @@ Consts are global and order-independent across every included file, immutable (a
 duplicate name is an error), and resolved statically — an undefined name or a
 reference cycle is a load-time error, never a runtime surprise.
 
+A const may also be **namespaced** (`const ns::NAME`), read by two more spellings
+of the same three forms:
+
+- **`@ns::NAME`** / **`@{ns::NAME}`** names exactly that const, from anywhere.
+- an **unqualified** reference written *inside* a namespaced definition resolves
+  **local-first**: the local `ns::NAME` when it is declared, otherwise the global
+  `NAME`. The scope is the namespace of the definition whose text is being
+  substituted, so a `const foo::A "@{B}"` resolves `B` as `foo::B` when declared,
+  whoever reads `foo::A`. Declaring `ns::X` therefore **captures** every unqualified
+  `X` written in that namespace, and the global `X` becomes unspellable from there.
+
 The `@{…}` interpolation form has two **reserved namespaces** beside a plain const
 name — a prefix inside the braces routes the lookup elsewhere:
 
@@ -284,7 +295,9 @@ of near-identical services from one table (ADR-0061).
   a `const` interpolate the same way. A templated **definition name must be
   quoted**: `service "@{k}"`, never `service @{k}`.
 - **`@{MAP:key}`** reads a single row's values outside any loop — `map`-name,
-  colon, row key.
+  colon, row key. A map may be namespaced like a const, and reads the same way:
+  `@{ns::MAP:key}` names exactly that map, an unqualified `@{MAP:key}` inside a
+  namespaced definition resolves local-first.
 
 ```conf
 map sites {
