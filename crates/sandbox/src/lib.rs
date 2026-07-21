@@ -742,7 +742,7 @@ mod tests {
     // --- deferred `@{env:…}` late-bind (ADR-0011 §4.3) ---------------------
 
     /// A `SpawnDirs` carrying only the child `env` (no structural dirs), so a late-bind
-    /// test isolates the deferral from the auto-bind forcing.
+    /// test isolates the deferral from the structural-dir forcing.
     fn env_only(pairs: &[(&str, &str)]) -> SpawnDirs {
         SpawnDirs::default().with_env(
             pairs
@@ -832,20 +832,27 @@ mod tests {
     }
 
     #[test]
-    fn auto_bind_still_forces_scratch_when_unnamed() {
-        // A sandbox that does NOT name scratch still gets it bound read-write by
-        // the still-present auto-bind (`granted_dirs`), so nothing breaks this slice.
+    fn structural_dirs_are_forced_read_write_generically() {
+        // The forcing is path-blind: `working_dir` and every `granted_dirs` entry the
+        // spawn hands in is bound read-write whether or not the policy names it. That is
+        // what still backs `working_dir` and a worktree backing store now that no caller
+        // pushes the scratch dir into `granted_dirs` (ADR-0011 §4.3) — an unnamed scratch
+        // dir simply never reaches this list.
         let rp = compose_with_dirs(
             vec![attach(vec![("read_write", scalar("/repo"), 2)])],
             SpawnDirs::new(
                 Some(PathBuf::from("/work")),
-                vec![PathBuf::from("/runs/svc/STAMP")],
+                vec![PathBuf::from("/repo/.git")],
             ),
         );
         assert!(
+            rp.fs.contains(&fs_entry("/work", FsMode::ReadWrite)),
+            "the working dir is forced rw: {:?}",
             rp.fs
-                .contains(&fs_entry("/runs/svc/STAMP", FsMode::ReadWrite)),
-            "the unnamed scratch dir is still auto-bound rw: {:?}",
+        );
+        assert!(
+            rp.fs.contains(&fs_entry("/repo/.git", FsMode::ReadWrite)),
+            "the structural backing store is forced rw: {:?}",
             rp.fs
         );
     }

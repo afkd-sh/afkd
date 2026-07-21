@@ -1182,9 +1182,11 @@ loosens it.
 the daemon's own environment at load. Such a reference is **deferred**: it is left
 literal at load (so it is exempt from the absolute-path rule, since it is not yet a path)
 and resolved to the fire's real value when the spawn's policy is composed. Name the
-scratch dir with `read_write "@{env:AFKD_SCRATCH_DIR}"`. Today afkd *also* auto-binds the
-scratch dir read-write regardless, so omitting it still works — but `afkd validate` warns,
-nudging you to name it explicitly. Any *other* `@{env:NAME}` in a sandbox path resolves at
+scratch dir with `read_write "@{env:AFKD_SCRATCH_DIR}"` — this is the **only** way a
+confined step reaches it. Omit it and the scratch dir is unreachable like any other path
+the policy does not name, so a step that writes its run artifacts there fails at run time;
+`afkd validate` warns (non-fatally — a sandbox around steps that never touch scratch is
+perfectly valid). Any *other* `@{env:NAME}` in a sandbox path resolves at
 load as usual (an unset one is an error at load).
 
 ```conf

@@ -49,7 +49,7 @@ pub struct SessionArgs {
 pub fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
-    granted_dirs: &[std::path::PathBuf],
+    add_dirs: &[std::path::PathBuf],
     skill_staging_dir: Option<&Path>,
     session: Option<&SessionArgs>,
 ) -> Vec<String> {
@@ -118,9 +118,12 @@ pub fn build_args(
         }
     }
 
-    // One --add-dir per granted reachable directory (the per-run scratch dir,
-    // plus any resolved skill dirs).
-    for dir in granted_dirs {
+    // One `--add-dir` per agent-reachable directory: the per-run scratch dir (where
+    // the run's artifacts and staged skills live) plus any worktree backing store.
+    // This is the AGENT-permission surface, not the sandbox bind set — it must hold
+    // on an unconfined run too, so scratch rides here unconditionally even though a
+    // confining backend binds it only when the policy names it (ADR-0011 §4.3).
+    for dir in add_dirs {
         push_dir(&mut args, dir);
     }
 

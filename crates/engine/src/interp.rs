@@ -668,20 +668,23 @@ impl<'a> Interpreter<'a> {
                     ctx,
                     self.fs,
                 );
-                // The per-run scratch directory is always a granted reachable dir (it
-                // lives outside any worktree copy). The granted reachable dirs are the
-                // scratch dir plus, inside a worktree body, the copy's backing store
-                // (ADR-0015 §5): granting it read-write lets the agent persist its work
-                // (commit) past teardown. Skills need no extra grant of their own
-                // (ADR-0062 amendment): they are copied into scratch, which is already
-                // granted read-write, so the agent reaches and runs them there. The
-                // store's own read-only carve-outs (ADR-0015 §6) ride alongside so a
-                // confined agent cannot plant a hook / inject config to escape the
-                // sandbox. Outside a worktree body the store is empty (scratch only).
-                // The task carries only generic facts — the provider already holds the
-                // variant's validated vendor settings (ADR-0006 §5).
-                let mut granted = vec![ctx.scratch_dir.clone()];
-                granted.extend(ctx.backing_store.read_write.iter().cloned());
+                // The structural grant is, inside a worktree body, the copy's backing
+                // store (ADR-0015 §5): binding it read-write lets the agent persist its
+                // work (commit) past teardown. The store's own read-only carve-outs
+                // (ADR-0015 §6) ride alongside so a confined agent cannot plant a hook /
+                // inject config to escape the sandbox. Outside a worktree body the store
+                // is empty and nothing but `working_dir` is bound structurally.
+                //
+                // The scratch dir is NOT granted (ADR-0011 §4.3): a sandbox reaches it
+                // only by naming it `read_write "@{env:AFKD_SCRATCH_DIR}"`, resolved at
+                // spawn. It travels on the task as the agent-reachability fact instead
+                // (`with_scratch_dir`), which is what the provider's reachability flag
+                // is built from. Skills inherit that (ADR-0062 amendment): they are
+                // copied into scratch rather than granted separately, so under a policy
+                // that names scratch they are reachable and under one that does not,
+                // they are not. The task carries only generic facts — the provider
+                // already holds the variant's validated vendor settings (ADR-0006 §5).
+                let granted = ctx.backing_store.read_write.to_vec();
                 let carveouts = ctx.backing_store.read_only.clone();
                 let task = WorkerTask::new(
                     &variant.name,
@@ -692,6 +695,7 @@ impl<'a> Interpreter<'a> {
                 .with_run_token(ctx.run_token.as_str())
                 .with_extra_env(ctx.extra_env.clone())
                 .with_granted_dirs(granted)
+                .with_scratch_dir(Some(ctx.scratch_dir.clone()))
                 .with_read_only_carveouts(carveouts)
                 // Hand the provider the staged skill plugin dir under scratch
                 // (vendor-blind: the engine names no plugin/--plugin-dir literal,
@@ -2106,8 +2110,8 @@ mod tests {
 
         let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
         // The resolved dir is NOT granted separately (ADR-0062 amendment): the copy
-        // lives inside scratch, which is already a granted read-write dir, so no
-        // reachable or read-only carve-out is added for it.
+        // lives inside scratch, which the agent reaches, so no reachable or read-only
+        // carve-out is added for it.
         let resolved = std::path::PathBuf::from("/skills-root/code/review");
         assert!(
             !task.granted_dirs.contains(&resolved),
@@ -2124,6 +2128,17 @@ mod tests {
             task.skill_staging_dir,
             Some(std::path::PathBuf::from("/scratch/run1/stage"))
         );
+        // The scratch dir is NOT in the bind set — a sandbox reaches it only
+        // by naming it (ADR-0011 §4.3) — but it IS in the agent-reachable set, which is
+        // what keeps the skills staged under it usable on an unconfined run.
+        let scratch = std::path::PathBuf::from("/scratch/run1");
+        assert!(
+            !task.granted_dirs.contains(&scratch),
+            "{:?}",
+            task.granted_dirs
+        );
+        assert_eq!(task.scratch_dir, Some(scratch.clone()));
+        assert!(task.add_dir_paths().contains(&scratch));
     }
 
     #[test]

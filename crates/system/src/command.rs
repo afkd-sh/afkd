@@ -128,17 +128,17 @@ fn first_word(cmd: &str) -> &str {
     cmd.split_whitespace().next().unwrap_or("")
 }
 
-/// The structural dirs a `run_cmd`/detached spawn is granted read-write: the run's
-/// own scratch dir (ADR-0050 — its `run.log`/scratch now live under the central
-/// `runs_dir`, outside the bound `working_dir`, so a confined run needs it granted
-/// explicitly) plus any worktree backing-store dirs (ADR-0015 §5/§6). Mirrors the
-/// worker path's grant (`interp.rs`). Outside a worktree body the store is empty, so
-/// only the scratch dir is added. The chokepoint forces every granted dir read-write
-/// (`afkd_sandbox::force_structural_dirs`), and unconfined runs ignore the set.
+/// The structural dirs a `run_cmd`/detached spawn is granted read-write: any worktree
+/// backing-store dirs (ADR-0015 §5/§6). Mirrors the worker path's grant (`interp.rs`).
+/// Outside a worktree body the store is empty, so nothing but `working_dir` is bound.
+/// The run's own scratch dir is **not** granted (ADR-0011 §4.3): it lives under the
+/// central `runs_dir`, outside the bound `working_dir`, and a confined `run_cmd`
+/// reaches it only if its sandbox names it `read_write "@{env:AFKD_SCRATCH_DIR}"` —
+/// otherwise the write fails like any other unnamed path. The chokepoint forces every
+/// granted dir read-write (`afkd_sandbox::force_structural_dirs`), and unconfined runs
+/// ignore the set.
 fn granted_dirs(ctx: &RunContext) -> Vec<std::path::PathBuf> {
-    let mut granted = vec![ctx.scratch_dir.clone()];
-    granted.extend(ctx.backing_store.read_write.iter().cloned());
-    granted
+    ctx.backing_store.read_write.to_vec()
 }
 
 impl CommandRunner for ShellCommandRunner {
@@ -152,15 +152,12 @@ impl CommandRunner for ShellCommandRunner {
         // `[name]` label on every line so concurrent services' output is
         // attributable; stdin stays inherited, so the only change from the old
         // inherited-stdio path is how output is presented.
-        // Grant the per-run scratch dir read-write (ADR-0050): the run's
-        // `run.log` / scratch live under the central `runs_dir`, which — unlike the
-        // old in-`work_dir` anchor — is not bound by `current_dir`, so a confined
-        // `run_cmd` needs it granted explicitly to reach its own run dir (the worker
-        // path already grants it). Inside a worktree body the run also carries the
-        // copy's backing store (ADR-0015 §5/§6): grant its dirs read-write so a
-        // `run_cmd` git `add`/`commit` can reach the store, with the adapter's
-        // read-only carve-outs forced back to read-only. Outside a worktree body the
-        // store is empty and only the scratch dir is added.
+        // Inside a worktree body the run carries the copy's backing store (ADR-0015
+        // §5/§6): grant its dirs read-write so a `run_cmd` git `add`/`commit` can reach
+        // the store, with the adapter's read-only carve-outs forced back to read-only.
+        // Outside a worktree body the store is empty and only `working_dir` is bound.
+        // The run's scratch dir is deliberately absent (ADR-0011 §4.3) — a sandbox that
+        // wants its `run.log`/scratch writable must name it.
         let spec = SpawnSpec::new("/bin/sh")
             .arg("-c")
             .arg(cmd)
@@ -786,12 +783,13 @@ mod tests {
     }
 
     #[test]
-    fn run_cmd_grants_the_scratch_dir_read_write() {
+    fn run_cmd_does_not_auto_bind_the_scratch_dir() {
         use std::path::PathBuf;
 
-        // ADR-0050: the per-run scratch dir (`run.log`/scratch) now lives under the
-        // central `runs_dir`, outside the bound `working_dir`, so a confined `run_cmd`
-        // must have it granted read-write or it silently can't write its own run dir.
+        // ADR-0011 §4.3: the per-run scratch dir is no longer a structural
+        // grant — a sandbox reaches it only by naming it — so the composed policy of a
+        // confined `run_cmd` carries NO entry for it, while `working_dir` stays forced
+        // read-write.
         let dir = TempDir::new().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
@@ -817,11 +815,16 @@ mod tests {
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(recorded.len(), 1);
         let fs = &recorded[0].fs;
-        let mode = fs.iter().find(|(p, _)| p == &scratch).map(|(_, m)| *m);
+        let mode = |p: &std::path::Path| fs.iter().find(|(q, _)| q == p).map(|(_, m)| *m);
         assert_eq!(
-            mode,
+            mode(&scratch),
+            None,
+            "the unnamed scratch dir is not bound at all: {fs:?}"
+        );
+        assert_eq!(
+            mode(dir.path()),
             Some(afkd_sandbox::FsMode::ReadWrite),
-            "the per-run scratch dir is granted read-write: {fs:?}"
+            "the working dir is still forced read-write: {fs:?}"
         );
     }
 

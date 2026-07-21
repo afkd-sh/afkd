@@ -196,12 +196,14 @@ pub enum ConfigWarning {
         file: PathBuf,
     },
     /// A top-level `sandbox` that does **not** name the per-run scratch dir in a
-    /// `read_write` path (ADR-0011 §4.3). afkd still auto-binds the scratch dir
-    /// read-write regardless, so this is a **non-fatal** migration nudge — the config
-    /// loads and runs unchanged — steering the author to name it explicitly as
-    /// `read_write "@{env:AFKD_SCRATCH_DIR}"` ahead of the follow-up change that removes
-    /// the auto-bind. Emitted statically off `raw.sandboxes` by [`crate::validate`],
-    /// reported against the `sandbox` block line.
+    /// `read_write` path (ADR-0011 §4.3). There is no auto-bind: an unnamed scratch dir
+    /// is simply unreachable, so a step under this sandbox that writes its `run.log` /
+    /// artifacts fails at run time. **Non-fatal** all the same — a tight sandbox around
+    /// steps that never touch scratch is legitimate, and a `run_cmd` body is opaque
+    /// shell, so afkd cannot know statically — it points at
+    /// `read_write "@{env:AFKD_SCRATCH_DIR}"` instead of refusing the config. Emitted
+    /// statically off `raw.sandboxes` by [`crate::validate`], reported against the
+    /// `sandbox` block line.
     SandboxOmitsScratch {
         /// The sandbox's name (the `sandbox NAME { … }` header).
         sandbox: String,
@@ -391,7 +393,7 @@ impl ConfigWarning {
                     .to_string()
             }
             ConfigWarning::SandboxOmitsScratch { sandbox, .. } => {
-                format!("sandbox `{sandbox}` does not name the run scratch dir — it is auto-bound today")
+                format!("sandbox `{sandbox}` does not name the run scratch dir — writes to it will fail")
             }
         }
     }
@@ -604,7 +606,7 @@ impl std::fmt::Display for ConfigWarning {
                 self.card_fix(),
             ),
             // An unnamed-scratch nudge reads `<file>:<line>  sandbox `s` does not name
-            // the run scratch dir — it is auto-bound today  → add `read_write
+            // the run scratch dir — writes to it will fail  → add `read_write
             // "@{env:AFKD_SCRATCH_DIR}"` to name it explicitly` — the same body→fix shape
             // as the other single-line warnings.
             ConfigWarning::SandboxOmitsScratch { .. } => write!(
@@ -1002,7 +1004,7 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:7");
         assert_eq!(
             w.card_body(),
-            "sandbox `repo-only` does not name the run scratch dir — it is auto-bound today"
+            "sandbox `repo-only` does not name the run scratch dir — writes to it will fail"
         );
         assert_eq!(
             w.card_fix(),
@@ -1011,7 +1013,7 @@ mod tests {
         assert_eq!(
             w.to_string(),
             "/home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run scratch dir \
-             — it is auto-bound today  → add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name \
+             — writes to it will fail  → add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name \
              it explicitly",
         );
         let restamped = w.with_source_file(PathBuf::from("other.conf"));

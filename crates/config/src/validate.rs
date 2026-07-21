@@ -55,7 +55,8 @@ const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 /// The env var naming the per-run scratch dir, injected into every child at spawn
 /// (`crates/engine/src/context.rs`). A sandbox names the scratch dir by referencing it
 /// as `read_write "@{env:AFKD_SCRATCH_DIR}"` — a deferred ref the composer late-binds
-/// (ADR-0011 §4.3); [`warn_unnamed_scratch_sandbox`] nudges a sandbox that omits it.
+/// (ADR-0011 §4.3). Naming it is the ONLY way a confined step reaches it;
+/// [`warn_unnamed_scratch_sandbox`] nudges a sandbox that omits it.
 const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
 /// Validate the merged configuration and lower it into a [`Config`], returning it
@@ -1166,10 +1167,11 @@ fn is_deferred_env_ref(atom: &str) -> bool {
 
 /// Emit one [`ConfigWarning::SandboxOmitsScratch`] per top-level `sandbox` that does
 /// **not** name the per-run scratch dir in a `read_write` path. Every fire exports
-/// `AFKD_SCRATCH_DIR` and afkd still auto-binds the scratch dir read-write regardless
-/// (ADR-0011 §4.3), so this is a **non-fatal** migration nudge — the config loads and
-/// runs unchanged — steering the author to name it explicitly ahead of the follow-up
-/// change that removes the auto-bind. Static, off `raw.sandboxes`, the same locus as
+/// `AFKD_SCRATCH_DIR`, but an unnamed scratch dir is **unreachable** under the sandbox
+/// (ADR-0011 §4.3), so a step writing there fails at run time. The nudge stays
+/// **non-fatal**: a tight sandbox around steps that never touch scratch is legitimate,
+/// and a `run_cmd` body is opaque shell, so afkd cannot know statically whether this
+/// config is broken. Static, off `raw.sandboxes`, the same locus as
 /// [`reject_relative_sandbox_paths`]. Read-only scratch is nonsensical, so only a
 /// `read_write` atom counts as naming it.
 ///
@@ -3580,15 +3582,19 @@ mod tests {
 
     #[test]
     fn collecting_warns_a_sandbox_that_omits_scratch_but_stays_valid() {
-        // A sandbox that does NOT name the run scratch dir gets exactly one
-        // non-fatal `SandboxOmitsScratch` nudge — the config still lowers (auto-bind
-        // keeps it working this slice). Naming scratch explicitly suppresses the nudge.
+        // A sandbox that does NOT name the run scratch dir gets exactly one non-fatal
+        // `SandboxOmitsScratch` nudge — the config still lowers, because a sandbox that
+        // never touches scratch is legitimate; only a step that writes there fails, at
+        // run time. Naming scratch explicitly suppresses the nudge.
         let omitting = collect(
             "sandbox repo-only { network none; read_write \"/repo\" }\n\
              workflow w { in_sandbox repo-only { run_cmd \"true\" } }\n",
         );
         assert!(omitting.errors.is_empty(), "{:?}", omitting.errors);
-        assert!(omitting.config.is_some(), "still valid (auto-bind intact)");
+        assert!(
+            omitting.config.is_some(),
+            "still valid (the nudge is non-fatal)"
+        );
         let nudges: Vec<_> = omitting
             .warnings
             .iter()

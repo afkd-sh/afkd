@@ -756,7 +756,10 @@ pub(crate) fn open_bind_lines(warnings: &[ConfigWarning]) -> Vec<String> {
 /// Render each unnamed-scratch nudge ([`ConfigWarning::SandboxOmitsScratch`], ADR-0011
 /// §4.3) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
 /// sandbox that omits `read_write "@{env:AFKD_SCRATCH_DIR}"` validates *and* says out
-/// loud that scratch is auto-bound today and should be named. Mirrors [`open_bind_lines`].
+/// loud that a step writing scratch under it will fail. Non-fatal by design: a tight
+/// sandbox around steps that never touch scratch is legitimate, and afkd cannot tell
+/// statically whether an opaque `run_cmd` body writes there. Mirrors
+/// [`open_bind_lines`].
 pub(crate) fn sandbox_omits_scratch_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
@@ -1853,7 +1856,7 @@ mod tests {
             sandbox_omits_scratch_lines(&[omit]),
             vec![
                 "  ⚠ /home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run \
-                 scratch dir — it is auto-bound today  → add `read_write \
+                 scratch dir — writes to it will fail  → add `read_write \
                  \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly"
                     .to_string()
             ]

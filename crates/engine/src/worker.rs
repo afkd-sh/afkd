@@ -28,9 +28,9 @@ use crate::trace::TraceHandle;
 /// `worker_kind` (which routes to that provider); the resolved prompt; the
 /// working directory; and the per-run facts an effectful launcher needs (the run
 /// token keying its process groups, the extra environment merged onto
-/// the child, and the extra reachable directories granted to the agent). The
-/// vendor settings travelled to the provider at construction, not through this
-/// task (ADR-0006 §5).
+/// the child, the structural dirs a confining backend binds, and the scratch dir
+/// the agent must reach). The vendor settings travelled to the provider at
+/// construction, not through this task (ADR-0006 §5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerTask {
     /// The name of the agent this unit of work runs (the provider validated it
@@ -48,10 +48,20 @@ pub struct WorkerTask {
     /// Environment values merged on top of the child's environment (added
     /// values win on a name clash) — credentials and the scratch-dir location.
     pub extra_env: BTreeMap<String, String>,
-    /// Extra reachable directories granted to the agent beyond `working_dir`
-    /// (the per-run scratch directory, a worktree body's backing store, plus any
-    /// resolved skill directories). Bound read-write by a confining backend.
+    /// The **structural** directories a confining backend binds read-write beyond
+    /// `working_dir` — a worktree body's backing store (ADR-0015 §5). Deliberately
+    /// **not** the scratch dir: a sandbox reaches scratch only by naming it
+    /// (ADR-0011 §4.3), so the bind set and the agent-reachable set are separate
+    /// seams ([`Self::scratch_dir`], [`Self::add_dir_paths`]).
     pub granted_dirs: Vec<PathBuf>,
+    /// The per-run scratch directory this fire's `run.log`, task artifacts and staged
+    /// skills live under (ADR-0050). Carried apart from `granted_dirs` because it is
+    /// an **agent-reachability** fact, not a structural bind: a provider adds it to
+    /// the set of dirs it permits its CLI to touch (which must work on the common
+    /// *unconfined* run, where there is no policy at all), while a confining backend
+    /// binds it only when the sandbox policy names it. `None` when the launcher needs
+    /// no scratch reachability.
+    pub scratch_dir: Option<PathBuf>,
     /// **Read-only carve-outs** inside the read-write structural grant (ADR-0015
     /// §6): subpaths of a `granted_dir` forced back to read-only — a read-only
     /// island in a read-write region (e.g. a worktree backing store's escape-vector
@@ -127,6 +137,7 @@ impl WorkerTask {
             run_token: String::new(),
             extra_env: BTreeMap::new(),
             granted_dirs: Vec::new(),
+            scratch_dir: None,
             read_only_carveouts: Vec::new(),
             skill_staging_dir: None,
             sandbox: SandboxStack::default(),
@@ -150,10 +161,36 @@ impl WorkerTask {
         self
     }
 
-    /// Set the extra reachable directories granted to the agent.
+    /// Set the structural directories a confining backend binds read-write.
     pub fn with_granted_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.granted_dirs = dirs;
         self
+    }
+
+    /// Set the per-run scratch directory the agent must be able to reach (ADR-0050).
+    /// Left `None` unless the interpreter's `run_agent` arm stamped `ctx.scratch_dir`
+    /// onto the task.
+    pub fn with_scratch_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.scratch_dir = dir;
+        self
+    }
+
+    /// The directories the **agent** is permitted to reach: the per-run scratch dir
+    /// first, then the structural [`Self::granted_dirs`]. A provider maps this onto
+    /// its CLI's reachability flag.
+    ///
+    /// Deliberately **wider** than the sandbox bind set (ADR-0011 §4.3): scratch is
+    /// where the task's artifacts and the staged skills live, and the flag must hold
+    /// on the unconfined run — which consults no policy — so scratch reachability
+    /// cannot follow the named bind. Under a sandbox that does not name scratch, the
+    /// agent is permitted a path its namespace lacks and the write fails; that is the
+    /// misconfiguration `afkd validate` warns about.
+    pub fn add_dir_paths(&self) -> Vec<PathBuf> {
+        self.scratch_dir
+            .iter()
+            .cloned()
+            .chain(self.granted_dirs.iter().cloned())
+            .collect()
     }
 
     /// Set the read-only carve-outs inside the read-write structural grant
@@ -345,6 +382,35 @@ mod tests {
 
     fn sample_task() -> WorkerTask {
         WorkerTask::new("planner", "test-worker", "do it", ".")
+    }
+
+    #[test]
+    fn add_dir_paths_is_scratch_then_the_structural_grant() {
+        // The agent-reachable set is deliberately WIDER than the bind set — it
+        // leads with the scratch dir the sandbox binds only when named, then the
+        // structural grant. Realistic paths: a stamped central run dir and a worktree
+        // backing store, as `interp.rs` builds them.
+        let scratch = PathBuf::from("/home/u/.afkd/runs/afkd::selfdev/260721-070037-card-1");
+        let store = PathBuf::from("/home/u/git/afkd/.git");
+        let task = sample_task()
+            .with_granted_dirs(vec![store.clone()])
+            .with_scratch_dir(Some(scratch.clone()));
+        assert_eq!(task.add_dir_paths(), vec![scratch, store.clone()]);
+        assert_eq!(
+            task.granted_dirs,
+            vec![store.clone()],
+            "the bind set stays scratch-free"
+        );
+    }
+
+    #[test]
+    fn add_dir_paths_without_a_scratch_dir_is_just_the_grant() {
+        // A launcher that carries no scratch reachability (the `None` default) yields
+        // the structural grant unchanged — no empty/placeholder entry sneaks in.
+        let store = PathBuf::from("/home/u/git/afkd/.git");
+        let task = sample_task().with_granted_dirs(vec![store.clone()]);
+        assert_eq!(task.add_dir_paths(), vec![store]);
+        assert!(sample_task().add_dir_paths().is_empty());
     }
 
     #[test]

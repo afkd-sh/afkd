@@ -303,7 +303,11 @@ impl Worker for ClaudeWorker {
             build_args(
                 cfg,
                 &task.prompt,
-                &task.granted_dirs,
+                // The AGENT-reachable set (`--add-dir`), deliberately not the sandbox
+                // bind set (ADR-0011 §4.3): it carries the scratch dir, which a policy
+                // must name to be bound, because `--add-dir` also has to hold on the
+                // unconfined run where there is no policy to consult.
+                &task.add_dir_paths(),
                 task.skill_staging_dir.as_deref(),
                 session,
             )
@@ -407,6 +411,8 @@ impl ClaudeWorker {
             // (ADR-0008 §4): a confining backend binds them read-write alongside
             // the working dir without their being named in the policy. They are
             // structural context only — the no-policy spawn path ignores them.
+            // Note this is `granted_dirs`, NOT `add_dir_paths()`: the scratch dir is
+            // reachable to the agent but bound only when the policy names it.
             .granted_dirs(task.granted_dirs.clone())
             // Read-only carve-outs inside the granted dirs (ADR-0015 §6): a worktree
             // backing store grants its dirs read-write but carves hooks/config
@@ -602,7 +608,7 @@ mod tests {
         }));
         let worker = ClaudeWorker::with_program("true", process_groups, BTreeMap::new());
 
-        let granted = dir.path().join("scratch");
+        let granted = dir.path().join("store");
         let task = WorkerTask::new("planner", "claude", "do it", dir.path())
             .with_run_token("run-w")
             .with_granted_dirs(vec![granted.clone()])
@@ -631,6 +637,41 @@ mod tests {
             .fs
             .contains(&(dir.path().to_path_buf(), FsMode::ReadWrite)));
         assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
+    }
+
+    #[test]
+    fn add_dir_covers_scratch_even_though_the_bind_set_does_not() {
+        // `--add-dir` is the AGENT-permission surface and is built
+        // from `add_dir_paths()`, not from the sandbox bind set — so the run's scratch
+        // dir (where `task.md` and the staged skills live) is reachable while
+        // `granted_dirs`, which a confining backend binds, stays scratch-free. Realistic
+        // paths: a stamped central run dir with a `::`-namespaced service, and a
+        // worktree backing store.
+        let scratch =
+            std::path::PathBuf::from("/home/u/.afkd/runs/afkd::selfdev/260721-070037-card-1");
+        let store = std::path::PathBuf::from("/home/u/git/afkd/.git");
+        let task = WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")
+            .with_granted_dirs(vec![store.clone()])
+            .with_scratch_dir(Some(scratch.clone()));
+
+        let args = build_args(
+            &ClaudeAgentConfig::default(),
+            &task.prompt,
+            &task.add_dir_paths(),
+            None,
+            None,
+        );
+        for dir in [&scratch, &store] {
+            let d = dir.to_string_lossy().into_owned();
+            let at = args.iter().position(|a| *a == d);
+            assert!(at.is_some(), "missing --add-dir {d}: {args:?}");
+            assert_eq!(args[at.unwrap() - 1], "--add-dir", "{args:?}");
+        }
+        assert!(
+            !task.granted_dirs.contains(&scratch),
+            "the bind set carries no scratch dir: {:?}",
+            task.granted_dirs
+        );
     }
 
     #[test]

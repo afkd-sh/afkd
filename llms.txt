@@ -513,9 +513,10 @@ references a **run-injected** env var — `@{env:AFKD_SCRATCH_DIR}`, `@{env:AFKD
 `@{env:AFKD_INSTANCE_COUNT}` — is **deferred**: afkd sets these in the child env at
 spawn, not the daemon env at load, so the reference is left literal at load (exempt from
 the absolute-path rule) and resolved to the fire's real value when the spawn is composed.
-Name the per-run scratch dir this way with `read_write "@{env:AFKD_SCRATCH_DIR}"`; today
-afkd also auto-binds it read-write, so omitting it still works but earns a validate
-warning nudging you to name it. Any *other* `@{env:NAME}` in a sandbox path resolves at
+Name the per-run scratch dir this way with `read_write "@{env:AFKD_SCRATCH_DIR}"` — that
+is the only way a confined step reaches it. Omit it and scratch is unreachable like any
+unnamed path, so a step writing its run artifacts there fails at run time; `afkd validate`
+warns (non-fatally). Any *other* `@{env:NAME}` in a sandbox path resolves at
 load as usual (an unset one is an error).
 
 ### `workflow`

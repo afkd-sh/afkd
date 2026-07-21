@@ -222,70 +222,149 @@ fn confined_process_execs_and_filesystem_is_enforced() {
     );
 }
 
-/// ADR-0050, live — the **relocated scratch dir grant**. A confined
-/// `run_cmd` now writes its `run.log` / scratch under the central `runs_dir`, which
-/// lives **outside** the bound `working_dir`. The command runner grants that per-run
-/// scratch dir read-write (as `RunContext::scratch_dir` → a `granted_dir`), so a
-/// confined run must be able to write into it — while a sibling dir that was *not*
-/// granted stays invisible. This drives the exact grant the runner composes (cwd RW
-/// structurally, scratch dir granted RW, everything else denied).
+/// The probe both scratch tests run. It writes a file in the bound working dir, the
+/// run's `run.log` into the per-run scratch dir (a sibling of the working dir, never
+/// inside it — the ADR-0050 relocated-runs layout), and a file in an un-granted
+/// sibling of the scratch dir. One script therefore answers all three questions the
+/// two tests care about — is scratch reachable, is `working_dir` still bound, did
+/// anything else leak — so the tests differ **only** in the sandbox policy.
+fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
+    format!(
+        r#"
+        echo EXEC-OK
+        # `working_dir` is bound read-write structurally, always.
+        ( echo work > ./inside.txt ) 2>/dev/null && echo WORK-OK || echo WORK-FAIL
+        # The scratch dir is reachable ONLY if the policy named it.
+        ( echo trace > '{scratch}/run.log' ) 2>/dev/null && echo SCRATCH-OK || echo SCRATCH-DENIED
+        # A sibling that was never named must be invisible/unwritable either way.
+        ( echo nope > '{ungranted}/leak.txt' ) 2>/dev/null && echo OUTSIDE-LEAK || echo OUTSIDE-DENIED
+        "#,
+        scratch = scratch.display(),
+        ungranted = ungranted.display(),
+    )
+}
+
+/// Run [`scratch_probe_script`] under `stack` through the production chokepoint, with
+/// the spawn shaped exactly as `command.rs` builds a `run_cmd` post-ADR-0011 §4.3:
+/// cwd = the working dir and **no** structural `granted_dirs` (outside a worktree body
+/// the backing store is empty), with `AFKD_SCRATCH_DIR` in the child env so a policy
+/// naming `@{env:AFKD_SCRATCH_DIR}` late-binds against this fire's dir. Returns the
+/// child's stdout.
+fn run_scratch_probe(
+    work: &Path,
+    scratch: &Path,
+    ungranted: &Path,
+    stack: &SandboxStack,
+    label: &str,
+) -> String {
+    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
+    let spec = SpawnSpec::new("/bin/sh")
+        .arg("-c")
+        .arg(scratch_probe_script(scratch, ungranted))
+        .current_dir(work)
+        .granted_dirs(Vec::new())
+        .envs([("AFKD_SCRATCH_DIR", scratch.to_string_lossy().into_owned())])
+        .stdio(SpawnStdio::PipedCapture);
+    let output = groups
+        .output_tracked(label, &spec, stack)
+        .expect("the confined child execs");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The auto-bind is gone, so scratch is now just another path the policy never
+/// mentioned: the write fails inside the namespace and nothing lands on the host —
+/// while `working_dir` stays bound read-write.
 #[test]
-fn confined_run_can_write_its_scratch_dir_outside_the_working_dir() {
+fn confined_run_cannot_write_an_unnamed_scratch_dir() {
     if !can_run_live() {
         return;
     }
     let work = tempfile::TempDir::new().expect("workdir");
-    // The per-run scratch dir, a sibling of the working dir (never inside it) — the
-    // relocated-runs layout. Granted read-write, exactly as the runner grants
-    // `ctx.scratch_dir`.
     let scratch = tempfile::TempDir::new().expect("scratch dir");
-    // A sibling of the scratch dir that is NOT granted — a write here must be denied.
+    let ungranted = tempfile::TempDir::new().expect("ungranted dir");
+
+    // A policy that names only the read-only system paths — no scratch.
+    let stack = stack_of(vec![
+        ("network", scalar("none")),
+        ("read_only", list(&["/usr", "/etc/ssl"])),
+    ]);
+    let stdout = run_scratch_probe(
+        work.path(),
+        scratch.path(),
+        ungranted.path(),
+        &stack,
+        "live-scratch-unnamed",
+    );
+
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    assert!(
+        stdout.contains("WORK-OK"),
+        "the working dir must stay bound read-write: {stdout}"
+    );
+    assert!(
+        stdout.contains("SCRATCH-DENIED"),
+        "an UNNAMED scratch dir must not be reachable — the auto-bind is gone: {stdout}"
+    );
+    assert!(
+        stdout.contains("OUTSIDE-DENIED"),
+        "an un-named sibling of the scratch dir must stay unwritable: {stdout}"
+    );
+
+    // Nothing landed on the host: the denied write was a real namespace denial, not a
+    // silently-succeeding bind.
+    assert!(
+        !scratch.path().join("run.log").exists(),
+        "the unnamed scratch dir must not have been written on the host"
+    );
+    assert!(
+        !ungranted.path().join("leak.txt").exists(),
+        "the un-named dir must not have been written on the host"
+    );
+}
+
+/// Same spawn, same probe; the policy adds `read_write "@{env:AFKD_SCRATCH_DIR}"`,
+/// which the composer late-binds against the child env at spawn — so the run writes
+/// its `run.log` exactly as it did under the old auto-bind, and the file really
+/// lands in the host scratch dir.
+#[test]
+fn confined_run_writes_a_named_scratch_dir() {
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    let scratch = tempfile::TempDir::new().expect("scratch dir");
     let ungranted = tempfile::TempDir::new().expect("ungranted dir");
 
     let stack = stack_of(vec![
         ("network", scalar("none")),
         ("read_only", list(&["/usr", "/etc/ssl"])),
+        ("read_write", scalar("@{env:AFKD_SCRATCH_DIR}")),
     ]);
-
-    let script = format!(
-        r#"
-        echo EXEC-OK
-        # The scratch dir (outside the working dir) is granted RW: writing its run.log
-        # must succeed.
-        ( echo trace > '{scratch}/run.log' ) 2>/dev/null && echo SCRATCH-OK || echo SCRATCH-FAIL
-        # A sibling that was not granted must be invisible/unwritable.
-        ( echo nope > '{ungranted}/leak.txt' ) 2>/dev/null && echo OUTSIDE-LEAK || echo OUTSIDE-DENIED
-        "#,
-        scratch = scratch.path().display(),
-        ungranted = ungranted.path().display(),
+    let stdout = run_scratch_probe(
+        work.path(),
+        scratch.path(),
+        ungranted.path(),
+        &stack,
+        "live-scratch-named",
     );
-
-    // Compose the spawn exactly as the command runner does: cwd = working dir, the
-    // scratch dir granted read-write (the ADR-0050 grant under test).
-    let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
-    let spec = SpawnSpec::new("/bin/sh")
-        .arg("-c")
-        .arg(&script)
-        .current_dir(work.path())
-        .granted_dirs(vec![scratch.path().to_path_buf()])
-        .stdio(SpawnStdio::PipedCapture);
-    let output = groups
-        .output_tracked("live-scratch", &spec, &stack)
-        .expect("the confined child execs");
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
 
     assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
     assert!(
+        stdout.contains("WORK-OK"),
+        "the working dir must stay bound read-write: {stdout}"
+    );
+    assert!(
         stdout.contains("SCRATCH-OK"),
-        "the granted scratch dir (outside work_dir) must be writable — the run's \
-         `run.log`/scratch lives there under `runs_dir`: {stdout}"
+        "a NAMED scratch dir must be writable — the run's `run.log`/scratch lives \
+         there under `runs_dir`: {stdout}"
     );
     assert!(
         stdout.contains("OUTSIDE-DENIED"),
-        "an un-granted sibling of the scratch dir must stay unwritable: {stdout}"
+        "an un-named sibling of the scratch dir must stay unwritable: {stdout}"
     );
 
-    // The write really landed in the host scratch dir (the grant was effective).
+    // The write really landed in the host scratch dir (the late-bound grant was
+    // effective, not merely accepted).
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("run.log"))
             .expect("run.log written on the host")
@@ -294,7 +373,7 @@ fn confined_run_can_write_its_scratch_dir_outside_the_working_dir() {
     );
     assert!(
         !ungranted.path().join("leak.txt").exists(),
-        "the un-granted dir must not have been written on the host"
+        "the un-named dir must not have been written on the host"
     );
 }
 
