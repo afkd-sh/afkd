@@ -1724,11 +1724,11 @@ fn render_overlays(
         render_popup(frame, "Disconnected", lines, color);
     } else if let Some(pending) = model.pending_confirm() {
         // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
-        // serves both the force-stop `x`-twice gate and the group-`t` fire gate. The verb
+        // serves the force-stop `x`-twice gate and every group fan-out gate. The verb
         // selects the wording; the accept/cancel keys whiten structurally via `hint_line` (the
         // same renderer the footers use), so there is no `[…]` scan and the service-name line
         // above is plain text by construction — a name can never dress as a key.
-        // `title` is a &'static str for force but an owned String for fire; a `Cow` unifies
+        // `title` is a &'static str for force but an owned String for a fan-out; a `Cow` unifies
         // the two arms without a clone on the force path.
         let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
             ConfirmVerb::Force => {
@@ -1762,34 +1762,45 @@ fn render_overlays(
                 ));
                 ("Force stop".into(), lines)
             }
-            ConfirmVerb::Fire { skipped } => {
-                // The group-`t` fire gate. The count in the title is authoritative — the list
-                // caps at NAME_CAP names + a `… and N more` tail (the cap must live in the
-                // content, not be left to `Paragraph` clipping). A bare `N skipped` line when
-                // some selected members were ineligible, so the shorter list doesn't read as a
-                // bug.
-                const NAME_CAP: usize = 10;
-                let count = pending.targets.len();
-                let noun = if count == 1 { "service" } else { "services" };
-                let mut lines: Vec<Line> = vec![Line::from("")];
-                for name in pending.targets.iter().take(NAME_CAP) {
-                    lines.push(confirm_target_line(model, name));
-                }
-                if count > NAME_CAP {
-                    lines.push(Line::from(format!("  … and {} more", count - NAME_CAP)));
-                }
-                if *skipped > 0 {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(format!("{skipped} skipped")));
-                }
-                lines.push(Line::from(""));
-                lines.push(hint_line(
-                    &confirm_hints(keys, "fire all"),
-                    Style::default(),
-                    color,
-                ));
-                (format!("Fire {count} {noun}").into(), lines)
-            }
+            // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) share one body —
+            // same title shape, same capped list, same skipped line — so the verb only picks
+            // its two words and the four modals cannot drift apart.
+            ConfirmVerb::Fire { skipped } => fanout_confirm_modal(
+                model,
+                keys,
+                color,
+                &pending.targets,
+                *skipped,
+                "Fire",
+                "fire",
+            ),
+            ConfirmVerb::Start { skipped } => fanout_confirm_modal(
+                model,
+                keys,
+                color,
+                &pending.targets,
+                *skipped,
+                "Start",
+                "start",
+            ),
+            ConfirmVerb::Stop { skipped } => fanout_confirm_modal(
+                model,
+                keys,
+                color,
+                &pending.targets,
+                *skipped,
+                "Stop",
+                "stop",
+            ),
+            ConfirmVerb::Restart { skipped } => fanout_confirm_modal(
+                model,
+                keys,
+                color,
+                &pending.targets,
+                *skipped,
+                "Restart",
+                "restart",
+            ),
         };
         render_popup(frame, &title, lines, color);
     } else if model.is_help_open() {
@@ -1816,6 +1827,44 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The shared body of an operator **fan-out** confirm (`t`/`s`/`x`/`r` over >1 member):
+/// the title `<Verb> N service(s)` whose count is authoritative, the target list capped at
+/// `NAME_CAP` names + a `… and N more` tail (the cap must live in the content, not be left
+/// to `Paragraph` clipping), a bare `N skipped` line when some selected members were
+/// ineligible so the shorter list doesn't read as a bug, and the `y <verb> all / n cancel`
+/// legend. `verb` is the title-cased word; `accept` the lower-case one the hint uses.
+fn fanout_confirm_modal<'a>(
+    model: &DashboardModel,
+    keys: Keys<'_>,
+    color: bool,
+    targets: &'a [String],
+    skipped: usize,
+    verb: &str,
+    accept: &str,
+) -> (std::borrow::Cow<'a, str>, Vec<Line<'a>>) {
+    const NAME_CAP: usize = 10;
+    let count = targets.len();
+    let noun = if count == 1 { "service" } else { "services" };
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    for name in targets.iter().take(NAME_CAP) {
+        lines.push(confirm_target_line(model, name));
+    }
+    if count > NAME_CAP {
+        lines.push(Line::from(format!("  … and {} more", count - NAME_CAP)));
+    }
+    if skipped > 0 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("{skipped} skipped")));
+    }
+    lines.push(Line::from(""));
+    lines.push(hint_line(
+        &confirm_hints(keys, &format!("{accept} all")),
+        Style::default(),
+        color,
+    ));
+    (format!("{verb} {count} {noun}").into(), lines)
 }
 
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
@@ -7050,6 +7099,115 @@ mod tests {
         );
     }
 
+    /// How `s` reads back out of a rendered buffer: a double-width glyph claims two cells and
+    /// the second stays the blank the buffer was cleared to, so the dump carries a placeholder
+    /// space after it. Lets a test match a wide (CJK) name against the painted row.
+    fn painted_form(s: &str) -> String {
+        use unicode_width::UnicodeWidthChar;
+        s.chars()
+            .flat_map(|c| {
+                let pad = (UnicodeWidthChar::width(c) == Some(2)).then_some(' ');
+                std::iter::once(c).chain(pad)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fanout_confirm_modals_state_verb_count_and_skipped() {
+        // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) render through one
+        // shared body, so they are asserted at parity over a *single* adversarial fixture —
+        // a long snake_case name, a wide-CJK one, a name carrying combining marks, and one
+        // absent from `model.cards` (the bare-name fallback) — rather than four hand-written
+        // expected strings. Each verb must state its own word + the authoritative count, list
+        // every target, carry the `N skipped` line, and legend `y <verb> all   n cancel`.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let targets: Vec<String> = vec![
+            "groom_backlog_and_reconcile_trello".into(),
+            "監視サービス".into(),
+            "café_wörker".into(),
+            "reindex".into(), // absent from model.cards: the bare-name fallback
+        ];
+        let seeded: Vec<CardModel> = targets[..3]
+            .iter()
+            .map(|n| CardModel::seed(n, "trello", false))
+            .collect();
+        for (verb, title, accept) in [
+            (
+                ConfirmVerb::Fire { skipped: 2 },
+                "Fire 4 services",
+                "y fire all",
+            ),
+            (
+                ConfirmVerb::Start { skipped: 2 },
+                "Start 4 services",
+                "y start all",
+            ),
+            (
+                ConfirmVerb::Stop { skipped: 2 },
+                "Stop 4 services",
+                "y stop all",
+            ),
+            (
+                ConfirmVerb::Restart { skipped: 2 },
+                "Restart 4 services",
+                "y restart all",
+            ),
+        ] {
+            let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+            m.request_confirm(verb.clone(), targets.clone());
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, false, stock()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let screen = whole_buf(buf, w, h);
+            assert!(
+                screen.contains(title),
+                "{verb:?}: the title names the verb and the authoritative count: {screen}"
+            );
+            // A double-width glyph occupies two cells, so a buffer dump reads a placeholder
+            // space after it: match each name in its painted form, not the source string.
+            let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+            for name in &targets {
+                let painted = painted_form(name);
+                assert!(
+                    rows.iter().any(|line| line.contains(&painted)),
+                    "{verb:?}: the modal lists {name}: {screen}"
+                );
+            }
+            assert!(
+                screen.contains("2 skipped"),
+                "{verb:?}: the modal shows the bare skipped line: {screen}"
+            );
+            assert!(
+                screen.contains(accept) && screen.contains("n cancel"),
+                "{verb:?}: the modal carries the {accept:?} legend: {screen}"
+            );
+            // A seeded target carries its status diamond (the same `card_icon` resolver as the
+            // tree); the unseeded `reindex` falls back to the bare name.
+            let cjk_row = rows
+                .iter()
+                .find(|line| line.contains(&painted_form("監視サービス")))
+                .expect("the wide-CJK target renders on some row");
+            assert!(
+                cjk_row.contains(card_icon(&m.cards[1])),
+                "{verb:?}: a seeded target carries its diamond: {cjk_row:?}"
+            );
+            let reindex_row = rows
+                .iter()
+                .find(|line| line.contains("reindex"))
+                .expect("the unseeded target renders on some row");
+            assert!(
+                !["🔹", "🔸", "🔷", "🔶"]
+                    .iter()
+                    .any(|d| reindex_row.contains(d)),
+                "{verb:?}: a target absent from model.cards renders bare: {reindex_row:?}"
+            );
+        }
+    }
+
     #[test]
     fn fire_confirm_modal_caps_the_list_at_ten_names() {
         // A long group cannot list every name in a centered popup: the list caps at 10 names
@@ -7096,9 +7254,9 @@ mod tests {
 
     #[test]
     fn confirm_modal_pluralizes_the_service_noun_by_count() {
-        // Both confirm arms agree the count noun with the number: `service` for one,
-        // `services` for many, and never the literal `(s)` template leak. Proves all four
-        // branches (singular/plural × force/fire) on the real render.
+        // Every confirm arm agrees the count noun with the number: `service` for one,
+        // `services` for many, and never the literal `(s)` template leak. Proves both
+        // branches on the real render, for force and each of the four fan-out verbs.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -7127,19 +7285,25 @@ mod tests {
             "force plural: {two}"
         );
 
-        let fire_one = render(ConfirmVerb::Fire { skipped: 0 }, vec!["alpha".into()]);
-        assert!(
-            fire_one.contains("Fire 1 service") && !fire_one.contains("Fire 1 services"),
-            "fire singular: {fire_one}"
-        );
-        let fire_two = render(
-            ConfirmVerb::Fire { skipped: 0 },
-            vec!["alpha".into(), "beta".into()],
-        );
-        assert!(
-            fire_two.contains("Fire 2 services"),
-            "fire plural: {fire_two}"
-        );
+        for (verb, word) in [
+            (ConfirmVerb::Fire { skipped: 0 }, "Fire"),
+            (ConfirmVerb::Start { skipped: 0 }, "Start"),
+            (ConfirmVerb::Stop { skipped: 0 }, "Stop"),
+            (ConfirmVerb::Restart { skipped: 0 }, "Restart"),
+        ] {
+            let one = render(verb.clone(), vec!["alpha".into()]);
+            assert!(
+                one.contains(&format!("{word} 1 service"))
+                    && !one.contains(&format!("{word} 1 services"))
+                    && !one.contains("service(s)"),
+                "{word} singular: {one}"
+            );
+            let two = render(verb, vec!["alpha".into(), "beta".into()]);
+            assert!(
+                two.contains(&format!("{word} 2 services")),
+                "{word} plural: {two}"
+            );
+        }
     }
 
     /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh

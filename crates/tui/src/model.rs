@@ -1483,8 +1483,9 @@ pub struct Flash {
 
 /// Which verb a raised [`PendingConfirm`] would carry out on `y`. The confirm modal is a
 /// single **verb-carrying** surface (ADR-0026): the same key handling, precedence, and
-/// render path serve both the force-stop `x`-twice gate and the group-`t` fire gate, with
-/// the verb selecting the modal's wording and the emitted wire command.
+/// render path serve the force-stop `x`-twice gate and every operator fan-out that would
+/// act on >1 service (`s`/`x`/`t`/`r` on a group), with the verb selecting the modal's
+/// wording and the emitted wire command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmVerb {
     /// Force-abandon `Stopping` services (the second `x`). No skipped line.
@@ -1493,6 +1494,22 @@ pub enum ConfirmVerb {
     Fire {
         /// The count of selected members that were **not** eligible (`can_fire()` was false),
         /// rendered as a bare `N skipped` line so the shorter list does not read as a bug.
+        skipped: usize,
+    },
+    /// Start a group's stopped/crashed members (`s` on a group of >1 eligible).
+    Start {
+        /// The count of selected members that were **not** eligible, as on [`Fire`](Self::Fire).
+        skipped: usize,
+    },
+    /// Stop a group's running members (`x` on a group of >1 eligible, none of them already
+    /// `Stopping` — a stuck member takes the [`Force`](Self::Force) arm instead).
+    Stop {
+        /// The count of selected members that were **not** eligible, as on [`Fire`](Self::Fire).
+        skipped: usize,
+    },
+    /// Restart a group's members (`r` on a group of >1 eligible).
+    Restart {
+        /// The count of selected members that were **not** eligible, as on [`Fire`](Self::Fire).
         skipped: usize,
     },
 }
@@ -1570,8 +1587,10 @@ pub struct DashboardModel {
     pub ui: UiState,
     /// The **confirm modal**'s captured state (ADR-0026), or `None` when no modal is up. A
     /// verb-carrying surface: the second `x` on a `Stopping` service raises it with
-    /// [`ConfirmVerb::Force`], a group `t` over >1 idle member raises it with
-    /// [`ConfirmVerb::Fire`] ([`request_confirm`](Self::request_confirm)). `Some(_)` **iff**
+    /// [`ConfirmVerb::Force`], and an operator key over >1 eligible group member raises it
+    /// with that verb's [`ConfirmVerb`] ([`request_confirm`](Self::request_confirm)) —
+    /// [`Fire`](ConfirmVerb::Fire), [`Start`](ConfirmVerb::Start),
+    /// [`Stop`](ConfirmVerb::Stop), [`Restart`](ConfirmVerb::Restart). `Some(_)` **iff**
     /// the modal is up ([`is_confirming`](Self::is_confirming)) — it only opens with ≥1 target,
     /// and it takes precedence over every other surface while open. Cleared by
     /// [`take_confirm`](Self::take_confirm) / [`cancel_confirm`](Self::cancel_confirm) and by
@@ -1682,8 +1701,9 @@ impl DashboardModel {
         self.confirm = None;
     }
 
-    /// Whether the **confirm modal** is up (ADR-0026): a second `x` on a `Stopping` service or
-    /// a group `t` over >1 idle member raised it via [`request_confirm`](Self::request_confirm).
+    /// Whether the **confirm modal** is up (ADR-0026): a second `x` on a `Stopping` service, or an
+    /// operator key fanning out over >1 member of a group, raised it via
+    /// [`request_confirm`](Self::request_confirm).
     /// The shell draws it and routes keys through the capturing confirm translator (it takes
     /// precedence over every other surface). The modal only opens with ≥1 target, so
     /// `is_confirming ⟺ confirm.is_some()`.
@@ -1698,7 +1718,7 @@ impl DashboardModel {
     }
 
     /// Raise the confirm modal (ADR-0026), capturing `verb` and `targets` — the services the
-    /// pending `y` would fire or force. A **no-op with an empty set** (nothing to act on),
+    /// pending `y` would act on. A **no-op with an empty set** (nothing to act on),
     /// which keeps the `is_confirming ⟺ Some` invariant.
     pub fn request_confirm(&mut self, verb: ConfirmVerb, targets: Vec<String>) {
         if !targets.is_empty() {

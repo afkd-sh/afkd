@@ -1650,10 +1650,13 @@ fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
 /// A **group** operator key fans out to every member over the real socket (ADR-0064): a
 /// daemon with two autostart `interval { every 1h }` services (both in the `grp` namespace,
 /// both settle `Idle`); the client attaches, selects the group header
-/// (`g` → `SelectFirst`, which lands on row 0), and a single `x` sends **two** `Stop`
-/// commands — one per member — over the one connection. Both rows settle `Stopped`,
-/// proving N commands reach the daemon from one keypress. `q` detaches (exit 0); the
-/// daemon drains cleanly on SIGINT (exit 0), unaffected by the observer.
+/// (`g` → `SelectFirst`, which lands on row 0), and presses `x`. Acting on **two** services
+/// is confirm-gated (ADR-0066 amendment): the modal states `Stop 2 services` and lists both
+/// members, an `n` cancels it with nothing reaching the wire (both stay `Idle`), and a
+/// second `x` + `y` sends **two** `Stop` commands — one per member — over the one
+/// connection. Both rows settle `Stopped`, proving N commands reach the daemon from one
+/// confirmed keypress. `q` detaches (exit 0); the daemon drains cleanly on SIGINT (exit 0),
+/// unaffected by the observer.
 #[test]
 fn top_group_key_fans_out_to_every_member() {
     let dir = dir_with_config(
@@ -1685,10 +1688,40 @@ fn top_group_key_fans_out_to_every_member() {
         tui.screen()
     );
 
-    // `g` selects the group header; a single `x` fans a `Stop` out to both members. Both
-    // rows settle `Stopped` — two commands reached the daemon from one keypress.
+    // `g` selects the group header; `x` there would stop both members, so it raises the
+    // confirm modal naming the verb, the count and the targets — nothing on the wire yet.
     tui.send(b"g");
     tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services")
+            && s.contains("y stop all")),
+        "`x` on the group never raised the stop confirm; last screen:\n{}",
+        tui.screen()
+    );
+    let modal = tui.screen();
+    assert!(
+        modal.contains("alpha") && modal.contains("beta"),
+        "the confirm never listed both members; last screen:\n{modal}"
+    );
+
+    // `n` cancels: the modal closes and both members are still running.
+    tui.send(b"n");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("Stop 2 services")
+            && s.matches("Idle").count() >= 2),
+        "`n` never dismissed the confirm with both members still Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` again, then `y`: the confirmed fan-out sends a `Stop` per member. Both rows settle
+    // `Stopped` — two commands reached the daemon from one confirmed keypress.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services")),
+        "the stop confirm never re-raised; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"y");
     assert!(
         tui.wait_until(BUDGET, |s| s.matches("Stopped").count() >= 2),
         "both members never settled Stopped after `x` on the group; last screen:\n{}",

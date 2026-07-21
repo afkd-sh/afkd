@@ -1162,6 +1162,42 @@ fn top_command(
         .collect()
 }
 
+/// The confirm an operator fan-out key would raise over the current selection, or `None`
+/// when it acts on ≤1 service — the instant path, which covers every individual-service row
+/// ([`selected_targets`](DashboardModel::selected_targets) yields one card there, so a row
+/// can never reach 2) as well as a group with a single eligible member.
+///
+/// The displayed set is derived from [`top_command`]'s own output — the same source of truth
+/// the dispatch writes from, not a re-implemented predicate — so the names shown == the names
+/// dispatched, and `skipped` is the selected members `command_for_card` dropped as ineligible.
+/// A refused key needs no separate check: `top_command` returns an empty `Vec` while the
+/// daemon is draining, so it yields no confirm and falls through to the gated no-op.
+fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmVerb, Vec<String>)> {
+    let targets: Vec<String> = top_command(control, model)
+        .into_iter()
+        .filter_map(|(command, _)| match command {
+            Command::Start { service }
+            | Command::Stop { service }
+            | Command::Fire { service }
+            | Command::Restart { service } => Some(service),
+            _ => None,
+        })
+        .collect();
+    if targets.len() <= 1 {
+        return None;
+    }
+    let skipped = model.selected_targets().len() - targets.len();
+    let verb = match control {
+        Control::StartSelected => ConfirmVerb::Start { skipped },
+        Control::StopSelected => ConfirmVerb::Stop { skipped },
+        Control::FireSelected => ConfirmVerb::Fire { skipped },
+        Control::RestartSelected => ConfirmVerb::Restart { skipped },
+        // No other control fans out over a selection; the dispatch arm only offers these four.
+        _ => return None,
+    };
+    Some((verb, targets))
+}
+
 /// Gate one card's state against a polled operator [`Control`], emitting the wire
 /// [`Command`] plus the optimistic edge to fold — or `None` when the card cannot take the
 /// op. The per-badge gating (`can_start`/`can_stop`/`can_fire`, and the `Restart`
@@ -1261,26 +1297,23 @@ fn dispatch_top_control(
             model.request_confirm(ConfirmVerb::Force, targets);
             true
         }
-        // A group **`t`** that would fire **>1** eligible member opens the fire confirm modal
-        // instead of writing (ADR-0026): a fire is the one operator verb with no recovery, so a
-        // multi-service fire must state what it is about to fire and wait for a `y`. The
-        // displayed set is derived from `top_command`'s own output (not a re-implemented
-        // predicate), so the names shown == the names dispatched; `skipped` is the selected
-        // members that `command_for_card` dropped as ineligible. A single-eligible `t` skips
-        // this arm (`> 1`) and stays instant on the operator path below.
-        Ok(Control::FireSelected)
-            if !refused_now(model, &Control::FireSelected)
-                && top_command(&Control::FireSelected, model).len() > 1 =>
-        {
-            let targets: Vec<String> = top_command(&Control::FireSelected, model)
-                .into_iter()
-                .filter_map(|(command, _)| match command {
-                    Command::Fire { service } => Some(service),
-                    _ => None,
-                })
-                .collect();
-            let skipped = model.selected_targets().len() - targets.len();
-            model.request_confirm(ConfirmVerb::Fire { skipped }, targets);
+        // An operator key that would fan out over **>1** service opens the confirm modal
+        // instead of writing (ADR-0026): a group `t`/`s`/`x`/`r` reaches every member at once,
+        // so a multi-service op must state what it is about to do and wait for a `y`. Placed
+        // **after** the force arm on purpose — an `x` whose selection holds a `Stopping` member
+        // is the force gate, not a plain group stop. A single-eligible key skips this arm (see
+        // [`fanout_confirm`]'s `> 1`) and stays instant on the operator path below.
+        Ok(
+            control @ (Control::StartSelected
+            | Control::StopSelected
+            | Control::FireSelected
+            | Control::RestartSelected),
+        ) if fanout_confirm(control, model).is_some() => {
+            // `Some` by the guard; recomputed rather than unwrapped (the crate denies
+            // `expect`), and `fanout_confirm` is a pure read of the same model.
+            if let Some((verb, targets)) = fanout_confirm(control, model) {
+                model.request_confirm(verb, targets);
+            }
             true
         }
         // The confirm modal's `y`: read the pending verb, synthesize its emit control, re-gate
@@ -1298,6 +1331,18 @@ fn dispatch_top_control(
                     verb: ConfirmVerb::Fire { .. },
                     ..
                 }) => Control::FireSelected,
+                Some(PendingConfirm {
+                    verb: ConfirmVerb::Start { .. },
+                    ..
+                }) => Control::StartSelected,
+                Some(PendingConfirm {
+                    verb: ConfirmVerb::Stop { .. },
+                    ..
+                }) => Control::StopSelected,
+                Some(PendingConfirm {
+                    verb: ConfirmVerb::Restart { .. },
+                    ..
+                }) => Control::RestartSelected,
                 // Only emitted while the modal is up, so `take_confirm` is always `Some`; a
                 // missing pending is a no-op rather than an unwrap.
                 None => {
@@ -1327,8 +1372,8 @@ fn dispatch_top_control(
             true
         }
         // The operator subset: resolve the wire command + optimistic edge, write it, fold.
-        // A group `t` over >1 eligible member is intercepted above, so `FireSelected` reaches
-        // here only for the instant ≤1-eligible case.
+        // A group key over >1 eligible member is intercepted above, so `Start`/`Stop`/`Fire`/
+        // `Restart` reach here only for the instant ≤1-eligible case.
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
@@ -4064,6 +4109,269 @@ mod tests {
         assert_eq!(pending.verb, ConfirmVerb::Fire { skipped: 0 });
     }
 
+    /// Dispatch `control` against `model` with a recording writer, returning what reached
+    /// the wire — the fan-out confirm tests below each need "what did this keystroke write",
+    /// several times over the same model.
+    fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
+        let mut recorded: Vec<proto::Command> = Vec::new();
+        let mut writer = |c: &proto::Command| -> io::Result<()> {
+            recorded.push(c.clone());
+            Ok(())
+        };
+        dispatch_top_control(Ok(control), model, &mut writer, Instant::now());
+        recorded
+    }
+
+    #[test]
+    fn a_group_x_over_two_running_members_opens_the_stop_confirm() {
+        // `x` on a group header with >1 running member writes nothing and raises the stop
+        // confirm, capturing the post-gate names and the ineligible count.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Busy),
+            card("c", Badge::Stopped),
+        ]);
+        let recorded = dispatch_recording(Control::StopSelected, &mut model);
+        assert!(recorded.is_empty(), "the first x writes no stop");
+        assert!(model.is_confirming(), "the stop modal is up");
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(
+            pending.verb,
+            ConfirmVerb::Stop { skipped: 1 },
+            "c is stopped, so it is skipped"
+        );
+        assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn confirming_the_group_stop_fans_out_stop_and_closes() {
+        // `y` on the stop confirm synthesizes `StopSelected`, writing one
+        // `Command::Stop` per listed member, then closing the modal.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Busy),
+            card("c", Badge::Stopped),
+        ]);
+        dispatch_recording(Control::StopSelected, &mut model);
+        assert!(model.is_confirming(), "the modal is up before y");
+        let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+        assert_eq!(
+            recorded,
+            vec![
+                Command::Stop {
+                    service: "a".into()
+                },
+                Command::Stop {
+                    service: "b".into()
+                },
+            ],
+            "y stops exactly the listed set"
+        );
+        assert!(!model.is_confirming(), "y closes the modal");
+    }
+
+    #[test]
+    fn cancelling_the_group_stop_writes_nothing() {
+        // `n` dismisses the stop confirm and nothing reaches the wire — "cancel
+        // stops none".
+        let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Busy)]);
+        dispatch_recording(Control::StopSelected, &mut model);
+        assert!(model.is_confirming(), "the modal is up before n");
+        let recorded = dispatch_recording(Control::ConfirmCancelled, &mut model);
+        assert!(recorded.is_empty(), "cancelling stops nothing");
+        assert!(!model.is_confirming(), "n closes the modal");
+    }
+
+    #[test]
+    fn group_start_and_restart_over_two_eligible_members_confirm_then_fan_out() {
+        // `s` and `r` gate exactly like `x` — the first press writes nothing and raises
+        // the verb's own confirm; `y` then writes the two matching commands. Each fixture has
+        // two eligible members and one ineligible, so `skipped` is exercised on both verbs.
+        let start_fixture = vec![
+            card("a", Badge::Stopped),
+            card("b", Badge::Crashed),
+            card("c", Badge::Idle), // running: cannot start
+        ];
+        let restart_fixture = vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Stopped),
+            card("c", Badge::Starting), // mid-transition: gated no-op
+        ];
+        let cases: [(Control, ConfirmVerb, Vec<CardModel>, Vec<proto::Command>); 2] = [
+            (
+                Control::StartSelected,
+                ConfirmVerb::Start { skipped: 1 },
+                start_fixture,
+                vec![
+                    Command::Start {
+                        service: "a".into(),
+                    },
+                    Command::Start {
+                        service: "b".into(),
+                    },
+                ],
+            ),
+            (
+                Control::RestartSelected,
+                ConfirmVerb::Restart { skipped: 1 },
+                restart_fixture,
+                vec![
+                    Command::Restart {
+                        service: "a".into(),
+                    },
+                    Command::Restart {
+                        service: "b".into(),
+                    },
+                ],
+            ),
+        ];
+        for (control, verb, cards, expected) in cases {
+            let mut model = grouped_model(cards);
+            let recorded = dispatch_recording(control.clone(), &mut model);
+            assert!(
+                recorded.is_empty(),
+                "{control:?}: the first press writes nothing"
+            );
+            let pending = model.pending_confirm().expect("modal is up");
+            assert_eq!(pending.verb, verb, "{control:?}: the verb names the op");
+            assert_eq!(pending.targets, ["a".to_string(), "b".to_string()]);
+            let recorded = dispatch_recording(Control::ConfirmAccepted, &mut model);
+            assert_eq!(
+                recorded, expected,
+                "{control:?}: y fans out to the listed set"
+            );
+            assert!(!model.is_confirming(), "{control:?}: y closes the modal");
+        }
+    }
+
+    #[test]
+    fn a_single_eligible_member_and_a_service_row_apply_directly() {
+        // The instant path is untouched. A group whose only eligible member is one
+        // service, and an individual service row inside a multi-member group, both write on
+        // the first press with no modal — for all three verbs. `eligible`/`ineligible` are the
+        // badges that verb's gate does and does not take (no `Stopping`, which would divert
+        // an `x` to the force arm).
+        for (control, eligible, ineligible) in [
+            (Control::StopSelected, Badge::Idle, Badge::Stopped),
+            (Control::StartSelected, Badge::Stopped, Badge::Idle),
+            (Control::RestartSelected, Badge::Stopped, Badge::Starting),
+        ] {
+            // (a) a group header whose only eligible member is `a`.
+            let mut group = grouped_model(vec![
+                card("a", eligible),
+                card("b", ineligible),
+                card("c", ineligible),
+            ]);
+            let recorded = dispatch_recording(control.clone(), &mut group);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter_map(command_service)
+                    .collect::<Vec<_>>(),
+                vec!["a"],
+                "{control:?}: one eligible member acts at once"
+            );
+            assert!(
+                !group.is_confirming(),
+                "{control:?}: one eligible member opens no modal"
+            );
+
+            // (b) an individual service row of a group whose members are *all* eligible: the
+            // header would fan out to three, but `selected_targets` on a row yields that one
+            // card, so the fan-out can never reach 2.
+            let mut row = grouped_model(vec![
+                card("a", eligible),
+                card("b", eligible),
+                card("c", eligible),
+            ]);
+            row.apply_intent(UiIntent::GroupExpandAll); // groups boot collapsed (ADR-0066)
+            row.apply_intent(UiIntent::SelectDown);
+            let selected: Vec<String> = row
+                .selected_targets()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect();
+            assert_eq!(selected.len(), 1, "{control:?}: the selection is one row");
+            let recorded = dispatch_recording(control.clone(), &mut row);
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter_map(command_service)
+                    .collect::<Vec<_>>(),
+                vec![selected[0].as_str()],
+                "{control:?}: only the selected row is acted on"
+            );
+            assert!(
+                !row.is_confirming(),
+                "{control:?}: a service row opens no modal"
+            );
+        }
+    }
+
+    /// The service a per-service operator command names, for asserting "what reached the
+    /// wire" without spelling out each `Command` variant.
+    fn command_service(command: &proto::Command) -> Option<&str> {
+        match command {
+            Command::Start { service }
+            | Command::Stop { service }
+            | Command::Fire { service }
+            | Command::Restart { service } => Some(service.as_str()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn x_with_a_stopping_member_still_raises_the_force_confirm() {
+        // The arm ordering is load-bearing: the force gate is matched *before* the new
+        // fan-out gate, so an `x` whose selection holds a wedged member stays the force
+        // confirm (capturing only the `Stopping` ones) rather than a plain group stop.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Stopping),
+            card("b", Badge::Idle),
+            card("c", Badge::Busy),
+        ]);
+        let recorded = dispatch_recording(Control::StopSelected, &mut model);
+        assert!(recorded.is_empty(), "the second x writes nothing");
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(pending.verb, ConfirmVerb::Force, "the force gate wins");
+        assert_eq!(
+            pending.targets,
+            ["a".to_string()],
+            "force captures only the wedged member"
+        );
+    }
+
+    #[test]
+    fn the_group_stop_confirm_lists_exactly_the_dispatched_set_with_skipped() {
+        // The confirmed set == the dispatched set — the captured names equal the service
+        // names `top_command` produces from the same `can_stop` gate, and `skipped` == the
+        // members that gate dropped.
+        let mut model = grouped_model(vec![
+            card("a", Badge::Idle),
+            card("b", Badge::Stopped),
+            card("c", Badge::Busy),
+            card("d", Badge::Crashed),
+        ]);
+        let dispatched: Vec<String> = top_command(&Control::StopSelected, &model)
+            .into_iter()
+            .filter_map(|(command, _)| match command {
+                Command::Stop { service } => Some(service),
+                _ => None,
+            })
+            .collect();
+        dispatch_recording(Control::StopSelected, &mut model);
+        let pending = model.pending_confirm().expect("modal is up");
+        assert_eq!(
+            pending.targets, dispatched,
+            "the modal lists exactly the dispatched set"
+        );
+        assert_eq!(
+            pending.verb,
+            ConfirmVerb::Stop { skipped: 2 },
+            "skipped == the ineligible members (b stopped, d crashed)"
+        );
+    }
+
     #[test]
     fn a_reconnect_snapshot_reseeds_the_poison_and_keeps_start_refused() {
         // Blocking #2 (client half): a re-attach must bring a force-abandoned service back
@@ -4186,8 +4494,11 @@ mod tests {
     #[test]
     fn dispatch_group_stop_fans_out_and_folds_every_edge() {
         // A group op writes one per-service command per eligible member and folds each
-        // optimistic edge, so every affected row goes transitional at once (ADR-0064).
+        // optimistic edge, so every affected row goes transitional at once (ADR-0064). A
+        // >1-member group stop is confirm-gated, so the fan-out runs on the accepting `y`.
         let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        dispatch_recording(Control::StopSelected, &mut model);
+        assert!(model.is_confirming(), "the group stop is confirm-gated");
         let mut recorded: Vec<proto::Command> = Vec::new();
         {
             let mut writer = |c: &proto::Command| -> io::Result<()> {
@@ -4195,7 +4506,7 @@ mod tests {
                 Ok(())
             };
             let d = dispatch_top_control(
-                Ok(Control::StopSelected),
+                Ok(Control::ConfirmAccepted),
                 &mut model,
                 &mut writer,
                 Instant::now(),
@@ -4225,8 +4536,10 @@ mod tests {
     fn dispatch_group_stop_lost_on_a_later_write_stops_the_fan_out() {
         // A broken write on *any* of the N commands (here the second) yields `Step::Lost`,
         // so the fan-out aborts and the session reconnects — the group-grain mirror of
-        // `dispatch_broken_write_signals_a_lost_connection`.
+        // `dispatch_broken_write_signals_a_lost_connection`. As above, the fan-out is behind
+        // the confirm, so the writes happen on the accepting `y`.
         let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
+        dispatch_recording(Control::StopSelected, &mut model);
         let mut writes = 0;
         let mut writer = |_: &proto::Command| -> io::Result<()> {
             writes += 1;
@@ -4237,7 +4550,7 @@ mod tests {
             }
         };
         let d = dispatch_top_control(
-            Ok(Control::StopSelected),
+            Ok(Control::ConfirmAccepted),
             &mut model,
             &mut writer,
             Instant::now(),
