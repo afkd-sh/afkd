@@ -1995,14 +1995,25 @@ fn group_name_style() -> Style {
     Style::default().add_modifier(Modifier::BOLD)
 }
 
-/// The whole-line style for an activity-peek row: always **dim** (a peek is never selected —
-/// it owns its DIM directly now that an unselected [`row_style`] is plain), plus
-/// [`Modifier::ITALIC`] when it is the `empty` placeholder. The italic makes an expanded
-/// service with no captured activity read as a deliberate absence rather than a status word (a
-/// real activity line stays dim only). Color-independent — the distinction is a modifier, so
-/// it survives `NO_COLOR`. **Pure** — unit-tested without a terminal.
-fn peek_line_style(empty: bool, _color: bool) -> Style {
-    let base = Style::default().add_modifier(Modifier::DIM);
+/// The whole-line style for an activity-peek row: the same **recede** the `Liveness`/`Next`
+/// columns use off the bar — [`recede_style`]'s `DIM` + `DarkGray` fg under color, `DIM` alone
+/// under `NO_COLOR` — plus [`Modifier::ITALIC`] when it is the `empty` placeholder. A peek is
+/// subordinate detail hanging off its service, so it has to recede on *both* rungs of the
+/// grayscale/weight ladder (tui-style.md §5): on a terminal that renders `DIM` weakly (or not at
+/// all) the fg still carries it. The shade is **not** re-literalised here — it comes from
+/// `recede_style`, so there stays exactly one knob for it; `selected` is `false` because a peek
+/// is never selected, and the `true` for `color` asks for that helper's coloured off-bar leg on
+/// the branch where color applies. The hue is strictly additive, so the `NO_COLOR` render is
+/// byte-for-byte today's (as in [`row_line_style`]). The italic is orthogonal to the dim and
+/// survives either leg: it makes an expanded service with no captured activity read as a
+/// deliberate absence rather than a status word (a real activity line stays dim only).
+/// **Pure** — unit-tested without a terminal.
+fn peek_line_style(empty: bool, color: bool) -> Style {
+    let base = if color {
+        recede_style(true, false, true)
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
+    };
     if empty {
         base.add_modifier(Modifier::ITALIC)
     } else {
@@ -5001,7 +5012,9 @@ mod tests {
     fn peek_line_style_italicizes_only_the_empty_placeholder() {
         // A peek row is always DIM (never selected); the `empty` placeholder adds ITALIC so it
         // reads as an absence, a real activity line does not. The distinction is a modifier, so
-        // it holds with color on or off.
+        // it holds with color on or off. Under color the recede also takes the fg rung — the
+        // *same* one `recede_style` gives the `Liveness`/`Next` columns off the bar, asserted
+        // against that helper's own output (one knob for the shade, not a second literal).
         for color in [false, true] {
             let empty = peek_line_style(true, color);
             assert!(
@@ -5021,6 +5034,29 @@ mod tests {
             assert!(
                 !line.add_modifier.contains(Modifier::ITALIC),
                 "a real activity line is not italic"
+            );
+
+            // The fg leg, mirroring `recede_style_dims_both_columns`: under color the body
+            // recedes exactly like an off-bar receded cell; under `NO_COLOR` it is bare DIM,
+            // byte-for-byte today's style (no fg at all).
+            let expected = if color {
+                recede_style(true, false, true)
+            } else {
+                Style::default().add_modifier(Modifier::DIM)
+            };
+            assert_eq!(
+                line, expected,
+                "a peek body recedes on the shared ladder (color={color})"
+            );
+            assert_eq!(
+                empty,
+                expected.add_modifier(Modifier::ITALIC),
+                "the placeholder is that recede plus ITALIC (color={color})"
+            );
+            assert_eq!(
+                line.fg,
+                color.then_some(Color::DarkGray),
+                "the peek body takes the recede's fg under color and none under NO_COLOR"
             );
         }
     }
@@ -8000,6 +8036,15 @@ mod tests {
                     peek_line_style(false, color),
                     "the peek body rides the dim peek style (color={color})"
                 );
+                if color {
+                    // The split now separates two *live* legs, not just a modifier: the body
+                    // carries the recede's `DarkGray` while the guide keeps the connector's
+                    // full-weight `Reset`, so the fgs must differ.
+                    assert_ne!(
+                        guide_span.style.fg, body_span.style.fg,
+                        "the body's recede fg does not bleed onto the group guide"
+                    );
+                }
                 // Span 2 — the ST glyph, the shared status cell (unchanged hue).
                 assert_eq!(
                     line.spans.last().unwrap(),
@@ -8128,6 +8173,97 @@ mod tests {
             "the peek body still reads dim: {:?}",
             row_text(buf, peek_y, w)
         );
+    }
+
+    #[test]
+    fn a_colored_peek_body_recedes_on_dark_gray_while_the_guide_stays_full_weight() {
+        // Observed end-to-end under **color**: the peek body's recede rides both rungs — the
+        // `DIM` *and* `recede_style`'s `DarkGray` fg — while the group's `│` guide keeps the
+        // connector's full-weight `Reset`, so the two legs land on the body alone. The peeked
+        // label is deliberately awkward — wide CJK + an emoji + an em dash, under an accented
+        // service name — so the recede is scanned on a double-width glyph's cell too, not only
+        // on a tidy ASCII placeholder.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        use afkd_engine::logclock::StampTime;
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("déploy", "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle;
+        }
+        m.apply_trace(
+            "déploy",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Cmd,
+                    label: "🤖 生成 report — tools/bcx --locked".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 16,
+                    hour: 9,
+                    minute: 0,
+                    second: 0,
+                    millis: 0,
+                },
+            },
+        );
+        m.select_initial(); // row 0 — the `web.conf` header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
+        while m.selected_card().map(|c| c.name.as_str()) != Some("déploy") {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `déploy`
+        let (w, h) = (120u16, 12u16);
+        m.set_list_content_width(list_content_width(w));
+        let terminal = render_list_buf(&m, w, h, true);
+        let buf = terminal.backend().buffer();
+        let deploy_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("déploy"))
+            .expect("the peeked member row renders");
+        let peek_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("report"))
+            .expect("the peek row renders");
+        let guide_x = first_glyph_col(buf, deploy_y, w, "├").expect("the `├` connector renders");
+        assert!(
+            glyph(buf, guide_x, peek_y).contains('│'),
+            "the peek row carries the `│` continuation at the guide column: {:?}",
+            row_text(buf, peek_y, w)
+        );
+        // The guide keeps the connector's own full weight — no recede fg, no dim.
+        assert_eq!(
+            (
+                cell_fg(buf, guide_x, peek_y),
+                cell_mod(buf, guide_x, peek_y)
+            ),
+            (Some(Color::Reset), Modifier::empty()),
+            "the group guide stays at full weight under color: {:?}",
+            row_text(buf, peek_y, w)
+        );
+        // The body — scanned at the body bar, on a double-width CJK cell, at the em dash, and on
+        // the ASCII tail past the wide glyphs — carries both rungs, from the one shade knob.
+        let expected = recede_style(true, false, true);
+        for g in ["▏", "生", "—", "b"] {
+            let x = first_glyph_col(buf, peek_y, w, g)
+                .unwrap_or_else(|| panic!("the peek body's {g:?} renders"));
+            assert_eq!(
+                (cell_fg(buf, x, peek_y), cell_mod(buf, x, peek_y)),
+                (expected.fg, expected.add_modifier),
+                "the peek body recedes on DIM + the shared DarkGray at {g:?}: {:?}",
+                row_text(buf, peek_y, w)
+            );
+        }
     }
 
     #[test]
