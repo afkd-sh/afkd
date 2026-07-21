@@ -2017,25 +2017,21 @@ fn peek_line_style(empty: bool, _color: bool) -> Style {
 /// owned by the list hierarchy — then the peek's own [`TREE_BODY_BAR`] (`▏ `) and content. The
 /// seam between the two is exactly that first `▏ ` body bar, so `split_once` peels the guide
 /// off the front:
-///   - a **non-empty** guide ⇒ two spans: the guide at [`connector_style`] — the *same* fixed dim
-///     a service row's `├─`/`└─` reads, so the `│` column runs unbroken across the
+///   - a **non-empty** guide ⇒ two spans: the guide at [`connector_style`] — the *same* full
+///     weight a service row's `├─`/`└─` reads, so the `│` column runs unbroken across the
 ///     service→peek→service boundary and the two can't drift into a second colour map — then the
-///     body (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder). Both are
-///     dim, so what keeps them distinct is the guide's `DarkGray` fg and the placeholder's italic
-///     falling on the body alone.
+///     body (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder). The peek's
+///     own dim, and the placeholder's italic, fall on the body alone.
 ///   - otherwise (a **top-level** un-namespaced peek whose gutter leads straight with `▏ `, or a
 ///     degenerate line with no body bar) ⇒ one span, today's single dim run — byte-identical, so
 ///     nothing changes for a guideless peek.
-///
-/// A peek is never the selected row (the model peeks *under* the selected service, as
-/// [`peek_line_style`]'s siblings already assume), so the guide takes `selected = false`.
 ///
 /// `split_once` takes the **first** `▏ ` — always the gutter's body bar, ahead of any connector
 /// or label — so a label that itself embeds a `▏ ` can't move the seam. **Pure**.
 fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static>> {
     match prefix.split_once(TREE_BODY_BAR) {
         Some((guide, body)) if !guide.is_empty() => vec![
-            Span::styled(guide.to_string(), connector_style(false, color)),
+            Span::styled(guide.to_string(), connector_style(color)),
             Span::styled(
                 format!("{TREE_BODY_BAR}{body}"),
                 peek_line_style(empty, color),
@@ -2049,31 +2045,29 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 }
 
 /// Split a service row's composed string so its **leading tree connector** (`├─ `/`└─ `,
-/// [`TREE_CONNECTOR_MID`]/[`TREE_CONNECTOR_LAST`]) takes a **fixed** structural dim
-/// ([`connector_style`]) while only the **content** (icon + reconcile marker + name) recedes with
-/// state. The connector is scaffolding: it frames the names and icons rather than competing with
-/// them, so it reads quieter than what it frames. Peeling it onto its own span is what makes that
-/// possible *without* the connector inheriting the row's state — a no-fg guide span would pick up
-/// a `Stopped` row's whole-line [`row_line_style`] DarkGray tint through ratatui's
-/// line→cell→span cascade, so the column's weight would wobble with each member's badge. Because
-/// [`connector_style`] never varies with [`Badge`], a `Stopped` member's connector resolves
-/// identically to an `Idle` sibling's: constant weight down the group, just lower than before.
-/// It sets no bg, so the row's selection bar is inherited unchanged, and on the bar it drops its
-/// fg and cancels the row's BOLD so it stays legible there. The content span is raw, so it
+/// [`TREE_CONNECTOR_MID`]/[`TREE_CONNECTOR_LAST`]) keeps **full weight** ([`connector_style`])
+/// while only the **content** (icon + reconcile marker + name) recedes with state — otherwise a
+/// `Stopped` service's whole-line [`row_line_style`] DarkGray tint bleeds onto its connector too
+/// and the group's guide fades out under a stack of stopped members. Peeling the connector onto
+/// its own span is what makes that possible: a no-fg guide span would pick up the row's tint
+/// through ratatui's line→cell→span cascade, so the column's weight would wobble with each
+/// member's badge, where [`connector_style`]'s explicit [`Color::Reset`] resolves a `Stopped`
+/// member's connector identically to an `Idle` sibling's — constant weight down the group. It
+/// sets no bg and no modifier, so the row's selection bar (and its BOLD) are inherited unchanged
+/// and the connector reads on the bar with the rest of the line. The content span is raw, so it
 /// inherits the whole-line tint and dims to DarkGray under `Stopped` exactly as today. Mirrors
 /// [`peek_prefix_spans`], which paints the group-continuation `│` with the same style.
 ///
-///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (the fixed dim) then
-///     the content (raw, inherits the line).
+///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (reset fg / plain)
+///     then the content (raw, inherits the line).
 ///   - a **top-level** un-namespaced row (a blank indent, so no `├─`/`└─` to match) ⇒ one raw
-///     span carrying the indent, styled as one piece — the indent is blank, so there is nothing
-///     to dim, and an emoji icon never starts with `├─`/`└─`, so there is no false split.
+///     span carrying the indent, styled as one piece — an emoji icon never starts with
+///     `├─`/`└─`, so there is no false split.
 ///
-/// Under `!color` the guide still carries `DIM` (+`DarkGray`), which is how the cue survives
-/// without a palette — the same grayscale/weight ladder [`recede_style`] rides
-/// (tui-style.md §5). **Pure**.
-fn service_prefix_spans(service: &str, selected: bool, color: bool) -> Vec<Span<'static>> {
-    let guide_style = connector_style(selected, color);
+/// Under `!color` the guide is plain and `row_line_style` is neutral, so the two adjacent
+/// same-style spans re-join to a flat cell byte-for-byte — `NO_COLOR` is unchanged. **Pure**.
+fn service_prefix_spans(service: &str, color: bool) -> Vec<Span<'static>> {
+    let guide_style = connector_style(color);
     match service
         .strip_prefix(TREE_CONNECTOR_MID)
         .map(|body| (TREE_CONNECTOR_MID, body))
@@ -2092,7 +2086,7 @@ fn service_prefix_spans(service: &str, selected: bool, color: bool) -> Vec<Span<
 
 /// Split a **real** peek's pre-rendered full-width line ([`peek_row_line`](crate::treeview))
 /// into spans so its rightmost `ST` glyph carries the tree's status hue and its leading group
-/// guide rides the shared [`connector_style`] fixed dim: the group guide + dim label/OUT/TOOK
+/// guide keeps the shared [`connector_style`] full weight: the group guide + dim label/OUT/TOOK
 /// prefix via [`peek_prefix_spans`], then the `ST` glyph via the shared [`status_cell`] (the exact
 /// `status_style` the run tree paints — green/red-bold/yellow/dark-gray, degrading to bold/dim
 /// under `NO_COLOR`), so the peek and tree cannot drift into two colour maps. The line provably
@@ -2146,9 +2140,8 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// vocabulary onto the body, beside [`Column::label`]'s onto the header and
 /// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
 /// state cell) live here; they cascade over the row's own line style. Cells borrow their
-/// strings from `row` (no per-frame clones). `selected` is threaded in for the recede
-/// ([`recede_style`]) and the tree connector ([`connector_style`]), both of which have to
-/// resolve differently on top of the selection bar.
+/// strings from `row` (no per-frame clones). `selected` is threaded in for the recede alone
+/// ([`recede_style`]), which has to resolve differently on top of the selection bar.
 fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
     match col {
         // A service row's state cell is its badge glyph + label. A group header surfaces
@@ -2168,26 +2161,25 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
         // then the name — all built in [`layout::service_row`]. The marker sits right of the
         // status diamond, not masking it, and carries its own emoji presentation, so it reads at
         // full weight under `NO_COLOR`. The leading tree connector is peeled onto its own span
-        // ([`service_prefix_spans`]) so the structural guide takes a fixed dim while the content
+        // ([`service_prefix_spans`]) so the structural guide stays full-weight while the content
         // recedes under a state tint. A group cell carries its icon-prefixed name raw (no marker).
         Column::Service => match row.kind {
             // Split the leading tree connector off the content so the structural `├─`/`└─`
-            // guide takes its own fixed dim — constant down the group — while a `Stopped`
-            // service's icon + name recede under the whole-line tint (mirrors the peek path,
+            // guide keeps full weight — constant down the group — while a `Stopped` service's
+            // icon + name recede under the whole-line tint (mirrors the peek path,
             // [`service_prefix_spans`]).
             RowKind::Service { .. } => Cell::from(Line::from(service_prefix_spans(
                 row.service.as_str(),
-                selected,
                 color,
             ))),
             // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`).
             RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
             // An **empty** peek carries its `gutter + empty` word within the Service column: the
-            // leading group guide keeps the connector's fixed dim ([`peek_prefix_spans`]) while
-            // the `▏ empty` body run rides the dim+italic peek style — the italic is what keeps
-            // the two apart — so the group `│` reads unbroken even when a member's only expanded
-            // row is the placeholder. A **real** peek's Service cell is
+            // leading group guide keeps the connector's full weight ([`peek_prefix_spans`]) while
+            // the `▏ empty` body run rides the dim+italic peek style, so the group `│` reads
+            // unbroken even when a member's only expanded row is the placeholder. A **real**
+            // peek's Service cell is
             // emptied: its full-width line right-flushes past the Service column boundary (a
             // `Table` cell clips to its column), so `render_peek_rails` overpaints the pre-rendered
             // `service` line into the row's full-content-width rect.
@@ -2240,9 +2232,9 @@ fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) ->
         RowKind::Group { .. } => row_style(selected, color),
         // A peek row is never the selected row (`selected` is forced false above), so it takes the
         // neutral unselected base — the dim/italic lives on the peek **body** span
-        // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can take the
-        // connector's own fixed dim ([`connector_style`]) and never the placeholder's italic. A
-        // real peek's cells are overpainted (Service emptied), so this base is invisible for it;
+        // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can read at
+        // the connector's own full weight ([`connector_style`]) and never the placeholder's
+        // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible for it;
         // the `None` placeholder carries its dim+italic in the Service cell span.
         RowKind::Peek { .. } => row_style(selected, color),
     };
@@ -2350,18 +2342,22 @@ fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
 /// ([`peek_prefix_spans`]). One function, so the two surfaces that draw the same column cannot
 /// drift into two weights.
 ///
-/// The connector is structure: it frames the icons and names, so it recedes below them rather
-/// than competing — the [`recede_style`] muted vocabulary, applied unconditionally (`recede =
-/// true`). The dim is **fixed**: it does not vary with the row's [`Badge`], so a `Stopped`
-/// member's connector reads exactly like an `Idle` sibling's and the column keeps constant weight
-/// down the group. (That constancy is the property the connector span was peeled off for in the
-/// first place; it is now held at a *lower* weight rather than at the terminal default.) It does
-/// vary with `selected`, inheriting [`recede_style`]'s selection split — no fg of its own and the
-/// row's BOLD cancelled on the color selection bar — so the connector stays legible on the bar
-/// instead of sinking into it. `recede_style`'s `fg` is therefore the single knob for this too.
-/// **Pure** — unit-tested without a terminal.
-fn connector_style(selected: bool, color: bool) -> Style {
-    recede_style(true, selected, color)
+/// The connector draws at **full weight**: [`Color::Reset`] — the terminal-default fg — under
+/// color, plain under `NO_COLOR`. `Reset` rather than *no* fg because a bare unstyled span would
+/// inherit a `Stopped` row's whole-line [`row_line_style`] `DarkGray` tint through ratatui's
+/// line→cell→span cascade; naming the default explicitly is what escapes that tint. So the style
+/// is **fixed** w.r.t. the row's [`Badge`]: a `Stopped` member's connector resolves exactly like
+/// an `Idle` sibling's and the column keeps constant weight down the group — the property the
+/// connector span was peeled off for in the first place. It sets no bg and no modifier, so a
+/// selected row's [`SELECTION_BG`] bar (and its BOLD) are inherited unchanged and the connector
+/// stays legible on the bar. This `fg` is the single knob for both surfaces. **Pure** —
+/// unit-tested without a terminal.
+fn connector_style(color: bool) -> Style {
+    if color {
+        Style::default().fg(Color::Reset)
+    } else {
+        Style::default()
+    }
 }
 
 /// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`].
@@ -4293,69 +4289,56 @@ mod tests {
     }
 
     #[test]
-    fn service_prefix_spans_peels_the_connector_onto_a_fixed_dim() {
+    fn service_prefix_spans_peels_the_connector_at_a_reset_weight() {
         // A `├─`/`└─`-prefixed service string yields two spans — the guide at the
-        // fixed `connector_style` (never varying with the row's badge, so the column keeps one
+        // shared `connector_style` (never varying with the row's badge, so the column keeps one
         // weight) and the content raw (no fg, so it inherits the line's state tint). Exercised
         // with a realistic composed string (connector + wide default icon + reconcile-marker
-        // blank + name), not a placeholder, for both connectors and all four
-        // `(selected, color)` combinations.
+        // blank + name), not a placeholder, for both connectors and both color values.
         for connector in [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST] {
             let service = format!("{connector}🔹   harbour_grooming");
-            for selected in [false, true] {
-                for color in [false, true] {
-                    let spans = service_prefix_spans(&service, selected, color);
-                    assert_eq!(spans.len(), 2, "connector row splits into guide + content");
-                    assert_eq!(spans[0].content, connector, "guide span is the connector");
-                    assert_eq!(
-                        spans[0].style,
-                        connector_style(selected, color),
-                        "the guide rides the shared connector style \
-                         (selected={selected}, color={color})"
-                    );
-                    assert!(
-                        spans[1].content.ends_with("harbour_grooming"),
-                        "content span carries the icon + name: {:?}",
-                        spans[1].content
-                    );
-                    assert_eq!(
-                        spans[1].style.fg, None,
-                        "content sets no fg — it inherits the whole-line state tint"
-                    );
-                }
+            for color in [false, true] {
+                let spans = service_prefix_spans(&service, color);
+                assert_eq!(spans.len(), 2, "connector row splits into guide + content");
+                assert_eq!(spans[0].content, connector, "guide span is the connector");
+                assert_eq!(
+                    spans[0].style,
+                    connector_style(color),
+                    "the guide rides the shared connector style (color={color})"
+                );
+                assert!(
+                    !spans[0].style.add_modifier.contains(Modifier::DIM),
+                    "the guide is full weight, never dimmed (color={color})"
+                );
+                assert!(
+                    spans[1].content.ends_with("harbour_grooming"),
+                    "content span carries the icon + name: {:?}",
+                    spans[1].content
+                );
+                assert_eq!(
+                    spans[1].style.fg, None,
+                    "content sets no fg — it inherits the whole-line state tint"
+                );
             }
 
-            // Off the bar (and under `NO_COLOR`) the dim is carried by `DarkGray` + `DIM`; on the
-            // color selection bar the guide drops its fg and cancels the row's BOLD instead, so
-            // it stays legible on the blue.
-            let unselected = service_prefix_spans(&service, false, true);
+            // Under color the guide names the terminal default explicitly, which is what lets it
+            // escape a `Stopped` row's whole-line tint; under `!color` it is plain (no fg), so
+            // the two spans re-join to a flat cell byte-for-byte.
             assert_eq!(
-                unselected[0].style.fg,
-                Some(Color::DarkGray),
-                "off the bar the connector mutes to DarkGray"
+                service_prefix_spans(&service, true)[0].style.fg,
+                Some(Color::Reset),
+                "the guide reads terminal-default fg, not the badge tint"
             );
-            assert!(
-                unselected[0].style.add_modifier.contains(Modifier::DIM),
-                "off the bar the connector is dim"
-            );
-            let on_bar = service_prefix_spans(&service, true, true);
             assert_eq!(
-                on_bar[0].style.fg, None,
-                "on the selection bar the connector sets no fg of its own"
-            );
-            assert!(
-                on_bar[0].style.add_modifier.contains(Modifier::DIM),
-                "on the selection bar the connector is dim"
-            );
-            assert!(
-                on_bar[0].style.sub_modifier.contains(Modifier::BOLD),
-                "on the selection bar the connector cancels the row's BOLD"
+                service_prefix_spans(&service, false)[0].style.fg,
+                None,
+                "the guide carries no fg under !color"
             );
         }
 
         // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
         // today's single-string cell; an emoji icon never opens a false split.
-        let flat = service_prefix_spans("🔹   harbour_dev", false, true);
+        let flat = service_prefix_spans("🔹   harbour_dev", true);
         assert_eq!(flat.len(), 1, "a connector-less row stays one span");
         assert_eq!(flat[0].content, "🔹   harbour_dev");
         assert_eq!(
@@ -4365,13 +4348,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_service_keeps_its_tree_connector_at_a_uniform_dim() {
+    fn a_stopped_service_keeps_its_tree_connector_at_full_weight() {
         // A group with a mix of an
         // Idle and a Stopped member (the exact realistic mix the card cites — a stack of
-        // `Stopped` services). Under color, the Stopped row's `└─` connector must carry the
-        // connector's own dim rather than merely the whole-line tint that mutes its name, and
-        // must read the *same* weight as the Idle sibling's `├─` connector — one unbroken,
-        // constant-weight guide down the group, just lower than the content it frames.
+        // `Stopped` services fading the guide). Under color, the Stopped row's `└─` connector
+        // must escape the whole-line DarkGray tint that mutes its name, and must read the *same*
+        // weight as the Idle sibling's `├─` connector — one unbroken, full-weight guide down the
+        // group.
         use crate::model::{Badge, CardModel, DashboardModel};
         let mut idle = CardModel::seed("harbour_dev", "trello", false);
         idle.badge = Badge::Idle;
@@ -4398,22 +4381,23 @@ mod tests {
             (x, y)
         };
 
-        // Stopped row: the connector is dim, and stays distinguishable from the content it
-        // frames — the name shares its DarkGray tint but *not* its dim.
+        // Stopped row: the connector escapes the whole-line tint while the name still
+        // recedes under it, and the connector carries no dim of its own.
         let (cx, cy) = cell_at("harbour_grooming", "└");
         let (nx, ny) = cell_at("harbour_grooming", "v"); // first letter of the name
+        assert_ne!(
+            cell_fg(buf, cx, cy),
+            Some(Color::DarkGray),
+            "the Stopped service's connector escapes the whole-line dim"
+        );
         assert!(
-            cell_mod(buf, cx, cy).contains(Modifier::DIM),
-            "the Stopped service's connector renders dimmed"
+            !cell_mod(buf, cx, cy).contains(Modifier::DIM),
+            "the Stopped service's connector renders at full weight, not dimmed"
         );
         assert_eq!(
             cell_fg(buf, nx, ny),
             Some(Color::DarkGray),
             "the Stopped service's name still recedes (the receded look is preserved)"
-        );
-        assert!(
-            !cell_mod(buf, nx, ny).contains(Modifier::DIM),
-            "the connector is dimmer than the name it frames, not merely equal to it"
         );
 
         // The Stopped connector reads the *same* weight as the Idle sibling's — a
@@ -4429,31 +4413,24 @@ mod tests {
 
     #[test]
     fn a_selected_grouped_member_keeps_its_connector_legible_on_the_bar() {
-        // On the selection bar the connector must stay *painted* — quieter than its bold
-        // neighbours, not dimmed into the blue. Asserted at two levels, kept apart on purpose:
-        // the span level, where "no fg of its own" is a real fact, and the buffer level, where
-        // only what survives the line→cell→span cascade can be seen.
+        // On the selection bar the connector must stay legible — the terminal-default fg
+        // reads on the blue, and the connector rides the bar at the same weight as the rest of
+        // the row. Asserted at two levels, kept apart on purpose: the span level, where the
+        // explicit `Reset` is a real fact, and the buffer level, where only what survives the
+        // line→cell→span cascade can be seen.
         assert_eq!(
-            connector_style(true, true).fg,
-            None,
-            "on the bar the connector sets no fg — it inherits what reads on the blue"
+            connector_style(true).fg,
+            Some(Color::Reset),
+            "on the bar the connector keeps the terminal default, which reads on the blue"
         );
         assert!(
-            connector_style(true, true)
-                .add_modifier
-                .contains(Modifier::DIM),
-            "on the bar the connector still carries its dim"
-        );
-        assert!(
-            connector_style(true, true)
-                .sub_modifier
-                .contains(Modifier::BOLD),
-            "on the bar the connector cancels the row's BOLD, so it reads quieter"
+            !connector_style(true).add_modifier.contains(Modifier::DIM),
+            "the connector carries no dim on the bar either"
         );
 
-        // Buffer level, over the same realistic Idle/Stopped group as the uniformity test: which
-        // member is selected changes the answer (a Stopped row tints the bar cell DarkGray), so
-        // walk selection onto each in turn and check both.
+        // Buffer level, over the same realistic Idle/Stopped group as the uniformity test: the
+        // selected member's own state must not change the answer (a Stopped row tints its line
+        // DarkGray), so walk selection onto each in turn and check both against one constant.
         use crate::model::{Badge, CardModel, DashboardModel};
         let mut idle = CardModel::seed("harbour_dev", "trello", false);
         idle.badge = Badge::Idle;
@@ -4461,16 +4438,9 @@ mod tests {
         stopped.badge = Badge::Stopped;
         let base = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
         let (w, h) = (120u16, 12u16);
-        for (name, connector, tint) in [
-            // An Idle row paints no line fg, so the connector inherits nothing and the cell keeps
-            // the buffer's untouched `Reset` — the terminal default, which reads on the blue.
-            ("harbour_dev", "├", Some(Color::Reset)),
-            // A selected Stopped row paints DarkGray as its line fg; the connector sets no fg on
-            // the bar, so it **inherits** that tint — the same outcome the receded `Liveness` and
-            // `Next` cells already render on this very row (`recede_style`'s selection leg).
-            // Pinned so the tradeoff reads as chosen, not overlooked.
-            ("harbour_grooming", "└", Some(Color::DarkGray)),
-        ] {
+        // One expected fg for both rows — an untinted Idle line and a DarkGray-tinted Stopped one
+        // — which is the uniformity property holding *on* the bar too.
+        for (name, connector) in [("harbour_dev", "├"), ("harbour_grooming", "└")] {
             let mut m = base.clone();
             for card in &mut m.cards {
                 card.group = "harbour.conf".to_string();
@@ -4497,21 +4467,24 @@ mod tests {
                 "{name}: the selection bar runs unbroken under the connector"
             );
             assert!(
-                cell_mod(buf, cx, y).contains(Modifier::DIM),
-                "{name}: the selected row's connector keeps its dim"
+                !cell_mod(buf, cx, y).contains(Modifier::DIM),
+                "{name}: the selected row's connector is not dimmed into the bar"
+            );
+            assert_eq!(
+                cell_mod(buf, cx, y),
+                cell_mod(buf, nx, y),
+                "{name}: the connector reads at the same weight as its own name cell \
+                 (both BOLD, inherited from the selected row)"
             );
             assert!(
-                !cell_mod(buf, cx, y).contains(Modifier::BOLD),
-                "{name}: the connector drops the row's BOLD — quieter, not absent"
-            );
-            assert!(
-                cell_mod(buf, nx, y).contains(Modifier::BOLD),
-                "{name}: its own name cell stays bold, so the connector reads quieter than it"
+                cell_mod(buf, cx, y).contains(Modifier::BOLD),
+                "{name}: the connector rides the selected row's BOLD"
             );
             assert_eq!(
                 cell_fg(buf, cx, y),
-                tint,
-                "{name}: the connector's fg on the bar is exactly what it inherits from the row"
+                Some(Color::Reset),
+                "{name}: the connector keeps the terminal default on the bar, whatever the \
+                 row's own state tint"
             );
         }
     }
@@ -7971,11 +7944,11 @@ mod tests {
     }
 
     #[test]
-    fn peek_row_spans_dims_the_group_guide_like_a_service_connector() {
+    fn peek_row_spans_keeps_the_group_guide_undimmed() {
         // A **grouped** member's peek splits into three spans — the leading
-        // group-continuation guide at the *same* fixed dim a service row's `├─`/`└─` reads, the
-        // peek body at its own dim, the ST glyph its status hue — so the `│` list-tree column
-        // reads unbroken across the peeked service. The
+        // group-continuation guide at the *same* full weight a service row's `├─`/`└─` reads, the
+        // peek body dim, the ST glyph its status hue — so the `│` list-tree column reads unbroken
+        // across the peeked service. The
         // fixture mirrors a real grouped gutter: `TREE_GUIDE_BAR` + a 1-cell icon reserve
         // (guide run), then `▏ ` body bar + connector + label + right-flushed rail, ending with
         // the status glyph. The connector run itself embeds an earlier `▏ `-free label, but the
@@ -8004,12 +7977,11 @@ mod tests {
                     "the guide run is peeled off ahead of the first `▏ ` body bar"
                 );
                 assert!(
-                    guide_span.style.add_modifier.contains(Modifier::DIM),
-                    "the group guide is dimmed (color={color})"
+                    !guide_span.style.add_modifier.contains(Modifier::DIM),
+                    "the group guide is NOT dimmed (color={color})"
                 );
                 let sibling = service_prefix_spans(
                     &format!("{TREE_CONNECTOR_MID}🤖   selfdev_builder"),
-                    false,
                     color,
                 );
                 assert_eq!(
@@ -8039,13 +8011,13 @@ mod tests {
     }
 
     #[test]
-    fn a_peeked_non_last_grouped_member_keeps_the_guide_uniform_with_its_siblings() {
+    fn a_peeked_non_last_grouped_member_keeps_the_guide_bright() {
         // Peek a **non-last** grouped member (drawn with a `├─`
         // connector, so a `│` group guide continues down its peek rows) and scan the buffer —
-        // the `│` continuation column reads at the *same* dim weight on the peek rows as on the
-        // sibling service rows immediately above and below. The column is unbroken; the peek body
-        // recedes on its own style. Rendered with `color = false`, so this is also the `NO_COLOR`
-        // leg: the cue survives on the DarkGray+DIM ladder without a palette.
+        // the `│` continuation column reads at the *same* (non-dim) weight on the peek rows as on
+        // the sibling service rows immediately above and below. The column is unbroken; only the
+        // peek body recedes. Rendered with `color = false`, so this is also the `NO_COLOR` leg:
+        // there the connector carries no cue at all, it is simply the plain terminal weight.
         use crate::model::{Badge, CardModel, DashboardModel};
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
@@ -8117,22 +8089,16 @@ mod tests {
             "the peek row carries the `│` continuation at the guide column: {:?}",
             row_text(buf, peek_y, w)
         );
-        // Every cell of the column is dim, and they read one hue — the unbroken column runs one
-        // weight top to bottom.
+        // No cell of the column is dim — the unbroken column runs one full weight top to bottom.
         for (y, what) in [
             (deploy_y, "the peeked service row's `├` connector"),
             (sibling_y, "the sibling service row's `└` connector"),
             (peek_y, "the peek row's `│` guide"),
         ] {
             assert!(
-                cell_mod(buf, guide_x, y).contains(Modifier::DIM),
-                "{what} renders dimmed: {:?}",
+                !cell_mod(buf, guide_x, y).contains(Modifier::DIM),
+                "{what} is NOT dimmed: {:?}",
                 row_text(buf, y, w)
-            );
-            assert_eq!(
-                cell_fg(buf, guide_x, y),
-                Some(Color::DarkGray),
-                "{what} carries the connector's muted fg (the `NO_COLOR` leg of the cue)"
             );
         }
         // The two genuinely unselected cells read *identically* across the service→peek boundary.
@@ -8165,12 +8131,11 @@ mod tests {
     }
 
     #[test]
-    fn a_grouped_empty_peek_keeps_the_guide_uniform() {
+    fn a_grouped_empty_peek_keeps_the_guide_bright() {
         // A grouped **non-last** member with no captured activity shows the `empty`
-        // placeholder under a `│` group guide. The guide takes the connector's dim like every
-        // other cell of that column, but **not** the italic — the placeholder's
-        // deliberate-absence italic falls on the body alone, which is what keeps the two runs
-        // distinct now that both are dim.
+        // placeholder under a `│` group guide. The guide reads plain (neither DIM nor ITALIC) like
+        // every other cell of that column, while the placeholder body still reads its
+        // deliberate-absence dim+italic — both fall on the body alone.
         use crate::model::{Badge, CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -8198,11 +8163,11 @@ mod tests {
             .find(|&y| row_text(buf, y, w).contains("empty"))
             .expect("the empty placeholder renders");
         let text = row_text(buf, py, w);
-        // The `│` guide on the placeholder row: dim like its column, never italic.
+        // The `│` guide on the placeholder row is plain: neither dim nor italic.
         let guide_x = first_glyph_col(buf, py, w, "│").expect("the `│` guide renders");
         assert!(
-            cell_mod(buf, guide_x, py).contains(Modifier::DIM),
-            "the empty peek's `│` guide renders dimmed: {text:?}"
+            !cell_mod(buf, guide_x, py).contains(Modifier::DIM),
+            "the empty peek's `│` guide is NOT dimmed: {text:?}"
         );
         assert!(
             !cell_mod(buf, guide_x, py).contains(Modifier::ITALIC),
