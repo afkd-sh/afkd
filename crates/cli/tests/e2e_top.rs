@@ -1885,7 +1885,7 @@ fn top_group_key_fans_out_to_every_member() {
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stop 2 services")
-            && s.contains("y stop all")),
+            && s.contains("y stop")),
         "`x` on the group never raised the stop confirm; last screen:\n{}",
         tui.screen()
     );
@@ -4002,7 +4002,7 @@ fn top_group_t_confirms_then_fires_every_member() {
         tui.wait_until(BUDGET, |s| s.contains("Fire 2 services")
             && s.contains("svc_one")
             && s.contains("svc_two")
-            && s.contains("y fire all")),
+            && s.contains("y fire")),
         "the fire confirm never named both services; last screen:\n{}",
         tui.screen()
     );

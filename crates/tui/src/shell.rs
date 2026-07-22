@@ -1377,6 +1377,12 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
         for (section, panel) in col.iter().zip(panels.iter()) {
             // The header rides the top border (bold, color-independent — a plain border needs no
             // color), the classic k9s/lazygit panel look.
+            //
+            // Deliberately **no** `Padding` — unlike the `render_popup` dialogs, which carry a
+            // 2/1 gutter (`docs/tui-style.md` §8). These are persistent data panels sized to
+            // their own row count (`rows + 2` above), so a gutter would cost two field rows per
+            // panel across the whole grid; a modal overlay pays that cost once and reads better
+            // for it. The divergence is the rule for panels, not drift.
             let block = Block::default()
                 .borders(Borders::ALL)
                 .title(Span::styled(format!(" {} ", section.header), bold));
@@ -1690,15 +1696,29 @@ fn status_cell(status: NodeStatus, recovered: bool, selected: bool, color: bool)
     )
 }
 
+/// The indent a dialog's **listed item** carries inside the popup gutter (`docs/tui-style.md`
+/// §8): a target name, and the `… and N more` tail that stands for the ones past the cap, sit
+/// one step in from the flush prose — a note (`N skipped`), the force consequence lines, and
+/// the hint legend all stay at the gutter. Expressed once here so "does a dialog list indent?"
+/// is a one-line answer rather than a literal repeated at each site.
+const DIALOG_ITEM_INDENT: &str = "  ";
+
+/// One listed item in a dialog body: `text` indented by [`DIALOG_ITEM_INDENT`]. **The** way a
+/// dialog lists an item — a call site never spells the indent itself.
+fn dialog_item_line(text: String) -> Line<'static> {
+    Line::from(format!("{DIALOG_ITEM_INDENT}{text}"))
+}
+
 /// A confirm-modal target line: the service name prefixed with its status diamond, looked up
 /// by name in `model.cards` via [`card_icon`] — the same resolver the tree/list service cell
 /// uses, so the modal reads identically to the tree (🔷 for a running clean service, 🔸 for a
-/// troubled one). Defensive: a target absent from `model.cards` (never expected in prod) falls
-/// back to the bare name rather than panicking. Plain style — a name never dresses as a key.
+/// troubled one). Indented as a listed item via [`dialog_item_line`]. Defensive: a target
+/// absent from `model.cards` (never expected in prod) falls back to the bare name rather than
+/// panicking. Plain style — a name never dresses as a key.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.cards.iter().find(|c| c.name == name) {
-        Some(card) => Line::from(format!("  {} {name}", card_icon(card))),
-        None => Line::from(format!("  {name}")),
+        Some(card) => dialog_item_line(format!("{} {name}", card_icon(card))),
+        None => dialog_item_line(name.to_string()),
     }
 }
 
@@ -1760,7 +1780,7 @@ fn render_overlays(
                     Style::default(),
                     color,
                 ));
-                ("Force stop".into(), lines)
+                ("Force-stop".into(), lines)
             }
             // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) share one body —
             // same title shape, same capped list, same skipped line — so the verb only picks
@@ -1814,7 +1834,10 @@ fn render_overlays(
 }
 
 /// The confirm modal's accept/cancel key hints, `accept_label` naming what `y` does in
-/// this modal (`force` / `fire all`). Both glyphs come from the effective keymap's
+/// this modal. The label is the **bare verb** (`force` / `fire` / `start` / `stop` /
+/// `restart`, `docs/tui-style.md` §8) — the scope is already stated by the title one row up
+/// and enumerated by the list below, and the bare verb is the same vocabulary the list
+/// footer uses. Both glyphs come from the effective keymap's
 /// `confirm` scope — the same table [`translate_confirm_key`] dispatches on, so the modal
 /// can never advertise a key it would ignore. The cancel key's `Esc` alias stays
 /// unadvertised (one glyph per action, as everywhere else); an unbound action drops its
@@ -1833,8 +1856,10 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
 /// the title `<Verb> N service(s)` whose count is authoritative, the target list capped at
 /// `NAME_CAP` names + a `… and N more` tail (the cap must live in the content, not be left
 /// to `Paragraph` clipping), a bare `N skipped` line when some selected members were
-/// ineligible so the shorter list doesn't read as a bug, and the `y <verb> all / n cancel`
-/// legend. `verb` is the title-cased word; `accept` the lower-case one the hint uses.
+/// ineligible so the shorter list doesn't read as a bug, and the `y <verb> / n cancel`
+/// legend. `verb` is the sentence-cased title word; `accept` the lower-case one the hint
+/// uses. The body opens and closes on **content**: the blank row inside each border belongs
+/// to [`render_popup`]'s `Padding`, never to a call site.
 fn fanout_confirm_modal<'a>(
     model: &DashboardModel,
     keys: Keys<'_>,
@@ -1847,12 +1872,12 @@ fn fanout_confirm_modal<'a>(
     const NAME_CAP: usize = 10;
     let count = targets.len();
     let noun = if count == 1 { "service" } else { "services" };
-    let mut lines: Vec<Line> = vec![Line::from("")];
+    let mut lines: Vec<Line> = Vec::new();
     for name in targets.iter().take(NAME_CAP) {
         lines.push(confirm_target_line(model, name));
     }
     if count > NAME_CAP {
-        lines.push(Line::from(format!("  … and {} more", count - NAME_CAP)));
+        lines.push(dialog_item_line(format!("… and {} more", count - NAME_CAP)));
     }
     if skipped > 0 {
         lines.push(Line::from(""));
@@ -1860,7 +1885,7 @@ fn fanout_confirm_modal<'a>(
     }
     lines.push(Line::from(""));
     lines.push(hint_line(
-        &confirm_hints(keys, &format!("{accept} all")),
+        &confirm_hints(keys, accept),
         Style::default(),
         color,
     ));
@@ -1918,8 +1943,17 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
 /// frame) with a laid-out gutter — two blank columns each side and one blank row inside
 /// the top and bottom border — so the body reads as a dialog, not text crammed in a box.
 /// The title bolds under color; the body inherits the default style so it reads clearly
-/// over the cleared region. Shared by the disconnected notice and the `?` help overlay so
-/// both center, pad, and frame identically.
+/// over the cleared region. Shared by the disconnected notice, the confirm modals and the
+/// `?` help overlay so all of them center, pad, and frame identically.
+///
+/// **The gutter is owned here** (`docs/tui-style.md` §8): a call site must never open or
+/// close its body with a blank line to pad it, because the two stack into a double gutter —
+/// `lines` starts and ends on content. Enforced from the outside by
+/// `every_popup_owns_exactly_one_gutter_row`, not by trimming here (a space-only line a
+/// width check would miss still fails the render guard).
+///
+/// `title` is **Sentence case** (`Disconnected` / `Help` / `Force-stop` / `Start 5
+/// services`), guarded by `legend::assert_sentence_case_titles`.
 fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
     let content_w = lines
         .iter()
@@ -7092,7 +7126,7 @@ mod tests {
         // The confirm modal's accept/cancel glyphs come from the same
         // `confirm` scope `translate_confirm_key` dispatches on (slice 2 already proves the
         // dispatch half), so a rebind is advertised, not just obeyed. Driven through the real
-        // render, and asserted for both verbs — force (`y force`) and fire (`y fire all`).
+        // render, and asserted for both verbs — force (`y force`) and fire (`y fire`).
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let keymap = keymap_of("keys { confirm { accept a\ncancel v } }");
@@ -7121,14 +7155,14 @@ mod tests {
         );
         let fire = modal(ConfirmVerb::Fire { skipped: 0 });
         assert!(
-            fire.contains("a fire all") && fire.contains("v cancel"),
+            fire.contains("a fire") && fire.contains("v cancel"),
             "the fire modal advertises the bound keys: {fire}"
         );
         // Under a total rebind neither hint set keeps a default glyph.
         let total = total_rebind();
         let keys = Keys::from(&total);
         assert_no_literal_key_survives(&confirm_hints(keys, "force"));
-        assert_no_literal_key_survives(&confirm_hints(keys, "fire all"));
+        assert_no_literal_key_survives(&confirm_hints(keys, "fire"));
     }
 
     #[test]
@@ -7203,7 +7237,7 @@ mod tests {
     fn fire_confirm_modal_states_the_count_lists_names_and_skipped() {
         // The group-`t` fire gate: the count in the title is authoritative, every eligible
         // name is listed, a bare `N skipped` line explains the shorter list, and the legend
-        // reads `y fire all   n cancel` (bracket-free). Asserted on the real render.
+        // reads `y fire   n cancel` (bracket-free). Asserted on the real render.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -7259,7 +7293,7 @@ mod tests {
             "a target absent from model.cards renders bare, no diamond: {reindex_row:?}"
         );
         assert!(
-            screen.contains("y fire all") && screen.contains("n cancel"),
+            screen.contains("y fire") && screen.contains("n cancel"),
             "the modal carries the fire y/n legend: {screen}"
         );
     }
@@ -7302,22 +7336,22 @@ mod tests {
             (
                 ConfirmVerb::Fire { skipped: 2 },
                 "Fire 4 services",
-                "y fire all",
+                "y fire",
             ),
             (
                 ConfirmVerb::Start { skipped: 2 },
                 "Start 4 services",
-                "y start all",
+                "y start",
             ),
             (
                 ConfirmVerb::Stop { skipped: 2 },
                 "Stop 4 services",
-                "y stop all",
+                "y stop",
             ),
             (
                 ConfirmVerb::Restart { skipped: 2 },
                 "Restart 4 services",
-                "y restart all",
+                "y restart",
             ),
         ] {
             let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
@@ -7415,6 +7449,379 @@ mod tests {
             !screen.contains("skipped"),
             "no skipped line when nothing was skipped: {screen}"
         );
+    }
+
+    // ---- dialog surfaces: one gutter, one indent, one casing, one accept label ----
+
+    /// A rendered popup read back off the buffer: the title on its top border, the number of
+    /// blank interior rows against each border, and the content rows between them (each the
+    /// interior slice, so a leading-space count *is* the rendered indent). One fixture-driven
+    /// reader shared by every dialog assertion below — no test hand-writes an expected screen.
+    struct PopupProbe {
+        title: String,
+        top_gutter: usize,
+        bottom_gutter: usize,
+        body: Vec<String>,
+    }
+
+    impl PopupProbe {
+        /// The first content row, trailing padding trimmed.
+        fn first_body(&self) -> &str {
+            self.body
+                .first()
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim_end()
+        }
+
+        /// The leading-space count of the one content row containing `needle` — the row's
+        /// rendered indent, gutter included.
+        fn indent_of(&self, needle: &str) -> usize {
+            let row = self
+                .body
+                .iter()
+                .find(|r| r.contains(needle))
+                .unwrap_or_else(|| panic!("no dialog row carries {needle:?}: {:#?}", self.body));
+            row.len() - row.trim_start().len()
+        }
+    }
+
+    /// Locate the single popup in `buf` and read its frame back. `render_overlays` is a strict
+    /// if/else-if chain — at most one popup is ever drawn — so this asserts that (exactly one
+    /// `┌` row) rather than assuming it, and asserts both borders landed inside the buffer so a
+    /// popup clamped by too small a fixture fails loudly instead of reporting a bogus gutter.
+    fn popup_probe(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> PopupProbe {
+        let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        let with = |g: char| -> Vec<usize> {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, r)| r.contains(g))
+                .map(|(y, _)| y)
+                .collect()
+        };
+        let (tops, bottoms) = (with('┌'), with('└'));
+        assert_eq!(tops.len(), 1, "exactly one popup top border: {rows:#?}");
+        assert_eq!(
+            bottoms.len(),
+            1,
+            "exactly one popup bottom border: {rows:#?}"
+        );
+        let (top, bottom) = (tops[0], bottoms[0]);
+        let border: Vec<char> = rows[top].chars().collect();
+        let left = border.iter().position(|&c| c == '┌').unwrap();
+        let right = border
+            .iter()
+            .position(|&c| c == '┐')
+            .expect("the popup's top-right corner is inside the buffer");
+        // The interior of a row: the cells between the two side borders, gutter included.
+        let interior = |y: usize| -> String {
+            rows[y]
+                .chars()
+                .skip(left + 1)
+                .take(right - left - 1)
+                .collect()
+        };
+        let inner: Vec<String> = (top + 1..bottom).map(interior).collect();
+        let blank = |s: &String| s.chars().all(char::is_whitespace);
+        let top_gutter = inner.iter().take_while(|r| blank(r)).count();
+        let bottom_gutter = inner.iter().rev().take_while(|r| blank(r)).count();
+        PopupProbe {
+            title: border[left + 1..right]
+                .iter()
+                .collect::<String>()
+                .trim_matches(|c: char| c == '─' || c == ' ')
+                .to_string(),
+            top_gutter,
+            bottom_gutter,
+            body: inner[top_gutter..inner.len() - bottom_gutter].to_vec(),
+        }
+    }
+
+    /// The adversarial fan-out fixture the dialog sweep renders against: a long snake_case
+    /// name, a wide-CJK one, a name carrying combining marks, and one absent from
+    /// `model.cards` (the bare-name fallback) — so a double-width glyph can never fake a blank
+    /// cell in a gutter count.
+    fn dialog_targets() -> Vec<String> {
+        vec![
+            "groom_backlog_and_reconcile_trello".into(),
+            "監視サービス".into(),
+            "café_wörker".into(),
+            "reindex".into(),
+        ]
+    }
+
+    /// Every dialog surface, probed off the real `render_overlays`: `(what, probe)` for the
+    /// disconnected notice, the `?` help overlay, the force-stop confirm, and each of the four
+    /// fan-out verbs. The info-view section panels are **not** here by design — they are
+    /// persistent data panels, not `render_popup` overlays, and carry no gutter on purpose
+    /// (`docs/tui-style.md` §8).
+    fn dialog_probes(w: u16, h: u16) -> Vec<(&'static str, PopupProbe)> {
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let targets = dialog_targets();
+        let seeded: Vec<CardModel> = targets[..3]
+            .iter()
+            .map(|n| CardModel::seed(n, "trello", false))
+            .collect();
+        let probe = |m: &DashboardModel| {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, m, false, stock()))
+                .unwrap();
+            popup_probe(terminal.backend().buffer(), w, h)
+        };
+        let base = || DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+        let mut out = Vec::new();
+
+        let mut disconnected = base();
+        disconnected.mark_disconnected();
+        out.push(("disconnected", probe(&disconnected)));
+
+        let mut help = base();
+        help.toggle_help();
+        out.push(("help", probe(&help)));
+
+        let mut force = base();
+        force.request_confirm(ConfirmVerb::Force, targets.clone());
+        out.push(("force", probe(&force)));
+
+        for (what, verb) in [
+            ("fire", ConfirmVerb::Fire { skipped: 2 }),
+            ("start", ConfirmVerb::Start { skipped: 2 }),
+            ("stop", ConfirmVerb::Stop { skipped: 2 }),
+            ("restart", ConfirmVerb::Restart { skipped: 2 }),
+        ] {
+            let mut m = base();
+            m.request_confirm(verb, targets.clone());
+            out.push((what, probe(&m)));
+        }
+        out
+    }
+
+    #[test]
+    fn every_popup_owns_exactly_one_gutter_row() {
+        // The gutter belongs to `render_popup`'s `Padding` alone: every dialog shows exactly
+        // one blank row inside each border, and its first content row is its own first datum —
+        // so a call site that re-seeds its body with a `Line::from("")` (the reported fan-out
+        // bug) or pads its tail fails here. The fixture is tall enough for the help overlay
+        // (~21 hint rows + `render_popup`'s 4 chrome rows) with headroom, so `centered_rect`
+        // never clamps a border out of the buffer.
+        let (w, h) = (100u16, 44u16);
+        let first_datum = |what: &str| -> String {
+            match what {
+                "disconnected" => DISCONNECTED_LINE.to_string(),
+                // The force modal opens on its blast-radius heading, the fan-outs on their
+                // first target (painted: a wide glyph claims two cells).
+                "force" => "Force-stop 4 stuck services?".to_string(),
+                _ => painted_form(&dialog_targets()[0]),
+            }
+        };
+        for (what, probe) in dialog_probes(w, h) {
+            assert_eq!(
+                (probe.top_gutter, probe.bottom_gutter),
+                (1, 1),
+                "the {what} dialog must show exactly one blank row inside each border, not \
+                 {:?}; the gutter is `render_popup`'s `Padding`, never a call site's blank \
+                 line: {:#?}",
+                (probe.top_gutter, probe.bottom_gutter),
+                probe.body
+            );
+            if what == "help" {
+                // The help overlay's rows are keymap-derived; the first is a real hint row,
+                // which is all this assertion needs (its wording is `help.rs`'s contract).
+                assert!(
+                    !probe.first_body().trim().is_empty(),
+                    "the help overlay's first content row carries a hint: {:#?}",
+                    probe.body
+                );
+            } else {
+                assert!(
+                    probe.first_body().contains(&first_datum(what)),
+                    "the {what} dialog's first content row is its own first datum, not a \
+                     blank: {:?}",
+                    probe.first_body()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fanout_confirm_lists_its_first_target_directly_under_the_gutter() {
+        // The row two below the border is now the first target.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 24u16);
+        let names: Vec<String> = (0..5).map(|i| format!("lunchbox::worker_{i}")).collect();
+        let cards: Vec<CardModel> = names
+            .iter()
+            .map(|n| CardModel::seed(n, "trello", false))
+            .collect();
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
+        m.request_confirm(ConfirmVerb::Start { skipped: 0 }, names.clone());
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
+        let top = rows
+            .iter()
+            .position(|r| r.contains('┌'))
+            .expect("the popup's top border renders");
+        // The gutter row holds nothing but the two side borders.
+        assert!(
+            rows[top + 1].replace('│', "").trim().is_empty(),
+            "one blank gutter row under the top border: {:?}",
+            rows[top + 1]
+        );
+        assert!(
+            rows[top + 2].contains(&names[0]),
+            "the first target sits directly under the single gutter row, not two rows down: \
+             {:?}",
+            rows[top + 2]
+        );
+    }
+
+    #[test]
+    fn dialog_list_items_share_one_indent() {
+        // A listed item's indent comes from `DIALOG_ITEM_INDENT` alone. Over a fan-out
+        // past `NAME_CAP`, every target row and the `… and N more` tail start at the *same*
+        // column — the tail no longer hand-matches a literal — and both sit one indent right
+        // of the flush `N skipped` note and the hint legend.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (78u16, 30u16);
+        let names: Vec<String> = (0..12).map(|i| format!("svc_{i:02}")).collect();
+        let cards: Vec<CardModel> = names
+            .iter()
+            .map(|n| CardModel::seed(n, "trello", false))
+            .collect();
+        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
+        m.request_confirm(ConfirmVerb::Fire { skipped: 3 }, names.clone());
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .unwrap();
+        let probe = popup_probe(terminal.backend().buffer(), w, h);
+        let first = probe.indent_of("svc_00");
+        for name in names.iter().take(10) {
+            assert_eq!(
+                probe.indent_of(name),
+                first,
+                "every listed target shares one indent: {:#?}",
+                probe.body
+            );
+        }
+        assert_eq!(
+            probe.indent_of("… and 2 more"),
+            first,
+            "the capped tail is a listed item, indented by the same helper: {:#?}",
+            probe.body
+        );
+        let flush = probe.indent_of("3 skipped");
+        assert_eq!(
+            first - flush,
+            DIALOG_ITEM_INDENT.len(),
+            "a listed item sits exactly one `DIALOG_ITEM_INDENT` right of a flush note: {:#?}",
+            probe.body
+        );
+        assert_eq!(
+            probe.indent_of("cancel"),
+            flush,
+            "the hint legend is flush at the gutter, not indented: {:#?}",
+            probe.body
+        );
+    }
+
+    #[test]
+    fn dialog_titles_are_sentence_case() {
+        // One casing rule for every popup title, guarded by the sibling of the
+        // Title-case label guard — and the force modal's title agrees with its body on the
+        // hyphen (`Force-stop`, the compound verb spelled as one word).
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 44u16);
+        let probes = dialog_probes(w, h);
+        let titles: Vec<&str> = probes.iter().map(|(_, p)| p.title.as_str()).collect();
+        crate::legend::assert_sentence_case_titles(&titles);
+        let force_title = &probes
+            .iter()
+            .find(|(what, _)| *what == "force")
+            .expect("the force dialog is probed")
+            .1
+            .title;
+        assert_eq!(
+            force_title, "Force-stop",
+            "the force title takes the hyphen"
+        );
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("groom_backlog", "trello", false)],
+        );
+        m.request_confirm(ConfirmVerb::Force, vec!["groom_backlog".into()]);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|frame| render_overlays(frame, &m, false, stock()))
+            .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            screen.contains("Force-stop 1 stuck service?"),
+            "the body keeps its hyphenated heading: {screen}"
+        );
+        assert!(
+            !screen.contains("Force stop"),
+            "title and body never disagree on the hyphen: {screen}"
+        );
+    }
+
+    #[test]
+    fn confirm_accept_labels_are_the_bare_verb() {
+        // One accept-label pattern across all five confirms — the bare verb, never
+        // `<verb> all`. The scope is already stated by the title one row up and enumerated by
+        // the list below. Derived from each modal's own title rather than five literals, so
+        // the title and its hint agree by construction.
+        use crate::model::{CardModel, DashboardModel};
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 44u16);
+        let targets = dialog_targets();
+        let seeded: Vec<CardModel> = targets[..3]
+            .iter()
+            .map(|n| CardModel::seed(n, "trello", false))
+            .collect();
+        for verb in [
+            ConfirmVerb::Force,
+            ConfirmVerb::Fire { skipped: 2 },
+            ConfirmVerb::Start { skipped: 2 },
+            ConfirmVerb::Stop { skipped: 2 },
+            ConfirmVerb::Restart { skipped: 2 },
+        ] {
+            let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
+            m.request_confirm(verb.clone(), targets.clone());
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, false, stock()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let screen = whole_buf(buf, w, h);
+            // The title's first word *is* the verb (`Force-stop` compounds it; the fan-outs
+            // spell it alone), so the hint label follows from the title, not from a literal.
+            let title = popup_probe(buf, w, h).title;
+            let expected = title
+                .split_whitespace()
+                .next()
+                .and_then(|word| word.split('-').next())
+                .expect("a dialog title names its verb")
+                .to_lowercase();
+            assert!(
+                screen.contains(&format!("y {expected}")) && screen.contains("n cancel"),
+                "{verb:?}: the legend reads the bare verb `y {expected}` + `n cancel`: {screen}"
+            );
+            assert!(
+                !screen.contains(" all"),
+                "{verb:?}: an accept label never carries a scope word: {screen}"
+            );
+        }
     }
 
     #[test]

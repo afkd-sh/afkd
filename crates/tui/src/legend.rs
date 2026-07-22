@@ -117,6 +117,33 @@ pub(crate) fn assert_title_case_labels(labels: &[&str]) {
     }
 }
 
+/// Test-only casing guard: assert every dialog *title* in `titles` is **Sentence case** — a
+/// leading capital and no interior capitalized word (`Disconnected`, `Help`, `Force-stop`,
+/// `Start 5 services`). The counterpart of [`assert_title_case_labels`] for the popup
+/// surfaces (`shell::render_popup`), which are prose phrases rather than field labels — see
+/// `docs/tui-style.md` §8. Scoped to titles that name no proper noun: a title interpolating
+/// a *service* name would need that word exempted, the way the label guard exempts the
+/// lowercase config-key vocabulary. No title does today (the fan-out titles interpolate a
+/// count).
+#[cfg(test)]
+pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
+    for &title in titles {
+        let mut words = title.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        assert!(
+            first.chars().next().is_some_and(char::is_uppercase),
+            "dialog title {title:?} does not open on a capital; titles are Sentence case"
+        );
+        for word in words {
+            assert!(
+                !word.chars().next().is_some_and(char::is_uppercase),
+                "dialog title {title:?} capitalizes the interior word {word:?}; titles are \
+                 Sentence case, not Title Case"
+            );
+        }
+    }
+}
+
 /// The rendered width of one hint in display columns — brackets-free. A `Key`/`Note`
 /// renders `field label` with a single joining space; a `Bare` is its raw string.
 pub(crate) fn hint_width(h: &Hint) -> usize {

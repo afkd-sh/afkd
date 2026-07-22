@@ -19,7 +19,7 @@ the brand `afkd`, and inline config-state *tags* (`orphan`/`stale`) are
 **lowercase**. A config-state word is capitalized as a help-overlay *description*
 but lowercase as an inline *tag* — casing follows the **role**, not the word.
 The authority is [ADR-0032](adr/0032-tui-status-text-casing.md) (incl. its
-overlay-dialog key-hint amendment).
+overlay-dialog key-hint amendment). A **dialog title** is Sentence case — see §8.
 
 *Enforced by* `legend::assert_title_case_labels` — the one source guarding all
 three Title-case label sets: `Badge::label` (`model.rs`), `Column::label`
@@ -57,7 +57,8 @@ chord→glyph map there is the canonical vocabulary above. Only *composition*
 (the `/` joiner, the ` or ` tail, the two-space movement gap) and the labels stay
 literal — and that includes a key named inside prose (`/ filter:`, `(esc)`,
 "press `r` to adopt"), which is a key like any other. An action with no bound
-chord renders **no hint at all**: a footer never advertises an unpressable key.
+chord renders **no hint at all**: a footer never advertises an unpressable key. A
+confirm dialog's accept hint is labeled with the **bare verb** — see §8.
 
 *Enforced by* `legend::assert_canonical_key_glyphs` — forbids the lowercase
 forms (`ctrl-`/`enter`/`esc`/`pgup`/`pgdn`) and any `[`/`]` bracket in a
@@ -137,6 +138,48 @@ so cursor movement re-titles the pane rather than the footer (slice C).
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend
 (dimension 2).
+
+## 8. Dialogs (popups & panels)
+
+Five bordered dialogs share one frame — the disconnected notice, the `?` help
+overlay, the force-stop confirm, and the four fan-out confirms (`t`/`s`/`x`/`r`
+over >1 member, one shared body). They read as one designed system:
+
+- **Gutter — owned by `render_popup` alone** (`shell.rs`). Its
+  `Padding::new(2, 2, 1, 1)` lays out two blank columns each side and **one**
+  blank row inside the top and bottom border. A call site never opens or closes
+  its body with a `Line::from("")` to pad it: the two stack into a double gutter
+  (the bug this rule was written for). A body starts and ends on content.
+- **Indent.** A **listed item** — a confirm target, and the `… and N more` tail
+  standing for the ones past the cap — carries `DIALOG_ITEM_INDENT` (`shell.rs`),
+  applied by `dialog_item_line`, never a literal at the call site. Everything else
+  is **flush** at the gutter: a note (`N skipped`), consequence prose, the hint
+  legend.
+- **Title casing: Sentence case**, hyphen included — `Disconnected`, `Help`,
+  `Force-stop`, `Start 5 services`. The compound verb is spelled one way in the
+  title and the body (`Force-stop`, never `Force stop`). Body text is Sentence
+  case prose; the hint labels stay lowercase (§1, §2).
+- **Accept label: the bare verb** — `y force` / `y fire` / `y start` / `y stop` /
+  `y restart`, with `n cancel` beside it. Not `<verb> all`: the scope is already
+  stated by the title one row up (`Start 5 services`) and enumerated by the list
+  below, and `force all` reads wrong on the force modal's legitimate single-target
+  case. The bare verb is also the list footer's vocabulary (§7).
+- **Body prose: destructive-only.** Consequence sentences appear **only** where the
+  action is irreversible — the force-stop modal states both what it kills and what
+  it leaks, before `y`. A fan-out gate is reversible (start what you stopped), so it
+  carries no prose; its list *is* its body.
+- **Info-view section panels diverge on purpose.** They use `block.inner` with no
+  `Padding` (0/0). They are persistent data panels sized to their own row count
+  (`rows + 2`), so a gutter would cost two field rows per panel across the whole
+  grid; a modal overlay pays that once and reads better for it. Recorded at the
+  panel `Block` in `render_info`, and excluded from the popup gutter guard by design.
+
+*Enforced by* `shell::tests::every_popup_owns_exactly_one_gutter_row` (all seven
+popup surfaces, over an adversarial long/wide-CJK/combining-mark fixture — a call
+site that re-pads either end fails), `dialog_list_items_share_one_indent`,
+`dialog_titles_are_sentence_case` (via `legend::assert_sentence_case_titles`, the
+Sentence-case sibling of the Title-case label guard), and
+`confirm_accept_labels_are_the_bare_verb`.
 
 ---
 
