@@ -1120,11 +1120,11 @@ fn top_default_icon_flips_to_warning_on_a_failed_fire() {
 }
 
 /// The default-icon **switched-off** flip end-to-end (the third sibling of the color
-/// and size flips above): a stopped service leaves the diamonds entirely for ◾, so the icon strip
+/// and size flips above): a stopped service leaves the diamonds entirely for ▪️, so the icon strip
 /// answers "is anything switched off?" — which it could not while a stopped service and an armed,
 /// idle one both wore 🔹. Two default-icon services on one board (an `interval { every 1h }` pair
 /// that settles `Idle` and never fires) so the flip is watched *against a live control*: `x` stops
-/// the selected one over the real wire, its row repaints 🔹 → ◾ while its sibling keeps 🔹 on the
+/// the selected one over the real wire, its row repaints 🔹 → ▪️ while its sibling keeps 🔹 on the
 /// same screen, and `s` starts it back to 🔹 — proving the cue rides the badge's real lifetime at
 /// the single `card_icon` chokepoint, not just in a unit view.
 #[test]
@@ -1176,12 +1176,12 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
         tui.screen()
     );
 
-    // `x` stops the selected `svc` over the wire; its row repaints to ◾ …
+    // `x` stops the selected `svc` over the wire; its row repaints to ▪️ …
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| row(s, "svc")
-            .is_some_and(|l| l.contains("◾") && l.contains("Stopped"))),
-        "the stopped svc row never wore the ◾ switched-off square; last screen:\n{}",
+            .is_some_and(|l| l.contains("▪️") && l.contains("Stopped"))),
+        "the stopped svc row never wore the ▪️ switched-off square; last screen:\n{}",
         tui.screen()
     );
     let screen = tui.screen();
@@ -1194,7 +1194,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     // from armed-and-waiting at a glance, which is the whole point of the glyph.
     let armed = row(&screen, "stäubchen").expect("the sibling row");
     assert!(
-        armed.contains("🔹") && !armed.contains("◾"),
+        armed.contains("🔹") && !armed.contains("▪️"),
         "the untouched sibling should still read 🔹; line: {armed:?}"
     );
 
@@ -1203,7 +1203,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     tui.send(b"s");
     assert!(
         tui.wait_until(BUDGET, |s| row(s, "svc")
-            .is_some_and(|l| l.contains("🔹") && !l.contains("◾"))),
+            .is_some_and(|l| l.contains("🔹") && !l.contains("▪️"))),
         "the restarted svc row never went back to 🔹; last screen:\n{}",
         tui.screen()
     );

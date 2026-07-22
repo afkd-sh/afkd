@@ -106,7 +106,7 @@ Number tokens format consistently: counts `15.8M tok`, cost `$25.33`.
 ## 5. Glyph / icon / color vocabulary
 
 Coherent single-sourced families: the Badge state glyphs (`Badge::glyph`), the
-kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ◾
+kind glyphs, the status (ST) glyphs, the 🔹/🔸/🔷/🔶 diamonds and their ▪️
 switched-off sibling (`layout::card_icon`), and the `!`/`*`
 sigils. Color means **one** thing (the badge-palette philosophy: restrained,
 earned — red = broken, one accent, a grayscale ladder); a signal is not dyed two
