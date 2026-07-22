@@ -60,13 +60,6 @@ impl FireSlot {
         self.pending = true;
     }
 
-    /// Whether a fire is currently pending. **No production reader**: production drives the
-    /// slot through [`mark`](Self::mark) / [`take`](Self::take) alone, and only this
-    /// module's tests peek. A change decides whether it gains one or is ripped out.
-    pub fn is_pending(self) -> bool {
-        self.pending
-    }
-
     /// Take the pending fire: clear the slot and report whether one was queued. A
     /// run completing with the slot set runs exactly **one** more time, then
     /// re-evaluates against a now-empty slot.
@@ -167,15 +160,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_slot_is_empty() {
-        assert!(!FireSlot::new().is_pending());
+    fn a_fresh_slot_is_empty() {
+        // However it is built, a slot starts with nothing queued: the first `take` of a
+        // drive loop's first beat reports no fire.
+        assert!(!FireSlot::new().take(), "a new slot holds no fire");
+        assert!(
+            !FireSlot::default().take(),
+            "and neither does a defaulted one"
+        );
     }
 
     #[test]
-    fn mark_sets_pending() {
+    fn mark_then_take_yields_one_fire() {
+        // The way every drive loop reads the slot: `mark` queues one fire, the `take`
+        // reports it and clears the slot, so the next beat sees an empty slot.
         let mut slot = FireSlot::new();
         slot.mark();
-        assert!(slot.is_pending());
+        assert!(slot.take(), "the marked fire is pending");
+        assert!(!slot.take(), "and the take cleared the slot");
     }
 
     #[test]
@@ -188,20 +190,6 @@ mod tests {
         }
         assert!(slot.take(), "one fire is pending after a burst");
         assert!(!slot.take(), "and only one — the slot is now empty");
-    }
-
-    #[test]
-    fn take_on_empty_slot_is_false() {
-        let mut slot = FireSlot::new();
-        assert!(!slot.take());
-    }
-
-    #[test]
-    fn take_clears_the_slot() {
-        let mut slot = FireSlot::new();
-        slot.mark();
-        assert!(slot.take());
-        assert!(!slot.is_pending());
     }
 
     #[test]
