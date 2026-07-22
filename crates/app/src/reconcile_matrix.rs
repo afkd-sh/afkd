@@ -841,7 +841,6 @@ fn orphan_then_readd(old: &str, new: &str) -> Reconcile {
     let cor = ConfigOfRecord {
         config: load_src(ONLY_A),
         orphan_defs: Arc::new(OrphanStash::new(orphaning.orphan_defs)),
-        ..Default::default()
     };
     let r = reconcile(&cor, &load_src(new), &running(&["a", "b"]));
     assert_eq!(r.adopted, names(&["b"]), "the fixture re-adopts `b`");
@@ -4529,7 +4528,6 @@ mod props {
             let cor = ConfigOfRecord {
                 config: without,
                 orphan_defs: Arc::new(OrphanStash::new(orphaning.orphan_defs)),
-                ..Default::default()
             };
 
             // Reload 2a: the target comes back verbatim, restyled. Nothing drifted — neither

@@ -886,21 +886,12 @@ pub(crate) fn build_reload(
 }
 
 /// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
-/// per-service arm-recipe map. Held by [`run_headless`] for the length of the run;
-/// swapped wholesale on a successful reload.
+/// shared orphan stash. Held by [`run_headless`] for the length of the run; swapped on a
+/// successful reload.
 #[derive(Default)]
 pub(crate) struct ConfigOfRecord {
     /// The last-good loaded config (the reconcile baseline).
     pub config: Config,
-    /// One arm-recipe per service name. Retained as part of the config-of-record shape;
-    /// ADR-0060 [D3] retired the interactive drive loop that cloned from this map on a
-    /// per-service re-arm — headless re-arms from the freshly reconciled recipe set — so
-    /// the field is currently written (on each reload) but not read back. A change
-    /// decides whether the re-arm path reads it or it is ripped out.
-    // Allowed because the write side is live and the read side is gone; re-verified this
-    // sweep — the only assignment is in `headless.rs`, and nothing anywhere reads it.
-    #[allow(dead_code)]
-    pub recipes: HashMap<String, SupervisedService>,
     /// The orphan stash, **shared** with the host's `BroadcastReporter` so the reload path
     /// and an orphan's stop edge mutate the same map. Never swapped (only
     /// [`install`](OrphanStash::install)ed into), or the reporter would hold a detached
@@ -6756,7 +6747,6 @@ from . import helper
         ConfigOfRecord {
             config: new,
             orphan_defs: Arc::new(OrphanStash::new(result.orphan_defs)),
-            ..Default::default()
         }
     }
 

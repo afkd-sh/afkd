@@ -280,19 +280,15 @@ pub fn run_headless(
             }
         };
 
-    // Retain one arm-recipe per service before the services move into the supervisor —
-    // the cold-reload config-of-record (ADR-0028).
-    let recipes: HashMap<String, SupervisedService> = services
-        .iter()
-        .map(|svc| (svc.name.clone(), svc.clone()))
-        .collect();
+    // The service names, in config order, taken before the services move into the
+    // supervisor: the status seed below and the count printed at boot both want them.
+    let names: Vec<String> = services.iter().map(|svc| svc.name.clone()).collect();
 
     // Attach the per-home status snapshot (ADR-0059), seeded with the service list so
     // `afkd status` can report per-service state from the first event. A home-path fault
     // degrades to no status file rather than failing the run (it is observability, not
     // run state).
     if let Ok(status_path) = status_file_path() {
-        let names: Vec<String> = recipes.keys().cloned().collect();
         reporter.set_status(Arc::new(StatusHandle::new(
             status_path,
             config_path,
@@ -345,7 +341,7 @@ pub fn run_headless(
 
     eprintln!(
         "afkd: supervising {} service(s) - Ctrl-C to stop",
-        recipes.len()
+        names.len()
     );
 
     // Record the start in the daemon log (ADR-0065): version, pid, config path, then what
@@ -370,7 +366,6 @@ pub fn run_headless(
     // The last-good config-of-record a reload reconciles against.
     let mut cor = ConfigOfRecord {
         config,
-        recipes,
         orphan_defs: orphans,
     };
 
@@ -646,7 +641,6 @@ fn headless_reload(
             // reporter also holds, so replacing it would detach the stop-edge drop from the
             // map a reload writes.
             cor.config = *new;
-            cor.recipes = recipes;
             cor.orphan_defs.install(result.orphan_defs);
             // The applied arm broadcasts the rich reload result (verdicts carried) rather
             // than the message-only `narrate`, so the client renders the reconcile outcome —
