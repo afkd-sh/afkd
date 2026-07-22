@@ -448,11 +448,12 @@ pub struct ListView {
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
     pub selected: Option<usize>,
-    /// The selection-aware footer legend (ADR-0025 §footer): the selected service name +
-    /// state and the keybinding hints. While filtering it shows the filter prompt. Each
-    /// key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run), so
-    /// dynamic text (a filter needle, a service name, a flash) — carried as [`Hint::Bare`]
-    /// — is never dressed up as a pressable key.
+    /// The selection-aware footer legend (ADR-0025 §footer): the selected service's icon,
+    /// name and state and the keybinding hints. While filtering it shows the filter prompt.
+    /// Each key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run),
+    /// so dynamic text (a filter needle, a service name, a flash) — carried as
+    /// [`Hint::Bare`] — is never dressed up as a pressable key. The state segment is the one
+    /// [`Hint::State`], hued by the shell in the selected row's own badge style.
     pub footer: Vec<Hint>,
 }
 
@@ -1333,7 +1334,8 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///    filter-typing prompt. A timed flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
 /// 3. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
-///    selected service (`▸ name · state` plus the keybinding hints). An `Active`
+///    selected service (`▸ icon name · glyph state elapsed · ` plus the keybinding hints,
+///    the whole prefix dressed like the row it controls). An `Active`
 ///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
 ///    or a filter matching nothing) yields just the hints + that affordance.
@@ -1363,7 +1365,9 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// (precedences 1–2) are each a single [`Hint::Bare`] — dynamic prose that never whitens;
 /// the contextual / no-selection branches (precedence 3) mix a `Bare` prefix/affordance
 /// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
-/// is never dressed up as a key.
+/// is never dressed up as a key. The selected-service prefix additionally carries a
+/// [`Hint::State`] — the badge glyph/label/elapsed from `shell::badge_state_text`, hued by
+/// the shell in `badge_style`, so the control line cannot drift from the row's `State` cell.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -1473,7 +1477,7 @@ fn footer(
                         badge,
                         orphan,
                         stale,
-                        ..
+                        elapsed,
                     },
                 ..
             },
@@ -1498,7 +1502,22 @@ fn footer(
             } else {
                 row.name.clone()
             };
-            let mut hints = vec![Hint::bare(format!("▸ {} · {} · ", name, badge.label()))];
+            // The control line looks like the thing it controls: the card's icon leads the
+            // name (read off the card directly — no splitting it back off the composed cell),
+            // and the state segment is the row's own `badge_state_text` (glyph + label +
+            // elapsed), carried as the one hued `Hint::State` so the shell paints it in the
+            // row's `badge_style`. Selecting a service row is what got us here, so the
+            // `DEFAULT_ICON` fallback is unreachable; it mirrors the `selected_card()` read
+            // above. All three pieces glue into one wrap atom with the first key.
+            let icon = model.selected_card().map_or(DEFAULT_ICON, card_icon);
+            let mut hints = vec![
+                Hint::bare(format!("▸ {icon} {name} · ")),
+                Hint::state(
+                    badge,
+                    crate::shell::badge_state_text(badge, elapsed.as_deref()),
+                ),
+                Hint::bare(" · "),
+            ];
             hints.extend(control_hints(badge, poisoned, keys));
             // A poisoned `Crashed` card has no `[s]` (control_hints suppressed it); rather
             // than leave the operator guessing at the empty slot, an inert note states why it
@@ -2262,7 +2281,8 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectDown); // onto the first member
         let v = view(&m, m.started);
         assert!(
-            v.footer_text().starts_with("▸ afkd::self_develop · "),
+            v.footer_text()
+                .starts_with(&format!("▸ {DEFAULT_ICON} afkd::self_develop · ")),
             "the footer names the qualified service: {:?}",
             v.footer_text()
         );
@@ -4687,8 +4707,17 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
+        // The control line is dressed like the row it controls: the card's icon (🔷 — the
+        // card is executing and clean) leads the qualified name, and the state segment is
+        // the row's own glyph + label + elapsed. Both interpolated from the single-source
+        // helpers rather than typed out, so a glyph or elapsed change moves the assertion.
+        let card = m.selected_card().expect("a service is selected");
+        let icon = card_icon(card);
+        assert_eq!(icon, EXEC_ICON, "a clean, executing card is 🔷");
+        let state = crate::shell::badge_state_text(Badge::Busy, Some("0s"));
         assert!(
-            v.footer_text().starts_with("▸ deploy_stage · Busy"),
+            v.footer_text()
+                .starts_with(&format!("▸ {icon} deploy_stage · {state} · ")),
             "got {:?}",
             v.footer_text()
         );
@@ -4706,6 +4735,88 @@ mod tests {
         assert!(v.footer_text().contains("o output"));
         assert!(v.footer_text().contains("/ find"));
         assert!(v.footer_text().contains("q quit"));
+    }
+
+    #[test]
+    fn contextual_footer_state_segment_is_the_rows_own_text_and_the_icon_leads() {
+        // The prefix is three glued hints — `▸ icon name · `, the hued state segment, ` · ` —
+        // and the segment's text is asked of `badge_state_text`, never re-composed here. Run
+        // over every badge and both icon axes (clean/troubled, parked/executing) so the
+        // no-elapsed shape and the composite one are both exercised, with a wide-glyph,
+        // non-ASCII, namespace-qualified name.
+        for (badge, faulted, want_icon) in [
+            (Badge::Idle, false, DEFAULT_ICON),
+            (Badge::Stopped, false, DEFAULT_ICON),
+            (Badge::Crashed, false, WARN_ICON),
+            (Badge::Idle, true, WARN_ICON),
+            (Badge::Starting, false, EXEC_ICON),
+            (Badge::Busy, false, EXEC_ICON),
+            (Badge::Stopping, true, EXEC_WARN_ICON),
+        ] {
+            let mut m = DashboardModel::seed(
+                "lunchbox.conf",
+                Instant::now(),
+                vec![CardModel::seed(
+                    "lunchbox::stäubchen-north",
+                    "every 5m",
+                    false,
+                )],
+            );
+            for card in &mut m.cards {
+                card.group = "lunchbox".to_string();
+                card.badge = badge;
+                card.faulted_since_arm = faulted;
+            }
+            // A `Busy` card is executing only by virtue of a live fire clock, so drive the
+            // real event rather than stamping the badge — that is what grows the icon.
+            if matches!(badge, Badge::Busy) {
+                m.apply(
+                    ServiceEvent::FireStarted {
+                        service: "lunchbox::stäubchen-north".into(),
+                    },
+                    m.started,
+                );
+            }
+            m.select_initial();
+            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
+            m.apply_intent(crate::model::UiIntent::SelectDown); // onto the service
+            let v = view(&m, m.started);
+
+            // The row's own elapsed is the single datum both the cell and the footer compose
+            // from — read it off the neutral row rather than re-deriving it.
+            let elapsed = v
+                .rows
+                .iter()
+                .find_map(|r| match &r.kind {
+                    RowKind::Service { elapsed, .. } => Some(elapsed.clone()),
+                    _ => None,
+                })
+                .expect("the service row is in the view");
+            let text = crate::shell::badge_state_text(badge, elapsed.as_deref());
+            assert_eq!(
+                v.footer[1],
+                Hint::state(badge, &text),
+                "the state segment is the row's own text for {badge:?}"
+            );
+            assert!(
+                !text.ends_with(' '),
+                "no trailing space on a {badge:?} segment: {text:?}"
+            );
+
+            // Icon, qualified name, then the state segment,
+            // with exactly one space around each ` · ` join whether or not an elapsed rides.
+            let ft = v.footer_text();
+            assert!(
+                ft.starts_with(&format!(
+                    "▸ {want_icon} lunchbox::stäubchen-north · {text} · "
+                )),
+                "got {ft:?}"
+            );
+            assert!(
+                !ft.contains("  ·") && !ft.contains("·  "),
+                "no doubled space around a join (the no-elapsed shape): {ft:?}"
+            );
+        }
     }
 
     #[test]
@@ -5041,8 +5152,13 @@ mod tests {
             "no bracket in the footer: {:?}",
             v.footer_text()
         );
+        // The state segment (glyph + label + dwell) sits between the ` · ` joins, right
+        // before the first surviving key — asked of `badge_state_text`, not re-typed.
         assert!(
-            v.footer_text().contains("· Starting · Ctrl+R reload"),
+            v.footer_text().contains(&format!(
+                "· {} · Ctrl+R reload",
+                crate::shell::badge_state_text(Badge::Starting, Some("0s"))
+            )),
             "got {:?}",
             v.footer_text()
         );
@@ -5153,9 +5269,12 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // The contextual footer for the surviving match (deploy_stage).
+        // The contextual footer for the surviving match (deploy_stage), icon and all.
         assert!(
-            v.footer_text().starts_with("▸ deploy_stage"),
+            v.footer_text().starts_with(&format!(
+                "▸ {} deploy_stage",
+                card_icon(m.selected_card().expect("a service is selected"))
+            )),
             "got {:?}",
             v.footer_text()
         );
@@ -5293,8 +5412,11 @@ mod tests {
     fn flash_replaces_then_reverts_to_the_exact_footer() {
         let mut m = model();
         let t0 = m.started;
-        // The baseline contextual footer with no flash set.
-        let baseline = view(&m, t0).footer_text();
+        // The baseline is the *same* model with no flash set, read at the expiry instant —
+        // the selected card's state segment carries a live elapsed, so the contextual footer
+        // legitimately ticks across the window. What must hold is that expiry leaves nothing
+        // of the flash behind, not that the clock stood still.
+        let unflashed = m.clone();
         m.flash("Config unchanged", t0);
         // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
         assert_eq!(view(&m, t0).footer_text(), "Config unchanged");
@@ -5308,8 +5430,8 @@ mod tests {
         );
         assert_eq!(
             view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
-            baseline,
-            "expiry reverts to the exact pre-flash contextual footer"
+            view(&unflashed, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
+            "expiry reverts to the exact contextual footer of an unflashed model"
         );
     }
 
@@ -5366,9 +5488,19 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
+        // The icon leads the name and the config-state stays a *word* behind it — the row's
+        // compact 🪦/🕸️ markers never leak into the footer, which has room for the word.
         assert!(
-            v.footer_text().contains("deploy_stage (orphan)"),
+            v.footer_text().contains(&format!(
+                "{} deploy_stage (orphan)",
+                card_icon(m.selected_card().expect("a service is selected"))
+            )),
             "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains('\u{1FAA6}') && !v.footer_text().contains('\u{1F578}'),
+            "no marker glyph in the footer: {:?}",
             v.footer_text()
         );
     }
@@ -5386,8 +5518,16 @@ mod tests {
         );
         let v = view(&m, m.started);
         assert!(
-            v.footer_text().contains("deploy_stage (stale)"),
+            v.footer_text().contains(&format!(
+                "{} deploy_stage (stale)",
+                card_icon(m.selected_card().expect("a service is selected"))
+            )),
             "got {:?}",
+            v.footer_text()
+        );
+        assert!(
+            !v.footer_text().contains('\u{1FAA6}') && !v.footer_text().contains('\u{1F578}'),
+            "no marker glyph in the footer: {:?}",
             v.footer_text()
         );
     }
@@ -5902,8 +6042,15 @@ mod tests {
         // stop/trigger/restart).
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
         let svc = view(&m, m.started).footer_text();
+        // The selection prefix survives the drain whole — icon, name and state segment.
+        assert!(
+            svc.starts_with(&format!(
+                "▸ {DEFAULT_ICON} deploy_stage · {} · ",
+                crate::shell::badge_state_text(Badge::Idle, None)
+            )),
+            "the drain keeps the dressed selection prefix: {svc}"
+        );
         for live in [
-            "▸ deploy_stage",
             "o output",
             "i info",
             "Enter peek",
@@ -6071,7 +6218,9 @@ mod tests {
         assert_eq!(view(&m, m.started).footer_text(), "a flash");
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
         assert!(
-            expired.footer_text().starts_with("▸ deploy_stage · "),
+            expired
+                .footer_text()
+                .starts_with(&format!("▸ {EXEC_ICON} deploy_stage · ")),
             "the expired flash reverts to the contextual footer, not a drain prompt: {:?}",
             expired.footer_text()
         );

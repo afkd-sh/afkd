@@ -455,9 +455,10 @@ pub(crate) mod testkit {
     /// - [`Hint::Key`] is checked **structurally**: strip the composition characters
     ///   (` or `, `/`, spaces) and every remaining char must come from [`POOL`], so *any*
     ///   surviving literal — in any cell, present or future — fails.
-    /// - [`Hint::Bare`] / [`Hint::Note`] labels are free prose (a drain count, a user's
-    ///   filter needle, "Stale (new config…)"), so a char sweep is unwritable. Instead the
-    ///   three known prose-embedded default glyphs are asserted gone.
+    /// - [`Hint::Bare`] / [`Hint::Note`] / [`Hint::State`] labels are free prose (a drain
+    ///   count, a user's filter needle, a badge's `▶ Busy 1m 47s`, "Stale (new config…)"),
+    ///   so a char sweep is unwritable. Instead the three known prose-embedded default
+    ///   glyphs are asserted gone.
     pub(crate) fn assert_no_literal_key_survives(hints: &[Hint]) {
         for hint in hints {
             match hint {
@@ -471,7 +472,7 @@ pub(crate) mod testkit {
                         );
                     }
                 }
-                Hint::Bare(label) | Hint::Note { label, .. } => {
+                Hint::Bare(label) | Hint::Note { label, .. } | Hint::State { text: label, .. } => {
                     for pattern in ["press r to adopt", "(esc)", "/ filter:", " · /"] {
                         assert!(
                             !label.contains(pattern),

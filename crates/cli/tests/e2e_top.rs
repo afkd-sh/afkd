@@ -5017,7 +5017,10 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     // Every still-live affordance is still on the line: the row it describes, the two
     // inspection views, the peek, nav, filter, help and quit.
     for live in [
-        "▸ stäubchen-north",
+        // The prefix is dressed like the row it controls: the card's icon (🔷 — draining
+        // service code still executes), the name, then the badge glyph + label. Proved here on
+        // a real grid; the elapsed is left off the needle because it ticks.
+        "▸ 🔷 stäubchen-north · ■ Stopping",
         "o output",
         "i info",
         "Enter peek",

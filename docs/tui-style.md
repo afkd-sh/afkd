@@ -135,9 +135,17 @@ trailing bare `· maximized` tag when a pane is zoomed (slice B). The `s scope` 
 (`Log · <node>` when scoped to the tree cursor's node, `Log · all` whole-service),
 so cursor movement re-titles the pane rather than the footer (slice C).
 
+The list footer is the **control line for the selection**, so its prefix is dressed like
+the row it controls: `▸ <icon> <qualified name> · <glyph> <label> [elapsed] · `. The state
+segment is the one *hued* hint (`Hint::State`) — its text comes from
+`shell::badge_state_text` and its style from `shell::badge_style`, the very helpers the
+row's `State` cell uses, so re-hueing or re-glyphing a badge moves both surfaces together.
+Hue is a separate axis from the structural key whitening: only a key ever whitens.
+
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend
-(dimension 2).
+(dimension 2), plus the footer↔row parity test
+(`shell::tests::footer_state_segment_matches_the_selected_rows_state_cell`).
 
 ## 8. Dialogs (popups & panels)
 

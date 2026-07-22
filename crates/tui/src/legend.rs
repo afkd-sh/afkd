@@ -12,8 +12,11 @@
 //! shared by the shell's height math and its render. A [`Hint::Bare`] (dynamic prose: the
 //! drain/filter/flash message, or the list footer's prefix/affordance) is **glued** to its
 //! neighbour: it carries its own connector spacing inside the string and is never split
-//! from the hint beside it, so the wrap points match the old flat-string tokenisation.
+//! from the hint beside it, so the wrap points match the old flat-string tokenisation. A
+//! [`Hint::State`] — the list footer's badge segment, the one *hued* hint — glues the same
+//! way, so the whole `▸ icon name · glyph label elapsed · ` prefix stays one wrap atom.
 
+use crate::model::Badge;
 use unicode_width::UnicodeWidthStr;
 
 /// One footer/legend entry. `pub` because it rides the `pub footer` field of each view
@@ -42,6 +45,18 @@ pub enum Hint {
     /// prefix/affordance. Never whitened, and **glued** to its neighbour (no wrap break;
     /// its own connector spacing lives inside the string).
     Bare(String),
+    /// The list footer's state segment — the **one hued hint**. Carries the neutral
+    /// [`Badge`] plus the already-composed text, so the shell can ask
+    /// `badge_style(badge, color)` for the hue at render time exactly as it does for the
+    /// row's `State` cell, and neither this module nor the layout learns about `Color`.
+    /// Glued like a [`Bare`](Hint::Bare).
+    State {
+        /// The badge the segment describes — the shell styles it, nothing here reads it.
+        badge: Badge,
+        /// The rendered text, which **must** come from `shell::badge_state_text` so the
+        /// footer and the row's `State` cell cannot drift.
+        text: String,
+    },
 }
 
 impl Hint {
@@ -64,6 +79,16 @@ impl Hint {
     /// A free-prose, glued hint (dynamic drain/filter/flash text or a list prefix/affordance).
     pub(crate) fn bare(s: impl Into<String>) -> Self {
         Hint::Bare(s.into())
+    }
+
+    /// The list footer's hued state segment. `text` comes from `shell::badge_state_text`
+    /// for this same `badge` — never hand-composed — so the segment and the row's `State`
+    /// cell render one string.
+    pub(crate) fn state(badge: Badge, text: impl Into<String>) -> Self {
+        Hint::State {
+            badge,
+            text: text.into(),
+        }
     }
 }
 
@@ -145,7 +170,7 @@ pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
 }
 
 /// The rendered width of one hint in display columns — brackets-free. A `Key`/`Note`
-/// renders `field label` with a single joining space; a `Bare` is its raw string.
+/// renders `field label` with a single joining space; a `Bare`/`State` is its raw text.
 pub(crate) fn hint_width(h: &Hint) -> usize {
     match h {
         Hint::Key { keys, label } => {
@@ -155,14 +180,21 @@ pub(crate) fn hint_width(h: &Hint) -> usize {
             UnicodeWidthStr::width(glyph.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
         }
         Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
+        Hint::State { text, .. } => UnicodeWidthStr::width(text.as_str()),
     }
 }
 
-/// The gap in spaces between two consecutive hints. A `Bare` **glues** (0) to its
-/// neighbour — it carries its own connector spacing and is never split from the hint
-/// beside it; two `Key`/`Note` hints take the load-bearing two-space separator.
+/// Whether a hint **glues** to its neighbour — a `Bare` (it carries its own connector
+/// spacing inside the string) or the footer's `State` segment, which sits inside such a
+/// connector run. A glued hint is never split from the hint beside it.
+fn glued(h: &Hint) -> bool {
+    matches!(h, Hint::Bare(_) | Hint::State { .. })
+}
+
+/// The gap in spaces between two consecutive hints. A glued hint (`Bare`/`State`) takes 0
+/// on either side; two `Key`/`Note` hints take the load-bearing two-space separator.
 pub(crate) fn gap(prev: &Hint, next: &Hint) -> usize {
-    if matches!(prev, Hint::Bare(_)) || matches!(next, Hint::Bare(_)) {
+    if glued(prev) || glued(next) {
         0
     } else {
         2
@@ -240,7 +272,7 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
 
 /// Render a footer's hints to plain text — the styled `hint_line` output stripped of
 /// styling (and, by construction, of brackets): `keys label` / `glyph label` joined by the
-/// [`gap`] rule (two spaces between keys, glued around a `Bare`). Lets the pure footer
+/// [`gap`] rule (two spaces between keys, glued around a `Bare`/`State`). Lets the pure footer
 /// tests assert against a flat string with bracket-free needles, mirroring what the shell
 /// paints. **Test-only** — the shell renders via `hint_line`, never this.
 #[cfg(test)]
@@ -262,6 +294,7 @@ pub(crate) fn render_text(hints: &[Hint]) -> String {
                 out.push_str(label);
             }
             Hint::Bare(s) => out.push_str(s),
+            Hint::State { text, .. } => out.push_str(text),
         }
     }
     out
@@ -278,6 +311,12 @@ mod tests {
         assert_eq!(hint_width(&Hint::key("Ctrl+R", "reload")), 6 + 1 + 6);
         assert_eq!(hint_width(&Hint::note("!", "orphan")), 1 + 1 + 6);
         assert_eq!(hint_width(&Hint::bare("no changes…")), 11);
+        // A `State` measures its composed text in **display columns**, so the wrap math sees
+        // the badge glyph's real width alongside a long elapsed.
+        assert_eq!(
+            hint_width(&Hint::state(Badge::Stopping, "■ Stopping 365d 23h")),
+            19
+        );
     }
 
     #[test]
@@ -323,6 +362,13 @@ mod tests {
         assert_eq!(gap(&key, &note), 2);
         assert_eq!(gap(&bare, &key), 0);
         assert_eq!(gap(&key, &bare), 0);
+        // The footer's state segment glues on **both** sides — it sits inside the prefix's
+        // own ` · ` connectors, so no two-space separator may be injected around it.
+        let state = Hint::state(Badge::Busy, "▶ Busy 1m 47s");
+        assert_eq!(gap(&bare, &state), 0);
+        assert_eq!(gap(&state, &bare), 0);
+        assert_eq!(gap(&state, &key), 0);
+        assert_eq!(gap(&key, &state), 0);
     }
 
     #[test]
@@ -353,8 +399,43 @@ mod tests {
 
     #[test]
     fn a_glued_bare_never_splits_from_its_neighbour() {
-        // A `Bare` prefix + keys + `Bare` affordance: the prefix must stay on the same row
-        // as the first key, the affordance on the same row as the last key.
+        // The real list-footer prefix — `Bare` + `State` + `Bare` — plus keys and a `Bare`
+        // affordance: the whole three-piece prefix must stay one atom on the same row as the
+        // first key, in order and with no injected separator, and the affordance must stay on
+        // the same row as the last key.
+        let prefix = Hint::bare("▸ 🔷 lunchbox::stäubchen-north · ");
+        let state = Hint::state(Badge::Busy, "▶ Busy 1m 47s");
+        let join = Hint::bare(" · ");
+        let hints = vec![
+            prefix.clone(),
+            state.clone(),
+            join.clone(),
+            Hint::key("x", "stop"),
+            Hint::key("r", "restart"),
+            Hint::key("q", "quit"),
+            Hint::bare(" · /dep (esc)"),
+        ];
+        let rows = wrap_hints(&hints, 20);
+        assert!(rows.len() > 1, "wraps: {rows:?}");
+        assert_eq!(rows[0][..4], [prefix, state, join, Hint::key("x", "stop")]);
+        // Rendered, the prefix run reads back as one unbroken string — no two-space gap crept
+        // in between the name, the state segment and the ` · ` join.
+        assert!(
+            render_text(&rows[0]).starts_with("▸ 🔷 lunchbox::stäubchen-north · ▶ Busy 1m 47s · x"),
+            "the prefix run is one atom: {:?}",
+            render_text(&rows[0])
+        );
+        let last = rows.last().expect("≥1 row");
+        assert_eq!(
+            *last.last().expect("row nonempty"),
+            Hint::bare(" · /dep (esc)")
+        );
+    }
+
+    #[test]
+    fn a_glued_bare_prefix_hugs_the_first_key() {
+        // The simpler two-`Bare` shape (the log/tree footers): prefix welded to the first key,
+        // affordance to the last.
         let hints = vec![
             Hint::bare("▸ svc · Idle · "),
             Hint::key("x", "stop"),
