@@ -5068,6 +5068,96 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
     detach_and_drain(tui, daemon);
 }
 
+/// **Observed end to end**: a service that has fired several times, whose newest
+/// fires are bare childless roots, keeps showing the **latest fire with content** — never one
+/// row per remembered fire. The tree unions a service's whole retained history, so the old
+/// peek degraded to `roots()` and painted the bug's screenshot: a stack of identical container
+/// rows, no leaves, the real work nowhere on screen.
+///
+/// The shape is forced deterministically with a marker guard: the first `t` finds no
+/// `fired.marker`, so the guard passes and `deep` runs (a nested fire ending in the `touch`);
+/// every later `t` re-runs the guard, which now fails and is skipped — a **childless root**, id
+/// after id, exactly like the report's re-opened sandbox. Three of them, each confirmed landed
+/// on disk before the next, then the peek must still read `⊘ guard → 🚀 deep → its tool
+/// leaves`, with the guard label on exactly **one** row.
+#[test]
+fn top_open_peek_holds_the_last_content_fire_across_childless_ones() {
+    let dir = dir_with_config(
+        r#"
+        workflow deep {
+          run_cmd "echo tool-alpha"
+          run_cmd "echo tool-bravo"
+          run_cmd "echo tool-charlie"
+          run_cmd "touch fired.marker"
+        }
+        service grp::svc {
+          trigger interval { every 1h }
+          run {
+            if run_cmd "test ! -f fired.marker" { run_workflow deep }
+          }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
+        "the svc row never armed Idle; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+
+    // The first fire nests: guard → deep → four tool leaves, all painted in the open peek.
+    tui.send(b" ");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("tool-alpha")
+            && s.contains("tool-bravo")
+            && s.contains("tool-charlie")),
+        "the first (nested) fire never painted its tool leaves; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Three more fires, each a lone skipped guard. Every one is waited out on disk (a run dir
+    // per fire, `grp::svc` → `grp__svc`) so the peek is asserted against a settled history, not
+    // a race — and so a regression shows up as *three* stacked guard rows, not a one-fold slip.
+    let runs = dir.path().join(".afkd").join("runs").join("grp__svc");
+    let run_dirs = || std::fs::read_dir(&runs).into_iter().flatten().count();
+    let mut settled = run_dirs(); // the nested fire's dir, beside whatever the arm left
+    for fire in 1..=3 {
+        tui.send(b"t");
+        let deadline = std::time::Instant::now() + BUDGET;
+        while std::time::Instant::now() < deadline && run_dirs() <= settled {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            run_dirs() > settled,
+            "childless fire {fire} never landed a run dir under {}",
+            runs.display()
+        );
+        settled = run_dirs();
+    }
+
+    const GUARD: &str = "test ! -f fired.marker";
+    assert!(
+        tui.wait_until(BUDGET, |s| s.matches(GUARD).count() == 1
+            && s.contains("deep")
+            && s.contains("tool-alpha")
+            && s.contains("tool-charlie")),
+        "the peek did not hold the last fire with content across three childless ones \
+         (one guard row, the nested branch below it); last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The per-service **run-tree view** over the wire (ADR-0068): a service fires a
 /// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
 /// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that

@@ -165,9 +165,10 @@ impl TraceTree {
         self.nodes.keys().next_back().copied()
     }
 
-    /// The id of the newest node **that has children**, within the most-recent run — or `None`
-    /// when the newest run is a lone childless leaf (or the tree is empty). This is the
-    /// active-branch peek's anchor: the deepest container to roll leaves under.
+    /// The id of the newest node **that has children**, within the newest run that has any
+    /// nesting at all — or `None` when no retained node anywhere has children (every run is a
+    /// lone childless node, or the tree is empty). This is the active-branch peek's anchor:
+    /// the deepest container to roll leaves under.
     ///
     /// [`newest`](Self::newest) alone (the newest-*opened* node) is a poor anchor on a
     /// **finished** run — the last thing to open on the winning branch is often a shallow
@@ -177,24 +178,50 @@ impl TraceTree {
     /// While a tool still streams, that same node (the agent) is still the newest container, so
     /// the growing edge is preserved — one rule covers live and finished.
     ///
-    /// Scoped to the newest run so a stale retained run's deep agent can never win the anchor:
-    /// walk `parent` up from `newest()` to its topmost ancestor `root_id`, then take the
-    /// greatest id `≥ root_id` with non-empty children. Every id at or after the newest root
-    /// belongs to that run (no newer root exists), so any hit is in-run. `O(depth + trailing
-    /// childless nodes under the container)` — one linear pass, no full-tree walk.
+    /// **Why the newest run *with content* rather than the newest run.** A tree unions all of a
+    /// service's retained fires, and a fire's root is childless for the whole window between its
+    /// `Opened` and its first child's — so anchoring strictly on the newest root blanks the peek
+    /// the instant a run starts (and, on a service that keeps opening bare containers, blanks it
+    /// for good). Falling back to the newest root that actually contains nesting keeps showing
+    /// the last real work; those rows are self-labelling (closed status + final durations), and
+    /// they are superseded the moment the fresh fire nests its first child.
+    ///
+    /// Sound because a node with children implies **every** ancestor up to its own root has
+    /// children: the newest root with children is therefore the newest fire holding any nesting,
+    /// and every node-with-children whose id is `≥` that root belongs to it (a later fire cannot
+    /// hold one — its own root would then have children and be newer). So the anchor, its
+    /// ancestors and its children are all inside one fire; the peek can never mix two.
+    /// `O(#roots from the end + trailing childless nodes in that fire)` — the reverse `roots`
+    /// scan short-circuits an all-childless tree without touching the node map at all.
     pub fn peek_container(&self) -> Option<u64> {
-        let anchor = self.newest()?;
-        // Walk to the topmost ancestor of the newest run (orphans are re-parented to
-        // `parent = None`, so this terminates).
-        let mut root_id = anchor;
-        while let Some(parent) = self.nodes.get(&root_id).and_then(|n| n.parent) {
-            root_id = parent;
-        }
+        let root_id = *self
+            .roots
+            .iter()
+            .rev()
+            .find(|id| self.nodes.get(id).is_some_and(|n| !n.children.is_empty()))?;
         self.nodes
             .range(root_id..)
             .rev()
             .find(|(_, n)| !n.children.is_empty())
             .map(|(&id, _)| id)
+    }
+
+    /// The latest run's roots — a `≤1`-element tail of [`roots`](Self::roots), empty for an
+    /// empty tree. The peek's degrade rolls these instead of the whole retained
+    /// [`roots`](Self::roots), which is a service's *entire* fire history (one bare row per
+    /// fire), not one run's active branch.
+    ///
+    /// It is a `≤1`-element tail because the fold has no run boundary to group roots by: rule 4
+    /// (module docs) treats **every** new root as the start of a fire, and an orphan the fold
+    /// re-rooted (rule 2) is indistinguishable from one, since its declared parent is discarded.
+    /// So the newest root is the only root guaranteed to belong to the current run. The cost is
+    /// that a *flat* multi-step run — whose top-level steps are each a root of their own —
+    /// degrades to its newest step rather than its last few; the gain is that no fire's rows can
+    /// ever be mistaken for another's. A run with any nesting never reaches here at all
+    /// ([`peek_container`](Self::peek_container) answers first), so this only trims the shallowest
+    /// runs there are.
+    pub fn latest_run_roots(&self) -> &[u64] {
+        &self.roots[self.roots.len().saturating_sub(1)..]
     }
 
     /// The newest `n` retained nodes in **chronological** order (oldest→newest). Ids are
@@ -696,9 +723,17 @@ mod tests {
     }
 
     #[test]
-    fn peek_container_is_scoped_to_the_newest_run() {
-        // An older retained run's deep agent must never win the anchor of a newer lone-leaf run:
-        // run A wf(1) → agent(2) → tool(3) (closed), then run B is a single childless root(4).
+    fn peek_container_falls_back_past_a_childless_newest_root() {
+        // A freshly-opened childless root must not blind the anchor to the run that has content:
+        // run A wf(1) → agent(2) → tool(3) (closed), then run B is a bare root(4) with nothing
+        // in it yet. The anchor is A's agent.
+        //
+        // This replaces `peek_container_is_scoped_to_the_newest_run`, which asserted `None` here
+        // ("the stale run's agent must not leak in"). That is the codified form of the bug: a
+        // root is childless for the whole window between its `Opened` and its first child's, so
+        // scoping the anchor to the newest root blanks the peek exactly when a run starts. The
+        // previous fire's tail is self-labelling (closed status, final durations) and is
+        // superseded the moment B nests its first child.
         let mut tree = TraceTree::default();
         tree.apply(opened_kind(1, None, NodeKind::Workflow));
         tree.apply(opened_kind(2, Some(1), NodeKind::Agent));
@@ -709,9 +744,34 @@ mod tests {
         tree.apply(opened(4, None, "later lone run"));
         assert_eq!(
             tree.peek_container(),
-            None,
-            "the newest run is a lone leaf; the stale run's agent must not leak in"
+            Some(2),
+            "the newest root has no content yet; anchor on the newest run that does"
         );
+        // …and once B nests, it supersedes A immediately — the anchor never mixes two fires.
+        tree.apply(opened(5, Some(4), "tool in the fresh fire"));
+        assert_eq!(
+            tree.peek_container(),
+            Some(4),
+            "the fresh fire wins the instant it has a child"
+        );
+    }
+
+    #[test]
+    fn latest_run_roots_is_the_newest_root_only() {
+        // The peek degrade's scoping unit: the fold reads every new root as a fresh fire (rule
+        // 4), so the newest root is the only one that certainly belongs to the current run —
+        // never the whole retained cross-fire history.
+        let mut tree = TraceTree::default();
+        assert_eq!(
+            tree.latest_run_roots(),
+            &[] as &[u64],
+            "an empty tree has no latest run"
+        );
+        for id in 1..=3 {
+            tree.apply(opened(id, None, "fire"));
+        }
+        assert_eq!(tree.roots(), &[1, 2, 3], "three roots are retained");
+        assert_eq!(tree.latest_run_roots(), &[3], "only the newest one");
     }
 
     #[test]

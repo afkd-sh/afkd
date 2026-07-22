@@ -1155,27 +1155,32 @@ impl RailNode for PeekLine {
 /// `depth + PEEK_LINES` rows (the ancestor depth is small by construction; the rolling leaf
 /// level is the only true explosion axis and keeps its `max_leaves` cap). An empty tree yields
 /// `vec![]` (the `empty` placeholder); a not-yet-nested run (leaves at top level) degrades to
-/// depth-0 rows, still capped at `max_leaves`. `O(depth + leaf window)` — no worse than the old
+/// [`TraceTree::latest_run_roots`] at depth 0 — never one row per remembered fire, since the
+/// tree unions a service's whole retained history. `O(depth + leaf window)` — no worse than the old
 /// `recent()`, so the heartbeat/in-band cadence is unchanged.
 ///
-/// The container is anchored on the **newest node with children in the latest run**
+/// The container is anchored on the **newest node with children**
 /// ([`TraceTree::peek_container`]), not the newest-*opened* node: on a finished run the last
 /// node to open is often a shallow childless guard beside the interesting container, so
 /// rolling its siblings would rest one level too shallow (the agent's tool leaves would
 /// vanish). Descending to the newest container keeps the live growing edge (the streaming
-/// agent is still the newest container) while giving a finished run the same nested shape.
+/// agent is still the newest container) while giving a finished run the same nested shape —
+/// and, when the newest fire is still a bare root, keeps the last fire that has content on
+/// screen instead of blanking to one row (see [`TraceTree::peek_container`]).
 pub fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
     // The rolling leaf group + the innermost container. Anchor on the newest node *with
-    // children* in the latest run ([`TraceTree::peek_container`]) so a finished run descends
-    // past a trailing childless guard to the real container (the agent) and rolls its tool
-    // leaves — reading like its live self. No container (a flat not-yet-nested run, or an
-    // empty tree) → the roots roll (the depth-0 degrade case), with no ancestor path.
+    // children* ([`TraceTree::peek_container`]) so a finished run descends past a trailing
+    // childless guard to the real container (the agent) and rolls its tool leaves — reading
+    // like its live self. No container means *nothing* retained has children, i.e. every root is
+    // a childless single-node step → roll [`TraceTree::latest_run_roots`] (the depth-0 degrade
+    // case), with no ancestor path. Deliberately not `tree.roots()`: a tree unions all of a
+    // service's fires, so rolling every root paints one bare row per remembered fire, not a run.
     let (container, rolling_group): (Option<u64>, &[u64]) = match tree.peek_container() {
         Some(c) => (
             Some(c),
             tree.get(c).map(|n| n.children.as_slice()).unwrap_or(&[]),
         ),
-        None => (None, tree.roots()),
+        None => (None, tree.latest_run_roots()),
     };
 
     // The ancestor path, root first: walk `parent` pointers up from the container.
@@ -2670,36 +2675,113 @@ mod tests {
     }
 
     #[test]
-    fn active_branch_peek_flat_roots_degrade_to_depth_zero() {
-        // AC "not-yet-nested run degrades to today's flat, capped at 5": several top-level
-        // roots (no parents) render at depth 0 (no connector, no guides), newest 5.
+    fn active_branch_peek_flat_roots_degrade_to_the_newest_root() {
+        // The degrade is scoped to [`TraceTree::latest_run_roots`]: with nothing nested anywhere,
+        // only the newest root rolls, at depth 0 (no connector, no guides). The fixture is the
+        // real flat shape — a three-step `run` block fired twice, whose every top-level step is a
+        // root of its own (ids 1..=3, then 4..=6) — so the two fires' steps interleave in `roots`
+        // exactly as a re-fired service's do.
+        //
+        // The trade is recorded on `latest_run_roots` — the flat run loses its earlier steps
+        // rather than risk showing another fire's.
         let mut tree = TraceTree::default();
-        for id in 1..=7 {
-            tree.apply(opened(id, None, &format!("root {id}")));
+        let steps = ["echo step-one", "сверка расписаний", "touch 夜間.marker"];
+        for fire in 0..2u64 {
+            for (i, label) in steps.iter().enumerate() {
+                tree.apply(opened(fire * 3 + i as u64 + 1, None, label));
+                tree.apply(closed(fire * 3 + i as u64 + 1, EngineNodeStatus::Ok));
+            }
         }
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        assert_eq!(peek.len(), PEEK_LINES, "capped at 5, no ancestor context");
-        for pl in &peek {
-            assert_eq!(
-                pl.connector,
-                Connector::None,
-                "flat roots draw no connector"
-            );
-            assert!(pl.guides.is_empty(), "flat roots have no guide columns");
-        }
-        // The newest 5 roots (ids 3..=7).
+        assert_eq!(tree.roots(), &[1, 2, 3, 4, 5, 6], "six top-level steps");
         assert_eq!(
-            peek.iter().map(|p| p.label.clone()).collect::<Vec<_>>(),
-            (3..=7)
-                .map(|n| format!("{} root {n}", kind_glyph(NodeKind::Cmd)))
-                .collect::<Vec<_>>()
+            active_branch_peek(&tree, PEEK_LINES)
+                .iter()
+                .map(peek_shape)
+                .collect::<Vec<_>>(),
+            vec![(
+                format!("{} touch 夜間.marker", kind_glyph(NodeKind::Cmd)).as_str(),
+                vec![],
+                Connector::None,
+            )],
+            "only the newest root, at depth 0 — never a row per remembered fire"
         );
     }
 
-    /// A realistic finished-selfdev shape: `wf task → wf commit → { agent(builder) → six tool
-    /// leaves, then a trailing childless guard sibling of the agent }`. Returns the tree and
-    /// the agent's six tool-leaf labels (glyph-prefixed) in open order.
-    fn selfdev_commit_tree(live: bool) -> (TraceTree, Vec<String>) {
+    #[test]
+    fn active_branch_peek_childless_newest_root_shows_the_latest_content_fire() {
+        // A restarted service retains several fires and has
+        // just opened a bare sandbox container with nothing in it yet. The peek must show the
+        // latest fire that *has* content — ancestors nested, tool leaves rolling — not one bare
+        // row per remembered fire.
+        let mut tree = two_finished_fires();
+        tree.apply(opened_kind(21, None, NodeKind::Sandbox, "noodles::sandbox"));
+
+        assert_eq!(
+            tree.peek_container(),
+            Some(13),
+            "the **second** fire's agent (13), not the first's (3) — the fires must not mix"
+        );
+        let (single, _) = selfdev_commit_tree(false);
+        assert_eq!(
+            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
+            peek_block(&active_branch_peek(&single, PEEK_LINES)),
+            "history present or not, the peek renders exactly one fire's branch"
+        );
+        assert!(
+            active_branch_peek(&tree, PEEK_LINES)
+                .iter()
+                .all(|pl| !pl.label.contains("sandbox")),
+            "the empty fresh root has nothing to show and does not take the screen"
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_idle_closed_last_fire_shows_its_tail() {
+        // An idle service whose last fire is fully closed shows that fire's tail — the
+        // agent and its tool leaves — not a list of one container per fire.
+        let tree = two_finished_fires();
+        assert_eq!(
+            tree.peek_container(),
+            Some(13),
+            "the newest fire's agent anchors the branch"
+        );
+        let (single, _) = selfdev_commit_tree(false);
+        assert_eq!(
+            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
+            peek_block(&active_branch_peek(&single, PEEK_LINES)),
+            "the closed fire's tail, identical to that fire peeked alone"
+        );
+    }
+
+    #[test]
+    fn active_branch_peek_live_fire_after_prior_fires_is_unchanged() {
+        // The common path — a live fire, agent open, tools streaming — is byte-identical
+        // with two fires of history retained behind it. The fix must not touch the growing edge.
+        let mut tree = two_finished_fires();
+        selfdev_commit_fire(&mut tree, 20, true);
+        let (live_alone, _) = selfdev_commit_tree(true);
+        assert_eq!(
+            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
+            peek_block(&active_branch_peek(&live_alone, PEEK_LINES)),
+            "a mid-fire peek reads the same with or without retained history"
+        );
+        assert_eq!(
+            tree.peek_container(),
+            Some(23),
+            "the live fire's own agent, not a retained one"
+        );
+    }
+
+    /// Fold one realistic selfdev **fire** into `tree`, using ids `base + 1 ..= base + 10`:
+    /// `wf task → wf commit → { agent(builder) → six tool leaves, then a trailing childless
+    /// guard sibling of the agent }`. Returns the agent's six tool-leaf labels
+    /// (glyph-prefixed) in open order.
+    ///
+    /// `base` exists so a tree can hold several fires: ids are per-service monotonic and
+    /// [`TraceTree::open`] wipes the tree when a re-opened id looks different, so each fire must
+    /// sit in its own id range. Fires are then told apart by **id**
+    /// ([`TraceTree::peek_container`]), not by relabelled fixtures.
+    fn selfdev_commit_fire(tree: &mut TraceTree, base: u64, live: bool) -> Vec<String> {
         let g = kind_glyph;
         let tools = [
             ("Bash", "cat …/00-conventions.md"),
@@ -2709,46 +2791,66 @@ mod tests {
             ("Read", "…/crates/tui/src/treeview.rs"),
             ("Edit", "…/crates/tui/src/tracetree.rs"),
         ];
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf selfdev_task"));
         tree.apply(opened_kind(
-            2,
-            Some(1),
+            base + 1,
+            None,
+            NodeKind::Workflow,
+            "wf selfdev_task",
+        ));
+        tree.apply(opened_kind(
+            base + 2,
+            Some(base + 1),
             NodeKind::Workflow,
             "wf selfdev_commit",
         ));
         tree.apply(opened_kind(
-            3,
-            Some(2),
+            base + 3,
+            Some(base + 2),
             NodeKind::Agent,
             "selfdev_builder prompt_file=docs/agents/40-commit.md",
         ));
         let mut leaf_labels = Vec::new();
         for (i, (tool, arg)) in tools.iter().enumerate() {
-            let id = 4 + i as u64;
+            let id = base + 4 + i as u64;
             let label = format!("{tool} {arg}");
-            tree.apply(opened(id, Some(3), &label));
+            tree.apply(opened(id, Some(base + 3), &label));
             leaf_labels.push(format!("{} {label}", g(NodeKind::Cmd)));
         }
         if live {
             // Growing edge: the tools stay open (the last one is the streaming call), no guard.
-            return (tree, leaf_labels);
+            return leaf_labels;
         }
         // Finished: close the tools + the agent, then the trailing guard opens and closes last.
-        for id in 4..=9 {
+        for id in base + 4..=base + 9 {
             tree.apply(closed(id, EngineNodeStatus::Ok));
         }
-        tree.apply(closed(3, EngineNodeStatus::Ok));
+        tree.apply(closed(base + 3, EngineNodeStatus::Ok));
         tree.apply(opened_kind(
-            10,
-            Some(2),
+            base + 10,
+            Some(base + 2),
             NodeKind::Guard,
             "test -f $AFKD_SCRATCH_DIR/commit.blocked",
         ));
-        tree.apply(closed(10, EngineNodeStatus::Ok));
-        tree.apply(closed(2, EngineNodeStatus::Ok));
-        tree.apply(closed(1, EngineNodeStatus::Ok));
-        (tree, leaf_labels)
+        tree.apply(closed(base + 10, EngineNodeStatus::Ok));
+        tree.apply(closed(base + 2, EngineNodeStatus::Ok));
+        tree.apply(closed(base + 1, EngineNodeStatus::Ok));
+        leaf_labels
+    }
+
+    /// A single-fire [`selfdev_commit_fire`] tree, based at id 0 — the one-run shape.
+    fn selfdev_commit_tree(live: bool) -> (TraceTree, Vec<String>) {
+        let mut tree = TraceTree::default();
+        let leaves = selfdev_commit_fire(&mut tree, 0, live);
+        (tree, leaves)
+    }
+
+    /// Two finished selfdev fires (ids 1..=10 and 11..=20) — the retained cross-fire history a
+    /// restarted service accumulates, whose second fire's agent (id 13) is the peek's answer.
+    fn two_finished_fires() -> TraceTree {
+        let mut tree = TraceTree::default();
+        selfdev_commit_fire(&mut tree, 0, false);
+        selfdev_commit_fire(&mut tree, 10, false);
+        tree
     }
 
     #[test]

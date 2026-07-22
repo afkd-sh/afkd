@@ -7323,7 +7323,17 @@ mod tests {
             "Bash",
             "cargo test -p afkd-config",
         );
-        topen_kind(&mut m, "svc", 2, None, NodeKind::Guard, "test -f blocked");
+        // Both nodes belong to **one** fire (the guard runs under the tool's run), so the tree
+        // holds a single root — N parentless nodes would be N fires, which the peek no longer
+        // rolls together.
+        topen_kind(
+            &mut m,
+            "svc",
+            2,
+            Some(1),
+            NodeKind::Guard,
+            "test -f blocked",
+        );
 
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse); // peek svc (toggles + refreshes)
@@ -7534,13 +7544,15 @@ mod tests {
         m.apply_intent(UiIntent::ToggleCollapse); // open + refresh once
         assert_eq!(m.cards[0].peek.len(), 1);
 
-        // Nineteen more activity events, no heartbeat between them — each rebuilds in-band.
+        // Nineteen more activity events, no heartbeat between them — each rebuilds in-band. They
+        // are one busy fire, so they nest under the root that opened it; nineteen parentless
+        // nodes would be nineteen fires, and the peek shows one fire at a time.
         for id in 2..=20u64 {
-            topen_kind(&mut m, "svc", id, None, NodeKind::Cmd, &format!("n{id}"));
+            topen_kind(&mut m, "svc", id, Some(1), NodeKind::Cmd, &format!("n{id}"));
         }
         assert_eq!(
             m.cards[0].peek.len(),
-            PEEK_LINES,
+            1 + PEEK_LINES,
             "the peek has already moved — no `refresh_peek` call needed"
         );
         assert_eq!(
@@ -7671,7 +7683,7 @@ mod tests {
         // domain (`visible_count`) still equals the rendered row count with peeks present.
         let mut m = grouped();
         topen(&mut m, "s1", 1, None, "a");
-        topen(&mut m, "s1", 2, None, "b");
+        topen(&mut m, "s1", 2, Some(1), "b"); // one fire: root + its child, so the peek is 2 rows
         let base = m.visible_count();
         assert_eq!(base, m.visible_rows().len());
         m.apply_intent(UiIntent::SelectFirst);
@@ -7682,6 +7694,43 @@ mod tests {
             m.visible_count(),
             m.visible_rows().len(),
             "the count identity holds with peek rows present"
+        );
+    }
+
+    #[test]
+    fn peek_rows_shrinking_across_fires_keep_the_selection() {
+        // The peek's height changes when a service refires — a six-row branch is replaced by the
+        // fresh fire's two rows the instant it nests — and the rows below it shift up by four.
+        // The cursor is a row *identity*, so a selection parked below the peek must stay on the
+        // same service rather than sliding onto whatever now occupies its old index.
+        use afkd_engine::trace::NodeKind;
+        let mut m = grouped(); // web.conf [s1, s2], workers.conf [s3]
+        open_peek(&mut m, "s1");
+        // Fire A: a workflow over six leaves ⇒ the container row + the newest five.
+        topen_kind(&mut m, "s1", 1, None, NodeKind::Workflow, "wf nightly");
+        for id in 2..=7u64 {
+            topen(&mut m, "s1", id, Some(1), &format!("шаг {id}"));
+        }
+        assert_eq!(peek_texts(&m).len(), 1 + PEEK_LINES, "fire A's full branch");
+
+        select_row(&mut m, "service s3 ");
+        let before = m.selected_card().map(|c| c.name.clone());
+
+        // Fire B opens a bare container — nothing in it yet, so fire A's tail stays on screen.
+        topen_kind(&mut m, "s1", 8, None, NodeKind::Sandbox, "s1::sandbox");
+        assert_eq!(
+            peek_texts(&m).len(),
+            1 + PEEK_LINES,
+            "a childless fresh root shows nothing of its own"
+        );
+        // …then it nests, superseding fire A: the block collapses from six rows to two.
+        topen(&mut m, "s1", 9, Some(8), "restore --from=夜間");
+        assert_eq!(peek_texts(&m).len(), 2, "fire B's container + its one leaf");
+
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            before,
+            "the identity cursor stays on s3 across the four-row shrink above it"
         );
     }
 
@@ -8437,7 +8486,8 @@ mod tests {
             None,
             "夜間 バックアップ",
         );
-        topen(&mut m, "ops::db::backup::夜間", 2, None, "vacuum --full");
+        // One fire (the vacuum runs inside the nightly backup), so the peek is root + leaf.
+        topen(&mut m, "ops::db::backup::夜間", 2, Some(1), "vacuum --full");
         select_row(&mut m, "service ops::db::backup::夜間 d");
         m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
         let peeks = peek_texts(&m);
