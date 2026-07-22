@@ -1043,6 +1043,19 @@ pub(crate) const EXEC_ICON: &str = "🔷";
 /// badge redundancy as [`EXEC_ICON`].
 pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 
+/// The **switched-off** twin of [`DEFAULT_ICON`] — ◾ (U+25FE, BLACK MEDIUM SMALL SQUARE) — shown
+/// in place of the default while a card is stopped (`Badge::Stopped`). Off must read as off: a
+/// stopped service and an armed, idle one are both *parked and clean*, so before this glyph the
+/// icon strip could not answer "is anything switched off?" — only the `State` word and the blank
+/// `Next Run` said so. A square in a strip of diamonds carries that by **shape**, so it survives
+/// `NO_COLOR` with no styling of its own; the near-black hue is the point (a stopped row recedes).
+/// Same 2-cell emoji width class as the diamonds (U+25FE is `East_Asian_Width=W` with no variation
+/// selector, asserted alongside them), so nothing reflows. Deliberately *not* used for `Crashed`
+/// (terminal breakage is 🔸, a different fact an operator acts on differently) nor for `Stopping`
+/// (a drain still executes, so it keeps the large 🔷 until it settles). A custom `icon` is left
+/// alone, stopped included.
+pub(crate) const STOPPED_ICON: &str = "◾";
+
 /// The **orphan** reconcile marker (ADR-0028) — 🪦 (U+1FAA6), the tombstone: the service's
 /// config plot got buried (removed from config) but the process still walks. Rendered
 /// immediately right of the status diamond on a list service row, at full glyph weight (emoji
@@ -1088,6 +1101,16 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
 /// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
 ///
+/// …plus one refinement of the clean-and-parked cell: a **stopped** card (`Badge::Stopped`) wears
+/// ◾ [`STOPPED_ICON`] rather than 🔹, so a switched-off service is not identical to an armed, idle
+/// one. The precedence is deliberate, not match-arm luck — *trouble outranks stopped, and
+/// executing outranks both*, which is why the stopped test is a guard **inside** the `(false,
+/// false)` cell. A receding glyph must never swallow an alarm: a service that is stopped *and*
+/// faulted since its arm stays 🔸 (the orange is the only left-edge cue trouble has, while
+/// off-ness is independently spelled by the dimmed `Stopped` state word and the blank `Next Run`),
+/// and a draining `Stopping` service stays 🔷 until the drain ends, or the icon would claim the
+/// work was already over.
+///
 /// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing)) —
 /// a live fire, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
 /// states, which execute service code with no fire clock of their own — and turns *orange* once a
@@ -1111,7 +1134,12 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
         // selects the small `WARN_ICON`, never the large `EXEC_WARN_ICON`.
         let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
         match (trouble, card.is_executing()) {
-            (false, false) => DEFAULT_ICON, // 🔹 parked, clean
+            // The stopped leg is a *guard on the clean+parked cell*, so both precedence rules are
+            // structural rather than ordering-dependent: a troubled card never reaches it (it is
+            // in the `trouble` column) and an executing one never does either (a drain is still
+            // `Stopping`, not `Stopped`). Off recedes; it must not hide an alarm or a live drain.
+            (false, false) if card.badge == Badge::Stopped => STOPPED_ICON, // ◾ switched off
+            (false, false) => DEFAULT_ICON, // 🔹 parked, clean, armed
             (true, false) => WARN_ICON,     // 🔸 parked, troubled (failed or crashed)
             (false, true) => EXEC_ICON,     // 🔷 executing, clean
             (true, true) => EXEC_WARN_ICON, // 🔶 executing, failed
@@ -2501,10 +2529,17 @@ mod tests {
                 .service
                 .clone()
         };
-        // The cell carries exactly one diamond, and it is `want` — none of the other three.
+        // The cell carries exactly one status glyph, and it is `want` — none of the other four
+        // (the ◾ switched-off square scans alongside the diamonds, so it can't leak in either).
         let assert_only = |v: &ListView, name: &str, want: &str| {
             let c = cell(v, name);
-            for icon in [DEFAULT_ICON, WARN_ICON, EXEC_ICON, EXEC_WARN_ICON] {
+            for icon in [
+                DEFAULT_ICON,
+                WARN_ICON,
+                EXEC_ICON,
+                EXEC_WARN_ICON,
+                STOPPED_ICON,
+            ] {
                 let n = c.matches(icon).count();
                 let expect = if icon == want { 1 } else { 0 };
                 assert_eq!(n, expect, "{name}: {icon} count in {c:?}");
@@ -2628,33 +2663,364 @@ mod tests {
             (Badge::Busy, Some(m.started), true),
             (Badge::Stopping, Some(m.started), false),
             (Badge::Crashed, None, false), // the crash leg is gated behind the default-icon `if` too
+            (Badge::Stopped, None, false), // …and so is the switched-off leg (AC: custom wins)
         ] {
             m.cards[1].badge = badge;
             m.cards[1].in_flight_since = in_flight;
             m.cards[1].faulted_since_arm = faulted;
             let c = cell(&view(&m, m.started), "s3");
             assert!(c.contains("🤖"), "s3 keeps its custom icon, got {c:?}");
-            for icon in [DEFAULT_ICON, WARN_ICON, EXEC_ICON, EXEC_WARN_ICON] {
-                assert!(!c.contains(icon), "s3 never wears a diamond, got {c:?}");
+            for icon in [
+                DEFAULT_ICON,
+                WARN_ICON,
+                EXEC_ICON,
+                EXEC_WARN_ICON,
+                STOPPED_ICON,
+            ] {
+                assert!(
+                    !c.contains(icon),
+                    "s3 never wears a status glyph, got {c:?}"
+                );
             }
         }
     }
 
+    /// The status glyph a named service's rendered list cell carries, asserted to be exactly one
+    /// of the five (so a leak into the wrong cell fails loudly). Shared by the stopped-icon tests
+    /// below, over the real `list_view` — never `card_icon` in isolation.
+    fn only_glyph(v: &ListView, name: &str) -> &'static str {
+        let cell = &service_rows(v)
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("service {name} rendered"))
+            .service;
+        let mut found = None;
+        for icon in [
+            DEFAULT_ICON,
+            WARN_ICON,
+            EXEC_ICON,
+            EXEC_WARN_ICON,
+            STOPPED_ICON,
+        ] {
+            if cell.contains(icon) {
+                assert!(found.is_none(), "{name}: two status glyphs in {cell:?}");
+                found = Some(icon);
+            }
+        }
+        found.unwrap_or_else(|| panic!("{name}: no status glyph in {cell:?}"))
+    }
+
     #[test]
-    fn all_four_diamonds_measure_two_cells() {
-        // AC: the size/color flips must not shift column-width math — 🔹🔸🔷🔶 are all the same
-        // 2-cell emoji width class, so a member's name lands at display column 8 whichever the
-        // card wears (mirroring `a_member_name_sits_right_of_its_group_name`, which pins the
-        // clean 🔹 case). A future glyph swap that changed width would silently reflow
-        // `service_col_width` and the whole tree.
+    fn a_stopped_service_wears_the_off_square_not_the_idle_diamond() {
+        // AC: off reads as off. A stopped service renders ◾ where an armed, idle one renders 🔹,
+        // so the two are asserted *different* on the same card rather than in isolation — while
+        // the neighbouring facts keep their own glyphs: a draining `Stopping` service is still
+        // executing (🔷, live fire or settling), a crash is breakage not off-ness (🔸), and a
+        // stopped service that faulted since it armed keeps its alarm (🔸 — trouble outranks
+        // off). Driven through the real stop folds (`Stopping` → `Paused{paused:true}`, the
+        // optimistic edge plus the engine's settle) over the namespaced tree, so each glyph
+        // rides the service cell the list actually renders — including the wide-CJK row.
+        let mut m = namespaced();
+        let clean = "afkd::self_develop";
+        let faulty = "afkd::afkd_selfdev";
+        let wide = "afkd::宽字符服务_夜间构建";
+        let fold = |m: &mut DashboardModel, ev: ServiceEvent| m.apply(ev, m.started);
+
+        // Armed ⇒ 🔹, then stopped ⇒ ◾: the same card, the two states now distinguishable.
+        fold(
+            &mut m,
+            ServiceEvent::Armed {
+                service: clean.into(),
+            },
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), clean),
+            DEFAULT_ICON,
+            "an armed, idle service is still 🔹"
+        );
+        fold(
+            &mut m,
+            ServiceEvent::Stopping {
+                service: clean.into(),
+            },
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), clean),
+            EXEC_ICON,
+            "a settling drain is still executing its cleanup — 🔷, not ◾"
+        );
+        fold(
+            &mut m,
+            ServiceEvent::Paused {
+                service: clean.into(),
+                paused: true,
+            },
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), clean),
+            STOPPED_ICON,
+            "a stopped service wears the switched-off square"
+        );
+        assert_ne!(
+            only_glyph(&view(&m, m.started), clean),
+            DEFAULT_ICON,
+            "…and no longer looks like the armed, idle service it was one fold ago"
+        );
+
+        // The other drain leg on the wide-CJK row: a fire still in flight when the stop lands
+        // keeps the large diamond for the whole drain, and only settles to ◾ once it is over.
+        for ev in [
+            ServiceEvent::Armed {
+                service: wide.into(),
+            },
+            ServiceEvent::FireStarted {
+                service: wide.into(),
+            },
+        ] {
+            fold(&mut m, ev);
+        }
+        assert_eq!(only_glyph(&view(&m, m.started), wide), EXEC_ICON);
+        fold(
+            &mut m,
+            ServiceEvent::Stopping {
+                service: wide.into(),
+            },
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), wide),
+            EXEC_ICON,
+            "a drain with a live fire is 🔷 until it ends — the icon must not claim the work is over"
+        );
+        for ev in [
+            ServiceEvent::FireOk {
+                service: wide.into(),
+                elapsed: Duration::from_millis(1200),
+            },
+            ServiceEvent::Paused {
+                service: wide.into(),
+                paused: true,
+            },
+        ] {
+            fold(&mut m, ev);
+        }
+        assert_eq!(only_glyph(&view(&m, m.started), wide), STOPPED_ICON);
+
+        // Stopped **and** faulted since its arm: 🔸 wins. The decision, named: a fault outranks
+        // off — the alarm is not swallowed by the receding square, because the orange is the only
+        // left-edge cue trouble has, while off-ness is also spelled by the `Stopped` state word
+        // and the blank `Next Run`.
+        for ev in [
+            ServiceEvent::Armed {
+                service: faulty.into(),
+            },
+            ServiceEvent::FireStarted {
+                service: faulty.into(),
+            },
+            ServiceEvent::FireFailed {
+                service: faulty.into(),
+                reason: "boom".into(),
+                elapsed: Duration::from_millis(7),
+            },
+        ] {
+            fold(&mut m, ev);
+        }
+        assert_eq!(only_glyph(&view(&m, m.started), faulty), WARN_ICON);
+        for ev in [
+            ServiceEvent::Stopping {
+                service: faulty.into(),
+            },
+            ServiceEvent::Paused {
+                service: faulty.into(),
+                paused: true,
+            },
+        ] {
+            fold(&mut m, ev);
+        }
+        assert!(
+            m.cards
+                .iter()
+                .any(|c| c.name == faulty && c.badge == Badge::Stopped && c.faulted_since_arm),
+            "the fixture really is stopped *and* faulted",
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), faulty),
+            WARN_ICON,
+            "a fault outranks off — the alarm is not swallowed by the receding square",
+        );
+
+        // A crash is breakage, not off-ness: it keeps 🔸. The operator acts differently on the
+        // two, so the icon must not conflate them.
+        fold(
+            &mut m,
+            ServiceEvent::Crashed {
+                service: clean.into(),
+                reason: "init failed: boom".into(),
+                poisoned: false,
+            },
+        );
+        let crashed = only_glyph(&view(&m, m.started), clean);
+        assert_eq!(crashed, WARN_ICON, "a crashed service reads as broken");
+        assert_ne!(crashed, STOPPED_ICON, "…not as switched off");
+    }
+
+    #[test]
+    fn the_off_square_reaches_every_service_surface() {
+        // Both default-icon spellings are covered: the literal 🔹 a current daemon sends, and the
+        // older daemon's blank wire value.
+        let mut m = namespaced();
+        m.cards[0].icon = DEFAULT_ICON.to_string(); // a current daemon resolves the default
+        m.cards[2].icon = String::new(); // an older daemon's `#[serde(default)]` blank
+        for name in ["afkd::self_develop", "afkd::宽字符服务_夜间构建"] {
+            for ev in [
+                ServiceEvent::Stopping {
+                    service: name.into(),
+                },
+                ServiceEvent::Paused {
+                    service: name.into(),
+                    paused: true,
+                },
+            ] {
+                m.apply(ev, m.started);
+            }
+        }
+
+        // (a) the grouped list, both icon spellings.
+        assert_eq!(
+            only_glyph(&view(&m, m.started), "afkd::self_develop"),
+            STOPPED_ICON,
+            "the resolved-🔹 card stops to ◾"
+        );
+        assert_eq!(
+            only_glyph(&view(&m, m.started), "afkd::宽字符服务_夜间构建"),
+            STOPPED_ICON,
+            "the blank-icon card stops to ◾ through the same fallback"
+        );
+        // The armed, idle sibling on the same board still wears 🔹 — the column now answers
+        // "is anything switched off?" precisely because the two differ.
+        assert_eq!(
+            only_glyph(&view(&m, m.started), "afkd::afkd_selfdev"),
+            DEFAULT_ICON
+        );
+
+        // (b) flat view — same cards, qualified spelling, no group header.
+        m.apply_intent(crate::model::UiIntent::FlatToggle);
+        let flat = view(&m, m.started);
+        assert!(
+            !flat
+                .rows
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Group { .. })),
+            "flat view carries no group header"
+        );
+        assert_eq!(only_glyph(&flat, "afkd::self_develop"), STOPPED_ICON);
+        assert_eq!(only_glyph(&flat, "afkd::宽字符服务_夜间构建"), STOPPED_ICON);
+        m.apply_intent(crate::model::UiIntent::FlatToggle);
+
+        // (c) the run view's pinned header, through the shared `service_row` seam — and its
+        // ◾ still leads the cell at column 0, exactly as the list row's does after its indent.
+        for card in m.cards.iter().filter(|c| c.badge == Badge::Stopped) {
+            let header = service_row(&m, card, "", NameStyle::Qualified, m.started);
+            assert!(
+                header.service.starts_with(STOPPED_ICON),
+                "the pinned header leads with ◾: {:?}",
+                header.service
+            );
+            assert_eq!(
+                header.service,
+                format!("{STOPPED_ICON} {}", card.name),
+                "the header is the switched-off glyph then the qualified name",
+            );
+            // …and it is the *same* glyph the list row shows — the two surfaces read one
+            // `service_row` seam (cell-for-cell parity is pinned by
+            // `split_header_row_equals_the_list_row_for_the_same_service`).
+            assert_eq!(only_glyph(&view(&m, m.started), &card.name), STOPPED_ICON);
+        }
+    }
+
+    #[test]
+    fn stopping_a_service_moves_no_column() {
+        // ◾ is the same 2-cell width class as 🔹, so switching a service off must not
+        // reflow anything — not the content-fit `Service` column, not any row's measured cell,
+        // and not the peek gutter's reserved advance (which hangs the `▏` body bar off the
+        // parent icon's last cell). Snapshot all three over a *peeked* card carrying adversarial
+        // peek content (wide-CJK label, long detail), stop it through the real folds, and assert
+        // every measurement is identical.
         use unicode_width::UnicodeWidthStr;
-        // (badge, in-flight, faulted_since_arm) → the diamond it renders, one per 2×2 cell — the
-        // health slot drives the per-arm flag the icon reads, not the cumulative `fail` counter.
+        let mut m = peeked_service_detail(
+            "日本語のラベル",
+            "/home/marisa/Projects/afkd/crates/tui/src/layout.rs --check --very-long-flag",
+        );
+        park(&mut m); // a bare seed is `Starting` (large 🔷); this test is about the parked pair
+                      // (column width, per-row cell widths, the peek bar's display column)
+        let measure = |m: &DashboardModel| -> (u16, Vec<u16>, usize) {
+            let v = list_view_stock(m, m.started);
+            let bar = v
+                .rows
+                .iter()
+                .find(|r| matches!(r.kind, RowKind::Peek { .. }))
+                .expect("the peek row renders");
+            let bar_col = UnicodeWidthStr::width(
+                &bar.service[..bar
+                    .service
+                    .find('▏')
+                    .expect("the peek carries its body bar")],
+            );
+            (
+                v.service_content_width,
+                v.rows
+                    .iter()
+                    .map(crate::shell::service_cell_content_width)
+                    .collect(),
+                bar_col,
+            )
+        };
+        let before = measure(&m);
+        assert_eq!(
+            only_glyph(&list_view_stock(&m, m.started), "svc"),
+            DEFAULT_ICON,
+            "the fixture starts armed and idle"
+        );
+        for ev in [
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+        ] {
+            m.apply(ev, m.started);
+        }
+        assert_eq!(
+            only_glyph(&list_view_stock(&m, m.started), "svc"),
+            STOPPED_ICON,
+            "…and really did stop"
+        );
+        assert_eq!(
+            measure(&m),
+            before,
+            "stopping a service moves no column: the ◾ has the 🔹's advance",
+        );
+    }
+
+    #[test]
+    fn every_status_glyph_measures_two_cells() {
+        // AC: the size/color/shape flips must not shift column-width math — 🔹🔸🔷🔶 and the ◾
+        // switched-off square are all the same 2-cell emoji width class, so a member's name lands
+        // at display column 6 whichever the card wears (mirroring
+        // `a_member_name_sits_right_of_its_group_name`, which pins the clean 🔹 case). A future
+        // glyph swap that changed width would silently reflow `service_col_width` and the whole
+        // tree.
+        use unicode_width::UnicodeWidthStr;
+        // (badge, in-flight, faulted_since_arm) → the glyph it renders, one per 2×2 cell plus the
+        // stopped refinement — the health slot drives the per-arm flag the icon reads, not the
+        // cumulative `fail` counter.
         let cases = [
             (Badge::Idle, false, false, DEFAULT_ICON),
             (Badge::Idle, false, true, WARN_ICON),
             (Badge::Busy, true, false, EXEC_ICON),
             (Badge::Busy, true, true, EXEC_WARN_ICON),
+            (Badge::Stopped, false, false, STOPPED_ICON),
         ];
         for (badge, in_flight, faulted, want) in cases {
             let mut m = grouped();
@@ -2678,7 +3044,7 @@ mod tests {
             assert_eq!(
                 UnicodeWidthStr::width(prefix),
                 6,
-                "a {want} member name still lands at col 6 — all four diamonds measure 2 cells",
+                "a {want} member name still lands at col 6 — every status glyph measures 2 cells",
             );
         }
     }
@@ -4866,7 +5232,7 @@ mod tests {
         // non-ASCII, namespace-qualified name.
         for (badge, faulted, want_icon) in [
             (Badge::Idle, false, DEFAULT_ICON),
-            (Badge::Stopped, false, DEFAULT_ICON),
+            (Badge::Stopped, false, STOPPED_ICON), // the footer follows the row it describes
             (Badge::Crashed, false, WARN_ICON),
             (Badge::Idle, true, WARN_ICON),
             (Badge::Starting, false, EXEC_ICON),

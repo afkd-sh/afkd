@@ -533,7 +533,8 @@ the service cell (a 2-cell icon is what pushes member names past their group's
 name, so the tree indents). Omitting it defaults to 🔹, which shows as its warning
 twin 🔸 while the service has had a failed fire **or** crashed since it started
 (clearing when the fault does — the fail counter resets and the crash re-arms on
-restart); a custom icon is left alone. The value is any string,
+restart) and as ◾ while the service is stopped (trouble wins the tie: a stopped
+service that failed since it armed still shows 🔸); a custom icon is left alone. The value is any string,
 not just an emoji, and is interpolable. It is measured with
 `unicode-width`: a value with a control char, one measuring zero cells, or one
 wider than 8 display cells is a load error. Unlike the namespace, an icon is

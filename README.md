@@ -306,7 +306,11 @@ fault does — the fail counter resets and the crash re-arms on restart. So the 
 icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
 parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
 executing-failed. A crash is terminal (never executing), so it only ever shows the small
-🔸, never the large 🔶. A custom `icon` is left as chosen — never recolored or resized.
+🔸, never the large 🔶. A **stopped** service leaves the diamonds entirely and shows ◾, so
+the strip also answers "is anything switched off?" — trouble outranks off, though, so a
+stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
+draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
+left as chosen — never recolored or resized.
 
 The dashboard tree is a **third expand level** deep: a group folds to hide its members,
 and any *service* can be expanded with `Enter` / `Space` to reveal a rolling peek of its

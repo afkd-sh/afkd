@@ -1119,6 +1119,113 @@ fn top_default_icon_flips_to_warning_on_a_failed_fire() {
     );
 }
 
+/// The default-icon **switched-off** flip end-to-end (the third sibling of the color
+/// and size flips above): a stopped service leaves the diamonds entirely for ◾, so the icon strip
+/// answers "is anything switched off?" — which it could not while a stopped service and an armed,
+/// idle one both wore 🔹. Two default-icon services on one board (an `interval { every 1h }` pair
+/// that settles `Idle` and never fires) so the flip is watched *against a live control*: `x` stops
+/// the selected one over the real wire, its row repaints 🔹 → ◾ while its sibling keeps 🔹 on the
+/// same screen, and `s` starts it back to 🔹 — proving the cue rides the badge's real lifetime at
+/// the single `card_icon` chokepoint, not just in a unit view.
+#[test]
+fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service grp::stäubchen {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // The row for `name`, once the screen has one — the icon assertions read the whole line so a
+    // glyph landing on the *other* service's row can never satisfy them.
+    let row = |s: &str, name: &str| -> Option<String> {
+        s.lines()
+            .find(|l| l.contains(name))
+            .map(std::string::ToString::to_string)
+    };
+
+    let tui = attach_and_expand(dir.path());
+    // Both default-icon services arm and park: two 🔹 rows, indistinguishable — which is exactly
+    // the state the stop has to break.
+    assert!(
+        tui.wait_until(BUDGET, |s| ["svc", "stäubchen"].iter().all(
+            |n| row(s, n).is_some_and(|l| l.contains("🔹") && l.contains("Idle"))
+        )),
+        "the two armed, idle rows never both rendered 🔹; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Step off the group header onto the first member, so `x` is a *service* stop (a stop on the
+    // header would fan out to both rows and confirm through a modal) and the sibling stays armed.
+    tui.send(b"j");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("▸ 🔹 grp::svc")),
+        "the cursor never landed on the svc row; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` stops the selected `svc` over the wire; its row repaints to ◾ …
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| row(s, "svc")
+            .is_some_and(|l| l.contains("◾") && l.contains("Stopped"))),
+        "the stopped svc row never wore the ◾ switched-off square; last screen:\n{}",
+        tui.screen()
+    );
+    let screen = tui.screen();
+    let stopped = row(&screen, "svc").expect("the stopped svc row");
+    assert!(
+        !stopped.contains("🔹"),
+        "the stopped row still carries the armed-idle 🔹; line: {stopped:?}"
+    );
+    // … while its untouched sibling still reads 🔹 on the same frame: off is now distinguishable
+    // from armed-and-waiting at a glance, which is the whole point of the glyph.
+    let armed = row(&screen, "stäubchen").expect("the sibling row");
+    assert!(
+        armed.contains("🔹") && !armed.contains("◾"),
+        "the untouched sibling should still read 🔹; line: {armed:?}"
+    );
+
+    // `s` starts it back: the square is not sticky — it rides the badge, and a re-armed service
+    // is an armed, idle one again.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| row(s, "svc")
+            .is_some_and(|l| l.contains("🔹") && !l.contains("◾"))),
+        "the restarted svc row never went back to 🔹; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The default-icon **size** flip end-to-end: a
 /// default-icon service *grows* its diamond to the large 🔷 while it is executing service code,
 /// and shrinks back once parked — so the leftmost icon strip alone shows what is running. A

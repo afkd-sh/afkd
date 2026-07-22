@@ -7371,10 +7371,10 @@ mod tests {
             .find(|line| line.contains("reindex"))
             .expect("the unseeded target renders on some row");
         assert!(
-            !["🔹", "🔸", "🔷", "🔶"]
+            !["🔹", "🔸", "🔷", "🔶", "◾"]
                 .iter()
                 .any(|d| reindex_row.contains(d)),
-            "a target absent from model.cards renders bare, no diamond: {reindex_row:?}"
+            "a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
         );
         assert!(
             screen.contains("y fire") && screen.contains("n cancel"),
@@ -7483,10 +7483,10 @@ mod tests {
                 .find(|line| line.contains("reindex"))
                 .expect("the unseeded target renders on some row");
             assert!(
-                !["🔹", "🔸", "🔷", "🔶"]
+                !["🔹", "🔸", "🔷", "🔶", "◾"]
                     .iter()
                     .any(|d| reindex_row.contains(d)),
-                "{verb:?}: a target absent from model.cards renders bare: {reindex_row:?}"
+                "{verb:?}: a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
             );
         }
     }
