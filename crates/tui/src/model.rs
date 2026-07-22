@@ -571,10 +571,9 @@ impl CardModel {
         }
     }
 
-    /// Whether this card has a fire a forced shutdown would interrupt — the shared predicate
-    /// behind [`in_flight_count`](DashboardModel::in_flight_count) and
-    /// [`in_flight_services`](DashboardModel::in_flight_services), so the two can never
-    /// drift. A fire is live iff `in_flight_since.is_some()` (set with `Badge::Busy` at
+    /// Whether this card has a fire a forced shutdown would interrupt — the card-level
+    /// predicate behind [`in_flight_count`](DashboardModel::in_flight_count).
+    /// A fire is live iff `in_flight_since.is_some()` (set with `Badge::Busy` at
     /// `FireStarted`, cleared by `FireOk`/`FireFailed`); a card being stopped **mid-fire**
     /// keeps that stamp while it wears `Badge::Stopping`, so it still counts. An
     /// idle/armed card stopped without ever firing has `in_flight_since == None` and is
@@ -2032,22 +2031,6 @@ impl DashboardModel {
         self.ui.expanded = view.expanded.iter().cloned().collect();
         self.ui.peeked = view.peeked.iter().cloned().collect();
         self.ui.flat = view.flat;
-    }
-
-    /// The names of every still-in-flight service, in config order — the work a forced
-    /// shutdown would interrupt. Counts a card whose
-    /// fire is live *and* whose badge is `Busy` **or** `Stopping`: a service stopped
-    /// mid-fire is still draining an agent a forced shutdown would interrupt. Mirrors
-    /// [`in_flight_count`](Self::in_flight_count) at the name level via the shared
-    /// [`is_in_flight`](CardModel::is_in_flight) predicate, so the two never drift.
-    /// **No production reader**: the count twin is rendered, the name list is not — only
-    /// this module's tests read it. A change decides whether the force-quit confirm
-    /// names the services or this is ripped out.
-    pub fn in_flight_services(&self) -> impl Iterator<Item = &str> {
-        self.cards
-            .iter()
-            .filter(|c| c.is_in_flight())
-            .map(|c| c.name.as_str())
     }
 
     /// How many services are still **in-flight** — the drain count the quitting header
@@ -9920,9 +9903,9 @@ mod tests {
     }
 
     #[test]
-    fn in_flight_services_names_the_busy_cards() {
-        // The drain source: the names of every busy (in-flight) service, in config
-        // order — the work a forced shutdown would interrupt.
+    fn in_flight_count_counts_every_busy_card() {
+        // The drain count folds *every* busy (in-flight) service, not just the first —
+        // the work a forced shutdown would interrupt.
         let mut m = five();
         m.apply(
             ServiceEvent::FireStarted {
@@ -9936,8 +9919,7 @@ mod tests {
             },
             Instant::now(),
         );
-        let names: Vec<_> = m.in_flight_services().collect();
-        assert_eq!(names, vec!["deploy_stage", "poll_inbox"]);
+        assert_eq!(m.in_flight_count(), 2);
     }
 
     #[test]
@@ -9959,8 +9941,6 @@ mod tests {
         );
         assert_eq!(card(&m, "svc").badge, Badge::Stopping);
         assert_eq!(m.in_flight_count(), 1);
-        let names: Vec<_> = m.in_flight_services().collect();
-        assert_eq!(names, vec!["svc"]);
     }
 
     #[test]
@@ -9984,7 +9964,6 @@ mod tests {
         assert_eq!(card(&m, "svc").badge, Badge::Stopping);
         assert!(card(&m, "svc").in_flight_since.is_none());
         assert_eq!(m.in_flight_count(), 0);
-        assert_eq!(m.in_flight_services().count(), 0);
     }
 
     #[test]
