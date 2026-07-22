@@ -299,7 +299,7 @@ pub struct CardModel {
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
-    // retained for ADR-0027 log capture (the `o` log view surfaces it)
+    // folded from `StepEntered` / faults; kept as model state — no TUI view renders it today
     pub breadcrumb: String,
     /// Total fires observed (ok + fail).
     pub fires: u64,
@@ -2517,11 +2517,13 @@ impl DashboardModel {
         self.ui.list_content_width
     }
 
-    /// Stamp the client's civil clock, called by the shell each frame in `draw_list` (right
-    /// after [`set_list_content_width`](Self::set_list_content_width)) so the activity-peek
-    /// renderer measures a **running** node's ticking TOOK against a fresh `now` — the list
-    /// twin of `draw_tree`'s `tree_now` hand-off. The model holds no clock; this is the data
-    /// hand-off that keeps the pure core deterministic.
+    /// Stamp the client's civil clock, called each frame by whichever draw path runs: the list
+    /// view's `draw_list` (right after
+    /// [`set_list_content_width`](Self::set_list_content_width)) and the run view's `draw_split`.
+    /// The held stamp lets the activity-peek renderer measure a **running** node's ticking TOOK
+    /// against a fresh `now`; in the run view the same stamp is threaded into the tree pane's
+    /// ticking TOOK and the header's liveness/elapsed cells. The model holds no clock; this is the
+    /// data hand-off that keeps the pure core deterministic.
     pub(crate) fn set_civil_now(&mut self, now: StampTime) {
         self.ui.list_civil_now = Some(now);
     }
@@ -3746,9 +3748,8 @@ impl DashboardModel {
                 if let Some(card) = self.card_mut(&service) {
                     // A swallowed trigger/service diagnostic — NOT a fire, and NOT a
                     // crash: `fires`/`fail` and the service **state** are untouched. It is
-                    // a transient fault surfaced only via the Errors count + breadcrumb +
-                    // "last error" line, so a non-fire trigger error never masquerades as
-                    // a state change.
+                    // a transient fault surfaced only via the Errors count + the "last error"
+                    // line, so a non-fire trigger error never masquerades as a state change.
                     card.errors += 1;
                     card.breadcrumb.clone_from(&reason);
                     // Record the fault reason for the info view's "last error" line (ADR-0030).

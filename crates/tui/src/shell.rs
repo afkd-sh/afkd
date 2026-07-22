@@ -612,7 +612,7 @@ impl Shell {
         let term_w = size.width;
         // Stamp the full list content width before laying out, so the activity-peek renderer
         // budgets each full-width line against the region the overpaint fills (mirrors
-        // `draw_log`'s `set_log_content_width`). Pure column math, so the budget and the drawn
+        // `draw_split`'s `set_log_content_width`). Pure column math, so the budget and the drawn
         // width agree and the right-flushed rail lands on the last content column.
         model.set_list_content_width(list_content_width(term_w));
         // Stamp the civil clock too, so the activity-peek rail measures a running node's ticking
@@ -1186,7 +1186,7 @@ const PANE_TITLE_ROWS: u16 = TITLE_ROWS;
 /// The resolved geometry of the combined run view's four bands (ADR-0071), computed once
 /// from the terminal `area` + the wrapped `footer_h`, so the viewport stamps
 /// ([`draw_split`](Shell::draw_split)) and the render layout ([`render_split`]) read one
-/// source — the `draw_tree`/`draw_log` "measure the geometry you draw" discipline. The body
+/// source — the `draw_split` "measure the geometry you draw" discipline. The body
 /// between the header band ([`TITLE_ROWS`]) and the pinned footer splits 50/50 into the tree
 /// pane over the log pane; each pane reserves a single [`PANE_TITLE_ROWS`] title row, leaving
 /// `*_body_h` rows for its content and `*_content_w` cols after the 1-col scrollbar gutter.
@@ -1322,7 +1322,7 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect, focus
 /// detail [`Section`]s laid out across the body as a grid of **bordered panels** (the k9s/lazygit
 /// look — the card's stop-wasting-width ask), and a pinned footer of info-view keys — no *outer*
 /// frame (the panels are inset from the perimeter by a horizontal body margin).
-/// Mirrors [`render_log`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
+/// Mirrors [`render_list`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
 /// — title + blank spacer — the footer a `Constraint::Length` chunk; the body flexes via
 /// `Constraint::Min(0)`) but has no scrollbar gutter — the info view is a static detail page.
 ///
@@ -1520,15 +1520,15 @@ fn section_body_lines(
     lines
 }
 
-/// Render the neutral [`TreeView`] into the frame (ADR-0068): a pinned title line, the
-/// visible run-tree rows — each a **single** full-width line of `gutter label … OUT TOOK
-/// ST` spans (the OUT/TOOK/ST metadata rail right-flushed after a pad) — and a pinned
-/// footer of tree-view keys. Mirrors [`render_log`]'s pinning discipline (title/footer
-/// `Constraint::Length`, body flexing via `Constraint::Min(0)`) *and* its content + 1-col
-/// scrollbar gutter split (`░` track / `█` thumb, the shared [`crate::scrollbar`] helper,
-/// hidden when the tree fits). Each row is one full-width `Line` so the rail sits
-/// flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
-/// (`ST` the only colour) come from [`status_style`]/[`out_style`]/[`took_style`].
+/// Render the **tree pane** of the combined run view (ADR-0071) into `area`: a focus-styled
+/// `Tree` pane title, then the visible run-tree rows — each a **single** full-width line of
+/// `gutter label … OUT TOOK ST` spans (the OUT/TOOK/ST metadata rail right-flushed after a
+/// pad). Mirrors [`render_log_pane`]'s pinning discipline (title `Constraint::Length`, body
+/// flexing via `Constraint::Min(0)`) *and* its content + 1-col scrollbar gutter split (`░`
+/// track / `█` thumb, the shared [`crate::scrollbar`] helper, hidden when the tree fits); the
+/// split renders the one footer, not the pane. Each row is one full-width `Line` so the rail
+/// sits flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
+/// (`ST` the only colour) come from [`status_style`] (ST) and [`rail_cell_style`] (OUT/TOOK).
 fn render_tree_pane(
     frame: &mut ratatui::Frame,
     view: &TreeView,
@@ -2435,7 +2435,7 @@ const FOOTER_BODY_FLOOR: u16 = 3;
 const TITLE_ROWS: u16 = 2;
 
 /// The wrapped footer rows the shell renders — the single source of truth for footer
-/// geometry, shared by all four render fns and by [`draw_log`]'s viewport stamp so the
+/// geometry, shared by all four render fns and by [`draw_split`](Shell::draw_split)'s viewport stamp so the
 /// stamped body height and the drawn footer height cannot disagree. [`legend::wrap_hints`]
 /// to the terminal width (the wrap math lives in the pure `legend` module), then cap to
 /// `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1) so a footer can never eat past the
@@ -2459,14 +2459,14 @@ fn log_body_height(term_h: u16, footer_h: u16) -> usize {
     (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
 }
 
-/// The width of a log line's **content** ([`render_log`]): the terminal width minus the
+/// The width of a log line's **content** ([`render_log_pane`]): the terminal width minus the
 /// one-column scrollbar gutter on the right — no outer frame columns. Saturating, so a
 /// 0-cell terminal floors to 0. **Pure** — unit-tested without a terminal.
 fn log_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
-/// The width of a run-tree row's **content** ([`render_tree`]): the terminal width minus
+/// The width of a run-tree row's **content** ([`render_tree_pane`]): the terminal width minus
 /// the one-column scrollbar gutter on the right — the width the pure layer budgets the
 /// rail/label against, so it can never overwrite the drawn gutter. Saturating, so a
 /// 0-cell terminal floors to 0. Mirrors [`log_content_width`]. **Pure** — unit-tested
