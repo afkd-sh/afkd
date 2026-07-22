@@ -556,15 +556,15 @@ impl Meta {
     }
 }
 
-/// The client's dashboard fold state on the wire (ADR-0066 amendment): which groups are
-/// expanded and which services' activity peeks are open. Pushed inbound as a
-/// [`Frame::View`] whenever it changes and replayed on the attach
+/// The client's dashboard view state on the wire (ADR-0066 amendment): which groups are
+/// expanded, which services' activity peeks are open, and whether the overview renders
+/// flat. Pushed inbound as a [`Frame::View`] whenever it changes and replayed on the attach
 /// [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
-/// such blob in memory and never interprets it — the names are the client's identities
-/// (group **paths** like `a::b`, service **names**), and a name the config has since
-/// dropped is simply inert on the restoring client. Both fields are sorted by
-/// construction on the sending side (they come off a `BTreeSet`), so equality is a
-/// well-defined change test.
+/// such blob in memory and never interprets it — neither the names nor the flat flag — the
+/// names being the client's identities (group **paths** like `a::b`, service **names**),
+/// and a name the config has since dropped is simply inert on the restoring client. Both
+/// vectors are sorted by construction on the sending side (they come off a `BTreeSet`), so
+/// equality is a well-defined change test.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewState {
     /// The expanded group paths (absent ⇒ collapsed).
@@ -573,6 +573,17 @@ pub struct ViewState {
     /// The service names whose activity peek is open (absent ⇒ closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peeked: Vec<String>,
+    /// Whether the overview renders flat — every service a top-level row, fully qualified,
+    /// no group headers (absent ⇒ grouped, today's default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flat: bool,
+}
+
+/// Skip predicate for [`ViewState::flat`], the bool twin of the `"Vec::is_empty"` beside
+/// it: the grouped case is the default, so it stays silent on the wire and a grouped
+/// client's frame is byte-identical to one from a peer that never knew the field.
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// One service's identity and seed fields in the attach
@@ -1743,6 +1754,7 @@ mod tests {
                 "研究 · агенты 🧪::wörker".into(),
                 "top-level-service".into(),
             ],
+            flat: true,
         };
         // (a) The inbound push survives the codec whole.
         let frame = Frame::View(view.clone());
@@ -1770,11 +1782,37 @@ mod tests {
             panic!("expected a snapshot frame");
         };
         assert_eq!(view, None, "no `view` key ⇒ no daemon-held fold state");
-        // An empty blob is not spelled on the wire at all (both vecs skip when empty), so a
-        // daemon holding a fully-collapsed board sends the same short line an older one does.
+        // An empty blob is not spelled on the wire at all (both vecs skip when empty, and a
+        // grouped board skips `flat`), so a daemon holding a fully-collapsed grouped board
+        // sends the same short line an older one does.
+        let empty = to_line(&Frame::View(ViewState::default()));
         assert!(
-            !to_line(&Frame::View(ViewState::default())).contains("expanded"),
+            !empty.contains("expanded"),
             "an empty fold state carries no keys"
+        );
+        assert!(
+            !empty.contains("flat"),
+            "and a grouped board is silent about the view"
+        );
+        assert!(
+            !to_line(&Frame::View(ViewState {
+                expanded: vec!["infra".into()],
+                ..ViewState::default()
+            }))
+            .contains("flat"),
+            "a grouped board with folds is still silent about the view"
+        );
+
+        // (c2) The other half of that skew: a pre-2026-07-22 blob has no `flat` key, which
+        // decodes to grouped — today's behaviour, the right default.
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"view","expanded":["infra"]}"#).unwrap(),
+            Frame::View(ViewState {
+                expanded: vec!["infra".into()],
+                peeked: Vec::new(),
+                flat: false,
+            }),
+            "no `flat` key ⇒ the restored board is grouped"
         );
 
         // (d) The older-*daemon* skew for the push itself: a `type` a peer does not know

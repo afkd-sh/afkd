@@ -4845,6 +4845,114 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
     detach_and_drain(third, daemon2);
 }
 
+/// **Observed end to end**: the `f` flat/grouped choice is daemon-held across a
+/// re-attach exactly like the fold beside it (ADR-0066 2026-07-22 amendment) — and coming
+/// home flat does not cost the folds the client left.
+///
+/// Same two-group fixture as the fold test above (a namespaced, emoji, wide member name is
+/// what a flat row has to spell out in full). Client 1 expands `lunchbox`, opens its member's
+/// peek, then presses `f`. Client 2, **with no keys**, must show the fully-qualified
+/// `lunchbox::reports_📈_début` with **no** group header anywhere — a screen no un-attached
+/// client can paint, so the negative cannot pass vacuously — then presses `f` back to grouped.
+/// Client 3, again with no keys, is back on the grouped board with `lunchbox` still expanded,
+/// its peek still open, and `afkd` still collapsed: the flag travelled without clobbering the
+/// fold.
+#[test]
+fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
+    let dir = dir_with_config(
+        r#"
+        service afkd::prune_runs {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service lunchbox::reports_📈_début {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    // Client 1: expand `lunchbox`, open its member's peek, then flatten.
+    let first = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
+            && s.contains("⊞ 📦 lunchbox")),
+        "the two collapsed group headers never rendered on attach; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"j");
+    first.send(b"l");
+    first.send(b"j");
+    first.send(b" ");
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+            && s.contains("empty")),
+        "the member's peek never opened under the expanded group; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"f");
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")),
+        "`f` never flattened the board; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"q");
+    assert_eq!(
+        first.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the first client detaches with exit 0"
+    );
+
+    // Client 2, **no keys**: the flat board comes back with the attach snapshot — the
+    // qualified name present *and* every group header gone, in the same screen.
+    let second = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
+            && s.contains("afkd::prune_runs")
+            && !s.contains('⊞')
+            && !s.contains('⊟')),
+        "a re-attach did not restore the flat view; last screen:\n{}",
+        second.screen()
+    );
+    // …and flip back to grouped for the next client.
+    second.send(b"f");
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")),
+        "`f` never restored the grouped board; last screen:\n{}",
+        second.screen()
+    );
+    second.send(b"q");
+    assert_eq!(
+        second.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the second client detaches with exit 0"
+    );
+
+    // Client 3, **no keys**: grouped again, and the folds the flat leg carried along are all
+    // still there — `lunchbox` expanded with its peek open, `afkd` untouched.
+    let third = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        third.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
+            && s.contains("reports_📈_début")
+            && s.contains("empty")),
+        "the grouped board came back without the fold it left with; last screen:\n{}",
+        third.screen()
+    );
+    assert!(
+        third.screen().contains("⊞ 📦 afkd") && !third.screen().contains("prune_runs"),
+        "the group that was never expanded came back expanded; last screen:\n{}",
+        third.screen()
+    );
+
+    detach_and_drain(third, daemon);
+}
+
 /// **Observed end to end**: with the inline activity-peek held **open**, a real
 /// fire's trace folds into that one service's peek **in-band** — the peek renders the newest
 /// run-tree node beside the `Last Activity` cell it resets, without waiting on the 1 Hz

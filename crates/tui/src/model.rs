@@ -1478,11 +1478,12 @@ pub struct UiState {
     /// display choice read by [`build_rows`](DashboardModel::build_rows), so both the visible
     /// set and the [`expanded_rows`](DashboardModel::expanded_rows) measurement follow it.
     ///
-    /// Two things it deliberately does **not** do. It never reads or writes
-    /// [`expanded`](Self::expanded): flat view ignores the collapse set, and grouped view finds
-    /// it exactly as it left it. And unlike that set it is **not** carried in
-    /// [`view_state`](DashboardModel::view_state), so it is in-session only — a re-attach,
-    /// which reseeds the model wholesale into a fresh `UiState`, boots grouped.
+    /// It deliberately never reads or writes [`expanded`](Self::expanded): flat view ignores
+    /// the collapse set, and grouped view finds it exactly as it left it. It does, however,
+    /// travel with that set — it is carried in
+    /// [`view_state`](DashboardModel::view_state) and so is daemon-held under `afkd top` and
+    /// restored on re-attach, the coarser choice riding beside the fold rather than being
+    /// forgotten while the fold survives.
     flat: bool,
     /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
     /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
@@ -1628,10 +1629,11 @@ impl UiState {
     }
 }
 
-/// The dashboard's **fold state** lifted out of [`UiState`]: the expanded group paths and
-/// the services whose activity peek is open (ADR-0066 amendment). The one piece of UI state
-/// that leaves the client — under `afkd top` the app pushes it to the daemon on every change
-/// and restores it from the attach snapshot, so a reconnect no longer boots fully collapsed.
+/// The dashboard's **view state** lifted out of [`UiState`]: the expanded group paths, the
+/// services whose activity peek is open, and whether the overview is flat (ADR-0066
+/// amendment). The one piece of UI state that leaves the client — under `afkd top` the app
+/// pushes it to the daemon on every change and restores it from the attach snapshot, so a
+/// reconnect no longer boots fully collapsed, nor back in the grouped tree.
 ///
 /// Deliberately serde-free: `afkd-tui` carries no wire types, so the app converts to and from
 /// its own `proto::ViewState` at the seam (as it already does for the trace/log seams). Both
@@ -1643,6 +1645,8 @@ pub struct ViewState {
     pub expanded: Vec<String>,
     /// The service names whose activity peek is open (absent ⇒ closed).
     pub peeked: Vec<String>,
+    /// Whether the overview renders flat instead of grouped (`false` ⇒ grouped).
+    pub flat: bool,
 }
 
 /// How long a timed [`Flash`] stays visible before it auto-expires (R1). A single
@@ -1976,29 +1980,33 @@ impl DashboardModel {
         self.ui.disconnected = true;
     }
 
-    /// The dashboard's current fold state — the expanded groups and open peeks, in
-    /// `BTreeSet` order (ADR-0066 amendment). The app reads it after every dispatched
-    /// control and pushes it to the daemon when it differs from the last pushed value, so
-    /// the daemon can hand it back at the next attach.
+    /// The dashboard's current view state — the expanded groups and open peeks in
+    /// `BTreeSet` order, plus whether the overview is flat (ADR-0066 amendment). The app
+    /// reads it after every dispatched control and pushes it to the daemon when it differs
+    /// from the last pushed value, so the daemon can hand it back at the next attach.
     pub fn view_state(&self) -> ViewState {
         ViewState {
             expanded: self.ui.expanded.iter().cloned().collect(),
             peeked: self.ui.peeked.iter().cloned().collect(),
+            flat: self.ui.flat,
         }
     }
 
-    /// Restore a previously-pushed fold state onto a freshly-seeded model (ADR-0066
+    /// Restore a previously-pushed view state onto a freshly-seeded model (ADR-0066
     /// amendment) — the re-attach counterpart of [`view_state`](Self::view_state).
-    /// **Replaces** both sets rather than merging: every call site is a model built by the
-    /// snapshot seed moments earlier, so there is nothing to merge with.
+    /// **Replaces** all three fields rather than merging: every call site is a model built
+    /// by the snapshot seed moments earlier, so there is nothing to merge with.
     ///
     /// The names are taken verbatim and never validated against the card set: both sets are
     /// lookup-only (`is_collapsed`/`is_peeked`), so a name the config dropped between
     /// attaches is inert — it renders no row and faults nothing, and if the service comes
-    /// back its fold comes back with it.
+    /// back its fold comes back with it. Reinstating `flat` likewise never touches
+    /// `expanded`: a client that reconnects into flat view still carries the folds it left,
+    /// so toggling back to grouped lands on the same board.
     pub fn restore_view_state(&mut self, view: &ViewState) {
         self.ui.expanded = view.expanded.iter().cloned().collect();
         self.ui.peeked = view.peeked.iter().cloned().collect();
+        self.ui.flat = view.flat;
     }
 
     /// The names of every still-in-flight service, in config order — the work a forced
@@ -7430,6 +7438,7 @@ mod tests {
         m.restore_view_state(&ViewState {
             expanded: expanded.clone(),
             peeked: vec!["s1".to_string()],
+            flat: false,
         });
         m.refresh_peek();
         assert!(
@@ -7445,6 +7454,7 @@ mod tests {
         m.restore_view_state(&ViewState {
             expanded,
             peeked: Vec::new(),
+            flat: false,
         });
         m.refresh_peek();
         assert_eq!(
@@ -8235,6 +8245,26 @@ mod tests {
             view,
             "and the restored model reports the same state back for the next push"
         );
+
+        // The flat flag rides the same blob (2026-07-22 amendment): flip A flat, lift the
+        // state again, and a *third* fresh model restores into flat view — then toggles back
+        // to reproduce the grouped board A built, folds and all.
+        a.apply_intent(UiIntent::FlatToggle);
+        let flat_view = a.view_state();
+        assert_eq!(
+            (flat_view.flat, &flat_view.expanded, &flat_view.peeked),
+            (true, &view.expanded, &view.peeked),
+            "the flip changes the flag and nothing else",
+        );
+        let mut c = folded_fixture();
+        c.restore_view_state(&flat_view);
+        assert!(c.is_flat(), "the third model boots flat, not grouped");
+        c.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(
+            fold_shape(&c),
+            fold_shape(&b),
+            "and grouped again is the board the fold restore already pinned",
+        );
     }
 
     #[test]
@@ -8246,6 +8276,7 @@ mod tests {
         let known = ViewState {
             expanded: vec!["infra".into()],
             peeked: Vec::new(),
+            flat: false,
         };
         let with_ghosts = ViewState {
             expanded: vec![
@@ -8255,6 +8286,7 @@ mod tests {
                 "x".repeat(4096),
             ],
             peeked: vec!["a-service-the-config-dropped".into(), "🧪".into()],
+            flat: false,
         };
 
         let mut expected = folded_fixture();
@@ -8603,22 +8635,44 @@ mod tests {
     }
 
     #[test]
-    fn flat_is_not_carried_in_the_pushed_view_state() {
-        // The collapse/peek sets *are* daemon-held across a reconnect (ADR-0066
-        // amendment), but the flat flag deliberately is not — it is in-session only, so a
-        // re-attach (a wholesale reseed into a fresh `UiState`, restoring only `ViewState`)
-        // boots grouped.
+    fn flat_rides_the_pushed_view_state_beside_the_fold() {
+        // The flat flag is daemon-held across a reconnect just like the
+        // collapse/peek sets it sits beside (ADR-0066 2026-07-22 amendment), and restoring it
+        // never clobbers those sets — a client that reconnects into flat view still carries
+        // the folds it left, so toggling back to grouped lands on the board it left.
         let mut m = ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
-        let view = m.view_state();
+        select_row(&mut m, "service lunchbox::promo d");
+        m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
+        let (grouped_shape, grouped_view) = (fold_shape(&m), m.view_state());
+        assert!(!grouped_view.flat);
+
         m.apply_intent(UiIntent::FlatToggle);
-        assert!(m.is_flat());
-        assert_eq!(m.view_state(), view, "the flip pushes nothing new");
+        let flipped = m.view_state();
+        assert_ne!(flipped, grouped_view, "the flip is a pushable change");
+        assert!(flipped.flat);
+        assert_eq!(
+            (&flipped.expanded, &flipped.peeked),
+            (&grouped_view.expanded, &grouped_view.peeked),
+            "and it carries the untouched fold along with it",
+        );
 
         let mut fresh = ambiguous_leaves();
-        fresh.restore_view_state(&m.view_state());
-        assert!(!fresh.is_flat(), "the re-attached board boots grouped");
-        assert_eq!(fresh.view_state(), view, "but keeps the folds it was given");
+        fresh.restore_view_state(&flipped);
+        assert!(fresh.is_flat(), "the re-attached board comes back flat");
+        assert_eq!(
+            fresh.view_state(),
+            flipped,
+            "folds and flag both intact for the next push"
+        );
+
+        fresh.apply_intent(UiIntent::FlatToggle);
+        assert!(!fresh.view_state().flat, "and the flip back is pushed too");
+        assert_eq!(
+            fold_shape(&fresh),
+            grouped_shape,
+            "toggling back lands on the same expanded groups and open peek",
+        );
     }
 
     /// A post-reload config order that a reorder pass can get wrong: the

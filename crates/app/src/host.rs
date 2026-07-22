@@ -4241,6 +4241,9 @@ mod tests {
                 "a-group-the-config-dropped".into(),
             ],
             peeked: vec!["web".into()],
+            // The daemon stores the blob opaquely, the flat flag included: it neither reads
+            // nor rewrites it, so a client that pushed flat gets flat back.
+            flat: true,
         };
 
         let mut first = TestClient::connect(&path);
@@ -4268,6 +4271,7 @@ mod tests {
         let overwritten = proto::ViewState {
             expanded: vec!["afkd".into()],
             peeked: Vec::new(),
+            flat: false,
         };
         second.send(&Frame::View(overwritten.clone()));
         wait_until(|| lock(&host.shared).view_state.as_ref() == Some(&overwritten));

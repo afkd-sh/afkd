@@ -1692,23 +1692,25 @@ fn seed_from_snapshot(
     model
 }
 
-/// Convert the model's fold state to its wire twin (ADR-0066 amendment) — the client-side
+/// Convert the model's view state to its wire twin (ADR-0066 amendment) — the client-side
 /// half of the `afkd-tui`/`proto` seam, beside [`trace_to_engine`]'s inverse pair. Both
 /// vectors arrive in `BTreeSet` order, which the wire preserves.
 fn view_to_wire(view: &ViewState) -> proto::ViewState {
     proto::ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
+        flat: view.flat,
     }
 }
 
-/// Convert a wire fold state to the model's — the inverse of [`view_to_wire`]. The names are
+/// Convert a wire view state to the model's — the inverse of [`view_to_wire`]. The names are
 /// carried verbatim: the daemon never validates them against its service set, and the model
 /// treats an unknown one as inert.
 fn view_from_wire(view: &proto::ViewState) -> ViewState {
     ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
+        flat: view.flat,
     }
 }
 
@@ -3136,6 +3138,7 @@ mod tests {
                 "lunchbox::reports_📈_début".into(),
                 "a_service_the_config_dropped".into(),
             ],
+            flat: false,
         };
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -3223,17 +3226,82 @@ mod tests {
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: Vec::new(),
+                    flat: false,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: vec!["a".into()],
+                    flat: false,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: Vec::new(),
                     peeked: vec!["a".into()],
+                    flat: false,
                 }),
             ],
             "one push per real fold change, none for a selection move",
+        );
+    }
+
+    #[test]
+    fn a_flat_toggle_pushes_the_view_state() {
+        // The 2026-07-22 amendment's push half: `f` is a pure `UiIntent`, not a dispatched
+        // *control*, so this pins that it still reaches the change-detected push — in both
+        // directions, and without dropping the fold it flipped away from. Over a realistic
+        // group whose members are the wide/emoji and long names a flat board has to spell out
+        // in full.
+        let mut model = grouped_model(vec![
+            card("lunchbox::reports_📈_début", Badge::Idle),
+            card(
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                Badge::Busy,
+            ),
+        ]);
+        let mut last_view = ViewState::default();
+        let mut recorded: Vec<Frame> = Vec::new();
+        {
+            let mut writer = |frame: &Frame| -> io::Result<()> {
+                recorded.push(frame.clone());
+                Ok(())
+            };
+            let mut press = |control: Control, model: &mut DashboardModel| {
+                dispatch_top_control(
+                    Ok(control),
+                    model,
+                    &mut writer,
+                    Instant::now(),
+                    &mut last_view,
+                )
+            };
+            // Build a fold worth carrying (the group open, a member peeked), then flip flat
+            // and back — a selection move in between still writes nothing.
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::SelectDown), &mut model);
+            press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
+            press(Control::Intent(UiIntent::FlatToggle), &mut model);
+            press(Control::Intent(UiIntent::SelectDown), &mut model);
+            press(Control::Intent(UiIntent::FlatToggle), &mut model);
+        }
+        let fold = |flat: bool| {
+            Frame::View(proto::ViewState {
+                expanded: vec!["grp".into()],
+                peeked: vec!["lunchbox::reports_📈_début".into()],
+                flat,
+            })
+        };
+        assert_eq!(
+            recorded,
+            vec![
+                Frame::View(proto::ViewState {
+                    expanded: vec!["grp".into()],
+                    peeked: Vec::new(),
+                    flat: false,
+                }),
+                fold(false),
+                fold(true),
+                fold(false),
+            ],
+            "each `f` pushes the flag it flipped to, fold intact and no push for the move",
         );
     }
 
