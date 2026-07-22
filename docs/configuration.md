@@ -1349,7 +1349,7 @@ client and says where to attach.
 |----------------------|--------|----------------------------------------------------|
 | `listen "host[:port]"` | `bind` | the address the daemon binds its TCP endpoint on |
 | `password "…"`       | `bind` | the shared secret an attaching client must present |
-| `endpoint "ip[:port]"` | `top` | the daemon to attach to; omit for the local socket |
+| `endpoint "host[:port]"` | `top` | the daemon to attach to; omit for the local socket |
 | `password "…"`       | `top`  | the secret to present, instead of being prompted   |
 
 **The `:port` is optional on both ends and defaults to 8788.** One number backs the
@@ -1364,6 +1364,9 @@ top  { endpoint "198.51.100.39" }              # dials 198.51.100.39:8788
 configured `endpoint`. Write an explicit port when you want one — `listen
 "0.0.0.0:9000"`, `afkd top 198.51.100.39:9000` — and bracket an IPv6 address to
 give it one (`[::1]:9000`); a bare `::1` takes the default, as `[::1]:8788`.
+
+The daemon's `listen`, by contrast, wants a numeric address — it binds one, so it
+does not resolve a name.
 
 A TCP `bind` **requires** a `password`: a missing or empty one leaves the endpoint
 disabled rather than open. The single way out is the bare word `password none`,

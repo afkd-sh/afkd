@@ -179,7 +179,7 @@ struct TargetSpec {
 }
 
 /// Resolve the endpoint + stored password from the CLI arg and the client `top { }` config
-/// (ADR-0060 §6/§7). Precedence: the `<ip[:port]>` arg wins over `top { endpoint }`; the
+/// (ADR-0060 §6/§7). Precedence: the `<host[:port]>` arg wins over `top { endpoint }`; the
 /// stored password is `top { password }` regardless of the address source. Pure — the
 /// prompt-vs-stored and UDS-vs-TCP effects happen in [`run_top`].
 ///
@@ -5363,8 +5363,13 @@ mod tests {
         assert_eq!(resolved("198.51.100.39:9000"), "198.51.100.39:9000");
         assert_eq!(resolved("::1"), format!("[::1]:{DEFAULT_TOP_PORT}"));
         assert_eq!(resolved("[::1]:9000"), "[::1]:9000");
-        // A hostname is not an IP, so it is left for DNS exactly as today.
+        assert_eq!(resolved("orion"), format!("orion:{DEFAULT_TOP_PORT}"));
+        assert_eq!(
+            resolved("build-box.lan"),
+            format!("build-box.lan:{DEFAULT_TOP_PORT}")
+        );
         assert_eq!(resolved("build-box:8788"), "build-box:8788");
+        assert_eq!(resolved("build-box.lan:9000"), "build-box.lan:9000");
     }
 
     #[test]
@@ -5378,6 +5383,12 @@ mod tests {
                 addr: Some(format!("198.51.100.39:{DEFAULT_TOP_PORT}")),
                 stored_password: Some("s3cret".into()),
             }
+        );
+        // A configured hostname defaults identically — same seam, no IP-only rule.
+        let host_cfg = config_with_top(Some("orion"), Some("s3cret"));
+        assert_eq!(
+            resolve_target(None, Some(&host_cfg)).addr,
+            Some(format!("orion:{DEFAULT_TOP_PORT}"))
         );
         // Precedence is unchanged: the arg still wins, and is itself defaulted.
         assert_eq!(

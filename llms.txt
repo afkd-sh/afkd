@@ -348,15 +348,15 @@ the include tree, is an error.
 than any service. The config core recognizes the blocks but no key inside them; the
 wiring reads a small vocabulary — the `bind` host block takes `listen`
 (`host[:port]`) and `password`, and the `top` client block takes `endpoint`
-(`ip[:port]`) and `password` for attaching to a remote daemon over TCP. A local
+(`host[:port]`) and `password` for attaching to a remote daemon over TCP. A local
 `afkd top` over the per-home socket needs neither.
 
 The `:port` is optional on both ends and defaults to **8788**: `bind { listen
 "0.0.0.0" }` binds `0.0.0.0:8788`, and `afkd top 198.51.100.39` (or `top { endpoint
 "198.51.100.39" }`) dials `198.51.100.39:8788`. An IPv6 address takes the default
 the same way (`::1` ⇒ `[::1]:8788`); write it bracketed to give it an explicit port
-(`[::1]:9000`). One value, both ends — the daemon's default and the client's are the
-same number by construction.
+(`[::1]:9000`). One value, both ends — the daemon's default and the client's are
+the same number by construction.
 
 A TCP `bind` requires a `password`: a missing or empty one leaves the TCP endpoint
 disabled. The one way out is the bare word `password none`, which binds the endpoint

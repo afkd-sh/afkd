@@ -55,12 +55,12 @@ pub(crate) enum Route {
     /// (the snapshot is per-home, not per-config).
     Status,
     /// Attach the live dashboard to a running daemon (ADR-0060 §1/§7): the `afkd top`
-    /// client. Takes **one optional** positional `<ip[:port]>` — the TCP endpoint to attach
+    /// client. Takes **one optional** positional `<host[:port]>` — the TCP endpoint to attach
     /// to, its port defaulting to 8788; `None` ⇒ the local UDS (or the client
     /// `top { endpoint }` default). Takes no `--log-format` (run-only) and refuses a
     /// surplus second positional.
     Top {
-        /// The optional `<ip[:port]>` TCP endpoint; `None` ⇒ local UDS / configured default.
+        /// The optional `<host[:port]>` TCP endpoint; `None` ⇒ local UDS / configured default.
         endpoint: Option<String>,
     },
     /// Bulk-unpack every compiled-in bundled skill into `~/.afkd/skills` (ADR-0062

@@ -7,10 +7,11 @@
 //! silently disagree about which number that was.
 //!
 //! [`with_default_port`] is the one seam both sides normalize through, so
-//! "portless" means the same thing on each: a bare IP gains
-//! [`DEFAULT_TOP_PORT`], anything already carrying a port is passed through
-//! untouched. The listener and the dialer therefore agree by construction —
-//! there is a single constant, applied by a single function.
+//! "portless" means the same thing on each: an address that carries no port —
+//! a bare IP or a bare hostname — gains [`DEFAULT_TOP_PORT`], anything already
+//! carrying a port is passed through untouched. The listener and the dialer
+//! therefore agree by construction — there is a single constant, applied by a
+//! single function.
 
 use std::borrow::Cow;
 use std::net::IpAddr;
@@ -20,23 +21,23 @@ use std::net::IpAddr;
 /// subsystem, which keeps its own default).
 pub(crate) const DEFAULT_TOP_PORT: u16 = 8788;
 
-/// Normalize a dashboard TCP address, appending `:`[`DEFAULT_TOP_PORT`] when it is
-/// a bare IP address. Total and infallible — it only ever *adds* a port:
+/// Normalize a dashboard TCP address, appending `:`[`DEFAULT_TOP_PORT`] when it
+/// carries no port. Total and infallible — it only ever *adds* a port:
 ///
 /// - A bare `IpAddr` (`0.0.0.0`, `::1`) has no port by definition, so it gains the
 ///   default; IPv6 is re-joined bracketed (`[::1]:8788`) so the result parses back
 ///   as a `SocketAddr`.
-/// - Anything else is borrowed through unchanged: it already carries a port
-///   (`0.0.0.0:9000`, `[::1]:9000`), or it is a hostname or garbage, and the
-///   caller's own parse (the bind) or `connect` (the client) decides its fate.
 ///
 /// Note that an unbracketed `::1:9000` is a valid IPv6 address, so it reads as a
 /// bare host and gains the default port — RFC 3986 already requires brackets to
-/// disambiguate a v6 address from a host:port pair.
+/// disambiguate a v6 address from a host:port pair. The `IpAddr` parse running
+/// *first* is what keeps that true: every bare v6 contains a `:`, so it is judged
+/// as an address, never as a portless host.
 pub(crate) fn with_default_port(addr: &str) -> Cow<'_, str> {
     match addr.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => Cow::Owned(format!("{ip}:{DEFAULT_TOP_PORT}")),
         Ok(IpAddr::V6(ip)) => Cow::Owned(format!("[{ip}]:{DEFAULT_TOP_PORT}")),
+        Err(_) if !addr.contains(':') => Cow::Owned(format!("{addr}:{DEFAULT_TOP_PORT}")),
         Err(_) => Cow::Borrowed(addr),
     }
 }
@@ -77,6 +78,8 @@ mod tests {
             "[::1]:9000",
             "[2001:db8::1]:9000",
             "[::]:1",
+            "orion:9000",
+            "build-box.lan:8788",
         ] {
             assert_eq!(with_default_port(ported), ported);
             assert!(
@@ -87,11 +90,29 @@ mod tests {
     }
 
     #[test]
-    fn a_non_ip_string_is_left_for_the_caller() {
-        // Hostnames and garbage are not this function's business: the bind rejects
-        // them as unparseable, the client hands them to DNS. Empty included.
-        for other in ["", "myhost", "myhost:8788", "not-an-address", "1.2.3", " "] {
-            assert_eq!(with_default_port(other), other);
+    fn a_portless_hostname_gains_the_default_port() {
+        for host in [
+            "orion",
+            "build-box.lan",
+            "localhost",
+            "a-very-long-host-name.internal.example.com",
+            "1.2.3",
+            "not-an-address",
+        ] {
+            assert_eq!(
+                with_default_port(host),
+                format!("{host}:{DEFAULT_TOP_PORT}"),
+                "for `{host}`"
+            );
+        }
+        // Degenerate input takes the same rule rather than a special case: there is
+        // nothing better to dial or bind either way, and the bind's error quotes the
+        // operator's original `listen`, not this. Pinned so the reading is deliberate.
+        for degenerate in ["", " "] {
+            assert_eq!(
+                with_default_port(degenerate),
+                format!("{degenerate}:{DEFAULT_TOP_PORT}")
+            );
         }
     }
 

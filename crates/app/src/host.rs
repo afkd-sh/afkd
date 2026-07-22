@@ -261,8 +261,11 @@ pub(crate) fn parse_tcp_endpoint(
             "a `bind` block requires a `listen` address".to_string(),
         )
     })?;
-    // The `:port` is optional: a bare IP binds `DEFAULT_TOP_PORT`, the same normalization
-    // the client's address goes through, so both ends agree on what "portless" means.
+    // The `:port` is optional: a portless address binds `DEFAULT_TOP_PORT`, the same
+    // normalization the client's address goes through, so both ends agree on what
+    // "portless" means. The `SocketAddr` parse still requires a numeric address — the
+    // bind binds one address rather than resolving a name — so a hostname is refused
+    // here even though the client accepts it.
     let listen: SocketAddr = with_default_port(listen).parse().map_err(|_| {
         stamp(
             "listen",
