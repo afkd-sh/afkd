@@ -2035,7 +2035,7 @@ fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
 /// daemon with two autostart `interval { every 1h }` services (both in the `grp` namespace,
 /// both settle `Idle`); the client attaches, selects the group header
 /// (`g` → `SelectFirst`, which lands on row 0), and presses `x`. Acting on **two** services
-/// is confirm-gated (ADR-0066 amendment): the modal states `Stop 2 services` and lists both
+/// is confirm-gated (ADR-0066 amendment): the modal states `Stop 2 services?` and lists both
 /// members, an `n` cancels it with nothing reaching the wire (both stay `Idle`), and a
 /// second `x` + `y` sends **two** `Stop` commands — one per member — over the one
 /// connection. Both rows settle `Stopped`, proving N commands reach the daemon from one
@@ -2077,7 +2077,7 @@ fn top_group_key_fans_out_to_every_member() {
     tui.send(b"g");
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services")
+        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services?")
             && s.contains("y stop")),
         "`x` on the group never raised the stop confirm; last screen:\n{}",
         tui.screen()
@@ -2091,7 +2091,7 @@ fn top_group_key_fans_out_to_every_member() {
     // `n` cancels: the modal closes and both members are still running.
     tui.send(b"n");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("Stop 2 services")
+        tui.wait_until(BUDGET, |s| !s.contains("Stop 2 services?")
             && s.matches("Idle").count() >= 2),
         "`n` never dismissed the confirm with both members still Idle; last screen:\n{}",
         tui.screen()
@@ -2101,7 +2101,7 @@ fn top_group_key_fans_out_to_every_member() {
     // `Stopped` — two commands reached the daemon from one confirmed keypress.
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services")),
+        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services?")),
         "the stop confirm never re-raised; last screen:\n{}",
         tui.screen()
     );
@@ -4230,7 +4230,7 @@ fn top_trigger_key_fires_a_none_service_once() {
 /// The group-`t` fire-confirm Proof (ADR-0026): a `t` on a group of >1 idle member
 /// no longer fires on the first press — it opens a confirm modal naming exactly the services it
 /// is about to fire, and only `y` releases the fan-out. Two `none`-trigger services share the
-/// `grp` namespace; `g` selects the header, `t` raises the modal (`Fire 2 services`, both names)
+/// `grp` namespace; `g` selects the header, `t` raises the modal (`Fire 2 services?`, both names)
 /// and **neither** log exists yet (the first `t` wrote nothing); `y` fires both and the daemon
 /// runs each once (both logs appear). Proves the gate lives shell-side — an unconfirmed
 /// multi-service fire never reaches the wire — end to end. Detaches cleanly (exit 0) and the
@@ -4278,7 +4278,7 @@ fn top_group_t_confirms_then_fires_every_member() {
     tui.send(b"g");
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Fire 2 services")
+        tui.wait_until(BUDGET, |s| s.contains("Fire 2 services?")
             && s.contains("svc_one")
             && s.contains("svc_two")
             && s.contains("y fire")),

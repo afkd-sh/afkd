@@ -164,12 +164,18 @@ over >1 member, one shared body). They read as one designed system:
   is **flush** at the gutter: a note (`N skipped`), consequence prose, the hint
   legend.
 - **Title casing: Sentence case**, hyphen included — `Disconnected`, `Help`,
-  `Force-stop`, `Start 5 services`. The compound verb is spelled one way in the
+  `Force-stop`, `Start 5 services?`. The compound verb is spelled one way in the
   title and the body (`Force-stop`, never `Force stop`). Body text is Sentence
-  case prose; the hint labels stay lowercase (§1, §2).
+  case prose; the hint labels stay lowercase (§1, §2). A **confirm gate asks a
+  question**, and the question ends in `?` wherever it lands: the fan-out modal
+  asks in its title (`Start 5 services?`) because the title is its only prompt —
+  its body is a target list plus the legend; the force-stop modal keeps a plain
+  `Force-stop` title and asks in its first body line (`Force-stop 2 stuck
+  services?`), where the `stuck` qualifier fits. An accepted divergence: both
+  arms ask, one row apart.
 - **Accept label: the bare verb** — `y force` / `y fire` / `y start` / `y stop` /
   `y restart`, with `n cancel` beside it. Not `<verb> all`: the scope is already
-  stated by the title one row up (`Start 5 services`) and enumerated by the list
+  stated by the title one row up (`Start 5 services?`) and enumerated by the list
   below, and `force all` reads wrong on the force modal's legitimate single-target
   case. The bare verb is also the list footer's vocabulary (§7).
 - **Body prose: destructive-only.** Consequence sentences appear **only** where the

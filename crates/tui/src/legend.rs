@@ -144,7 +144,7 @@ pub(crate) fn assert_title_case_labels(labels: &[&str]) {
 
 /// Test-only casing guard: assert every dialog *title* in `titles` is **Sentence case** — a
 /// leading capital and no interior capitalized word (`Disconnected`, `Help`, `Force-stop`,
-/// `Start 5 services`). The counterpart of [`assert_title_case_labels`] for the popup
+/// `Start 5 services?`). The counterpart of [`assert_title_case_labels`] for the popup
 /// surfaces (`shell::render_popup`), which are prose phrases rather than field labels — see
 /// `docs/tui-style.md` §8. Scoped to titles that name no proper noun: a title interpolating
 /// a *service* name would need that word exempted, the way the label guard exempts the

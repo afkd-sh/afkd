@@ -1867,13 +1867,19 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
 }
 
 /// The shared body of an operator **fan-out** confirm (`t`/`s`/`x`/`r` over >1 member):
-/// the title `<Verb> N service(s)` whose count is authoritative, the target list capped at
+/// the title `<Verb> N service(s)?` whose count is authoritative, the target list capped at
 /// `NAME_CAP` names + a `… and N more` tail (the cap must live in the content, not be left
 /// to `Paragraph` clipping), a bare `N skipped` line when some selected members were
 /// ineligible so the shorter list doesn't read as a bug, and the `y <verb> / n cancel`
 /// legend. `verb` is the sentence-cased title word; `accept` the lower-case one the hint
 /// uses. The body opens and closes on **content**: the blank row inside each border belongs
 /// to [`render_popup`]'s `Padding`, never to a call site.
+///
+/// The title carries the **question mark** because the modal is a gate and the title is its
+/// only prompt — nothing has been sent to the daemon, and the body is a target list plus a
+/// key legend with no question in it. (The force-stop arm asks in its first body line
+/// instead, where its `stuck` qualifier fits; an accepted divergence, `docs/tui-style.md`
+/// §8.)
 fn fanout_confirm_modal<'a>(
     model: &DashboardModel,
     keys: Keys<'_>,
@@ -1903,7 +1909,7 @@ fn fanout_confirm_modal<'a>(
         Style::default(),
         color,
     ));
-    (format!("{verb} {count} {noun}").into(), lines)
+    (format!("{verb} {count} {noun}?").into(), lines)
 }
 
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
@@ -1976,7 +1982,7 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
 /// width check would miss still fails the render guard).
 ///
 /// `title` is **Sentence case** (`Disconnected` / `Help` / `Force-stop` / `Start 5
-/// services`), guarded by `legend::assert_sentence_case_titles`.
+/// services?`), guarded by `legend::assert_sentence_case_titles`.
 fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, color: bool) {
     let content_w = lines
         .iter()
@@ -7315,7 +7321,7 @@ mod tests {
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
         assert!(
-            screen.contains("Fire 2 services"),
+            screen.contains("Fire 2 services?"),
             "the title states the authoritative count, plural for two: {screen}"
         );
         assert!(
@@ -7392,22 +7398,22 @@ mod tests {
         for (verb, title, accept) in [
             (
                 ConfirmVerb::Fire { skipped: 2 },
-                "Fire 4 services",
+                "Fire 4 services?",
                 "y fire",
             ),
             (
                 ConfirmVerb::Start { skipped: 2 },
-                "Start 4 services",
+                "Start 4 services?",
                 "y start",
             ),
             (
                 ConfirmVerb::Stop { skipped: 2 },
-                "Stop 4 services",
+                "Stop 4 services?",
                 "y stop",
             ),
             (
                 ConfirmVerb::Restart { skipped: 2 },
-                "Restart 4 services",
+                "Restart 4 services?",
                 "y restart",
             ),
         ] {
@@ -7485,7 +7491,7 @@ mod tests {
             .unwrap();
         let screen = whole_buf(terminal.backend().buffer(), w, h);
         assert!(
-            screen.contains("Fire 12 services"),
+            screen.contains("Fire 12 services?"),
             "the title counts the whole eligible set: {screen}"
         );
         // The first ten render; the eleventh/twelfth are folded into the tail.
@@ -7922,14 +7928,14 @@ mod tests {
         ] {
             let one = render(verb.clone(), vec!["alpha".into()]);
             assert!(
-                one.contains(&format!("{word} 1 service"))
+                one.contains(&format!("{word} 1 service?"))
                     && !one.contains(&format!("{word} 1 services"))
                     && !one.contains("service(s)"),
                 "{word} singular: {one}"
             );
             let two = render(verb, vec!["alpha".into(), "beta".into()]);
             assert!(
-                two.contains(&format!("{word} 2 services")),
+                two.contains(&format!("{word} 2 services?")),
                 "{word} plural: {two}"
             );
         }
