@@ -15,8 +15,10 @@
 //! - **SIGHUP** → a cold config reload (ADR-0028), the signal-driven counterpart
 //!   to the TUI's `Ctrl-R`: re-read the config, reconcile against the running
 //!   set, and apply — add new services, drop removed ones, and **stage** changed
-//!   running services (marking them stale) so the operator adopts the new recipe
-//!   with `r` rather than a reload bouncing in-flight work.
+//!   ones: a *running* service is marked stale so the operator adopts the new
+//!   recipe with `r` rather than a reload bouncing in-flight work, while a
+//!   *non-running* one has nothing to protect and arms from the staged recipe on
+//!   its next start.
 //!
 //! The `afkd_quit` step (ADR-0049) drains the supervisor and exits 0 here — the
 //! same clean-shutdown path a `systemctl stop` takes. The re-launch is left to the
@@ -437,10 +439,10 @@ pub fn run_headless(
 /// confiner-presence refusal all log a notice and touch nothing running.
 ///
 /// On a real change it: inserts each added service (starting it when its resolved
-/// `autostart` is true), drains-and-re-arms each changed **running** service onto
-/// its new recipe (so the reload actually applies to it — headless has no
-/// interactive per-service `r`), reports removed services, and swaps the
-/// config-of-record. Every action is narrated to stderr for the operator.
+/// `autostart` is true), stages the new recipe onto each changed service — a **running**
+/// one keeps running on its old recipe until an `r`/restart re-arms from the staged spec,
+/// a **non-running** one is armed from it by its next `Start` — reports removed services,
+/// and swaps the config-of-record. Every action is narrated to stderr for the operator.
 // One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
 // format, client host, daemon log) — a wiring seam, not a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
@@ -549,6 +551,32 @@ fn headless_reload(
                     });
                     log_detail(&format!(
                         "Service `{name}` config changed; staged (press r to adopt)"
+                    ));
+                }
+            }
+
+            // Changed **non-running** services — the other half of `changed`. Nothing is
+            // live to protect here, so staging *is* adoption: the next `Start` arms from
+            // the spec `Restage` just wrote, and the service runs its new recipe without
+            // an operator gesture. Without this arm the parked entry keeps its boot-time
+            // spec until the daemon restarts, however many reloads pass.
+            //
+            // Keyed on the run state, not on `changed - stale`: an autostart-only flip on
+            // a **running** service is `changed` but never `stale`, and it must stay on the
+            // running path. And a parked `autostart true` service is *not* started here —
+            // a reload is not a start trigger; boot's `arm_all` is a different moment. Only
+            // `added` starts.
+            for name in &result.changed {
+                if running.contains(name) {
+                    continue;
+                }
+                if let Some(recipe) = recipes.get(name) {
+                    control.send(ServiceControl::Restage {
+                        name: name.clone(),
+                        recipe: Box::new(recipe.clone()),
+                    });
+                    log_detail(&format!(
+                        "Service `{name}` config changed; applied (takes effect on next start)"
                     ));
                 }
             }
@@ -1885,6 +1913,151 @@ mod tests {
                 .contains(&"next_fire:lun::refine:some".to_string()),
             "a reload-added service's countdown never reached the observer: {:?}",
             probe.events(),
+        );
+    }
+
+    /// A sibling service is always present so "the changed one" is picked out of a set
+    /// rather than being the whole config.
+    fn drift_fixture(autostart: bool, init: &str) -> String {
+        format!(
+            r#"
+            service infra::keeper {{
+              work_dir "/repo"
+              trigger interval {{ every "1m..3m" }}
+              run {{ run_cmd "true" }}
+            }}
+            service infra::mongo {{
+              work_dir "/repo"
+              autostart {autostart}
+              trigger interval {{ every "45s" }}
+              init {{ run_cmd "{init}" }}
+              run {{ run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }}
+            }}
+            "#
+        )
+    }
+
+    const OLD_INIT: &str = "docker start lunchbox-mongodb";
+    const NEW_INIT: &str =
+        "docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb \
+         -p 27017:27017 -d mongo:7 --replSet rs0";
+
+    /// Reload `old_src` onto `new_src` with `running` marked as the running set, and label
+    /// every supervisor command the apply path emitted (`Variant:name` — the recipe itself
+    /// is opaque trait objects). The whole bug this guards is a *missing* wire message, so
+    /// the assertion has to be over the drained channel, not over `Reconcile`'s verdicts.
+    fn reload_commands(old_src: &str, new_src: &str, running: &[&str]) -> Vec<String> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(&path, new_src).expect("write config");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        // The real running-set mutator, so the snapshot the apply path reads is built the
+        // way the daemon builds it. (A *crashed* service is the same input here: its
+        // `service_crashed` edge removes the name from this very set.)
+        for name in running {
+            reporter.service_armed(name);
+        }
+        let (control, control_rx) = control_channel();
+        let mut cor = ConfigOfRecord {
+            config: load_src(old_src),
+            ..ConfigOfRecord::default()
+        };
+        let observer = Arc::new(ReportProbe::default()) as Arc<dyn Reporter>;
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &control,
+            &reporter,
+            &observer,
+            &mut cor,
+            LogFormat::Console,
+            None,
+            &daemon,
+        );
+        drop(control);
+        control_rx
+            .into_iter()
+            .map(|req| match req.command {
+                ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
+                ServiceControl::Restage { name, .. } => format!("Restage:{name}"),
+                ServiceControl::Start { name, .. } => format!("Start:{name}"),
+                ServiceControl::Stop(name) => format!("Stop:{name}"),
+                ServiceControl::Restart { name } => format!("Restart:{name}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reload_stages_a_changed_non_running_service() {
+        // The regression: a service that drifted while it was NOT running is in `changed`
+        // and in none of `added`/`stale`/`orphaned`/`dropped`, so before the fix the apply
+        // path emitted nothing at all for it — the parked entry kept its boot-time recipe
+        // until the daemon restarted, however many reloads passed.
+        let commands = reload_commands(
+            &drift_fixture(false, OLD_INIT),
+            &drift_fixture(false, NEW_INIT),
+            &["infra::keeper"],
+        );
+        assert_eq!(
+            commands,
+            vec!["Restage:infra::mongo".to_string()],
+            "a changed non-running service must be staged onto its new recipe, and nothing else",
+        );
+    }
+
+    #[test]
+    fn a_reload_does_not_start_a_changed_non_running_autostart_service() {
+        // A reload is not a start trigger: `autostart` is honored at boot (`arm_all`) and
+        // for an `added` service, not for one that merely drifted while parked.
+        let commands = reload_commands(
+            &drift_fixture(true, OLD_INIT),
+            &drift_fixture(true, NEW_INIT),
+            &["infra::keeper"],
+        );
+        assert_eq!(
+            commands,
+            vec!["Restage:infra::mongo".to_string()],
+            "a parked `autostart true` service must be staged but never started by a reload",
+        );
+    }
+
+    #[test]
+    fn a_reload_stages_a_changed_running_service_exactly_once() {
+        // ADR-0028's never-bounce rule, plus the guard that the new non-running arm does
+        // not leak onto the running path: one `Restage`, no second one, and no
+        // `Stop`/`Start`/`Restart` on an in-flight instance.
+        let commands = reload_commands(
+            &drift_fixture(false, OLD_INIT),
+            &drift_fixture(false, NEW_INIT),
+            &["infra::keeper", "infra::mongo"],
+        );
+        assert_eq!(
+            commands,
+            vec!["Restage:infra::mongo".to_string()],
+            "a changed running service must be staged exactly once and never bounced",
+        );
+    }
+
+    #[test]
+    fn an_autostart_only_flip_on_a_running_service_stages_nothing() {
+        // Why the new arm keys on the running set rather than on `changed - stale`: an
+        // autostart-only flip is `changed` but never `stale`, so `changed - stale` would
+        // drag a *running* service into the non-running arm.
+        let commands = reload_commands(
+            &drift_fixture(false, OLD_INIT),
+            &drift_fixture(true, OLD_INIT),
+            &["infra::keeper", "infra::mongo"],
+        );
+        assert!(
+            commands.is_empty(),
+            "an autostart-only flip on a running service must stage nothing: {commands:?}",
         );
     }
 }

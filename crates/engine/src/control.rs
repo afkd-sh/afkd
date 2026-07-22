@@ -91,11 +91,12 @@ use crate::sync::StopToken;
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
-/// - [`Restage`](ServiceControl::Restage) — replace a **running** service's retained spec
-///   in place with a supplied recipe, leaving its run state untouched (no stop, no re-arm).
-///   The running instance keeps arming off its old recipe until the operator's next
+/// - [`Restage`](ServiceControl::Restage) — replace a service's retained spec in place
+///   with a supplied recipe, leaving its run state untouched (no stop, no re-arm).
+///   A **running** instance keeps arming off its old recipe until the operator's next
 ///   `Restart` binds the staged one (ADR-0028 cold reload — a changed running service is
-///   *staged*, not bounced). A no-op on an unknown name.
+///   *staged*, not bounced); a **stopped** entry has nothing to protect, so its next
+///   `Start` arms straight from the staged spec. A no-op on an unknown name.
 ///
 /// **Not `Clone`/`PartialEq`/`Eq`/derived-`Debug`:** a [`SupervisedService`] carries
 /// trait objects (its trigger/runner/clock/sink), so the enum cannot derive those. A

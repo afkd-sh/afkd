@@ -216,6 +216,182 @@ fn a_reload_command_over_the_socket_reconciles_config() {
 }
 
 #[test]
+fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
+    // The regression this change fixes, observed end to end: a reload that changes a service
+    // which is **not running** must actually stage the new recipe, so the next `start` runs
+    // the NEW steps. Before the fix the apply path iterated only `added` and `stale` (the
+    // *running* subset), so a parked entry kept its boot-time recipe until the daemon
+    // restarted — while the summary still claimed the change landed.
+    //
+    // Asserting on the *markers* the executed commands touch, not on a wire message, is the
+    // point: the bug is that no wire message was ever emitted.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    // v1: `b` parked with a run that would touch `b.v1`; `c` autostarts into an `init` that
+    // records `c.boot` then faults, so its entry parks Stopped and its `run` never fires.
+    let v1 = format!(
+        "{}\n{}",
+        guarded_service("a"),
+        r#"service b {
+             autostart false
+             trigger interval { every 100ms }
+             run { if run_cmd "test ! -f b.v1" { run_cmd "touch b.v1" } }
+           }
+           service c {
+             autostart true
+             trigger interval { every 100ms }
+             init {
+               run_cmd "touch c.boot"
+               run_cmd "false"
+             }
+             run { if run_cmd "test ! -f c.v1" { run_cmd "touch c.v1" } }
+           }"#
+    );
+    // v2: both drift — `b`'s `run` now touches `b.v2`, and `c`'s `init` succeeds (recording
+    // `c.init2`) so its `run` can reach `c.v2`.
+    let v2 = format!(
+        "{}\n{}",
+        guarded_service("a"),
+        r#"service b {
+             autostart false
+             trigger interval { every 100ms }
+             run { if run_cmd "test ! -f b.v2" { run_cmd "touch b.v2" } }
+           }
+           service c {
+             autostart true
+             trigger interval { every 100ms }
+             init { run_cmd "touch c.init2" }
+             run { if run_cmd "test ! -f c.v2" { run_cmd "touch c.v2" } }
+           }"#
+    );
+
+    let dir = dir_with_config(&v1);
+    let child = spawn_headless(dir.path(), &[]);
+
+    // The barrier: `a` fired (the supervisor is up) and `c`'s faulting `init` ran (so `c`
+    // is parked crashed, not merely slow to arm).
+    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
+    let c_crashed = wait_for(&dir.path().join("c.boot"), Duration::from_secs(10));
+    assert!(a_fired, "service `a` must fire before the reload");
+    assert!(
+        c_crashed,
+        "service `c`'s init must run (and fault) before the reload"
+    );
+
+    write_sibling(dir.path(), "afkd.conf", &v2);
+
+    let socket = dir.path().join(".afkd").join("sock");
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds the control socket"
+    );
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+    let mut snapshot = String::new();
+    reader.read_line(&mut snapshot).unwrap();
+    assert!(
+        snapshot.contains(r#""type":"meta""#),
+        "a seed snapshot follows the welcome: {snapshot}"
+    );
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"reload\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    // Sync on the reload's own broadcast: the applied arm emits it *after* every
+    // `control.send`, and a `start` travels the same control channel the `Restage` went
+    // down, so this barrier makes "staged" strictly precede "started" instead of racing it.
+    let mut reloaded = false;
+    for _ in 0..64 {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line.contains(r#""meta":"reloaded""#) {
+                    reloaded = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(reloaded, "the daemon must broadcast the reload verdict");
+
+    // Start the parked service: it must run the NEW recipe.
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"start\",\"service\":\"b\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let b_v2 = wait_for(&dir.path().join("b.v2"), Duration::from_secs(10));
+
+    // A reload is not a start trigger: `c` is `autostart true` and changed while parked,
+    // and by now `b` has been through a full arm+fire, so a reload-driven start of `c`
+    // would have left its new `init` marker behind.
+    let c_started_by_reload = dir.path().join("c.init2").exists();
+
+    // Start the crashed service: same result — the crashed and stopped axes must not
+    // diverge.
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"start\",\"service\":\"c\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let c_v2 = wait_for(&dir.path().join("c.v2"), Duration::from_secs(10));
+    let b_v1 = dir.path().join("b.v1").exists();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        b_v2,
+        "starting a **stopped** service after a reload must run its NEW run body; stderr=\n{stderr}"
+    );
+    assert!(
+        !b_v1,
+        "the superseded run body must never execute again; stderr=\n{stderr}"
+    );
+    assert!(
+        c_v2,
+        "starting a **crashed** service after a reload must run its NEW init+run; stderr=\n{stderr}"
+    );
+    assert!(
+        !c_started_by_reload,
+        "the reload itself must not start a parked `autostart true` service; stderr=\n{stderr}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
+    );
+
+    // The `changed` count keeps its meaning (both non-running drifts still count), and the
+    // new detail line names what actually happened to them.
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    assert!(
+        log.contains("Config reloaded: 2 changed"),
+        "the reload summary still counts both changed services: {log}"
+    );
+    assert!(
+        log.contains("Service `b` config changed; applied (takes effect on next start)"),
+        "the non-running detail line says the change was applied, not staged for an `r`: {log}"
+    );
+}
+
+#[test]
 fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // ADR-0059 (firehose split): under a daemon — stdout is a journald pipe, not a
     // terminal — a `run_agent`'s decoded turn-by-turn output goes to that fire's
@@ -385,7 +561,11 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     );
     signal_child(&child, libc::SIGHUP);
 
-    // A parked add has no marker to wait on, so poll `afkd status` until `c` lands.
+    // A parked add has no marker to wait on, so poll `afkd status` until the reload has
+    // landed. The barrier is **both** halves of the apply — `c` seeded *and* `d` purged —
+    // because they happen at different points of one reload (the added loop seeds `c`
+    // before the dropped loop purges `d`), so waiting on `c` alone can snapshot a
+    // half-applied reload and read a `d` that is about to go.
     let status = || {
         let out = std::process::Command::new(bin_path())
             .env("HOME", dir.path())
@@ -397,7 +577,9 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut stdout = status();
-    while !status_lists(&stdout, "c") && std::time::Instant::now() < deadline {
+    while (!status_lists(&stdout, "c") || status_lists(&stdout, "d"))
+        && std::time::Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(50));
         stdout = status();
     }
