@@ -82,6 +82,14 @@ use common::*;
 /// test binary's own timeout, rather than hanging.
 const BUDGET: Duration = Duration::from_secs(10);
 
+/// A **sub-heartbeat** budget for the one assertion that must catch a paint the 1 Hz heartbeat
+/// would otherwise mask (`top_tcp_attach_paints_the_restored_peek_before_the_heartbeat`). The
+/// client's first heartbeat fires at `attach + 1s` (`Shell::enter` anchors the bucket), so a
+/// window that closes comfortably below 1s cannot be satisfied by the heartbeat — only by the
+/// backfill painting itself promptly. Kept well under 1s (margin ≈ 300 ms) so the bug's
+/// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
+const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
+
 /// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/sock`).
 fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(".afkd").join("sock")
@@ -1903,6 +1911,99 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
         screen.contains("wedge") && indented("echo PRE") && indented("cat wedge"),
         "the served leaves must hang off their backfilled `run_workflow` ancestor, not re-root \
          as bare leaves; screen:\n{screen}",
+    );
+
+    release_wedge(&fifo);
+    detach_and_drain(remote, daemon);
+}
+
+/// A remote attach whose snapshot **restores an open peek**
+/// must paint that peek's backfilled contents on the **first painted frame** — not up to a
+/// heartbeat (≈1s) later, the reported defect. The data was never late (the burst folds into
+/// the model within ms of attach); the *paint* was, because the `Frame::Backfill` burst was
+/// classified as ordinary `Coalesced` telemetry, which paints only in the run view — so on the
+/// overview, where an attach lands, a restored peek sat on its `empty` placeholder until the
+/// 1 Hz heartbeat rolled.
+///
+/// Two homes over TCP, and **no keypress on the observed client** (a key would force
+/// `pending_redraw` and mask the defect). A *primer* client opens `busy`'s inline peek and
+/// detaches, pushing `ViewState{expanded:{grp}, peeked:{grp::busy}}` to the daemon (ADR-0066),
+/// which holds it. The observed client then attaches and its snapshot restores that open peek
+/// with no interaction. The daemon is quiescent — the fire is parked on `cat wedge.fifo`, so
+/// nothing streams live — hence the only carriers of the peek's `cat wedge` node are the
+/// backfill's own prompt paint (the fix) or the heartbeat at `attach + 1s` (the bug). Seeing it
+/// within [`SUB_HEARTBEAT`] of the attach frame is the first-painted-frame proof: a screen
+/// assertion, not "the model folded".
+#[test]
+fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
+    let port = free_loopback_port();
+    let (dir, fifo, daemon) = wedged_busy_daemon_with(
+        &format!(
+            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
+        ),
+        WEDGE_NESTED,
+    );
+    assert!(
+        wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
+        "the daemon never bound its TCP endpoint"
+    );
+
+    // The primer: expand the group (`l`), step onto `busy` (`j`), open its inline peek
+    // (`Space`), and wait until the peek shows the wedged `cat wedge` node — proving the peek
+    // is genuinely populated before it detaches. `q` pushes the fold+peek to the daemon.
+    let client_home = tcp_client_home();
+    let primer = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    assert!(
+        primer.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+        "the primer never attached over TCP; last screen:\n{}",
+        primer.screen()
+    );
+    primer.send(b"l");
+    assert!(
+        primer.wait_until(BUDGET, |s| s.contains("busy")),
+        "the primer never rendered the busy row under the expanded group; last screen:\n{}",
+        primer.screen()
+    );
+    primer.send(b"j");
+    primer.send(b" ");
+    assert!(
+        primer.wait_until(BUDGET, |s| s.contains("cat wedge")),
+        "the primer's own inline peek never showed the backfilled `cat wedge` node; \
+         last screen:\n{}",
+        primer.screen()
+    );
+    primer.send(b"q");
+    assert_eq!(
+        primer.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the primer detaches with exit 0"
+    );
+
+    // The observed client, **no keys**: its snapshot restores the open peek. First wait for the
+    // attach frame — the restored `busy` row renders on the initial `pending_redraw` paint,
+    // independent of the backfill — which anchors the sub-heartbeat window to the attach, not to
+    // spawn. (Under the bug this frame carries the `empty` placeholder, the backfill still folding
+    // silently as coalesced telemetry.)
+    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains("busy")),
+        "the observed client never attached with its restored fold; last screen:\n{}",
+        remote.screen()
+    );
+    // The fix: within a sub-heartbeat window the restored peek shows its backfilled `cat wedge`
+    // node. Under the bug this times out — the only remaining carrier is the heartbeat at
+    // `attach + 1s`, past the window — and the peek stays `empty`.
+    assert!(
+        remote.wait_until(SUB_HEARTBEAT, |s| s.contains("cat wedge")),
+        "the restored peek stayed empty within {SUB_HEARTBEAT:?} of attach — the backfill burst \
+         was coalesced, not painted on the attach frame (a heartbeat-late paint); \
+         last screen:\n{}",
+        remote.screen()
+    );
+    assert!(
+        !remote.screen().contains("empty"),
+        "the restored peek still renders its `empty` placeholder; screen:\n{}",
+        remote.screen()
     );
 
     release_wedge(&fifo);

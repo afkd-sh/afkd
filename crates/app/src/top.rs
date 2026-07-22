@@ -1050,10 +1050,20 @@ where
         // 5's remote amendment). Identical payload, identical fold — the whole difference is
         // that history must not restamp the card's last-activity age, which the snapshot's
         // `last_activity_ms` already seeded from the daemon's own truth.
+        //
+        // `Now`, not the `Frame::Trace` stream's `Coalesced`: this is a **bounded, one-off**
+        // seed the daemon drains to completion ahead of the first live frame, whose whole
+        // purpose is to be on screen before the operator looks — the state the enum's `Now`
+        // names. Coalescing it (`Coalesced` paints only in the run view) leaves a restored
+        // peek painting its `empty` placeholder in the overview until the next 1 Hz heartbeat
+        // rolls, up to a second late. The live `Trace` stream stays `Coalesced` because it is
+        // **unbounded** (a `Now` per frame would paint every poll forever); the backfill burst
+        // is finite, so the drive-loop drain (`repaint.max(..)`, one draw per iteration) folds
+        // the whole burst — however deep the tree — to a single `Now` and one paint.
         Frame::Backfill(t) => {
             let (service, event) = trace_to_engine(t);
             model.apply_replayed_trace(&service, event);
-            Repaint::Coalesced
+            Repaint::Now
         }
         Frame::Meta(Meta::Error { message }) => {
             model.flash(message, Instant::now());
@@ -2913,6 +2923,106 @@ mod tests {
         assert_eq!(draws, 0, "a streamed burst does not repaint the overview");
         // The next heartbeat carries the accumulated state onto the board.
         assert!(should_draw(false, Repaint::Coalesced, false, false, true));
+    }
+
+    /// A remote attach's run-tree backfill: the daemon serves a client its persisted run tree
+    /// as a burst of `Frame::Backfill` ahead of the live stream. A *deep* one — a workflow root
+    /// with a wide-glyph label, a step under it, several command children with unicode/long
+    /// labels, and the closes that settle them — so "one paint per node" would be a dozen draws,
+    /// exactly the thrash the coalescing exists to prevent. Unlike `busy_service_burst`, every
+    /// frame here is a `Backfill`: the wire's backfill channel carries only replayed trace.
+    fn backfill_burst() -> Vec<Frame> {
+        let open = |id: u64, parent: Option<u64>, kind, label: &str, detail: &str| {
+            Frame::Backfill(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id,
+                        parent,
+                        kind,
+                        label: label.into(),
+                        detail: detail.into(),
+                    },
+                    at: trace_stamp(),
+                },
+            })
+        };
+        let close = |id: u64, n: u64| {
+            Frame::Backfill(Trace {
+                service: "デプロイ".into(),
+                event: TraceEvent::Closed {
+                    id,
+                    status: NodeStatus::Ok,
+                    elapsed_ms: 4_200,
+                    out: Some(OutSize::Lines { n }),
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            })
+        };
+        vec![
+            open(1, None, NodeKind::Workflow, "🚀 部署 selfdev", "履歴"),
+            open(2, Some(1), NodeKind::Agent, "build › test › 単体テスト", ""),
+            open(
+                3,
+                Some(2),
+                NodeKind::Cmd,
+                "cargo test --workspace --all-targets",
+                "第 3 段階 — 単体テスト",
+            ),
+            close(3, 412),
+            open(
+                4,
+                Some(2),
+                NodeKind::Cmd,
+                &"warning: unused variable `x` ".repeat(8),
+                "第 4 段階",
+            ),
+            close(4, 7),
+            close(2, 419),
+            close(1, 419),
+        ]
+    }
+
+    #[test]
+    fn backfill_burst_coalesces_to_a_single_overview_paint() {
+        // An on-attach backfill burst paints the overview promptly (unlike the live
+        // `Frame::Trace` stream, which coalesces to the heartbeat) yet still only **once** for
+        // the whole tree — the fix restores the peek without a paint per node.
+        let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
+        let verdicts = verdicts(&mut model, backfill_burst());
+        assert!(
+            verdicts.iter().all(|&v| v == Repaint::Now),
+            "every replayed backfill frame asks to paint now, not at the heartbeat: {verdicts:?}"
+        );
+        assert!(
+            verdicts.len() >= 8,
+            "a deep tree: many nodes, not a token pair"
+        );
+        // The whole tree folded, so the seed is really on the board (not a verdict bought
+        // without the fold): the four opened nodes (root, step, two commands) all landed.
+        assert_eq!(
+            model
+                .cards
+                .iter()
+                .find(|c| c.name == "デプロイ")
+                .unwrap()
+                .trace
+                .len(),
+            4,
+            "the backfilled run tree grew its four nodes"
+        );
+        // The drive-loop drain folds the burst with `.max()` and draws once afterward: a dozen
+        // `Now` verdicts collapse to a single overview paint, however deep the tree.
+        let folded = verdicts.into_iter().fold(Repaint::None, Repaint::max);
+        assert_eq!(folded, Repaint::Now);
+        // The overview: not the run view, no log pane, no key pressed, no heartbeat — the one
+        // condition the bug left dark. The fix paints it here, before any heartbeat could.
+        assert!(
+            should_draw(false, folded, false, false, false),
+            "the backfill seed paints the overview before the heartbeat"
+        );
     }
 
     #[test]
