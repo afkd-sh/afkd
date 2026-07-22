@@ -1973,8 +1973,8 @@ pub(crate) fn served_backfill_lines(runs_base: &Path, services: &[String]) -> Ve
     let mut lines = Vec::new();
     for service in services {
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // read lands on the exact dir `scratch_root` writes (`crate::run_dir_segment`).
-        let service_runs = runs_base.join(crate::run_dir_segment(service));
+        // read lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
+        let service_runs = runs_base.join(afkd_config::name_segment(service));
         let run_dirs = crate::backfill::tree_backfill_run_dirs(&service_runs);
         for event in crate::backfill::tree_backfill_events(&run_dirs) {
             lines.push(

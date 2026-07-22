@@ -74,6 +74,7 @@ pub use model::{
     variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
     LifecycleTarget, Prompt, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
 };
+pub use namespace::name_segment;
 pub use report::{Finding, LoadOutcome};
 pub use resolve::{ConfigLoader, ConfigLoaderBuilder};
 pub use semantic::{semantically_eq, StripSpans};

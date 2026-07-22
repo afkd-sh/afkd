@@ -346,6 +346,8 @@ impl ServiceRunner {
     /// `afkd/run/<token>` shape; the production wiring passes `&service.name` here,
     /// mirroring [`Self::with_narration`]. Uniqueness lives in the `<service>/<token>`
     /// pair, matching the per-service scratch root and the lifecycle token precedent.
+    /// A qualified `ns::name` is encoded into one ref-safe segment on the way in (see
+    /// `GitWorktrees::set_namespace`), so the caller hands over the service's real name.
     pub fn with_worktree_namespace(mut self, name: impl Into<String>) -> Self {
         self.worktrees.set_namespace(Some(name.into()));
         self
@@ -2280,5 +2282,91 @@ mod tests {
             ))),
             "the worktree add narrates the service-qualified branch: {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_namespaced_service_cuts_a_real_worktree_and_runs_its_body() {
+        // The card's failure: a service named `ns::name` (ADR-0072/ADR-0073) put a `:`
+        // in the branch, which `git check-ref-format` rejects, so EVERY fire died before
+        // the body ran. Driven through the REAL runner + interpreter over a real temp git
+        // repo — a mock would accept the invalid ref — for a two-level name and both live
+        // n-level shapes. The body is a real `run_cmd` whose stdout is the copy's own
+        // HEAD branch, so one assertion proves the body ran, that it ran INSIDE the
+        // worktree copy, and that git accepted the ref.
+        for (name, segment) in [
+            ("noodles::refine", "noodles__refine"),
+            ("a::b::c", "a__b__c"),
+            ("lunchbox::promo::develop", "lunchbox__promo__develop"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let git = |args: &[&str]| {
+                let ok = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success();
+                assert!(ok, "git {args:?}");
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git(&["config", "user.email", "t@t"]);
+            git(&["config", "user.name", "t"]);
+            std::fs::write(dir.path().join("seed.txt"), "seed").unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "seed"]);
+
+            let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink: Arc<dyn afkd_engine::log::LogSink> =
+                Arc::new(RecordingSink(Arc::clone(&captured)));
+            let runner = ServiceRunner::new(
+                Arc::new(MockWorker::new()),
+                ChildProcessGroups::new(),
+                dir.path(),
+                ServiceDef {
+                    on_trigger: vec![Step::InWorktree {
+                        rev: "main".into(),
+                        body: vec![Step::RunCmd {
+                            cmd: "git rev-parse --abbrev-ref HEAD".into(),
+                            timeout: None,
+                            detached: false,
+                        }],
+                    }],
+                    workflows: Vec::new(),
+                    agents: Vec::new(),
+                    env: Vec::new(),
+                },
+                LinePrefix::plain("svc"),
+            )
+            .with_naming_clock(fixed_clock())
+            .with_sink(Arc::clone(&sink))
+            .with_output_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[svc] "[..]),
+                node: None,
+            }))
+            .with_worktree_namespace(name);
+            // Pre-fix this is `Signal::Fault`: the create error becomes a fault.
+            assert_eq!(
+                runner.run_once(&base_in(&dir)),
+                Signal::Proceed,
+                "{name} fires clean"
+            );
+
+            let branch = format!("afkd/run/{segment}/{FIXED_NAME}");
+            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains(&format!("git worktree add --force -B {branch}"))),
+                "{name}: the add narrates the encoded branch: {lines:?}"
+            );
+            // The body ran, inside the copy, on that very branch.
+            assert!(
+                lines.iter().any(|l| l.trim_end().ends_with(&branch)),
+                "{name}: the body's `rev-parse HEAD` printed {branch}: {lines:?}"
+            );
+        }
     }
 }

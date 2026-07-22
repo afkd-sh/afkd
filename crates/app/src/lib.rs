@@ -42,9 +42,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding, Guard,
-    LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, Step, StripSpans,
-    Workflow,
+    name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding,
+    Guard, LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, Step,
+    StripSpans, Workflow,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -2200,37 +2200,15 @@ fn runs_base(config: &Config, home: Option<&Path>, service_root: &Path) -> PathB
     }
 }
 
-/// A service's qualified name (ADR-0072) as a **path segment**: the `::` namespace
-/// separator becomes `__`, so `afkd::prune_runs` writes to `…/runs/afkd__prune_runs`.
-/// `::` is a legal POSIX filename byte but a hostile one — it reads as a scheme/drive
-/// separator to half the tooling that touches a path, it splits `host:path` for
-/// `scp`/`rsync`, and it is illegal on Windows and reserved by some network
-/// filesystems, so a `runs_dir` on a mounted share breaks on the namespace segment
-/// alone. Identity itself is untouched: `::` stays in the config, on the wire, and in
-/// the dashboard — only the on-disk leaf is encoded.
-///
-/// The mapping is deliberately **not** reversible: a namespaced `a::b` and a flat
-/// service literally named `a__b` collapse onto one directory. That is accepted (two
-/// such services are already a config smell, and the per-run subdir keeps their runs
-/// distinct); a reversible escape would only make the directory uglier than the `::`
-/// being removed.
-///
-/// A pure seam, shared by the writer ([`scratch_root`]) and both readers
-/// ([`crate::backfill`], [`crate::tracefile::render_run_tree`]) so no site rebuilds the
-/// segment by hand.
-pub(crate) fn run_dir_segment(name: &str) -> String {
-    name.replace("::", "__")
-}
-
 /// The per-service scratch root (the per-run/per-attempt subdir is created beneath
 /// it): `<runs-base>/<service>` (ADR-0050 §2/§6b), where the base is the central,
 /// configurable [`runs_base`] — **not** the disposable per-run worktree copy (§2) —
 /// so a finished run's scratch dir — `run.log` included — persists on disk to be
 /// inspected, and the per-service segment keeps two services sharing a base from
 /// colliding on an identical run name (§6b). The segment is the service name encoded
-/// by [`run_dir_segment`] (`::` → `__`), collisions included.
+/// by [`afkd_config::name_segment`] (`::` → `__`), collisions included.
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
-    runs_base(config, home_dir().as_deref(), &service.root).join(run_dir_segment(&service.name))
+    runs_base(config, home_dir().as_deref(), &service.root).join(name_segment(&service.name))
 }
 
 /// Assemble the skill-preparation config the engine resolves/stages/grants an
@@ -3752,39 +3730,18 @@ mod tests {
         // Composed through the same seam the writer (`scratch_root`) uses, so the mirror
         // cannot drift from it.
         assert_eq!(
-            runs_base(&config, Some(home), &alpha.root).join(run_dir_segment(&alpha.name)),
+            runs_base(&config, Some(home), &alpha.root).join(name_segment(&alpha.name)),
             std::path::Path::new("/central/alpha")
         );
         assert_eq!(
-            runs_base(&config, Some(home), &beta.root).join(run_dir_segment(&beta.name)),
+            runs_base(&config, Some(home), &beta.root).join(name_segment(&beta.name)),
             std::path::Path::new("/central/beta")
         );
         // Same base, distinct per-service parents (§6b structural isolation).
         assert_ne!(
-            runs_base(&config, Some(home), &alpha.root).join(run_dir_segment(&alpha.name)),
-            runs_base(&config, Some(home), &beta.root).join(run_dir_segment(&beta.name))
+            runs_base(&config, Some(home), &alpha.root).join(name_segment(&alpha.name)),
+            runs_base(&config, Some(home), &beta.root).join(name_segment(&beta.name))
         );
-    }
-
-    #[test]
-    fn run_dir_segment_encodes_only_the_namespace_separator() {
-        // The mapping the whole card hangs on, pinned for every name shape the DSL can
-        // produce: flat, two-segment, and n-segment (`a::b::c`, since `ac68feb`).
-        assert_eq!(run_dir_segment("prune_runs"), "prune_runs");
-        assert_eq!(run_dir_segment("afkd::prune_runs"), "afkd__prune_runs");
-        assert_eq!(run_dir_segment("a::b::c"), "a__b__c");
-        // Nothing but `::` is touched — a name with dashes/underscores/digits/unicode
-        // survives byte-for-byte, and a lone `:` is not a separator.
-        assert_eq!(
-            run_dir_segment("lunchbox::digest-2_v3"),
-            "lunchbox__digest-2_v3"
-        );
-        assert_eq!(run_dir_segment("grp::部署"), "grp__部署");
-        assert_eq!(run_dir_segment("a:b"), "a:b");
-        // The accepted, documented collision: a flat `afkd__prune_runs` maps to itself, i.e.
-        // onto the same dir as `afkd::prune_runs`. A decision, not an oversight — a reversible
-        // escape was rejected, so pin the collapse so nobody "fixes" it silently.
-        assert_eq!(run_dir_segment("afkd__prune_runs"), "afkd__prune_runs");
     }
 
     #[test]
@@ -3800,7 +3757,7 @@ mod tests {
         assert_eq!(svc.name, "a::b::c", "identity keeps the `::` spelling");
         let home = std::path::Path::new("/home/ignored");
         assert_eq!(
-            runs_base(&config, Some(home), &svc.root).join(run_dir_segment(&svc.name)),
+            runs_base(&config, Some(home), &svc.root).join(name_segment(&svc.name)),
             std::path::Path::new("/central/a__b__c")
         );
     }

@@ -1,11 +1,43 @@
-//! The one home for ADR-0073 §2's outward resolution walk, and for §3's
-//! unknown-namespace diagnosis.
+//! The one home for ADR-0073 §2's outward resolution walk, for §3's
+//! unknown-namespace diagnosis, and for encoding a qualified name into a flat
+//! path- or ref-safe segment.
 //!
 //! Two resolution surfaces fold the same rule — `consts.rs`'s `local_first` for
 //! `@NAME` references and `validate.rs`'s `resolve_name` for sandbox/lifecycle
 //! targets — so the chain gets one definition here rather than a copy each. The
 //! same two surfaces raise `UnknownNamespace`, so [`first_unknown_prefix`] (which
 //! prefix to blame) and [`nearest_sibling`] (what to hint) live here beside it.
+//! [`name_segment`] is the same story one layer out: the run dir and the worktree
+//! branch both need the `::` out of a name, so the encoding is defined once here
+//! rather than once per consumer.
+
+/// A service's qualified name (ADR-0072/ADR-0073) as a flat **path- or ref-safe
+/// segment**: the `::` namespace separator becomes `__`, so `afkd::prune_runs`
+/// writes to `…/runs/afkd__prune_runs` and cuts the branch
+/// `afkd/run/afkd__prune_runs/<token>`. An n-level name collapses the same way at
+/// every depth (`a::b::c` → `a__b__c`), staying one segment rather than nesting.
+///
+/// For a **path**, `::` is a legal POSIX filename byte but a hostile one — it reads
+/// as a scheme/drive separator to half the tooling that touches a path, it splits
+/// `host:path` for `scp`/`rsync`, and it is illegal on Windows and reserved by some
+/// network filesystems, so a `runs_dir` on a mounted share breaks on the namespace
+/// segment alone. For a **git ref** it is not hygiene but correctness:
+/// `git check-ref-format` forbids `:` outright, so a raw namespaced name cannot name
+/// a branch at all. Identity itself is untouched: `::` stays in the config, on the
+/// wire, and in the dashboard — only the encoded leaf is affected.
+///
+/// The mapping is deliberately **not** reversible: a namespaced `a::b` and a flat
+/// service literally named `a__b` collapse onto one directory and one branch. That is
+/// accepted (two such services are already a config smell, and the per-run token keeps
+/// their runs distinct); a reversible escape would only make the segment uglier than
+/// the `::` being removed.
+///
+/// A pure seam, shared by the run-dir writer (`afkd-app`'s `scratch_root`) and its
+/// readers, and by the worktree adapter (`afkd-system`'s `GitWorktrees`), so no site
+/// rebuilds the segment by hand.
+pub fn name_segment(name: &str) -> String {
+    name.replace("::", "__")
+}
 
 /// The namespaces an unqualified name is tried in, from inside a definition whose
 /// enclosing namespace is `scope` — ADR-0073 §2's outward walk: the enclosing path
@@ -91,6 +123,31 @@ fn parent_of(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one encoding both the run dir and the worktree branch fold, pinned for
+    /// every name shape the DSL can produce.
+    #[test]
+    fn name_segment_encodes_only_the_namespace_separator() {
+        // Flat, two-segment, and n-segment (ADR-0073's nested names).
+        assert_eq!(name_segment("prune_runs"), "prune_runs");
+        assert_eq!(name_segment("afkd::prune_runs"), "afkd__prune_runs");
+        assert_eq!(name_segment("a::b::c"), "a__b__c");
+        // Nothing but `::` is touched — a name with dashes/underscores/digits/unicode
+        // survives byte-for-byte, and a lone `:` is not a separator.
+        assert_eq!(
+            name_segment("lunchbox::digest-2_v3"),
+            "lunchbox__digest-2_v3"
+        );
+        assert_eq!(name_segment("grp::部署"), "grp__部署");
+        assert_eq!(name_segment("a:b"), "a:b");
+        // The accepted, documented collision: a flat `afkd__prune_runs` maps to itself, i.e.
+        // onto the same dir/branch as `afkd::prune_runs`. A decision, not an oversight — a
+        // reversible escape was rejected, so pin the collapse so nobody "fixes" it silently.
+        assert_eq!(name_segment("afkd__prune_runs"), "afkd__prune_runs");
+        // The property `git check-ref-format` actually checks: no `:` survives in a
+        // qualified name at any depth, so the encoded segment can name a branch.
+        assert!(!name_segment("lunchbox::promo::develop").contains(':'));
+    }
 
     /// The chain walks outward: the enclosing path first, then each shorter prefix,
     /// and always the global `""` last — the shape both resolution surfaces fold.

@@ -908,7 +908,7 @@ fn backfilled_log_text_equals_live_folded_log_text() {
 #[test]
 fn namespaced_service_writes_and_reads_one_segment() {
     // Criterion 5: a namespaced service's run dir is derived twice — by the
-    // **writer** (`scratch_root`'s `runs_base(..).join(run_dir_segment(name))`) and by the
+    // **writer** (`scratch_root`'s `runs_base(..).join(name_segment(name))`) and by the
     // on-attach **reader** (`backfill_latest_runs`). They must not drift, or a service writes
     // to one dir and attaches to an empty pane from another. Assert it over one shared
     // fixture: compose the writer's dir, write the run *there*, then let the real reader find
@@ -936,7 +936,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
     // Writer side: the exact composition `scratch_root` performs, minus its env read.
     let home = tempfile::tempdir().expect("tempdir");
     let written = crate::runs_base(&config, Some(home.path()), &svc.root)
-        .join(crate::run_dir_segment(&svc.name));
+        .join(afkd_config::name_segment(&svc.name));
     assert_eq!(
         written,
         home.path().join(RUNS_SUBDIR).join("lunchbox__eu-1__部署2"),

@@ -106,8 +106,8 @@ pub(crate) fn backfill_latest_runs(
     for svc in services {
         let busy = svc.busy_ms != 0;
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
-        // reader lands on the exact dir `scratch_root` writes (`crate::run_dir_segment`).
-        let service_runs = runs_base.join(crate::run_dir_segment(&svc.name));
+        // reader lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
+        let service_runs = runs_base.join(afkd_config::name_segment(&svc.name));
         // Trace → the run tree (which feeds the activity peek transitively), reusing the
         // offline reader and the live fold — for **every** service, busy included. A busy
         // service's in-progress run dir is the newest, so a client attaching mid-fire
