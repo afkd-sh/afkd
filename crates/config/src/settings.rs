@@ -354,18 +354,6 @@ impl SettingsTree {
         }
     }
 
-    /// An optional duration setting: `default` when the key is absent, else parsed by
-    /// [`Self::duration`] (erroring when present but unparseable). **No production
-    /// reader**: every optional duration in the grammar wants a [`DurationSpec`] and goes
-    /// through [`Self::opt_duration_spec`], so only this module's tests call this.
-    pub fn opt_duration(&self, key: &str, default: Duration) -> Result<Duration, SettingsError> {
-        if self.has(key) {
-            self.duration(key)
-        } else {
-            Ok(default)
-        }
-    }
-
     /// The source line `key`'s entry appears on, or `0` when the key is absent —
     /// the line a provider attaches to a diagnostic about that setting.
     pub fn line_of(&self, key: &str) -> usize {
@@ -625,23 +613,6 @@ mod tests {
         assert_eq!(t.opt_u32("missing", 1).unwrap(), 1);
         assert_eq!(t.opt_u32("count", 1).unwrap(), 3);
         assert!(t.opt_u32("bad", 1).is_err());
-    }
-
-    #[test]
-    fn settings_opt_duration_defaults_and_parses() {
-        // Absent ⇒ the default; present-valid ⇒ the parsed duration; present-invalid
-        // ⇒ an error (the `duration` error arm).
-        let t = tree(vec![
-            ("span", Some(SettingsValue::Scalar("30s".into()))),
-            ("bad", Some(SettingsValue::Scalar("soon".into()))),
-        ]);
-        let default = Duration::from_secs(10);
-        assert_eq!(t.opt_duration("missing", default).unwrap(), default);
-        assert_eq!(
-            t.opt_duration("span", default).unwrap(),
-            Duration::from_secs(30)
-        );
-        assert!(t.opt_duration("bad", default).is_err());
     }
 
     #[test]
