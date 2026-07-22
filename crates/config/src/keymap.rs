@@ -260,6 +260,7 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "group_expand", "l right"),
     (Scope::Overview, "group_collapse_all", "H"),
     (Scope::Overview, "group_expand_all", "L"),
+    (Scope::Overview, "flat", "f"),
     (Scope::Overview, "up", "k up"),
     (Scope::Overview, "down", "j down"),
     (Scope::Overview, "first", "g"),

@@ -23,7 +23,7 @@ use crate::legend::Hint;
 pub type Action = (Scope, &'static str);
 
 /// The action vocabulary the render surfaces name, a 1:1 mirror of the config crate's
-/// `DEFAULT_KEYS` table (46 rows). Naming an action through a const rather than a string
+/// `DEFAULT_KEYS` table (47 rows). Naming an action through a const rather than a string
 /// literal makes a typo a compile error, and [`act::ALL`] lets a unit test assert every
 /// referenced action is really bound in [`Keymap::default`] — an unknown pair would
 /// silently render no hint at all.
@@ -60,6 +60,8 @@ pub(crate) mod act {
     pub(crate) const LIST_COLLAPSE_ALL: Action = (Scope::Overview, "group_collapse_all");
     /// Expand every group.
     pub(crate) const LIST_EXPAND_ALL: Action = (Scope::Overview, "group_expand_all");
+    /// Flip the overview between the grouped tree and the flat, fully-qualified list.
+    pub(crate) const LIST_FLAT: Action = (Scope::Overview, "flat");
     /// Move the list selection up.
     pub(crate) const LIST_UP: Action = (Scope::Overview, "up");
     /// Move the list selection down.
@@ -150,6 +152,7 @@ pub(crate) mod act {
         LIST_GROUP_EXPAND,
         LIST_COLLAPSE_ALL,
         LIST_EXPAND_ALL,
+        LIST_FLAT,
         LIST_UP,
         LIST_DOWN,
         LIST_FIRST,
@@ -378,7 +381,7 @@ pub(crate) mod testkit {
     use afkd_config::Keymap;
 
     /// The characters [`total_rebind`] draws its unique bindings from: `a-z` minus `o`/`r`
-    /// plus `A-Z` (50 for 46 actions). `o` and `r` are excluded so the ` or ` a *composed*
+    /// plus `A-Z` (50 for 47 actions). `o` and `r` are excluded so the ` or ` a *composed*
     /// cell contributes can never be mistaken for a bound key, and `/`/space are excluded
     /// because they are the composition characters themselves.
     pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -617,7 +620,7 @@ mod tests {
         }
     }
 
-    /// The parity fixture really is total: each of the 46 actions holds exactly one chord,
+    /// The parity fixture really is total: each of the 47 actions holds exactly one chord,
     /// and every one of those chords is a distinct pool char (so a surviving default glyph
     /// anywhere is unambiguous).
     #[test]

@@ -40,19 +40,49 @@ use crate::model::{Pane, ViewMode};
 /// ("press `r` to adopt"), which names a pressable key like any other cell. Only the
 /// composition (the `/` joiner, the two-space movement gap) and the labels stay literal, so
 /// a rebind is reflected here and in the footer at once. An unbound action drops its row.
-pub fn help_lines(view: &ViewMode, keys: Keys<'_>) -> Vec<Hint> {
+pub fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
+            // Flat view has no group headers, so the four group-fold rows would advertise
+            // keys the model deliberately holds inert there — they are dropped rather than
+            // listed, and the peek row sheds its "toggle group" half. The flat row itself
+            // names the verb the key would do **next** (`Grouped view` while flat), the
+            // `z zoom`/`split` precedent in `docs/tui-style.md` §7.
+            let group_rows = if flat {
+                Default::default()
+            } else {
+                [
+                    keys.hint_all(act::LIST_GROUP_COLLAPSE, "Collapse group"),
+                    keys.hint_all(act::LIST_GROUP_EXPAND, "Expand group"),
+                    keys.hint_pair(
+                        act::LIST_COLLAPSE_ALL,
+                        act::LIST_EXPAND_ALL,
+                        "Expand all / collapse all groups",
+                    ),
+                ]
+            };
             let mut rows: Vec<Hint> = [
                 keys.hint_move(act::LIST_UP, act::LIST_DOWN, "Move selection"),
                 keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "First / last"),
-                keys.hint_all(act::LIST_PEEK, "Toggle group / peek service activity"),
-                keys.hint_all(act::LIST_GROUP_COLLAPSE, "Collapse group"),
-                keys.hint_all(act::LIST_GROUP_EXPAND, "Expand group"),
-                keys.hint_pair(
-                    act::LIST_COLLAPSE_ALL,
-                    act::LIST_EXPAND_ALL,
-                    "Expand all / collapse all groups",
+                keys.hint_all(
+                    act::LIST_PEEK,
+                    if flat {
+                        "Peek service activity"
+                    } else {
+                        "Toggle group / peek service activity"
+                    },
+                ),
+            ]
+            .into_iter()
+            .chain(group_rows)
+            .chain([
+                keys.hint(
+                    act::LIST_FLAT,
+                    if flat {
+                        "Grouped view"
+                    } else {
+                        "Flat view (no group headers)"
+                    },
                 ),
                 keys.hint(act::LIST_START, "Start service"),
                 keys.hint(act::LIST_STOP, "Stop service"),
@@ -65,8 +95,7 @@ pub fn help_lines(view: &ViewMode, keys: Keys<'_>) -> Vec<Hint> {
                 keys.hint(act::LIST_FILTER_CLEAR, "Clear filter"),
                 keys.hint(act::QUIT, "Quit"),
                 keys.hint(act::HELP, "Close help"),
-            ]
-            .into_iter()
+            ])
             .flatten()
             .collect();
             // A blank separator between the pressable-key rows and the sigil rows below:
@@ -166,9 +195,18 @@ mod tests {
     }
 
     /// The legend rendered to plain text against an arbitrary keymap — the rebind tests'
-    /// seam.
+    /// seam. Grouped view; [`joined_flat`] is the flat-overview twin.
     fn joined_with(view: &ViewMode, keys: Keys<'_>) -> String {
-        help_lines(view, keys)
+        joined_flat_with(view, false, keys)
+    }
+
+    /// The **flat**-overview legend, rendered to plain text against the stock keymap.
+    fn joined_flat(view: &ViewMode) -> String {
+        joined_flat_with(view, true, stock())
+    }
+
+    fn joined_flat_with(view: &ViewMode, flat: bool, keys: Keys<'_>) -> String {
+        help_lines(view, flat, keys)
             .iter()
             .map(|h| crate::legend::render_text(std::slice::from_ref(h)))
             .collect::<Vec<_>>()
@@ -237,7 +275,7 @@ mod tests {
             !list.contains("Ctrl+U/D") && !list.contains("Half page"),
             "the list legend drops the half-page key: {list}"
         );
-        for h in help_lines(&ViewMode::List, stock()) {
+        for h in help_lines(&ViewMode::List, false, stock()) {
             match h {
                 // ADR-0028: the two reconcile markers (🪦 orphan, 🕸️ stale) plus the two icon
                 // notes — 🔷 executing-now and 🔸 failed-fires — are the glyph rows.
@@ -259,7 +297,7 @@ mod tests {
         }
         // The blank separator sits immediately before the first `Note` (marker) row, so the
         // pressable keys and the "glyphs you'll see" rows never blur together.
-        let rows = help_lines(&ViewMode::List, stock());
+        let rows = help_lines(&ViewMode::List, false, stock());
         let first_note = rows
             .iter()
             .position(|h| matches!(h, Hint::Note { .. }))
@@ -352,7 +390,7 @@ mod tests {
             }
             // Bare single-key cells stay lowercase (case is semantic there); the semantic
             // capitals `g/G` and `H/L` are the deliberate exception.
-            for h in help_lines(&view, stock()) {
+            for h in help_lines(&view, false, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     if keys.chars().count() == 1 {
                         assert!(
@@ -427,6 +465,7 @@ mod tests {
                 service: "svc".into(),
                 focus: Pane::Tree,
             },
+            false,
             stock(),
         ) {
             assert!(matches!(h, Hint::Key { .. }), "key row is a Key: {h:?}");
@@ -449,7 +488,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            for h in help_lines(&view, stock()) {
+            for h in help_lines(&view, false, stock()) {
                 if let Hint::Key { keys, .. } = &h {
                     assert!(!keys.contains(" / "), "key cell joins tightly: {keys:?}");
                 }
@@ -489,12 +528,16 @@ mod tests {
                 focus: Pane::Tree,
             },
         ] {
-            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, stock()));
+            crate::legend::assert_canonical_key_glyphs(&help_lines(&view, false, stock()));
         }
         crate::legend::assert_canonical_key_glyphs(&help_lines(
             &ViewMode::List,
+            false,
             stock().quitting(true),
         ));
+        // The flat legend is a different row set (the group folds drop out, the flat row
+        // flips its label), so it is swept too.
+        crate::legend::assert_canonical_key_glyphs(&help_lines(&ViewMode::List, true, stock()));
     }
 
     #[test]
@@ -570,8 +613,8 @@ mod tests {
             },
         ] {
             assert_eq!(
-                help_lines(&view, stock().quitting(true)),
-                help_lines(&view, stock()),
+                help_lines(&view, false, stock().quitting(true)),
+                help_lines(&view, false, stock()),
                 "the drain changes no row of the {view:?} legend"
             );
         }
@@ -591,11 +634,60 @@ mod tests {
             !legend.contains("x Stop service"),
             "no stale glyph survives: {legend}"
         );
-        for row in help_lines(&ViewMode::List, Keys::from(&keymap)) {
+        for row in help_lines(&ViewMode::List, false, Keys::from(&keymap)) {
             if let Hint::Key { keys, .. } = &row {
                 assert_ne!(keys, "x", "the old glyph is bound to nothing: {row:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_flat_legend_drops_the_group_rows_and_flips_its_own_label() {
+        // While grouped the legend advertises the
+        // flat view and the four group folds; while flat the folds are gone — the model holds
+        // them inert there, and a legend must never name a dead key — the peek row sheds its
+        // "toggle group" half, and the flat row names the way back.
+        let grouped = joined(&ViewMode::List);
+        assert!(grouped.contains("f Flat view (no group headers)"));
+        for needle in [
+            "h/← Collapse group",
+            "l/→ Expand group",
+            "H/L Expand all / collapse all groups",
+            "Toggle group / peek service activity",
+        ] {
+            assert!(grouped.contains(needle), "grouped legend: {grouped}");
+        }
+
+        let flat = joined_flat(&ViewMode::List);
+        assert!(flat.contains("f Grouped view"), "flat legend: {flat}");
+        assert!(
+            flat.contains("Peek service activity") && !flat.contains("Toggle group"),
+            "flat legend: {flat}"
+        );
+        for needle in ["Collapse group", "Expand group", "collapse all groups"] {
+            assert!(!flat.contains(needle), "flat legend keeps {needle}: {flat}");
+        }
+        // Everything that still works is still advertised: the flip drops the group rows only.
+        for needle in ["Start service", "Output", "Find (filter)", "Quit"] {
+            assert!(flat.contains(needle), "flat legend: {flat}");
+        }
+    }
+
+    #[test]
+    fn a_rebound_flat_key_shows_in_the_help_overlay() {
+        // The legend's flat row is keymap-sourced in **both** labels, so a
+        // `keys {}` block that moves the action moves the glyph on the grouped and flat legends
+        // alike, and the default `f` survives on neither.
+        let keymap = keymap_of("keys { overview { flat \"F\" } }");
+        let grouped = joined_with(&ViewMode::List, Keys::from(&keymap));
+        assert!(
+            grouped.contains("F Flat view (no group headers)"),
+            "{grouped}"
+        );
+        assert!(!grouped.contains("f Flat view"), "{grouped}");
+        let flat = joined_flat_with(&ViewMode::List, true, Keys::from(&keymap));
+        assert!(flat.contains("F Grouped view"), "{flat}");
+        assert!(!flat.contains("f Grouped view"), "{flat}");
     }
 
     #[test]
@@ -653,8 +745,9 @@ mod tests {
                 focus: Pane::Log,
             },
         ] {
-            assert_no_literal_key_survives(&help_lines(&view, keys));
+            assert_no_literal_key_survives(&help_lines(&view, false, keys));
         }
-        assert_no_literal_key_survives(&help_lines(&ViewMode::List, keys.quitting(true)));
+        assert_no_literal_key_survives(&help_lines(&ViewMode::List, false, keys.quitting(true)));
+        assert_no_literal_key_survives(&help_lines(&ViewMode::List, true, keys));
     }
 }

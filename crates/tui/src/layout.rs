@@ -1446,6 +1446,9 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_COLLAPSE_ALL, act::LIST_EXPAND_ALL, "fold all"),
+                    // A group header only exists in grouped view, so this arm's flat hint
+                    // always names the direction it can go: `flat`.
+                    keys.hint(act::LIST_FLAT, "flat"),
                     keys.hint(act::RELOAD, "reload"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
                     keys.hint(act::LIST_FILTER, "find"),
@@ -1545,6 +1548,13 @@ fn footer(
                     // Enter/Space only — the hint teaches it.
                     keys.hint(act::LIST_PEEK, "peek"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    // The label names the view the key would switch *to* (the `z zoom`/`split`
+                    // precedent, `docs/tui-style.md` §7), so it reads as a destination rather
+                    // than a state.
+                    keys.hint(
+                        act::LIST_FLAT,
+                        if model.is_flat() { "grouped" } else { "flat" },
+                    ),
                     keys.hint(act::LIST_FILTER, "find"),
                     keys.hint(act::HELP, "help"),
                     keys.hint(act::QUIT, "quit"),
@@ -3111,6 +3121,128 @@ mod tests {
                 )),
                 "{path}: the footer's two counts are the fan-out's: {footer:?}"
             );
+        }
+    }
+
+    /// The shared ambiguous-leaf fixture (`crate::model::testkit::ambiguous_leaves`), parked
+    /// and flipped **flat** — the state the flat render assertions read. Parking pins the small
+    /// 🔹 so the rendered cells can be asserted byte for byte.
+    fn flat_open() -> DashboardModel {
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::FlatToggle);
+        m
+    }
+
+    #[test]
+    fn flat_rows_render_fully_qualified_names_with_no_group_row() {
+        // Every flat row is a bare top-level service cell — the top-level
+        // indent, the icon, and the **whole** `a::b::c` name, so the two `refine` services are
+        // told apart. No header, no chevron, no `📜`/`📦` group icon, no tree connector.
+        let m = flat_open();
+        let v = view(&m, m.started);
+        let cells: Vec<&str> = v.rows.iter().map(|r| r.service.as_str()).collect();
+        assert_eq!(
+            cells,
+            [
+                "  🔹 lunchbox::refine",
+                "  🔹 lunchbox::promo",
+                "  🔹 internal::refine",
+                "  🔹 standalone",
+                "  🔹 ops::db::backup::夜間",
+            ]
+        );
+        for row in &v.rows {
+            assert!(
+                matches!(row.kind, RowKind::Service { .. }),
+                "no group row survives the flatten: {:?}",
+                row.service
+            );
+            for glyph in ['├', '└', '│', '⊟', '⊞'] {
+                assert!(
+                    !row.service.contains(glyph),
+                    "a tree/chevron glyph leaked into a flat row: {:?}",
+                    row.service
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flat_service_column_fits_the_qualified_names() {
+        // The content-fit column is measured through `expanded_rows`, which follows the
+        // flat flag — so it reserves the *qualified* spelling that actually renders (wider than
+        // the grouped view's leaves, and wider still for the depth-3 wide-CJK name).
+        let flat = flat_open();
+        let width = view(&flat, flat.started).service_content_width;
+        let widest = view(&flat, flat.started)
+            .rows
+            .iter()
+            .map(crate::shell::service_cell_content_width)
+            .max()
+            .unwrap();
+        assert!(
+            width >= widest,
+            "the flat column ({width}) reserves its widest qualified cell ({widest})"
+        );
+        // The qualified names are genuinely wider than the grouped board's leaves + indent, so
+        // the measurement is not merely inherited from the grouped view.
+        let mut grouped = crate::model::testkit::ambiguous_leaves();
+        park(&mut grouped);
+        grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        let grouped_width = view(&grouped, grouped.started).service_content_width;
+        assert!(
+            width > grouped_width,
+            "flat ({width}) is wider than grouped ({grouped_width})"
+        );
+    }
+
+    #[test]
+    fn flat_service_column_is_stable_across_a_collapse() {
+        let mut m = flat_open();
+        let before = view(&m, m.started).service_content_width;
+        m.apply_intent(crate::model::UiIntent::GroupCollapseAll);
+        assert_eq!(view(&m, m.started).service_content_width, before);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        assert_eq!(view(&m, m.started).service_content_width, before);
+    }
+
+    #[test]
+    fn the_flat_hint_names_the_view_the_key_switches_to() {
+        // Both footer arms advertise the toggle, keymap-sourced, labelled
+        // with the *destination* view. The group-header arm exists only while grouped, so it
+        // always reads `flat`; the service arm flips to `grouped` once the board is flat.
+        let mut grouped = crate::model::testkit::ambiguous_leaves();
+        park(&mut grouped);
+        grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        let header = select_named(&mut grouped, "lunchbox").footer_text();
+        assert!(header.contains("f flat"), "group-row footer: {header:?}");
+        let service = select_named(&mut grouped, "lunchbox::refine").footer_text();
+        assert!(
+            service.contains("f flat"),
+            "service-row footer: {service:?}"
+        );
+
+        let mut m = flat_open();
+        let flat = select_named(&mut m, "ops::db::backup::夜間").footer_text();
+        assert!(flat.contains("f grouped"), "flat footer: {flat:?}");
+        assert!(!flat.contains("f flat"), "flat footer: {flat:?}");
+    }
+
+    #[test]
+    fn a_rebound_flat_key_moves_on_both_footer_arms() {
+        // `keys { overview { flat "F" } }` moves the glyph on every surface
+        // that names it — nothing hardcodes `f`.
+        let keymap = keymap_of("keys { overview { flat \"F\" } }");
+        let mut m = crate::model::testkit::ambiguous_leaves();
+        park(&mut m);
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        for name in ["lunchbox", "lunchbox::refine"] {
+            select_named(&mut m, name);
+            let footer =
+                crate::legend::render_text(&list_view(&m, m.started, Keys::from(&keymap)).footer);
+            assert!(footer.contains("F flat"), "{name}: {footer:?}");
+            assert!(!footer.contains("f flat"), "{name}: {footer:?}");
         }
     }
 

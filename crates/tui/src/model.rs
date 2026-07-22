@@ -694,6 +694,12 @@ pub enum UiIntent {
     /// hidden member falls back to its group header). Acts only on the **group** `expanded`
     /// set — never on per-service run-tree state. A no-op outside the list.
     GroupCollapseAll,
+    /// Flip the overview between the grouped tree and the **flat** list (`f`): every service
+    /// a top-level, fully-qualified row with no group headers, or back. The collapse set is
+    /// neither read nor written by the flip, so grouped view returns exactly as it was left;
+    /// the selected service survives the flip, and a selected group header (which has no flat
+    /// counterpart) lands on its first member. A no-op outside the list.
+    FlatToggle,
     /// Open the combined **run view** for the **selected** service (`o`, ADR-0071): enter
     /// `Run{name, focus: Tree}` from the list — a list-row header over a run-tree pane (top)
     /// and a live log pane (bottom), the tree pane focused. A no-op when no service is
@@ -1414,6 +1420,17 @@ pub struct UiState {
     /// persists, so re-expanding the group restores the peeks. Mutated only through
     /// [`toggle_peek`](Self::toggle_peek); queried through [`is_peeked`](Self::is_peeked).
     peeked: BTreeSet<String>,
+    /// Whether the overview renders **flat** — every service a top-level row, spelled fully
+    /// qualified, with no group headers at all — instead of the default grouped tree. A pure
+    /// display choice read by [`build_rows`](DashboardModel::build_rows), so both the visible
+    /// set and the [`expanded_rows`](DashboardModel::expanded_rows) measurement follow it.
+    ///
+    /// Two things it deliberately does **not** do. It never reads or writes
+    /// [`expanded`](Self::expanded): flat view ignores the collapse set, and grouped view finds
+    /// it exactly as it left it. And unlike that set it is **not** carried in
+    /// [`view_state`](DashboardModel::view_state), so it is in-session only — a re-attach,
+    /// which reseeds the model wholesale into a fresh `UiState`, boots grouped.
+    flat: bool,
     /// The **explicit** collapse overrides in the run-tree view (ADR-0068 amendment),
     /// `id → collapsed?`. A node **absent** from the map reads its per-kind default — an
     /// `Agent` is collapsed (its tool subtree is opt-in detail), everything else expanded —
@@ -1914,6 +1931,13 @@ impl DashboardModel {
         self.ui.disconnected
     }
 
+    /// Whether the overview renders flat (no group headers, fully-qualified names) rather
+    /// than as the grouped tree — the [`FlatToggle`](UiIntent::FlatToggle) state. Read by the
+    /// footer and the `?` legend so both name the verb the key would do *next*.
+    pub fn is_flat(&self) -> bool {
+        self.ui.flat
+    }
+
     /// Flag the dashboard as disconnected — the driver calls this on entering the
     /// reconnect wait. Raises the overlay; the flag is cleared by the wholesale reseed on
     /// re-attach (a fresh [`UiState`] is born `false`), so there is no explicit clear.
@@ -1987,8 +2011,10 @@ impl DashboardModel {
     /// The cards currently **visible** under the active filter (case-insensitive
     /// substring match on the service **or its group name**, ADR-0064), in config order,
     /// as a borrowing iterator (no `Vec` allocation). A group-name match pulls in every
-    /// member; a service-name match keeps that card (its group header re-appears in
-    /// [`visible_rows`](Self::visible_rows)'s bucketing). The `OR` yields each card at
+    /// member; a service-name match keeps that card (in grouped view its group header
+    /// re-appears in [`visible_rows`](Self::visible_rows)'s bucketing; in flat view there are
+    /// no headers, so a group-name match surfaces its members alone — a display toggle must
+    /// not make a matched card vanish). The `OR` yields each card at
     /// most once, so a group whose name *and* member match still lists the member once.
     /// With no filter, every card is visible. This is the set selection indexes over and
     /// the layout renumbers `1..N` (ADR-0025 filter).
@@ -2003,7 +2029,11 @@ impl DashboardModel {
         })
     }
 
-    /// The flattened tree rows (ADR-0066) currently visible: one [`VisibleRow::Group`]
+    /// The flattened tree rows (ADR-0066) currently visible. In **flat** view
+    /// ([`is_flat`](Self::is_flat), `f`) that is simply every visible card as a `depth: 0`
+    /// [`VisibleRow::Service`] in config order — no headers at all, the collapse set neither
+    /// read nor written — each still followed by its peek block. The default **grouped** view:
+    /// one [`VisibleRow::Group`]
     /// header per namespace **segment**, followed — unless the group is collapsed — by its
     /// children (sub-namespace headers and member services alike, ADR-0073), in config
     /// order. Groups appear in **first-member config order** (no sorting) *per level*;
@@ -2040,12 +2070,19 @@ impl DashboardModel {
     /// for **measurement**: the layout sizes the content-fit `Service` column to this stable
     /// set so a collapse/expand can't reflow the column (a folded group's members — often the
     /// longest names — would otherwise drop out of the measured width). Not rendered.
+    /// It follows the flat flag exactly as [`visible_rows`](Self::visible_rows) does, so the
+    /// column is measured over the *same* spelling that renders — flat view's qualified names
+    /// are wider than the grouped view's leaves, and the measurement must not disagree.
     pub(crate) fn expanded_rows(&self) -> Vec<VisibleRow<'_>> {
         self.build_rows(self.visible_cards(), true)
     }
 
     /// Bucket `cards` (config order) into the nested group/service row sequence shared by
     /// [`visible_rows`](Self::visible_rows) (the view) and a filtered view's force-expand.
+    ///
+    /// Under [`UiState::flat`] the bucketing is skipped entirely: every card is emitted as a
+    /// top-level row and `all_expanded` is moot (there is no header to fold). Both callers go
+    /// through here, so the flat flag reaches the render *and* the measurement at once.
     ///
     /// Two phases over one pass of `cards`. **Insert**: each card walks the `::` boundaries
     /// of its group, find-or-creating a node per *prefix path* at each level (the same linear
@@ -2066,6 +2103,23 @@ impl DashboardModel {
         cards: impl Iterator<Item = &'a CardModel>,
         all_expanded: bool,
     ) -> Vec<VisibleRow<'a>> {
+        if self.ui.flat {
+            // Flat view (`f`): every card is its own top-level row — `depth: 0`, `last: true`,
+            // exactly the spelling a bare un-namespaced row already carries, which is why this
+            // needs no new `VisibleRow` variant and renders `NameStyle::Qualified` for free —
+            // in config order, each with its peek block beneath it. No header is emitted, so
+            // the collapse set (and `all_expanded`) have nothing to act on here.
+            let mut rows = Vec::new();
+            for card in cards {
+                rows.push(VisibleRow::Service {
+                    card,
+                    depth: 0,
+                    last: true,
+                });
+                self.push_peek_rows(&mut rows, card, 0, true);
+            }
+            return rows;
+        }
         /// One child of a level: a sub-namespace node, or a service that lives directly here.
         enum Entry<'a> {
             Group(Node<'a>),
@@ -2620,10 +2674,21 @@ impl DashboardModel {
             UiIntent::HelpToggle => self.toggle_help(),
             UiIntent::HelpClose => self.close_help(),
             UiIntent::ToggleCollapse => self.toggle_selected_collapse(),
+            // Flat view has no headers, so the group folds have nothing to act on. They are
+            // inert rather than silently rewriting a collapse set nothing on screen reflects —
+            // and the `?` legend drops their rows while flat, so no surface advertises a dead
+            // key. (`ToggleCollapse` needs no guard: it dispatches on the selected row kind,
+            // and flat view offers only service rows, so it always takes the peek branch.)
+            UiIntent::GroupCollapse
+            | UiIntent::GroupExpand
+            | UiIntent::GroupCollapseAll
+            | UiIntent::GroupExpandAll
+                if self.ui.flat => {}
             UiIntent::GroupCollapse => self.collapse_selected_group(),
             UiIntent::GroupExpand => self.expand_selected_group(),
             UiIntent::GroupExpandAll => self.expand_all_groups(),
             UiIntent::GroupCollapseAll => self.collapse_all_groups(),
+            UiIntent::FlatToggle => self.toggle_flat(),
             UiIntent::TreeOpen => self.enter_run_view(),
             UiIntent::TreeExit => self.exit_run_view(),
             UiIntent::RunFocusToggle => self.toggle_run_focus(),
@@ -2795,7 +2860,7 @@ impl DashboardModel {
     /// currently hidden under a collapsed ancestor must be expanded too, or `L` leaves the
     /// tree half-open (ADR-0073).
     fn expand_all_groups(&mut self) {
-        let anchor = self.fold_anchor();
+        let anchor = self.selection_anchor();
         let names: Vec<String> = self
             .expanded_rows()
             .into_iter()
@@ -2807,28 +2872,43 @@ impl DashboardModel {
         for name in names {
             self.ui.set_collapsed(name, false);
         }
-        self.settle_after_group_fold(anchor);
+        self.settle_on_anchor(anchor);
     }
 
     /// Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
     /// collapsed), then re-settle the cursor onto the nearest visible row. A member row
     /// hidden by the fold falls back to its group header.
     fn collapse_all_groups(&mut self) {
-        let anchor = self.fold_anchor();
+        let anchor = self.selection_anchor();
         self.ui.collapse_all_groups();
-        self.settle_after_group_fold(anchor);
+        self.settle_on_anchor(anchor);
     }
 
-    /// The stable identity of the selected row before a bulk fold, as `(group, service)`:
-    /// a group header ⇒ `(Some(name), None)`; a top-level (bare, un-namespaced) service ⇒
-    /// `(None, Some(name))`; a grouped service ⇒ `(Some(group), Some(name))`; an empty set ⇒
-    /// `(None, None)`. Owned strings so the `visible_rows()` borrow ends before the fold
-    /// mutates `self.ui`. See [`settle_after_group_fold`](Self::settle_after_group_fold).
-    fn fold_anchor(&self) -> (Option<String>, Option<String>) {
+    /// Flip the overview between the grouped tree and the flat list (`f`). The collapse set is
+    /// untouched in both directions — flat view ignores it, grouped view finds it exactly as it
+    /// was left — so a round trip restores the previous view whole. The cursor rides the
+    /// [`selection_anchor`](Self::selection_anchor) across the flip: a selected service keeps
+    /// the selection, a selected header (no flat counterpart) lands on its first member.
+    fn toggle_flat(&mut self) {
+        let anchor = self.selection_anchor();
+        self.ui.flat = !self.ui.flat;
+        self.settle_on_anchor(anchor);
+    }
+
+    /// The stable identity of the selected row before a row-set upheaval — a bulk group fold,
+    /// the flat toggle, or a reorder — as `(group, service)`: a group header ⇒
+    /// `(Some(name), None)`; a bare (un-namespaced) service ⇒ `(None, Some(name))`; a grouped
+    /// service ⇒ `(Some(group), Some(name))`; an empty set ⇒ `(None, None)`. The group is read
+    /// off the **card**, not the row's depth: in flat view every service renders at depth 0,
+    /// and a depth test would throw its namespace away (in grouped view the two agree — only
+    /// an un-namespaced card lands at the root). Owned strings so the `visible_rows()` borrow
+    /// ends before the caller mutates `self.ui`. See
+    /// [`settle_on_anchor`](Self::settle_on_anchor).
+    fn selection_anchor(&self) -> (Option<String>, Option<String>) {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Group { name, .. }) => (Some(name.to_string()), None),
-            Some(VisibleRow::Service { card, depth, .. }) => {
-                let group = (depth > 0).then(|| card.group.clone());
+            Some(VisibleRow::Service { card, .. }) => {
+                let group = (!card.group.is_empty()).then(|| card.group.clone());
                 (group, Some(card.name.clone()))
             }
             // `selected_index` never rests on a peek row; an empty set anchors on nothing.
@@ -2836,14 +2916,18 @@ impl DashboardModel {
         }
     }
 
-    /// Re-settle the selection after a bulk group fold: re-find the anchored row in the new
+    /// Re-settle the selection onto a [`selection_anchor`](Self::selection_anchor) taken before
+    /// the row set changed: re-find the anchored row in the new
     /// [`visible_rows`](Self::visible_rows). A still-visible service keeps the selection (at
-    /// its shifted index — the `L` case); an anchored service now hidden under a collapsed
-    /// group falls back to the nearest **visible ancestor header**, walking the anchored path's
-    /// prefixes longest-first (`a::b::c`, `a::b`, `a` — the `H` case, where only the root
-    /// header survives); otherwise the clamped `selected` stands. Owns only a `usize` across
-    /// the borrow.
-    fn settle_after_group_fold(&mut self, (group, service): (Option<String>, Option<String>)) {
+    /// its shifted index — the `L` case, and the flat toggle's common case); an anchored
+    /// service now hidden under a collapsed group falls back to the nearest **visible ancestor
+    /// header**, walking the anchored path's prefixes longest-first (`a::b::c`, `a::b`, `a` —
+    /// the `H` case, where only the root header survives, and flat→grouped onto a folded
+    /// group); an anchored *header* with no header row to return to falls back to the first
+    /// visible service in its subtree (grouped→flat, where headers cease to exist and the
+    /// cursor lands on the group's first member — the row that sat directly beneath it);
+    /// otherwise the clamped `selected` stands. Owns only a `usize` across the borrow.
+    fn settle_on_anchor(&mut self, (group, service): (Option<String>, Option<String>)) {
         let rows = self.visible_rows();
         let target = service
             .as_deref()
@@ -2862,6 +2946,15 @@ impl DashboardModel {
                             |row| matches!(row, VisibleRow::Group { name, .. } if *name == p),
                         )
                     })
+            })
+            .or_else(|| {
+                // No header anywhere on the anchored path: flat view, where the anchored
+                // header itself is gone. Land on the group's first member — the row that sat
+                // directly beneath the header in grouped view.
+                let g = group.as_deref()?;
+                rows.iter().position(
+                    |row| matches!(row, VisibleRow::Service { card, .. } if in_subtree(&card.group, g)),
+                )
             });
         if let Some(idx) = target {
             self.ui.select_to(idx);
@@ -3299,10 +3392,10 @@ impl DashboardModel {
         if order.is_empty() {
             return;
         }
-        let anchor = self.fold_anchor();
+        let anchor = self.selection_anchor();
         self.cards
             .sort_by_key(|card| config_order_rank(order, &card.name));
-        self.settle_after_group_fold(anchor);
+        self.settle_on_anchor(anchor);
     }
 
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
@@ -3885,11 +3978,44 @@ pub(crate) mod testkit {
         m.select_initial();
         m
     }
+
+    /// Five services whose **leaves collide across namespaces** — the ambiguity the flat view
+    /// exists to resolve: `lunchbox::refine` and `internal::refine` share the leaf `refine`, so
+    /// a leaf-only spelling names two different services. Deliberately adversarial beyond that:
+    /// config order is not alphabetical, a bare (un-namespaced) card sits between namespaces,
+    /// and the longest name is a **three-level, wide-CJK** one (`ops::db::backup::夜間`) whose
+    /// qualified spelling is far wider than its leaf — the case the flat `Service` column has
+    /// to measure. Groups boot collapsed (ADR-0066).
+    ///
+    /// Config order: `lunchbox::refine`, `lunchbox::promo`, `internal::refine`, `standalone`,
+    /// `ops::db::backup::夜間`.
+    pub(crate) fn ambiguous_leaves() -> DashboardModel {
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("lunchbox::refine", "manual", false),
+                CardModel::seed("lunchbox::promo", "manual", false),
+                CardModel::seed("internal::refine", "manual", false),
+                CardModel::seed("standalone", "manual", false),
+                CardModel::seed("ops::db::backup::夜間", "manual", false),
+            ],
+        );
+        for (card, group) in
+            m.cards
+                .iter_mut()
+                .zip(["lunchbox", "lunchbox", "internal", "", "ops::db::backup"])
+        {
+            card.group = group.to_string();
+        }
+        m.select_initial();
+        m
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testkit::nested;
+    use super::testkit::{ambiguous_leaves, nested};
     use super::*;
     use std::time::Duration;
 
@@ -7828,6 +7954,243 @@ mod tests {
                 .any(|r| matches!(r, VisibleRow::Service { card, .. } if card.name == "s2")),
             "its member is hidden",
         );
+    }
+
+    /// The name of every service row of `m`'s current flatten, in order — the sequence the
+    /// flat view's "one row per service, config order" property reads.
+    fn service_names(m: &DashboardModel) -> Vec<String> {
+        m.visible_rows()
+            .iter()
+            .filter_map(|row| match row {
+                VisibleRow::Service { card, .. } => Some(card.name.clone()),
+                VisibleRow::Group { .. } | VisibleRow::Peek { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn flat_toggle_round_trips() {
+        // The toggle flips the overview both directions, repeatably — and the row set at
+        // each step is the one that view owns (grouped: headers; flat: none).
+        let mut m = ambiguous_leaves();
+        assert!(!m.is_flat(), "the board boots grouped");
+        let grouped = fold_shape(&m);
+        assert!(grouped.iter().any(|line| line.starts_with("group ")));
+
+        m.apply_intent(UiIntent::FlatToggle);
+        assert!(m.is_flat());
+        let flat = fold_shape(&m);
+        assert!(
+            !flat.iter().any(|line| line.starts_with("group ")),
+            "flat view renders no header: {flat:?}"
+        );
+
+        m.apply_intent(UiIntent::FlatToggle);
+        assert!(!m.is_flat());
+        assert_eq!(fold_shape(&m), grouped, "back to the grouped board");
+        // Repeatable: a second flip lands on the same flat board, not a drifted one.
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(fold_shape(&m), flat);
+    }
+
+    #[test]
+    fn flat_rows_are_every_service_at_top_level_in_config_order() {
+        // One row per service, in config order, every one of them top-level (`depth: 0`,
+        // which is what makes the layout spell it fully qualified) — including the members of
+        // groups that are *collapsed*, since flat view ignores the collapse set entirely.
+        let m = {
+            let mut m = ambiguous_leaves();
+            m.apply_intent(UiIntent::FlatToggle);
+            m
+        };
+        let rows = m.visible_rows();
+        assert!(
+            rows.iter().all(|row| matches!(
+                row,
+                VisibleRow::Service {
+                    depth: 0,
+                    last: true,
+                    ..
+                }
+            )),
+            "every flat row is a bare top-level service: {rows:?}"
+        );
+        assert_eq!(
+            service_names(&m),
+            [
+                "lunchbox::refine",
+                "lunchbox::promo",
+                "internal::refine",
+                "standalone",
+                "ops::db::backup::夜間",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_peeked_service_keeps_its_peek_rows_in_flat_view() {
+        // The third expand level is untouched by the flip — the same peek block,
+        // in the same order, still sits directly beneath the service that owns it.
+        let mut m = ambiguous_leaves();
+        m.apply_intent(UiIntent::GroupExpandAll);
+        topen(
+            &mut m,
+            "ops::db::backup::夜間",
+            1,
+            None,
+            "夜間 バックアップ",
+        );
+        topen(&mut m, "ops::db::backup::夜間", 2, None, "vacuum --full");
+        select_row(&mut m, "service ops::db::backup::夜間 d");
+        m.apply_intent(UiIntent::ToggleCollapse); // a service row toggles its peek
+        let peeks = peek_texts(&m);
+        assert_eq!(peeks.len(), 2, "the fixture peek really has lines");
+
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(peek_texts(&m), peeks, "the same peek block, flat");
+        let rows = m.visible_rows();
+        let at = rows
+            .iter()
+            .position(
+                |row| matches!(row, VisibleRow::Service { card, .. } if card.name.ends_with("夜間")),
+            )
+            .expect("the peeked service's row");
+        assert!(
+            rows[at + 1..=at + 2]
+                .iter()
+                .all(|row| matches!(row, VisibleRow::Peek { .. })),
+            "the peek rows follow their own service row: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_flat_round_trip_restores_the_grouped_view_exactly() {
+        // The grouped board after a round trip is the board from before it — same
+        // collapse state, same peeks, same row order, same cursor. The toggle neither reads
+        // nor writes the collapse set, so there is nothing for it to lose.
+        let mut m = nested();
+        for path in ["afkd", "afkd::selfdev"] {
+            select_row(&mut m, &format!("group {path} d"));
+            m.apply_intent(UiIntent::ToggleCollapse);
+        }
+        select_row(&mut m, "service afkd::selfdev::critic d");
+        topen(&mut m, "afkd::selfdev::critic", 1, None, "cargo test");
+        m.apply_intent(UiIntent::ToggleCollapse); // peek it
+        let (shape, view, selected) = (fold_shape(&m), m.view_state(), m.selected_index());
+
+        m.apply_intent(UiIntent::FlatToggle);
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(fold_shape(&m), shape, "the same rows, in the same order");
+        assert_eq!(m.view_state(), view, "the same collapse/peek sets");
+        assert_eq!(m.selected_index(), selected, "the cursor came home");
+    }
+
+    #[test]
+    fn flat_toggle_keeps_the_selected_service() {
+        // The card's "decide the selection and prove it", case 1: a selected service survives
+        // the flip by name, in both directions — including one whose *leaf* is ambiguous
+        // (`internal::refine` vs `lunchbox::refine`), which a leaf-keyed settle would confuse.
+        let mut m = ambiguous_leaves();
+        m.apply_intent(UiIntent::GroupExpandAll);
+        select_row(&mut m, "service internal::refine d");
+
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(m.selected_card().unwrap().name, "internal::refine");
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(m.selected_card().unwrap().name, "internal::refine");
+    }
+
+    #[test]
+    fn flat_toggle_lands_a_selected_header_on_its_first_member() {
+        // Case 2: a group header has no flat counterpart, so the cursor lands on that group's
+        // **first member** in config order — the row that sat directly beneath the header.
+        let mut m = ambiguous_leaves();
+        select_row(&mut m, "group lunchbox d");
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(m.selected_card().unwrap().name, "lunchbox::refine");
+    }
+
+    #[test]
+    fn returning_to_grouped_falls_back_to_a_visible_ancestor_header() {
+        // Case 3: flat view shows services their collapsed groups hide, so coming back the
+        // anchored service may have no row. It settles on the nearest **visible ancestor
+        // header** (`ops`, three levels up) — and the collapse set is not rewritten to make
+        // the service visible instead.
+        let mut m = ambiguous_leaves();
+        let collapsed = m.view_state();
+        m.apply_intent(UiIntent::FlatToggle);
+        select_row(&mut m, "service ops::db::backup::夜間 d");
+
+        m.apply_intent(UiIntent::FlatToggle);
+        assert!(m.selected_card().is_none(), "the cursor is on a header");
+        assert!(
+            matches!(
+                m.visible_rows().get(m.selected_index()),
+                Some(VisibleRow::Group { name: "ops", .. })
+            ),
+            "the nearest visible ancestor: {:?}",
+            fold_shape(&m)
+        );
+        assert_eq!(m.view_state(), collapsed, "the collapse set is untouched");
+    }
+
+    #[test]
+    fn a_group_name_needle_surfaces_its_members_in_flat_view() {
+        // The card's "decide the filter and say so": `/` keeps matching service **and group**
+        // names in flat view — a display toggle must not make a matched card vanish — so a
+        // needle that matches only a group name surfaces that group's members, headerless.
+        let mut m = grouped(); // group names (`web.conf`) are not name prefixes here
+        m.apply_intent(UiIntent::FlatToggle);
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "workers".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
+        }
+        assert_eq!(service_names(&m), ["s3"], "the matched group's member");
+        assert!(
+            !fold_shape(&m).iter().any(|line| line.starts_with("group ")),
+            "still no header in flat view"
+        );
+    }
+
+    #[test]
+    fn group_folds_are_inert_in_flat_view() {
+        // Decision: with no header on screen, the four group folds do nothing rather than
+        // silently rewriting a collapse set nothing reflects (the `?` legend drops their rows
+        // there, so no surface advertises a dead key). Enter/Space is *not* inert: it still
+        // toggles the selected service's peek.
+        let mut m = ambiguous_leaves();
+        m.apply_intent(UiIntent::GroupExpandAll); // a non-trivial set to preserve
+        m.apply_intent(UiIntent::FlatToggle);
+        let (shape, view) = (fold_shape(&m), m.view_state());
+        for intent in [
+            UiIntent::GroupCollapse,
+            UiIntent::GroupExpand,
+            UiIntent::GroupCollapseAll,
+            UiIntent::GroupExpandAll,
+        ] {
+            m.apply_intent(intent.clone());
+            assert_eq!(m.view_state(), view, "{intent:?} left the collapse set");
+            assert_eq!(fold_shape(&m), shape, "{intent:?} moved a row");
+        }
+    }
+
+    #[test]
+    fn flat_is_not_carried_in_the_pushed_view_state() {
+        // The collapse/peek sets *are* daemon-held across a reconnect (ADR-0066
+        // amendment), but the flat flag deliberately is not — it is in-session only, so a
+        // re-attach (a wholesale reseed into a fresh `UiState`, restoring only `ViewState`)
+        // boots grouped.
+        let mut m = ambiguous_leaves();
+        m.apply_intent(UiIntent::GroupExpandAll);
+        let view = m.view_state();
+        m.apply_intent(UiIntent::FlatToggle);
+        assert!(m.is_flat());
+        assert_eq!(m.view_state(), view, "the flip pushes nothing new");
+
+        let mut fresh = ambiguous_leaves();
+        fresh.restore_view_state(&m.view_state());
+        assert!(!fresh.is_flat(), "the re-attached board boots grouped");
+        assert_eq!(fresh.view_state(), view, "but keeps the folds it was given");
     }
 
     /// A post-reload config order that a reorder pass can get wrong: the

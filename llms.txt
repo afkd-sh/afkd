@@ -417,6 +417,7 @@ The legal actions, with their stock bindings:
 | `overview`    | `group_expand`        | `l` `right`    | expand it                   |
 | `overview`    | `group_collapse_all`  | `H`            | collapse every group        |
 | `overview`    | `group_expand_all`    | `L`            | expand every group          |
+| `overview`    | `flat`                | `f`            | flatten the list (no group headers), or back |
 | `overview`    | `up` / `down`         | `k` `up` / `j` `down` | move the selection   |
 | `overview`    | `first` / `last`      | `g` / `G`      | jump to the ends            |
 | `overview`    | `filter`              | `/`            | start filter typing         |

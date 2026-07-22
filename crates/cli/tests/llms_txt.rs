@@ -288,6 +288,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "group_expand",
             "group_collapse_all",
             "group_expand_all",
+            "flat",
             "up",
             "down",
             "first",

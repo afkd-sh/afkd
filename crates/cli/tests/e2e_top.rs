@@ -2132,6 +2132,108 @@ fn top_group_key_fans_out_to_every_member() {
     );
 }
 
+/// The flat-view toggle over the wire: `f` flips the overview between the grouped tree and a
+/// flat, header-free list of fully-qualified names, and back. The fixture is the ambiguity the
+/// flat view exists for — `lunchbox::refine` and `internal::refine` share the leaf `refine`, so
+/// the grouped board shows two rows a leaf-only spelling cannot tell apart — plus a bare
+/// un-namespaced service and a three-level nested one. Grouped, the members boot hidden under
+/// two collapsed headers; `f` renders all four services, qualified, with no header row and a
+/// footer that reads `f grouped`; `f` again restores exactly the collapsed board. `q` detaches
+/// cleanly and the daemon drains on SIGINT.
+#[test]
+fn top_f_toggles_the_flat_overview() {
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::refine {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service lunchbox::promo {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service internal::refine {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service standalone {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured(dir.path(), &["top"]);
+    // Grouped (the boot state, ADR-0066): two collapsed headers, every member hidden, and the
+    // bare `standalone` as a root peer row.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox")
+            && s.contains("internal")
+            && s.contains("standalone")
+            && !s.contains("refine")
+            && !s.contains("promo")),
+        "the client never rendered the collapsed grouped board; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("f flat")),
+        "the grouped footer never advertised `f flat`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `f` flattens: every service on its own row, fully qualified — the two `refine`s are now
+    // distinguishable — with no group header (no chevron) anywhere on screen.
+    tui.send(b"f");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox::refine")
+            && s.contains("lunchbox::promo")
+            && s.contains("internal::refine")
+            && s.contains("standalone")
+            && s.contains("f grouped")),
+        "`f` never rendered the flat, fully-qualified list; last screen:\n{}",
+        tui.screen()
+    );
+    let flat = tui.screen();
+    for chevron in ['⊟', '⊞'] {
+        assert!(
+            !flat.contains(chevron),
+            "a group header survived the flatten; last screen:\n{flat}"
+        );
+    }
+
+    // `f` again restores the grouped board exactly as it was — the collapse state was never
+    // touched, so both groups are folded again and their members hidden.
+    tui.send(b"f");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox")
+            && s.contains("internal")
+            && !s.contains("refine")
+            && !s.contains("promo")
+            && s.contains("f flat")),
+        "`f` never restored the collapsed grouped board; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly, unaffected by the client's detach"
+    );
+}
+
 /// Bulk fold over the wire: `L` expands **every** group and `H` collapses every group from
 /// the list view (the run tree already had this; the list view is the new half). A daemon
 /// runs three autostart services across two explicit groups (`alpha` {one, two}, `beta`

@@ -1841,7 +1841,11 @@ fn render_overlays(
         // Like the footer, the `?` legend drops the rows a drain refuses — derived from the
         // model here, so the overlay and `list_view`'s footer agree without the caller
         // remembering to say so.
-        let hints = help_lines(model.ui.view(), keys.quitting(model.is_quitting()));
+        let hints = help_lines(
+            model.ui.view(),
+            model.is_flat(),
+            keys.quitting(model.is_quitting()),
+        );
         let lines = help_overlay_lines(&hints, color);
         render_popup(frame, "Help", lines, color);
     }
@@ -2665,6 +2669,9 @@ fn overview_control(action: &str) -> Control {
         "group_expand" => Control::Intent(UiIntent::GroupExpand),
         "group_collapse_all" => Control::Intent(UiIntent::GroupCollapseAll),
         "group_expand_all" => Control::Intent(UiIntent::GroupExpandAll),
+        // `f` flips the whole list between the grouped tree and the flat, fully-qualified
+        // list — a pure view toggle, so it needs no selection.
+        "flat" => Control::Intent(UiIntent::FlatToggle),
         "up" => Control::Intent(UiIntent::SelectUp),
         "down" => Control::Intent(UiIntent::SelectDown),
         // The list is a **static** table, so `last` is the last row here — unlike a tail-able
@@ -3290,6 +3297,20 @@ mod tests {
         assert_eq!(
             list(code(KeyCode::Esc)),
             Control::Intent(UiIntent::FilterClear)
+        );
+    }
+
+    #[test]
+    fn f_toggles_the_flat_overview_and_moves_with_a_rebind() {
+        // `f` — unbound in the overview until now — emits the view
+        // toggle, and a `keys {}` block that moves the action takes the glyph with it: the old
+        // `f` goes inert (no alias, ADR-0069) and the new one fires.
+        assert_eq!(list(key('f')), Control::Intent(UiIntent::FlatToggle));
+        let km = keymap_of("keys { overview { flat \"F\" } }");
+        assert_eq!(list_with(&km, key('f')), Control::Continue);
+        assert_eq!(
+            list_with(&km, key('F')),
+            Control::Intent(UiIntent::FlatToggle)
         );
     }
 
@@ -4043,7 +4064,7 @@ mod tests {
                 service: "svc".into(),
             },
         ] {
-            let hints = help_lines(&view, stock());
+            let hints = help_lines(&view, false, stock());
             let lines = help_overlay_lines(&hints, true);
             for (h, line) in hints.iter().zip(&lines) {
                 // No bracket glyph renders in any cell.
@@ -8292,7 +8313,10 @@ mod tests {
         // A short viewport: charlie (1) + its peek (workflow ancestor + 3 leaves = 4) is 5 rows,
         // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
         // offset must advance to reveal the tail.
-        let (w, h) = (120u16, 9u16);
+        // Wide enough that the service footer still fits on one row: it wraps by *hint*, and a
+        // wrapped second footer row would eat the body row this test is about (the fixture is
+        // widened rather than the footer trimmed).
+        let (w, h) = (150u16, 9u16);
         m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
