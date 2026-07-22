@@ -159,8 +159,16 @@ impl Target {
     /// Whether this endpoint shares the daemon's filesystem — the local UDS. Only a local
     /// client can read the daemon's persisted `~/.afkd/runs` to seed each service's run tree,
     /// activity peek, and log view on attach (ADR-0068/ADR-0063); a TCP client has no
-    /// filesystem path, so it keeps today's live-only behaviour (option (a); (b) is a
-    /// remote-client follow-up).
+    /// filesystem path, so it reads nothing itself.
+    ///
+    /// A TCP client is **not** left live-only, though: the daemon serves it the *tree* half of
+    /// that read instead, as a `Frame::Backfill` burst ahead of the live stream (ADR-0068
+    /// decision 5's remote amendment) — same reader, same `TREE_BACKFILL_RUNS` bound, same
+    /// `TraceTree` fold, so a remote run tree matches a local one. The **log** half is not
+    /// served yet (its overlap guard, `LogSeam`, is armed client-side from the exact texts the
+    /// backfill pushed, which a wire replay would have to re-plumb): a remote client's log pane
+    /// still starts empty and fills forward. So this predicate now means exactly "read the disk
+    /// yourself" — cheaper and off the wire — not "is a backfill possible at all".
     fn is_local(&self) -> bool {
         matches!(self, Target::Uds(_))
     }
@@ -564,7 +572,8 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // On a local attach, seed **every** service's run tree, activity peek, and log view
     // from its latest persisted run on disk (ADR-0068/ADR-0063) — the durable files are the
     // only source (no daemon ring), read on demand before any live frame folds. A TCP client
-    // has no filesystem path, so it stays live-only.
+    // has no filesystem path: the *daemon* serves it the tree half of this read instead, as a
+    // `Frame::Backfill` burst on the connection it just attached over, so nothing is read here.
     if target.is_local() {
         crate::backfill::backfill_latest_runs(
             &mut model,
@@ -676,6 +685,9 @@ fn run_session(
                     // worry (a restarted daemon resets its per-service node ids, so a fresh live
                     // fire re-uses a backfilled run's low ids) is now handled by
                     // `TraceTree::open`'s reset-on-reopen, not by refusing to backfill.
+                    // A *remote* reconnect reseeds too, without a call site here: the daemon
+                    // serves its backfill per **connection**, and `await_reconnect` opened a
+                    // fresh one, so the burst arrives ahead of the new live stream.
                     // The reseed also restores the fold state the daemon held for us
                     // (ADR-0066 amendment), so the reconnected board keeps its expanded
                     // groups and open peeks; `last_view` re-baselines to it so the restore is
@@ -1029,6 +1041,16 @@ where
             let (service, event) = trace_to_engine(t);
             model.apply_trace(&service, event);
             // The high-rate telemetry stream: on screen only in the run view's tree pane.
+            Repaint::Coalesced
+        }
+        // A **replayed** trace event: the daemon's on-attach run-tree backfill, served to this
+        // client because it is remote and has no filesystem path of its own (ADR-0068 decision
+        // 5's remote amendment). Identical payload, identical fold — the whole difference is
+        // that history must not restamp the card's last-activity age, which the snapshot's
+        // `last_activity_ms` already seeded from the daemon's own truth.
+        Frame::Backfill(t) => {
+            let (service, event) = trace_to_engine(t);
+            model.apply_replayed_trace(&service, event);
             Repaint::Coalesced
         }
         Frame::Meta(Meta::Error { message }) => {
@@ -5499,9 +5521,16 @@ mod tests {
             listen: "127.0.0.1:0".parse().unwrap(),
             auth,
         };
-        let host =
-            crate::host::SocketHost::start(&path, sender, Arc::new(|| {}), &seed, Some(tcp), None)
-                .unwrap();
+        let host = crate::host::SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &seed,
+            Some(tcp),
+            None,
+            None,
+        )
+        .unwrap();
         let addr = host.tcp_addr().expect("the TCP endpoint bound").to_string();
         (host, addr, rx, dir)
     }

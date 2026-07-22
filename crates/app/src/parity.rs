@@ -21,7 +21,15 @@
 //!    the live capture and to the run's `run.log` must reach the ring as byte-identical text, so
 //!    a mid-fire attach's backfilled scrollback reads exactly as the live stream would have
 //!    rendered it (and so the ring's content-keyed seam can match at all).
-//! 5. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
+//! 5. [`remote_served_tree_equals_local_backfilled_tree`] — a **remote** client's run tree is
+//!    built from the daemon's served `Frame::Backfill` burst rather than its own disk read, so
+//!    the served read + the wire hop + the replay fold must land on the same tree the local
+//!    backfill folds off shared disk; the two must not drift in bound, order, or content.
+//! 6. [`remote_backfill_then_live_overlap_equals_live_only_tree`] — the served backfill and the
+//!    live stream overlap on the `[register, read]` window, and live nodes that arrive after it
+//!    are children of nodes only the backfill carried; both must fold as a purely-live client
+//!    would (no doubled node, and — the reported symptom — no re-rooted orphan).
+//! 7. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
 //!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
 //!    ([`backfill_latest_runs`]) derive a namespaced service's path segment independently, so
 //!    they must land on the same `__`-encoded directory over one shared fixture.
@@ -51,7 +59,7 @@ use crate::RUNS_SUBDIR;
 /// A fixed civil stamp for the fixture. Year **2026** so the `trace.jsonl` round-trip
 /// (`yy` on disk, reconstructed `2000 + yy`) restores the year exactly — the backfill
 /// parity below compares whole [`Node`]s, and [`Node`] includes `at`.
-fn stamp() -> StampTime {
+pub(crate) fn stamp() -> StampTime {
     StampTime {
         year: 2026,
         month: 7,
@@ -64,7 +72,13 @@ fn stamp() -> StampTime {
 }
 
 /// Build one [`TraceEvent::Opened`] for the fixture.
-fn opened(id: u64, parent: Option<u64>, kind: NodeKind, label: &str, detail: &str) -> TraceEvent {
+pub(crate) fn opened(
+    id: u64,
+    parent: Option<u64>,
+    kind: NodeKind,
+    label: &str,
+    detail: &str,
+) -> TraceEvent {
     TraceEvent::Opened {
         node: TraceNode {
             id,
@@ -127,7 +141,7 @@ fn closed(
 ///
 /// id1 (root) and id7 are deliberately never closed, so no rule-3/4 cascade flips them; the
 /// closed nodes exercise `Ok`/`Skipped`, `Lines`/`Bytes`/`None` output, and the usage fields.
-fn parity_events() -> Vec<TraceEvent> {
+pub(crate) fn parity_events() -> Vec<TraceEvent> {
     vec![
         opened(1, None, NodeKind::Workflow, "deploy web", ""),
         opened(
@@ -270,7 +284,10 @@ fn peek_label_equals_tree_label_for_every_node() {
 /// Write `events` to a `trace.jsonl` under `dir` through the **real** [`JsonlTraceSink`]
 /// writer (one JSON line per event), then return the file path. Mirrors `backfill::write_run`
 /// so the round-trip exercises the same writer the daemon uses.
-fn write_trace_jsonl(dir: &std::path::Path, events: &[TraceEvent]) -> std::path::PathBuf {
+pub(crate) fn write_trace_jsonl(
+    dir: &std::path::Path,
+    events: &[TraceEvent],
+) -> std::path::PathBuf {
     let path = dir.join(TRACE_FILE);
     let sink = JsonlTraceSink::new();
     let target = path.clone();
@@ -442,7 +459,7 @@ fn fire_events() -> Vec<TraceEvent> {
 }
 
 /// The run dir `home/runs/service/run`, created.
-fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathBuf {
+pub(crate) fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathBuf {
     let dir = home.join(RUNS_SUBDIR).join(service).join(run);
     std::fs::create_dir_all(&dir).expect("mkdir run");
     dir
@@ -450,7 +467,7 @@ fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::path::PathB
 
 /// Stamp `dir`'s mtime so the backfill's mtime-ordered selection is deterministic (no sleeps),
 /// mirroring `backfill`'s own test helper.
-fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
+pub(crate) fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
     let f = std::fs::File::open(dir).expect("open dir");
     f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
         .expect("set mtime");
@@ -565,6 +582,199 @@ fn multi_run_backfill_union_equals_live_union() {
         log,
         vec!["[selfupdate] fire-line"],
         "the log backfill stays latest-run-only while the tree unions both runs"
+    );
+}
+
+/// Seed an n-card [`DashboardModel`] — the shape a cold attach builds from the snapshot before
+/// anything folds into it, for a fixture spanning more than one service.
+fn seed_models(services: &[&str]) -> DashboardModel {
+    let cards = services
+        .iter()
+        .map(|name| CardModel::seed((*name).to_string(), "interval 1h", false))
+        .collect();
+    DashboardModel::seed("127.0.0.1:8788", std::time::Instant::now(), cards)
+}
+
+/// Fold the **daemon-served** run-tree backfill for `services` (read off `home`'s runs base)
+/// into a fresh model, exactly as a remote `afkd top` does: [`crate::host::served_backfill_lines`]
+/// → the wire → `proto::from_line` → `top::trace_to_engine` → `apply_replayed_trace`. Every hop
+/// is the production one, so a loss anywhere in the round-trip shows up as a tree difference.
+fn fold_served_backfill(home: &std::path::Path, services: &[&str]) -> DashboardModel {
+    use crate::proto::Frame;
+
+    let mut model = seed_models(services);
+    let names: Vec<String> = services.iter().map(|s| (*s).to_string()).collect();
+    for line in crate::host::served_backfill_lines(&home.join(RUNS_SUBDIR), &names) {
+        match crate::proto::from_line::<Frame>(line.trim_end()) {
+            Ok(Frame::Backfill(trace)) => {
+                let (service, event) = crate::top::trace_to_engine(trace);
+                model.apply_replayed_trace(&service, event);
+            }
+            other => panic!("the daemon must serve `Frame::Backfill` lines, got {other:?}"),
+        }
+    }
+    model
+}
+
+#[test]
+fn remote_served_tree_equals_local_backfilled_tree() {
+    // Criterion 5: a **local** client reads the daemon's `~/.afkd/runs` itself; a **remote**
+    // one cannot, so the daemon performs that read and serves the events over the wire.
+    //
+    // One shared on-disk fixture covering both shapes the reader has to get right: a busy
+    // service mid-fire (`web`, the adversarial `parity_events` in a single in-progress run dir,
+    // with still-open ancestors) *and* a service whose init and fire persist in **separate** run
+    // dirs (`selfupdate`), which is what makes the shared recent-N bound and the oldest→newest
+    // ordering load-bearing rather than incidental.
+    let home = tempfile::tempdir().expect("tempdir");
+    let busy = run_dir(home.path(), "web", "260716-175936-m");
+    write_trace_jsonl(&busy, &parity_events());
+    set_mtime(&busy, 3_000);
+    let init = run_dir(home.path(), "selfupdate", "260716-000000-init");
+    let fire = run_dir(home.path(), "selfupdate", "260716-093015-fire");
+    write_trace_jsonl(&init, &init_events());
+    write_trace_jsonl(&fire, &fire_events());
+    set_mtime(&init, 1_000);
+    set_mtime(&fire, 2_000);
+
+    // Local: the client's own disk read (the path a UDS attach still takes, unchanged).
+    let mut local = seed_models(&["web", "selfupdate"]);
+    backfill_latest_runs(
+        &mut local,
+        &[service_state_busy("web", 4200), service_state("selfupdate")],
+        Some(home.path()),
+    );
+
+    // Remote: the daemon's read, over the wire, folded as replayed history.
+    let remote = fold_served_backfill(home.path(), &["web", "selfupdate"]);
+
+    for service in ["web", "selfupdate"] {
+        let local_nodes = all_nodes(card_trace(&local, service));
+        assert!(
+            !local_nodes.is_empty(),
+            "{service} must have a backfilled tree at all — else this compares two empties",
+        );
+        assert_eq!(
+            local_nodes,
+            all_nodes(card_trace(&remote, service)),
+            "{service}: the served backfill's engine→wire→engine hop is lossless and folds the \
+             same tree the local disk read does",
+        );
+    }
+    // Not vacuous on the multi-dir case: the served burst unioned both run dirs, so the init
+    // guard the single-dir read used to drop is present on the remote side too.
+    assert_eq!(
+        card_trace(&remote, "selfupdate")
+            .get(1)
+            .expect("the init guard")
+            .kind,
+        NodeKind::Guard,
+    );
+}
+
+#[test]
+fn remote_backfill_then_live_overlap_equals_live_only_tree() {
+    // Criterion 6 (the reported symptom): the daemon registers the client *before*
+    // it reads the disk, so the served backfill and the live stream overlap — and the live
+    // nodes that follow are children of ancestors that arrived **only** in the backfill. Both
+    // halves must fold as a purely-live client would:
+    //
+    // - the overlap folds **once** (`TraceTree::open` treats an identical same-id `Opened` as a
+    //   no-op) — no duplicate sibling, no wiped subtree;
+    // - the new leaves hang off their real ancestors. A live-only client never saw id1/id7, so
+    //   `TraceTree`'s orphan rule 2 re-roots their children with `parent: None` — *permanently*,
+    //   it never re-links — which is exactly the "bare leaves with no parent structure" the card
+    //   reports. Seeding the ancestors first is what keeps that rule from firing.
+    //
+    // `parity_events` is the mid-fire fixture: id1 (the workflow root) and id7 are left open, so
+    // they are precisely the pre-attach ancestors a remote client would otherwise be missing.
+    let events = parity_events();
+    let new_live = [
+        opened(
+            9,
+            Some(7),
+            NodeKind::Tool,
+            "Bash git commit -F - <<'EOF' fix(top): default the dashboard port…",
+            "",
+        ),
+        opened(10, Some(1), NodeKind::Agent, "critic", "50-critique.md"),
+        closed(
+            9,
+            NodeStatus::Ok,
+            120,
+            Some(OutSize::Lines(2)),
+            None,
+            None,
+            None,
+        ),
+    ];
+
+    // Live-only control: a client that saw the whole fire on the wire, backfill or not.
+    let mut live = seed_model("busy");
+    for ev in events.iter().chain(new_live.iter()) {
+        live.apply_trace("busy", ev.clone());
+    }
+
+    // Remote: the served backfill, then the `[register, read]` overlap replayed live, then the
+    // genuinely new nodes. The overlap is the run's **tail** — the events flushed to disk while
+    // the daemon was reading it, so they arrive from both sources (id8's `Opened` among them,
+    // which is what puts `TraceTree::open`'s identical-`Opened` no-op under test). Everything
+    // before it — ids 1..7, the ancestors — reaches this client **only** through the backfill,
+    // so a served burst that dropped them would fail below rather than be papered over by a
+    // whole-buffer replay.
+    const OVERLAP_FROM: usize = 7;
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir = run_dir(home.path(), "busy", "260716-093015-m");
+    write_trace_jsonl(&dir, &events);
+    set_mtime(&dir, 2_000);
+    let mut remote = fold_served_backfill(home.path(), &["busy"]);
+    assert!(
+        matches!(events[OVERLAP_FROM], TraceEvent::Opened { .. }),
+        "the overlap must carry a repeated `Opened`, not only closes",
+    );
+    for ev in events[OVERLAP_FROM..].iter().chain(new_live.iter()) {
+        remote.apply_trace("busy", ev.clone());
+    }
+
+    let live_tree = card_trace(&live, "busy");
+    let remote_tree = card_trace(&remote, "busy");
+    assert_eq!(
+        live_tree.roots(),
+        remote_tree.roots(),
+        "the served backfill + overlap keeps one root, like the live-only client",
+    );
+    assert_eq!(
+        live_tree.len(),
+        remote_tree.len(),
+        "no duplicate node folded across the served-backfill↔live overlap",
+    );
+    assert_eq!(
+        all_nodes(live_tree),
+        all_nodes(remote_tree),
+        "the served-backfill + overlap tree equals the live-only tree node-for-node",
+    );
+
+    // The card's symptom, asserted at the seam that produces it: each live-only node still
+    // points at the backfilled ancestor it opened under, rather than having been re-rooted.
+    for (child, ancestor) in [(9, 7), (10, 1)] {
+        assert_eq!(
+            remote_tree.get(child).expect("the live node").parent,
+            Some(ancestor),
+            "node {child} must hang off backfilled ancestor {ancestor}, not re-root as an orphan",
+        );
+        assert!(
+            remote_tree
+                .get(ancestor)
+                .expect("the backfilled ancestor")
+                .children
+                .contains(&child),
+            "ancestor {ancestor} must list its live child {child}",
+        );
+    }
+    assert!(
+        !remote_tree.roots().contains(&9) && !remote_tree.roots().contains(&10),
+        "a re-rooted live leaf is the reported bug: {:?}",
+        remote_tree.roots(),
     );
 }
 

@@ -1515,16 +1515,40 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
 /// and the still-busy daemon — ready for a fresh **cold** client to attach mid-fire and
 /// exercise the busy in-progress-run backfill.
 fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
+    wedged_busy_daemon_with("", WEDGE_STEPS)
+}
+
+/// The wedged fire's two steps, as a bare run body: a step parents onto `ctx.trace_node`, which
+/// is `None` at the top of a run, so both open as **root-level** nodes with no ancestor row.
+const WEDGE_STEPS: &str = r#"run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo""#;
+
+/// The same two steps wrapped in a `workflow`, whose definition [`WEDGE_WORKFLOW`] must sit at
+/// config top level: the `run_workflow` node becomes their **ancestor**, so the tree has real
+/// nesting to render — what the remote tests below need to observe live leaves hanging off a
+/// backfilled parent rather than re-rooting as orphans.
+const WEDGE_NESTED: &str = "run_workflow wedge";
+const WEDGE_WORKFLOW: &str =
+    r#"workflow wedge { run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo" }"#;
+
+/// [`wedged_busy_daemon`] with `extra` prepended to the daemon's config (a `bind { … }` block
+/// and/or a `workflow` definition, for the two-process TCP tests below) and `run_body` as the
+/// service's run block. `("", WEDGE_STEPS)` reproduces the original fixture byte-for-byte, so
+/// the local callers are unaffected.
+fn wedged_busy_daemon_with(
+    extra: &str,
+    run_body: &str,
+) -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = dir_with_config(
+    let dir = dir_with_config(&format!(
         r#"
-        service grp::busy {
+        {extra}
+        service grp::busy {{
           trigger none
-          run { run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo" }
-        }
-        "#,
-    );
+          run {{ {run_body} }}
+        }}
+        "#
+    ));
     // The FIFO the fire wedges on: `cat` blocks on the FIFO's open until a writer appears, so
     // the fire is genuinely in flight (the card `Busy`) with no client watching.
     let fifo = dir.path().join("wedge.fifo");
@@ -1686,6 +1710,175 @@ fn top_busy_reattach_backfills_the_in_progress_log() {
 
     release_wedge(&fifo);
     detach_and_drain(cold, daemon);
+}
+
+/// A free loopback port: bind `127.0.0.1:0`, read the port the kernel assigned, and release it
+/// so the daemon's own `bind { listen … }` can take it. A bind-then-release, so the window in
+/// which another process could steal the port is microseconds wide and loopback-only — the
+/// standard trick for handing a *config file* a port that is known-free.
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+    port
+}
+
+/// A client home holding **only** `top { password "s3cret" }` — no services, no runs. Two
+/// properties the TCP tests below rest on: the password comes from config rather than the
+/// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
+/// `~/.afkd/runs` is **empty**, so any run-tree node it renders can only have come from the
+/// daemon over the wire.
+fn tcp_client_home() -> tempfile::TempDir {
+    dir_with_config("top {\n  password \"s3cret\"\n}\n")
+}
+
+/// The remote run-tree backfill: a **TCP** `afkd top` attaching
+/// mid-fire used to render `empty` under every service — the on-attach backfill is a client-side
+/// disk read, and a remote client has no path to the daemon's disk. The daemon now performs that
+/// read itself and serves it as a `Frame::Backfill` burst ahead of the live stream.
+///
+/// Two processes, two homes: a daemon holding `busy` wedged mid-fire behind a password-gated TCP
+/// endpoint, and a client attached over `127.0.0.1:<port>` from a home with **no runs of its
+/// own**. Nothing streams live while `cat` is parked, so the pre-attach `echo PRE''MARK` node on
+/// screen can only have crossed the wire from the daemon's disk. The wedged body is the
+/// **nested** shape ([`WEDGE_NESTED`]), so the second symptom is on screen too: the leaves render
+/// **indented beneath** their `run_workflow` ancestor rather than as bare roots.
+#[test]
+fn top_tcp_attach_backfills_the_in_progress_tree() {
+    let port = free_loopback_port();
+    let (dir, fifo, daemon) = wedged_busy_daemon_with(
+        &format!(
+            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
+        ),
+        WEDGE_NESTED,
+    );
+    assert!(
+        wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
+        "the daemon never bound its TCP endpoint"
+    );
+
+    let client_home = tcp_client_home();
+    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+        "the remote client never attached over TCP; last screen:\n{}",
+        remote.screen()
+    );
+    remote.send(b"l");
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains("busy")),
+        "the remote client never rendered the busy row; last screen:\n{}",
+        remote.screen()
+    );
+    remote.send(b"j");
+    remote.send(b"o");
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains("Tab switch")
+            && s.contains("echo PRE")
+            && s.contains("cat wedge")),
+        "the remote mid-fire tree never showed the daemon-served pre-attach nodes; \
+         last screen:\n{}",
+        remote.screen()
+    );
+    // Not the empty-tree symptom the card reports — and not the bare-leaves one either: both
+    // steps render under their `wedge` workflow ancestor, with the tree's branch glyphs.
+    let screen = remote.screen();
+    assert!(
+        !screen.contains("empty"),
+        "the remote run tree still renders empty; screen:\n{screen}",
+    );
+    let indented = |needle: &str| {
+        screen
+            .lines()
+            .any(|line| line.contains(needle) && (line.contains("├─") || line.contains("└─")))
+    };
+    assert!(
+        screen.contains("wedge") && indented("echo PRE") && indented("cat wedge"),
+        "the served leaves must hang off their backfilled `run_workflow` ancestor, not re-root \
+         as bare leaves; screen:\n{screen}",
+    );
+
+    release_wedge(&fifo);
+    detach_and_drain(remote, daemon);
+}
+
+/// A **TCP reconnect** reseeds the run tree exactly as the initial TCP attach does. The
+/// backfill is served per *connection*, and `await_reconnect` opens a fresh one — so this is the
+/// end-to-end proof that the reconnect path was not forgotten. The client's home stays empty
+/// throughout, and the reseed builds a fresh (fully collapsed, empty-tree) model, so the
+/// pre-restart nodes reappearing can only have been served over the new connection.
+#[test]
+fn top_tcp_reconnect_reseeds_the_run_tree() {
+    let port = free_loopback_port();
+    let (dir, fifo, daemon1) = wedged_busy_daemon_with(
+        &format!(
+            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
+        ),
+        WEDGE_NESTED,
+    );
+    assert!(
+        wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
+        "the first daemon never bound its TCP endpoint"
+    );
+
+    let client_home = tcp_client_home();
+    let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+        "the remote client never attached over TCP; last screen:\n{}",
+        remote.screen()
+    );
+
+    // Release the wedge first, so the fire drains and the first daemon can exit cleanly (a
+    // wedged `cat` would park the graceful drain) — the run stays on the *daemon's* disk.
+    release_wedge(&fifo);
+    signal_child(&daemon1, libc::SIGINT);
+    let out1 = wait_or_kill(daemon1, BUDGET);
+    assert_eq!(
+        out1.status.code(),
+        Some(0),
+        "the first daemon drains cleanly on SIGINT; stderr=\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        remote.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")),
+        "the remote client never showed the disconnected overlay; last screen:\n{}",
+        remote.screen()
+    );
+
+    // A second daemon rebinds the same home and the same port; the client re-attaches.
+    // (A fresh daemon rotates `daemon.log`, so the bind record is counted in the *new* log.)
+    let daemon2 = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
+        "the second daemon never re-bound the TCP endpoint"
+    );
+    assert!(
+        remote.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
+            && s.contains('⊞')),
+        "the remote client never re-attached; last screen:\n{}",
+        remote.screen()
+    );
+
+    // The reseeded board is collapsed and its trees are empty — so the run's nodes appearing
+    // again is the reconnect's *served* backfill, not a leftover render.
+    remote.send(b"l");
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains("busy")),
+        "the reconnected client never rendered the busy row; last screen:\n{}",
+        remote.screen()
+    );
+    remote.send(b"j");
+    remote.send(b"o");
+    assert!(
+        remote.wait_until(BUDGET, |s| s.contains("Tab switch")
+            && s.contains("echo PRE")
+            && s.contains("cat wedge")),
+        "the TCP reconnect never reseeded the run tree from the daemon; last screen:\n{}",
+        remote.screen()
+    );
+
+    detach_and_drain(remote, daemon2);
 }
 
 /// No duplication across the backfill→live seam: after the cold busy

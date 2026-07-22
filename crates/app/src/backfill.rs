@@ -28,6 +28,18 @@
 //! folds once, not twice — the log's analogue of the tree's same-id `Opened` no-op. A not-busy
 //! service's `run.log` is final and can never re-stream, so its backfill arms nothing.
 //!
+//! **A TCP client has no filesystem path, so the daemon serves it the same read.** On a TCP
+//! attach the host performs *this* module's tree read on its own disk — [`tree_backfill_run_dirs`]
+//! + [`tree_backfill_events`], the same bound and the same reader — and bursts the events as
+//! `Frame::Backfill` ahead of the live stream, where the client folds them through the same
+//! `TraceTree` (`host::served_backfill_lines`, ADR-0068 decision 5's remote amendment). Only
+//! *who reads the file* differs between the two paths; the bound and the fold are shared code, so
+//! a remote tree cannot silently diverge from a local one. The **log** half is deliberately
+//! **not** served yet: its overlap safety rests on [`LogSeam`], a client-side content-keyed guard
+//! armed from the exact texts the backfill pushed, which a wire replay would have to arm from
+//! received frames — a separate change of comparable size, filed as its own change. A remote
+//! client's log pane therefore still starts empty and fills forward.
+//!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
 //! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
 //! "no runs found"), mirroring [`tracefile::resolve_target`]'s default-runs behaviour.
@@ -52,6 +64,28 @@ use crate::RUNS_SUBDIR;
 /// plus a handful of recent fires in the typical case; a service that has fired more than `N`
 /// times since boot loses its init node (the honest cost of a bounded attach).
 const TREE_BACKFILL_RUNS: usize = 8;
+
+/// The run dirs the **tree** backfill folds for one service, oldest→newest: the recent
+/// [`TREE_BACKFILL_RUNS`] trace-bearing dirs under `~/.afkd/runs/<service>/`. The one place the
+/// bound is applied, for **both** backfill paths — the local client's own disk read below and
+/// the daemon's TCP-served burst (`host::served_backfill_lines`) — so a remote tree can never
+/// silently span a different number of runs than a local one. Best-effort: a missing service dir
+/// yields nothing.
+pub(crate) fn tree_backfill_run_dirs(service_runs: &Path) -> Vec<PathBuf> {
+    recent_run_dirs(service_runs, TREE_BACKFILL_RUNS)
+}
+
+/// Every persisted trace event in `run_dirs`, concatenated in the given (oldest→newest) order —
+/// the read half of the tree backfill, shared by the local client and the daemon's served burst.
+/// Reuses [`tracefile::read_trace_events`] verbatim, so neither path carries parallel parsing:
+/// what differs between local and remote is only *who reads the file*, never how a tree is built.
+/// Best-effort: a missing / truncated / garbage trace contributes nothing.
+pub(crate) fn tree_backfill_events(run_dirs: &[PathBuf]) -> Vec<afkd_engine::trace::TraceEvent> {
+    run_dirs
+        .iter()
+        .flat_map(|dir| tracefile::read_trace_events(&dir.join(TRACE_FILE)))
+        .collect()
+}
 
 /// Fold each service's latest persisted run(s) into `model` from the daemon's
 /// `~/.afkd/runs` on disk (ADR-0068) — the tree **and** the log tail for every service, busy
@@ -84,11 +118,9 @@ pub(crate) fn backfill_latest_runs(
         // fire (ids 2, 3, …) live in separate run dirs, and chronological folding lets a
         // newer generation's id-1 reopen clear the prior generation via `TraceTree::open`'s
         // reset-on-reopen — no disk-side generation bookkeeping.
-        let real_runs = recent_run_dirs(&service_runs, TREE_BACKFILL_RUNS);
-        for run_dir in &real_runs {
-            for event in tracefile::read_trace_events(&run_dir.join(TRACE_FILE)) {
-                model.apply_trace(&svc.name, event);
-            }
+        let real_runs = tree_backfill_run_dirs(&service_runs);
+        for event in tree_backfill_events(&real_runs) {
+            model.apply_trace(&svc.name, event);
         }
         // Log → the scrollback ring, reusing the tail reader and the live fold. The newest
         // **real** run only — the last of the oldest→newest real-run list the tree just folded,

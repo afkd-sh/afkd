@@ -3378,12 +3378,35 @@ impl DashboardModel {
     /// Unknown service names (a card we were not seeded with) are ignored, exactly as the
     /// log fold ignores them.
     pub fn apply_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
+        self.fold_trace(service, event, true);
+    }
+
+    /// Fold one **replayed** trace event — a node the daemon read back off its own persisted
+    /// `trace.jsonl` and served to a remote client ahead of the live stream (ADR-0068 decision
+    /// 5's remote amendment) — into its service's run tree. The tree fold and the peek refresh
+    /// are literally [`apply_trace`](Self::apply_trace)'s; only the list `Liveness` last-output
+    /// stamp is skipped, because a replay of minutes-old history is not output *now*: stamping it
+    /// would make every remote card read `0s ago` on attach and tick up from there, discarding
+    /// the daemon's authoritative `last_activity_ms` the snapshot just seeded. (The *local*
+    /// backfill folds through `apply_trace` instead and overrides the stamp afterwards with
+    /// `seed_activity`, whose file-mtime fallback needs the `now` stamp to degrade onto.)
+    pub fn apply_replayed_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
+        self.fold_trace(service, event, false);
+    }
+
+    /// The shared body of [`apply_trace`](Self::apply_trace) /
+    /// [`apply_replayed_trace`](Self::apply_replayed_trace): fold the event into the service's
+    /// tree, optionally stamping the last-output anchor, then rebuild the peek. Unknown service
+    /// names (a card we were not seeded with) are ignored, exactly as the log fold ignores them.
+    fn fold_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent, stamp: bool) {
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
             // A trace event (node open/close) is observable output — stamp the list
             // `Liveness` last-output anchor to now, exactly as [`apply_log`](Self::apply_log) does; the
             // backfill's replayed folds are later overridden by `seed_activity`.
-            card.last_activity_at = Some(Instant::now());
+            if stamp {
+                card.last_activity_at = Some(Instant::now());
+            }
         }
         // Rebuild this one service's peek in-band (if peeked) so the inline run tree reflects
         // the just-folded node in the same frame the age above resets — no 1-frame/heartbeat
@@ -8748,6 +8771,90 @@ mod tests {
 
         // An unknown service is ignored by the trace fold too (no panic, no stray stamp).
         tclose(&mut m, "ghost", 1, afkd_engine::trace::NodeStatus::Ok);
+    }
+
+    #[test]
+    fn apply_replayed_trace_grows_the_tree_without_stamping_activity() {
+        // The remote backfill's fold (ADR-0068 decision 5's remote amendment): the daemon serves
+        // a TCP client its persisted run tree, which is **history** — minutes old — not output
+        // now. The tree must grow exactly as the live fold grows it, while the list `Activity`
+        // anchor keeps the value the attach snapshot seeded from the daemon's own last-emit
+        // stamp; stamping it would make every remote card read `0s` on attach and tick up from
+        // the attach instant.
+        let mut m = five();
+        let seeded = Instant::now() - Duration::from_secs(1312);
+        m.seed_activity("deploy_stage", seeded);
+
+        // A replayed subtree: an ancestor and the child that hangs off it, as the wire serves
+        // them, plus the close that settles the child.
+        m.apply_replayed_trace(
+            "deploy_stage",
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: afkd_engine::trace::NodeKind::Workflow,
+                    label: "🚀 部署 selfdev".into(),
+                    detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+        m.apply_replayed_trace(
+            "deploy_stage",
+            afkd_engine::trace::TraceEvent::Opened {
+                node: afkd_engine::trace::TraceNode {
+                    id: 2,
+                    parent: Some(1),
+                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    label: "set -e; \\\n    git pull --ff-only".into(),
+                    detail: String::new(),
+                },
+                at: tstamp(),
+            },
+        );
+        m.apply_replayed_trace(
+            "deploy_stage",
+            afkd_engine::trace::TraceEvent::Closed {
+                id: 2,
+                status: afkd_engine::trace::NodeStatus::Ok,
+                elapsed_ms: 120,
+                out: Some(afkd_engine::trace::OutSize::Lines(0)),
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+
+        let replayed = card(&m, "deploy_stage");
+        assert_eq!(
+            replayed.trace.roots(),
+            vec![1],
+            "the replayed root is folded"
+        );
+        assert_eq!(
+            replayed.trace.get(2).expect("the replayed child").parent,
+            Some(1),
+            "the replayed child hangs off its replayed ancestor",
+        );
+        assert_eq!(
+            replayed.trace.get(2).expect("the replayed child").status,
+            crate::tracetree::NodeStatus::Ok,
+            "a replayed `Closed` settles the node, exactly as the live fold does",
+        );
+        assert_eq!(
+            replayed.last_activity_at,
+            Some(seeded),
+            "replayed history must not restamp the activity anchor",
+        );
+
+        // The live fold, by contrast, does stamp — the two differ only there.
+        topen(&mut m, "deploy_stage", 3, Some(1), "cat wedge.fifo");
+        assert_ne!(
+            card(&m, "deploy_stage").last_activity_at,
+            Some(seeded),
+            "a live event still stamps the anchor",
+        );
     }
 
     #[test]

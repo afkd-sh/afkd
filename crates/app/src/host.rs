@@ -421,6 +421,13 @@ struct Inner {
     /// the codec's [`MAX_LINE`] cap on the inbound line, and *stored* (not accumulated), so
     /// an adversarial push costs one capped allocation.
     view_state: Option<proto::ViewState>,
+    /// The daemon's own `~/.afkd/runs` base, when a home anchor is set — the disk a **TCP**
+    /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment).
+    /// Injected at [`SocketHost::start`] rather than read from the environment here, so the
+    /// env read stays in the caller (the convention `tracefile::resolve_target` sets) and the
+    /// host's own tests stay hermetic. `None` — no home anchor, or a non-daemon path
+    /// (`validate`/`doctor`, unit tests) — serves nothing.
+    runs_base: Option<PathBuf>,
     /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
     /// handshake refusals, and control commands (with the sending client's id) are
     /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
@@ -467,12 +474,17 @@ impl SocketHost {
     /// bind failure **degrades, never fails the run**: it prints a warning and stays
     /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
     /// endpoint is ever exposed, so degrading is fail-closed-safe.
+    ///
+    /// `runs_base` is the daemon's own `~/.afkd/runs` (`None` off the daemon path): the disk a
+    /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
+    /// filesystem path of its own (ADR-0068 decision 5's remote amendment).
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
         reload: ReloadTrigger,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
+        runs_base: Option<PathBuf>,
         daemon_log: Option<Arc<DaemonLog>>,
     ) -> io::Result<SocketHost> {
         if let Some(parent) = socket_path.parent() {
@@ -507,6 +519,7 @@ impl SocketHost {
             next_id: 0,
             view_state: None,
             quitting: false,
+            runs_base,
             daemon_log,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1518,6 +1531,10 @@ fn handle_connection(
     let Ok(mut write_half) = stream.try_clone() else {
         return;
     };
+    // Only a **TCP** client is served the run-tree backfill (below): a UDS client shares the
+    // daemon's filesystem and reads the very same run dirs itself, cheaper and off the wire.
+    // Read before `stream` moves into the reader.
+    let remote = matches!(stream, ServerStream::Tcp(_));
     let mut reader = BufReader::new(stream);
 
     // The daemon log (ADR-0065), cloned out of the registry once: client attach/detach,
@@ -1616,10 +1633,20 @@ fn handle_connection(
     //    the connection used), then under the one lock enqueue the seed `Snapshot` and
     //    register this client — atomically, so Welcome→Snapshot→events ordering holds and no
     //    event slips between the snapshot and registration.
+    //
+    //    Two queues, one writer. The **seed** queue carries the handshake-time lines (Welcome,
+    //    Snapshot, and a TCP client's served backfill burst) and is drained to completion before
+    //    the writer touches the **live** queue the registry fans out on — which is what makes
+    //    "backfilled content precedes live content" true by construction even though the disk
+    //    read below happens *after* registration (register-first/read-second is deliberate: the
+    //    inverse order leaves a window in which an event is on neither path, and a missed
+    //    ancestor permanently orphans its live children). The seed queue is also sent on
+    //    **blockingly**, so no backfill frame joins the live stream's lossy prune class.
+    let (seed_tx, seed_rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
     let (tx, rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
     std::thread::Builder::new()
         .name("afkd-host-write".into())
-        .spawn(move || writer_loop(write_half, rx))
+        .spawn(move || writer_loop(write_half, seed_rx, rx))
         .ok();
 
     let welcome: Arc<str> = format!(
@@ -1636,13 +1663,20 @@ fn handle_connection(
         })
     )
     .into();
-    if tx.try_send(welcome).is_err() {
+    if seed_tx.try_send(welcome).is_err() {
         return; // the writer already went away — abandon this connection
     }
 
     // A sender back to this client, set when it registers below — used only by the mux's
     // drain refusal to reply `Meta::Error` on the very connection whose command it drops.
+    // Cloned from the **live** sender: `seed_tx` is dropped the moment the seed is written,
+    // long before any command can be refused.
     let refuse_tx: SyncSender<Arc<str>>;
+    // Every seeded service's name, cloned out of the snapshot walk under the one lock so the
+    // served backfill below never retakes it (nor re-walks `inner.services`), and the runs
+    // base it reads them from.
+    let backfill_names: Vec<String>;
+    let runs_base: Option<PathBuf>;
     let id = {
         let mut inner = lock(&shared);
         let now = Instant::now();
@@ -1698,6 +1732,9 @@ fn handle_connection(
         // lock, so a reconnecting dashboard restores its expanded groups and open peeks
         // instead of booting fully collapsed. `None` on a daemon nobody has pushed to yet.
         let view = inner.view_state.clone();
+        // The names the served backfill reads run dirs for, taken from the very list the
+        // snapshot just seeded — cloned before `services` moves into the frame.
+        backfill_names = services.iter().map(|s| s.name.clone()).collect();
         let snapshot: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot {
@@ -1708,9 +1745,11 @@ fn handle_connection(
             }))
         )
         .into();
-        if tx.try_send(snapshot).is_err() {
+        if seed_tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
         }
+        // The disk the backfill burst below reads, cloned out under this same lock.
+        runs_base = inner.runs_base.clone();
         let id = inner.next_id;
         inner.next_id += 1;
         // Keep a sender to this client for the mux's drain refusal (below) — `tx` itself
@@ -1723,6 +1762,32 @@ fn handle_connection(
     if let Some(daemon) = &daemon {
         daemon.client(Some(id), "attached", Some(auth_label));
     }
+
+    // 3b. Serve a **TCP** client its run-tree backfill (ADR-0068 decision 5's remote
+    //     amendment): the read a local client performs on the shared disk, performed here
+    //     instead and bursted on the seed queue. Outside the registry lock — the disk I/O must
+    //     never back-pressure the log/trace fan-out — and *after* registration, so an event
+    //     racing the read is queued live rather than lost. The overlap that produces is
+    //     duplicates only, which `TraceTree::open` folds once (an identical same-id `Opened` is
+    //     a no-op), exactly as the local path's `[register, read]` window does. The send is
+    //     **blocking** — a dropped ancestor would permanently orphan every live child under it,
+    //     so the seed is lossless where the live stream is lossy (decision 4) — which means a
+    //     client that attaches and never reads parks *its own* connection thread here, holding
+    //     no lock and blocking no other client, until its socket faults (TCP keepalive is armed)
+    //     and the writer drops the queue. A failed send means exactly that: stop seeding and
+    //     fall through to the mux loop, which EOFs and runs the usual prune.
+    if remote {
+        if let Some(base) = &runs_base {
+            for line in served_backfill_lines(base, &backfill_names) {
+                if seed_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    // Seeding is done: dropping the seed sender is what lets the writer move on to the live
+    // queue, so every backfilled node is on the wire before the first live frame.
+    drop(seed_tx);
 
     // Handshake done: clear the read timeout so an idle attached client (legitimately
     // silent for long stretches) is never dropped mid-session. The `MAX_LINE` cap stays
@@ -1818,15 +1883,60 @@ fn handle_connection(
     }
 }
 
-/// Drain a client's pre-framed line queue to its socket, exiting when the queue
-/// disconnects (the client was pruned / disconnected) or a write faults. Runs on its
-/// own detached thread, off the supervisor's hot path.
-fn writer_loop(mut socket: ServerStream, rx: std::sync::mpsc::Receiver<Arc<str>>) {
-    for line in rx {
+/// Drain a client's pre-framed line queues to its socket, exiting when a queue disconnects
+/// (the client was pruned / disconnected) or a write faults. Runs on its own detached thread,
+/// off the supervisor's hot path.
+///
+/// Two queues, drained **in order**: `seed_rx` first, to completion, then `live_rx`. The seed
+/// queue carries the attach-time lines (Welcome, Snapshot, and a TCP client's served run-tree
+/// backfill) and is closed by [`handle_connection`] the moment seeding ends; the live queue is
+/// the one the registry fans events out on. Draining them in sequence rather than selecting
+/// between them is what orders "backfilled content precedes live content" on the wire, even
+/// though the daemon registers the client *before* it reads the disk.
+fn writer_loop(
+    mut socket: ServerStream,
+    seed_rx: std::sync::mpsc::Receiver<Arc<str>>,
+    live_rx: std::sync::mpsc::Receiver<Arc<str>>,
+) {
+    for line in seed_rx.into_iter().chain(live_rx) {
         if socket.write_all(line.as_bytes()).is_err() || socket.flush().is_err() {
             break;
         }
     }
+}
+
+/// The on-attach run-tree backfill for `services`, as pre-framed [`Frame::Backfill`] lines
+/// (ADR-0068 decision 5's remote amendment) — what a **local** client reads off the shared disk
+/// itself, read here on the daemon's own `runs_base` instead and handed to a TCP client that has
+/// no filesystem path.
+///
+/// Reuses the client's reader wholesale: [`crate::backfill::tree_backfill_run_dirs`] applies the same
+/// `TREE_BACKFILL_RUNS` bound over the same oldest→newest trace-bearing run dirs, and
+/// [`crate::backfill::tree_backfill_events`] the same `read_trace_events` parse — so local and remote
+/// fold the *same* events, in the same order, and cannot silently diverge. Only the wire hop is
+/// new, through the same engine→proto map the live stream uses ([`trace_event_to_wire`]). Pure
+/// and best-effort: an unreadable runs base or trace yields fewer lines, never a fault.
+pub(crate) fn served_backfill_lines(runs_base: &Path, services: &[String]) -> Vec<Arc<str>> {
+    let mut lines = Vec::new();
+    for service in services {
+        // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
+        // read lands on the exact dir `scratch_root` writes (`crate::run_dir_segment`).
+        let service_runs = runs_base.join(crate::run_dir_segment(service));
+        let run_dirs = crate::backfill::tree_backfill_run_dirs(&service_runs);
+        for event in crate::backfill::tree_backfill_events(&run_dirs) {
+            lines.push(
+                format!(
+                    "{}\n",
+                    proto::to_line(&Frame::Backfill(Trace {
+                        service: service.clone(),
+                        event: trace_event_to_wire(event),
+                    }))
+                )
+                .into(),
+            );
+        }
+    }
+    lines
 }
 
 /// Write a `Reject` line to a refused connection (version skew, a malformed handshake, or a
@@ -1990,6 +2100,20 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
+        started_with_runs(seed, None)
+    }
+
+    /// [`started`] with an explicit `runs_base` — the disk a served backfill would read.
+    /// A UDS host is never served one, which is exactly what one of the tests below proves.
+    fn started_with_runs(
+        seed: &[&str],
+        runs_base: Option<PathBuf>,
+    ) -> (
+        SocketHost,
+        PathBuf,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
@@ -2021,7 +2145,16 @@ mod tests {
             .collect();
         // A no-op reload trigger: tests exercising the control mux do not observe reload;
         // the reload-routing test builds its host with a counting trigger of its own.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &states, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &states,
+            None,
+            runs_base,
+            None,
+        )
+        .unwrap();
         (host, path, rx, dir)
     }
 
@@ -2037,7 +2170,26 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_auth(TcpAuth::Password(Arc::from(password)), seed)
+        started_tcp_auth(TcpAuth::Password(Arc::from(password)), seed, None)
+    }
+
+    /// [`started_tcp`] with the daemon's `runs_base` set — the disk a TCP attach's run-tree
+    /// backfill is served from.
+    fn started_tcp_runs(
+        password: &str,
+        seed: &[&str],
+        runs_base: PathBuf,
+    ) -> (
+        SocketHost,
+        SocketAddr,
+        Receiver<ControlRequest>,
+        tempfile::TempDir,
+    ) {
+        started_tcp_auth(
+            TcpAuth::Password(Arc::from(password)),
+            seed,
+            Some(runs_base),
+        )
     }
 
     /// The [`started_tcp`] twin for an endpoint whose `bind` opted out with `password
@@ -2050,7 +2202,7 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_auth(TcpAuth::Open, seed)
+        started_tcp_auth(TcpAuth::Open, seed, None)
     }
 
     /// The shared body of [`started_tcp`]/[`started_tcp_open`], parameterised on how the
@@ -2058,6 +2210,7 @@ mod tests {
     fn started_tcp_auth(
         auth: TcpAuth,
         seed: &[&str],
+        runs_base: Option<PathBuf>,
     ) -> (
         SocketHost,
         SocketAddr,
@@ -2095,8 +2248,16 @@ mod tests {
             listen: "127.0.0.1:0".parse().unwrap(),
             auth,
         };
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &states, Some(tcp), None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &states,
+            Some(tcp),
+            runs_base,
+            None,
+        )
+        .unwrap();
         let addr = host.tcp_addr().expect("the TCP endpoint bound");
         (host, addr, rx, dir)
     }
@@ -2248,7 +2409,8 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
         // Bind succeeds: the stale path is unlinked then re-bound.
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None).unwrap();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
         assert!(path.exists());
         drop(host);
     }
@@ -2332,7 +2494,8 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
         let mut client = TestClient::connect(&path);
         client.hello(PROTO_VERSION);
         let _welcome: Handshake = client.read();
@@ -2388,7 +2551,8 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
         observer.service_armed("web");
 
@@ -3269,7 +3433,8 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
-        let host = SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None).unwrap();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
         {
             let mut inner = lock(&host.shared);
             let at = inner
@@ -3836,7 +4001,7 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
-        let host = SocketHost::start(&path, sender, trigger, &states, None, None).unwrap();
+        let host = SocketHost::start(&path, sender, trigger, &states, None, None, None).unwrap();
         let observer = host.reporter(Arc::new(NoopReporter));
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -3878,7 +4043,7 @@ mod tests {
                 reloads.fetch_add(1, Ordering::SeqCst);
             }) as ReloadTrigger
         };
-        let host = SocketHost::start(&path, sender, trigger, &[], None, None).unwrap();
+        let host = SocketHost::start(&path, sender, trigger, &[], None, None, None).unwrap();
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -3909,8 +4074,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            None,
+            Some(daemon),
+        )
+        .unwrap();
 
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -3957,8 +4130,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, Some(daemon)).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Arc::new(|| {}),
+            &[],
+            None,
+            None,
+            Some(daemon),
+        )
+        .unwrap();
 
         let mut client = TestClient::connect(&path);
         // A `Command` where a `Hello` is expected: the daemon refuses the handshake.
@@ -4330,6 +4511,7 @@ mod tests {
             next_id: 1,
             view_state: None,
             quitting: false,
+            runs_base: None,
             daemon_log: None,
         }));
 
@@ -4382,6 +4564,7 @@ mod tests {
             next_id: 1,
             view_state: None,
             quitting: false,
+            runs_base: None,
             daemon_log: None,
         }));
 
@@ -4532,6 +4715,7 @@ mod tests {
             next_id: 1,
             view_state: None,
             quitting: false,
+            runs_base: None,
             daemon_log: None,
         }));
 
@@ -4650,6 +4834,165 @@ mod tests {
             "the first frame after attach is the live line, not a buffered backfill"
         );
         drop(host);
+    }
+
+    // --- The served run-tree backfill (ADR-0068 decision 5, remote amendment) ------------
+
+    /// Plant one service's persisted run under a fresh runs base and return the base — the
+    /// disk a served backfill reads. The body is the shared adversarial fixture
+    /// ([`crate::parity::parity_events`]: multi-line, unicode/wide and long labels, an empty
+    /// and a rich detail, a guard/zero-output node, still-open mid-fire nodes), so what crosses
+    /// the wire here is what a real in-progress run looks like, not a one-node placeholder.
+    fn planted_runs_base(home: &tempfile::TempDir, service: &str) -> PathBuf {
+        let dir = crate::parity::run_dir(home.path(), service, "260716-093015-m");
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        crate::parity::set_mtime(&dir, 2_000);
+        home.path().join(crate::RUNS_SUBDIR)
+    }
+
+    /// The fixture's events as the wire mirrors them — what the served backfill must carry,
+    /// in file order.
+    fn planted_wire_events() -> Vec<TraceEvent> {
+        crate::parity::parity_events()
+            .into_iter()
+            .map(trace_event_to_wire)
+            .collect()
+    }
+
+    #[test]
+    fn a_tcp_attach_serves_the_backfill_after_the_snapshot() {
+        // A remote client has no filesystem path, so the daemon reads its own run dirs and
+        // bursts them as `Frame::Backfill` — after the Snapshot, and **before** any live frame.
+        // The live event below is emitted once the client has read the Snapshot, which (the
+        // registry lock spans snapshot-enqueue *and* registration) means it is registered and
+        // the event is queued live: so its arriving strictly after every backfill frame is the
+        // ordering guarantee, not a coincidence of timing.
+        let home = tempfile::tempdir().unwrap();
+        let runs = planted_runs_base(&home, "web");
+        let (host, addr, _rx, _dir) = started_tcp_runs("s3cret", &["web"], runs);
+        let sink = trace_sink("web", &host);
+
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "s3cret");
+        let _welcome: Handshake = client.read();
+        let snapshot: Frame = client.read();
+        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+
+        sink.emit(trace_opened(99, "live after attach"));
+
+        for want in planted_wire_events() {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Backfill(Trace {
+                    service: "web".into(),
+                    event: want,
+                }),
+                "the persisted run is served in file order, tagged as replayed history"
+            );
+        }
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Trace(Trace {
+                service: "web".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 99,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "live after attach".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp_wire(),
+                },
+            }),
+            "the live frame lands after the whole backfill, never interleaved with it"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_uds_attach_serves_no_backfill() {
+        // The local wire is unchanged: a UDS client shares the daemon's filesystem and reads
+        // the very same run dirs itself, so serving it the burst would be pure duplication.
+        // Same planted disk as the TCP test above — only the transport differs.
+        let home = tempfile::tempdir().unwrap();
+        let runs = planted_runs_base(&home, "web");
+        let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
+        let sink = trace_sink("web", &host);
+
+        let mut client = TestClient::connect(&path);
+        client.attach(); // Welcome + Snapshot, and nothing else
+
+        sink.emit(trace_opened(99, "live after attach"));
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Trace(Trace {
+                service: "web".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 99,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "live after attach".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp_wire(),
+                },
+            }),
+            "the first frame a local client reads after the snapshot is the live event"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn the_served_backfill_is_bounded_to_the_recent_runs() {
+        // The served read is bounded by the *same* constant the local client's read is
+        // (`backfill::TREE_BACKFILL_RUNS`, applied in the one shared `tree_backfill_run_dirs`),
+        // so a remote tree can never span more — or fewer — run dirs than a local one. Plant
+        // more run dirs than the bound, each with a distinguishable single-node run, and assert
+        // only the newest are served, oldest→newest.
+        const PLANTED: u64 = 12;
+        let home = tempfile::tempdir().unwrap();
+        for i in 1..=PLANTED {
+            let dir = crate::parity::run_dir(home.path(), "web", &format!("2607{i:02}-093015-m"));
+            crate::parity::write_trace_jsonl(
+                &dir,
+                &[crate::parity::opened(
+                    i,
+                    None,
+                    EngineNodeKind::Cmd,
+                    &format!("run {i}"),
+                    "",
+                )],
+            );
+            crate::parity::set_mtime(&dir, 1_000 * i);
+        }
+
+        let served =
+            served_backfill_lines(&home.path().join(crate::RUNS_SUBDIR), &["web".to_string()]);
+        let labels: Vec<String> = served
+            .iter()
+            .map(|line| match proto::from_line::<Frame>(line.trim_end()) {
+                Ok(Frame::Backfill(Trace {
+                    event: TraceEvent::Opened { node, .. },
+                    ..
+                })) => node.label,
+                other => panic!("expected a backfilled `Opened`, got {other:?}"),
+            })
+            .collect();
+
+        let bound = crate::backfill::tree_backfill_run_dirs(
+            &home.path().join(crate::RUNS_SUBDIR).join("web"),
+        )
+        .len() as u64;
+        assert!(bound < PLANTED, "the fixture must exceed the bound");
+        let want: Vec<String> = (PLANTED - bound + 1..=PLANTED)
+            .map(|i| format!("run {i}"))
+            .collect();
+        assert_eq!(
+            labels, want,
+            "only the recent-N run dirs are served, oldest→newest"
+        );
     }
 
     /// The on-disk `inner` sink is forwarded to first, before the wire fan-out — proving

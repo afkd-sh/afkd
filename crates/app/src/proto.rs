@@ -192,6 +192,22 @@ pub enum Frame {
     /// frame, not the connection — because a busy agent opens node bursts and the
     /// client's fold reconciles the loss (ADR-0068 decision 4).
     Trace(Trace),
+    /// A **replayed** run-tree event: the same [`Trace`] payload, tagged as *history* rather
+    /// than *now* (ADR-0068 decision 5, remote-backfill amendment). The daemon reads its own
+    /// persisted `trace.jsonl` files on a **TCP** attach and bursts them ahead of the live
+    /// stream, so a remote client rebuilds the pre-attach tree a local one reads off shared
+    /// disk. Two properties the plain [`Trace`](Frame::Trace) tag cannot carry:
+    ///
+    /// - the client folds it **without** stamping the card's last-activity to now (a replay
+    ///   is not output — the snapshot's `last_activity_ms` stays authoritative), and
+    /// - it is **lossless**: the daemon blocking-sends the seed on its own queue, drained to
+    ///   completion before the first live frame, rather than joining `Trace`'s lossy prune
+    ///   class — a dropped ancestor would permanently orphan every live child under it.
+    ///
+    /// Additive variant, so an older client decodes it to [`Unknown`](Frame::Unknown) and
+    /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
+    /// [`View`](Frame::View) rode.
+    Backfill(Trace),
     /// An unrecognised message type — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
