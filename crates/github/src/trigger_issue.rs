@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn an_attempts_run_facts_reach_the_terminal_dispatch() {
-        // The run's already-computed facts (cost/turns/tokens/outcome) ride out of the
+        // The run's already-computed facts (cost/turns/tokens/run name/outcome) ride out of the
         // attempt into `run_attempts`, which hands them to the `on_done`/`on_fail`
         // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
         // receives them; this asserts they arrive unmangled at that boundary.
@@ -995,12 +995,14 @@ mod tests {
             cost: 0.42,
             turns: Some(3),
             tokens: Some(120),
+            run_name: Some("260722-141802-issue-4-1".into()),
         });
         let facts = h.trigger.run_attempts(&runner, &StopToken::new(), &unit(4));
         assert!(facts.succeeded());
         assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(3));
         assert_eq!(facts.tokens, Some(120));
+        assert_eq!(facts.run_name.as_deref(), Some("260722-141802-issue-4-1"));
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

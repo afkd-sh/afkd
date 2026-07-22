@@ -284,18 +284,27 @@ on_done { comment "done in @{run:duration} — @{run:cost}, @{run:turns} turns" 
 `run` is a **reserved namespace** alongside `env`. Unlike every other reference, it
 is **not** resolved at config load — a run has not happened yet, and the load-time
 resolver is vendor-blind, so it leaves `@{run:…}` intact. The vendor substitutes it
-**at run end**, against the attempt's own facts. Three keys are readable:
+**at run end**, against the attempt's own facts. Four keys are readable:
 
 - `@{run:duration}` — the run's wall-clock span (`5.00s`, `2m48s`);
 - `@{run:cost}` — the summed agent cost, with a leading `$` (`$1.50`);
 - `@{run:turns}` — the summed turn count as a bare integer (`0` for a run with no
-  agent — you write the literal ` turns` after it).
+  agent — you write the literal ` turns` after it);
+- `@{run:name}` — the name of the run directory this fire wrote under
+  `.afkd/runs/<service>/` (`260722-141802-card-IZBI0GeQ-1`), so a comment can point a
+  reader at the run's own `run.log` / `trace.jsonl`. The first three say *how* the fire
+  went; this one says *which* fire it was, and it is unique per fire — two attempts on
+  one claim render two different values.
+
+```conf
+on_done { comment "landed in @{run:duration} — log: .afkd/runs/groom/@{run:name}/run.log" }
+```
 
 Legality is checked at load, stamped `path:line`: a `@{run:…}` reference is **only**
 valid in a moment that has a run behind it — `on_done`, `on_fail`, and gitea's
 `on_needs_input`. In the pre-run `on_claim`, where no run has happened, it is a **hard
 error**, never a silent empty string; so is an **unknown key** (only `duration`,
-`cost`, `turns` are valid). Because the escape `@@{` is collapsed before the vendor
+`cost`, `turns`, `name` are valid). Because the escape `@@{` is collapsed before the vendor
 sees the text, a literal `@{run:…}` cannot be written into a comment body.
 
 ### Semantics

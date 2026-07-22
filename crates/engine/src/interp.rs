@@ -662,6 +662,8 @@ impl<'a> Interpreter<'a> {
     /// `run_workflow: finished` line reports). The `duration` is left
     /// [`Duration::ZERO`]: the authoritative fire span is stamped later by the
     /// `ReportingRunner` bracket (ADR-0024), not measured a second time here.
+    /// The `run_name` is left `None` for the same reason: the interpreter does not
+    /// own the run directory, so the `ServiceRunner` stamps it from the dir it used.
     /// [`Self::run`] (the `run_body` path) is unchanged.
     pub fn run_collecting(&self, steps: &[Step], ctx: &RunContext) -> RunFacts {
         let flow = self.run_seq(steps, ctx);
@@ -671,6 +673,7 @@ impl<'a> Interpreter<'a> {
             cost: flow.cost,
             turns: flow.turns,
             tokens: flow.tokens,
+            run_name: None,
         }
     }
 

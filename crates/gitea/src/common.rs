@@ -365,7 +365,8 @@ mod tests {
     #[test]
     fn do_action_comment_substitutes_run_facts() {
         // The primary run-end proof (ADR-0064): a `@{run:…}` comment posts the rendered
-        // facts — `format_duration` output, `$<2dp>`, and the bare turn count.
+        // facts — `format_duration` output, `$<2dp>`, the bare turn count, and the
+        // finishing fire's run directory name.
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &[]);
         let facts = RunFacts {
@@ -374,13 +375,16 @@ mod tests {
             cost: 1.5,
             turns: Some(3),
             tokens: None,
+            run_name: Some("260722-141802-issue-7-1".into()),
         };
         do_action(
             &c,
             &repo(),
             7,
             &LifecycleAction::Comment(
-                "done in @{run:duration} — @{run:cost}, @{run:turns} turns".into(),
+                "done in @{run:duration} — @{run:cost}, @{run:turns} turns — \
+                 log: .afkd/runs/afkd::selfdev/@{run:name}/run.log"
+                    .into(),
             ),
             "me",
             &facts,
@@ -390,7 +394,8 @@ mod tests {
             c.actions().iter().any(|a| matches!(
                 a,
                 crate::client::Action::Comment { body, .. }
-                    if body == "done in 5.00s — $1.50, 3 turns"
+                    if body == "done in 5.00s — $1.50, 3 turns — \
+                                log: .afkd/runs/afkd::selfdev/260722-141802-issue-7-1/run.log"
             )),
             "{:?}",
             c.actions()

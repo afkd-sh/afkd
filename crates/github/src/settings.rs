@@ -305,7 +305,10 @@ fn run_ref_problem(fault: RunRefFault) -> String {
             format!("`@{{run:{key}}}` references the run's facts, but no run happens at claim time")
         }
         RunRefFault::UnknownKey { key } => {
-            format!("unknown run fact `{key}` (valid: duration, cost, turns)")
+            format!(
+                "unknown run fact `{key}` (valid: {})",
+                run_ref::KEYS.join(", ")
+            )
         }
     }
 }
@@ -501,6 +504,52 @@ mod tests {
     }
 
     #[test]
+    fn the_run_name_reference_is_terminal_only() {
+        // `name` is a POST-run key, so the realistic run-log idiom parses verbatim
+        // in a terminal moment and is a hard claim-time fault NAMING the key — the
+        // two-set split (ADR-0067) is what keeps those two answers apart.
+        let cfg = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
+            block(
+                "on_done",
+                vec![scalar(
+                    "comment",
+                    "log: .afkd/runs/@{service}/@{run:name}/run.log",
+                )],
+            ),
+        ]))
+        .expect("valid");
+        assert_eq!(
+            cfg.on_done,
+            vec![LifecycleAction::Comment(
+                "log: .afkd/runs/@{service}/@{run:name}/run.log".into()
+            )]
+        );
+
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
+            block(
+                "on_claim",
+                vec![scalar(
+                    "comment",
+                    "log: .afkd/runs/@{service}/@{run:name}/run.log",
+                )],
+            ),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "comment");
+        assert_eq!(err.line, 3);
+        assert!(
+            err.problem.contains("`@{run:name}`")
+                && err.problem.contains("no run happens at claim time"),
+            "{}",
+            err.problem
+        );
+    }
+
+    #[test]
     fn a_run_reference_in_a_claim_comment_faults() {
         // No run at claim time: a `@{run:…}` reference in `on_claim` is a hard fault
         // stamped at the comment's line (ADR-0064).
@@ -531,7 +580,7 @@ mod tests {
         assert_eq!(err.key, "comment");
         assert!(
             err.problem.contains("unknown run fact `bogus`")
-                && err.problem.contains("duration, cost, turns"),
+                && err.problem.contains("duration, cost, turns, name"),
             "{}",
             err.problem
         );

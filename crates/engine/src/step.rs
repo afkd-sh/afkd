@@ -55,6 +55,11 @@ pub struct RunFacts {
     pub turns: Option<u32>,
     /// The summed token count across the run's agents, merged the same way.
     pub tokens: Option<u64>,
+    /// The name of the run directory this fire wrote under `.afkd/runs/<service>/`
+    /// — the fire's own identity (§5's `<yymmdd>-<hhmmss>[-<ms>]` plus its kind
+    /// suffix), stamped by the `ServiceRunner` from the directory it actually used
+    /// rather than recomputed; `None` until stamped.
+    pub run_name: Option<String>,
 }
 
 impl RunFacts {
@@ -69,6 +74,7 @@ impl RunFacts {
             cost: 0.0,
             turns: None,
             tokens: None,
+            run_name: None,
         }
     }
 
@@ -90,6 +96,13 @@ impl RunFacts {
     /// `ReportingRunner` bracket, ADR-0024).
     pub fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
+        self
+    }
+
+    /// Stamp the name of the run directory this fire used onto these facts (the
+    /// `ServiceRunner` seam, which owns the dir it minted/was handed).
+    pub fn with_run_name(mut self, name: impl Into<String>) -> Self {
+        self.run_name = Some(name.into());
         self
     }
 }

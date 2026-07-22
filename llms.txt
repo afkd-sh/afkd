@@ -795,8 +795,9 @@ The card-lifecycle actions legal inside `on_claim` / `on_done` / `on_fail`:
 nested block, so `move_to "Done"` and `move_to "Done" { at bottom }` are both legal.
 
 **Run-fact interpolation — `@{run:…}`.** A `comment` string may name what the run
-just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, and `@{run:turns}` are
-substituted at run end. Unlike every other reference these resolve at *run time*,
+just did (ADR-0064): `@{run:duration}`, `@{run:cost}`, `@{run:turns}`, and
+`@{run:name}` — the fire's own run directory under `.afkd/runs/<service>/`, so the
+comment can point at that run's `run.log` — are substituted at run end. Unlike every other reference these resolve at *run time*,
 not at load — so they are legal **only in a moment with a run behind them**
 (`on_done`, `on_fail`, and gitea's `on_needs_input`). A `@{run:…}` in `on_claim`,
 or an unknown key like `@{run:bogus}`, is a hard load error. `comment` and its
@@ -1261,7 +1262,8 @@ is forwarded to the worker verbatim and never substituted. The claim rule, by
 contrast, is key-blind: under a trigger that claims no unit, a `@{run:thread}`
 anywhere in a worker block is a hard load error, since a claim-less trigger has no
 thread. It is *not* one of the `@{run:…}` facts a `comment` may carry (those are
-`@{run:duration}`, `@{run:cost}`, and `@{run:turns}`, and they resolve at run *end* —
+`@{run:duration}`, `@{run:cost}`, `@{run:turns}`, and `@{run:name}`, and they resolve
+at run *end* —
 a different mechanism that a `session` key may not use).
 
 `skills` is written **inside** the `worker` block but is not a vendor setting — the

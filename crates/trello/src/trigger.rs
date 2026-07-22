@@ -3615,7 +3615,8 @@ mod tests {
                 1,
                 vec![],
                 vec![comment_action(
-                    "done in @{run:duration} — @{run:cost}, @{run:turns} turns",
+                    "done in @{run:duration} — @{run:cost}, @{run:turns} turns — \
+                     log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
                 )],
                 vec![],
             ),
@@ -3630,16 +3631,16 @@ mod tests {
             cost: 1.5,
             turns: Some(3),
             tokens: None,
+            run_name: Some("260722-141802-card-IZBI0GeQ-1".into()),
         });
 
         h.trigger
             .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         assert!(
-            h.board
-                .comments_on("card1")
-                .iter()
-                .any(|c| c.text == "done in 5.00s — $1.50, 3 turns"),
+            h.board.comments_on("card1").iter().any(|c| c.text
+                == "done in 5.00s — $1.50, 3 turns — \
+                        log: .afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1/run.log"),
             "on_done must post the substituted comment, saw {:?}",
             h.board.comments_on("card1"),
         );
@@ -3923,7 +3924,7 @@ mod tests {
 
     #[test]
     fn an_attempts_run_facts_reach_the_terminal_dispatch() {
-        // The run's already-computed facts (cost/turns/tokens/outcome) ride out of the
+        // The run's already-computed facts (cost/turns/tokens/run name/outcome) ride out of the
         // attempt into `run_attempts`, beside the `RunOutcome`, so the `on_done`/`on_fail`
         // dispatch is handed what the run did — the `@{run:…}` seam's endpoint.
         // Compilation proves `apply_actions` receives them; this asserts they arrive
@@ -3935,6 +3936,7 @@ mod tests {
             cost: 0.42,
             turns: Some(3),
             tokens: Some(120),
+            run_name: Some("260722-141802-card-IZBI0GeQ-1".into()),
         });
         let (outcome, facts) =
             h.trigger
@@ -3943,6 +3945,10 @@ mod tests {
         assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(3));
         assert_eq!(facts.tokens, Some(120));
+        assert_eq!(
+            facts.run_name.as_deref(),
+            Some("260722-141802-card-IZBI0GeQ-1")
+        );
     }
 
     /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.

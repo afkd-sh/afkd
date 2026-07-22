@@ -24,10 +24,21 @@ use crate::narrate;
 use crate::step::RunFacts;
 
 /// The run facts a `@{run:KEY}` reference may name — the single source of truth the
-/// legality check and the substitution both read. Kept to exactly the three keys
-/// ADR-0064 names; a later change extends run-fact interpolation by adding a key here
-/// (and its rendering in [`render`]). `tokens`/`outcome` are deliberately absent.
-pub const KEYS: [&str; 3] = ["duration", "cost", "turns"];
+/// legality check, the substitution, and each vendor's "valid: …" fault message all
+/// read. The three ADR-0064 keys describe *how* the fire went; `name` (ADR-0064 as
+/// amended) names *which* fire it was, so a lifecycle comment can point at the run's
+/// own `.afkd/runs/<service>/<name>/` artefacts. A later change extends run-fact
+/// interpolation by adding a key here (and its rendering in [`render`]).
+/// `tokens`/`outcome` are deliberately absent.
+pub const KEYS: [&str; 4] = ["duration", "cost", "turns", "name"];
+
+/// What `@{run:name}` renders when the facts carry no stamped run name. Reachable
+/// only off a real fire — [`RunFacts::none()`] at a claim-time dispatch (where the
+/// key is already a load-time fault) and a vendor loop that took zero attempts — so
+/// it never stands in for a run that happened. Deliberately not the empty string,
+/// which would silently collapse the documented
+/// `.afkd/runs/@{service}/@{run:name}/run.log` idiom into a `//` path.
+const UNSTAMPED_RUN_NAME: &str = "unknown";
 
 /// The **pre-run** run facts a `@{run:KEY}` reference may name — the fact set legal
 /// *before* a run, in a unit-bearing (claim-bearing) context, deliberately **disjoint**
@@ -122,12 +133,19 @@ pub fn substitute(text: &str, facts: &RunFacts) -> String {
 /// Render one run-fact key against `facts`, matching the interpreter's finished
 /// line (`interp.rs`): `duration` via [`narrate::format_duration`], `cost` as
 /// `$<2dp>`, `turns` as a bare integer (`0` when no agent confirmed a count — the
-/// user writes the literal `" turns"` after it). An unknown key is `None`.
+/// user writes the literal `" turns"` after it), `name` as the fire's run directory
+/// name ([`UNSTAMPED_RUN_NAME`] when unstamped). An unknown key is `None`.
 fn render(key: &str, facts: &RunFacts) -> Option<String> {
     match key {
         "duration" => Some(narrate::format_duration(facts.duration)),
         "cost" => Some(format!("${:.2}", facts.cost)),
         "turns" => Some(facts.turns.unwrap_or(0).to_string()),
+        "name" => Some(
+            facts
+                .run_name
+                .clone()
+                .unwrap_or_else(|| UNSTAMPED_RUN_NAME.to_string()),
+        ),
         _ => None,
     }
 }
@@ -166,7 +184,11 @@ mod tests {
     use crate::signal::Signal;
     use std::time::Duration;
 
-    /// Facts with crafted duration/cost/turns for the render assertions.
+    /// A realistic run directory name — the §5 grammar's board form, kind/id/attempt
+    /// suffix and all — so the render assertions read the string a real fire writes.
+    const RUN_NAME: &str = "260722-141802-card-IZBI0GeQ-1";
+
+    /// Facts with crafted duration/cost/turns/run name for the render assertions.
     fn facts() -> RunFacts {
         RunFacts {
             outcome: Signal::Proceed,
@@ -174,6 +196,7 @@ mod tests {
             cost: 1.5,
             turns: Some(3),
             tokens: None,
+            run_name: Some(RUN_NAME.to_string()),
         }
     }
 
@@ -227,6 +250,46 @@ mod tests {
     }
 
     #[test]
+    fn substitute_renders_the_run_name_beside_the_other_keys() {
+        // The documented idiom: a lifecycle comment that points a reader at the
+        // finishing fire's own artefacts, under a namespaced service directory.
+        assert_eq!(
+            substitute(
+                "landed in @{run:duration} — log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
+                &facts()
+            ),
+            "landed in 5.00s — log: .afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1/run.log"
+        );
+    }
+
+    #[test]
+    fn substitute_renders_an_unstamped_run_name_as_unknown() {
+        // Off a real fire (a claim-time dispatch, a zero-attempt vendor loop) the name
+        // is honestly `unknown` rather than an empty string that would collapse the
+        // documented path into `.../runs/afkd::selfdev//run.log`.
+        assert_eq!(
+            substitute(
+                "log: .afkd/runs/afkd::selfdev/@{run:name}/run.log",
+                &RunFacts::none()
+            ),
+            "log: .afkd/runs/afkd::selfdev/unknown/run.log"
+        );
+    }
+
+    #[test]
+    fn check_accepts_the_run_name_only_when_a_run_has_happened() {
+        // The two-set split (ADR-0067): `name` is post-run, so a claim-time reference
+        // is still a hard fault naming the key.
+        assert_eq!(check("@{run:name}", true), Ok(()));
+        assert_eq!(
+            check("log: .afkd/runs/@{service}/@{run:name}/run.log", false),
+            Err(RunRefFault::ReservedContext {
+                key: "name".to_string()
+            })
+        );
+    }
+
+    #[test]
     fn substitute_renders_absent_turns_as_zero() {
         let facts = RunFacts::none();
         assert_eq!(substitute("@{run:turns} turns", &facts), "0 turns");
@@ -250,9 +313,10 @@ mod tests {
         assert!(mentions_pre_run("x @{run:thread} y"));
         assert!(!mentions_pre_run("@{run:cost}"));
         assert!(!mentions_pre_run("@{run:duration} @{run:turns}"));
+        assert!(!mentions_pre_run("@{run:name}"));
         assert!(!mentions_pre_run("no refs at all"));
         // The two fact sets stay disjoint: the post-run set is untouched.
-        assert_eq!(KEYS, ["duration", "cost", "turns"]);
+        assert_eq!(KEYS, ["duration", "cost", "turns", "name"]);
         assert_eq!(PRE_RUN_KEYS, ["thread"]);
     }
 

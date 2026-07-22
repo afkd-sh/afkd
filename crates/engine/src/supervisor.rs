@@ -2666,6 +2666,7 @@ mod tests {
             cost: 1.25,
             turns: Some(4),
             tokens: Some(90),
+            run_name: Some("260722-141802-card-IZBI0GeQ-1".into()),
         }));
         let runner = reporting_runner_over(inner, Arc::clone(&recorder));
         let facts = runner.run_once_facts(&base());
@@ -2682,6 +2683,12 @@ mod tests {
         assert!((facts.cost - 1.25).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(4));
         assert_eq!(facts.tokens, Some(90));
+        // The run name the ServiceRunner stamped one layer down survives the bracket:
+        // the two stamps are on disjoint fields (ADR-0064 as amended).
+        assert_eq!(
+            facts.run_name.as_deref(),
+            Some("260722-141802-card-IZBI0GeQ-1")
+        );
     }
 
     #[test]
@@ -2695,6 +2702,7 @@ mod tests {
             cost: 0.0,
             turns: None,
             tokens: None,
+            run_name: Some("260722-141802-card-IZBI0GeQ-2".into()),
         }));
         let runner = reporting_runner_over(inner, Arc::clone(&recorder));
         let facts = runner.run_once_facts(&base());
@@ -2717,6 +2725,12 @@ mod tests {
         assert!(
             recorder.ok.lock().unwrap().is_none(),
             "no fire_ok on a fault"
+        );
+        // A faulting fire still names itself, so an `on_fail` comment can point at the
+        // run.log that holds the fault.
+        assert_eq!(
+            facts.run_name.as_deref(),
+            Some("260722-141802-card-IZBI0GeQ-2")
         );
     }
 

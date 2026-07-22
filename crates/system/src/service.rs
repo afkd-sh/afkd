@@ -701,6 +701,17 @@ impl StepsRunner for ServiceRunner {
             )
             .run_collecting(&self.on_trigger, &ctx)
         };
+        // Stamp the fire's own identity: the last component of the dir this fire used
+        // IS the §5 run name, on both scratch policies (`PerRunSubdir` minted it just
+        // above; `CallerPrepared` was handed the vendor's `<root>/<name>`). Read back
+        // rather than recomputed, so the same-second `-<ms>` collision rule is never
+        // applied twice and `@{run:name}` cannot disagree with the directory on disk.
+        let facts = match run_dir.file_name().and_then(|name| name.to_str()) {
+            Some(name) => facts.with_run_name(name),
+            // A scratch dir with no final component (`/`, `..`): leave it unstamped
+            // rather than invent a name.
+            None => facts,
+        };
         self.reap_run_dir(&facts.outcome, &run_dir);
         facts
     }
@@ -831,6 +842,87 @@ mod tests {
         // The per-run scratch dir was created under the base scratch root, named by the
         // §5 grammar (keyless: `<yymmdd>-<hhmmss>`, no counter).
         assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
+    }
+
+    // ---- `@{run:name}`: the fire stamps the run dir it actually used (ADR-0064) ----
+
+    /// The service root's entries, sorted — one reading of what the fires wrote, so a
+    /// `run_name` assertion can be compared against the directories themselves rather
+    /// than against a second hand-written literal.
+    fn run_dirs_in(root: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .expect("the service root holds this fire's run dir")
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Two consecutive `PerRunSubdir` fires each stamp the run dir they
+    /// actually wrote. The second mint hits the first's name under the fixed clock, so
+    /// §5's same-second rule inserts `-<ms>` — and the stamped fact must be *that* name,
+    /// not the natural pre-collision one. Both facts are checked against the directories
+    /// read back off disk (one fixture, two readings of the same datum), so a
+    /// regression that recomputed the name instead of reading it fails here.
+    #[test]
+    fn two_fires_stamp_the_two_run_dirs_they_actually_wrote() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, vec![run_cmd("true")]);
+        let base = base_in(&dir);
+
+        let first = runner.run_once_facts(&base).run_name;
+        let second = runner.run_once_facts(&base).run_name;
+
+        assert_ne!(first, second, "two fires of one service name two runs");
+        let on_disk = run_dirs_in(&dir.path().join("scratch"));
+        assert_eq!(
+            vec![first.clone().expect("first fire stamped a name")],
+            on_disk[..1].to_vec(),
+        );
+        assert_eq!(
+            vec![second.clone().expect("second fire stamped a name")],
+            on_disk[1..].to_vec(),
+        );
+        // And the collision arm is the one that ran: the second name carries the `-<ms>`.
+        assert_eq!(first.as_deref(), Some(FIXED_NAME));
+        assert_eq!(second.as_deref(), Some(FIXED_NAME_MS));
+    }
+
+    /// The `CallerPrepared` mirror — the vendor trigger minted the run name and
+    /// the directory, and the fire reads that dir verbatim. Two attempts on one claim
+    /// differ, because the §5 attempt component is in the dir name the vendor prepared.
+    #[test]
+    fn a_caller_prepared_fire_stamps_the_dir_the_vendor_prepared() {
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![run_cmd("true")],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain("selfdev"),
+        );
+
+        let stamped = |name: &str| {
+            let scratch = dir.path().join(name);
+            std::fs::create_dir_all(&scratch).unwrap();
+            let ctx = RunContext::new(dir.path(), scratch, RunToken::new(name));
+            runner.run_once_facts(&ctx).run_name
+        };
+
+        let attempt1 = stamped("260722-141802-card-IZBI0GeQ-1");
+        let attempt2 = stamped("260722-141802-card-IZBI0GeQ-2");
+        assert_eq!(attempt1.as_deref(), Some("260722-141802-card-IZBI0GeQ-1"));
+        assert_eq!(attempt2.as_deref(), Some("260722-141802-card-IZBI0GeQ-2"));
+        assert_ne!(
+            attempt1, attempt2,
+            "two retry attempts within one claim name two runs",
+        );
     }
 
     // ---- `persist_runs` run-dir reaping (the create-then-delete-on-success seam) ----
