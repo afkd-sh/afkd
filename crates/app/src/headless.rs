@@ -191,6 +191,10 @@ pub fn run_headless(
         .map(|svc| service_state(&config, svc, &registry))
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
+    // The run's orphan stash (ADR-0028), minted here because it is shared by the two halves
+    // that write it: the config-of-record a reload reconciles into, and the broadcasting
+    // reporter, which releases a stopped orphan's entry and drops its card on that edge.
+    let orphans = Arc::new(crate::OrphanStash::default());
     // The reload seam (ADR-0060 §2): a client's `reload` command feeds the SAME
     // coalescing reload channel a SIGHUP does, so a wire reload is indistinguishable
     // downstream from a signal one — it lands on `headless_reload` unchanged. The
@@ -241,7 +245,7 @@ pub fn run_headless(
                 // the `Err` arm below nothing is installed and the tap is a no-op.
                 host.install_log_broadcast();
                 daemon.socket_bound(&path);
-                let observer = host.reporter(Arc::clone(&base));
+                let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
                 (observer, Some(host))
             }
             Err(err) => {
@@ -365,7 +369,7 @@ pub fn run_headless(
     let mut cor = ConfigOfRecord {
         config,
         recipes,
-        ..Default::default()
+        orphan_defs: orphans,
     };
 
     // Block until the supervisor drains, servicing reloads as they arrive. The loop
@@ -610,11 +614,12 @@ fn headless_reload(
                 result.orphaned.len(),
                 result.adopted.len(),
             );
-            *cor = ConfigOfRecord {
-                config: *new,
-                recipes,
-                orphan_defs: result.orphan_defs,
-            };
+            // Field-wise, never a whole-struct swap: the stash is the `Arc` half the
+            // reporter also holds, so replacing it would detach the stop-edge drop from the
+            // map a reload writes.
+            cor.config = *new;
+            cor.recipes = recipes;
+            cor.orphan_defs.install(result.orphan_defs);
             // The applied arm broadcasts the rich reload result (verdicts carried) rather
             // than the message-only `narrate`, so the client renders the reconcile outcome —
             // `!` for an orphan, a full card for an added service — not just a footer flash.

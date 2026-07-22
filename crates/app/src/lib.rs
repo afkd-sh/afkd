@@ -898,14 +898,66 @@ pub(crate) struct ConfigOfRecord {
     /// the field is currently written (on each reload) but not read back.
     #[allow(dead_code)]
     pub recipes: HashMap<String, SupervisedService>,
-    /// The [`EffectiveDef`] of every service this session **orphaned** and that is still
-    /// running, keyed by name: the baseline a re-adopt compares against, so a service cut
-    /// and pasted back verbatim reports the drift it actually has (ADR-0028 amendment).
+    /// The orphan stash, **shared** with the host's `BroadcastReporter` so the reload path
+    /// and an orphan's stop edge mutate the same map. Never swapped (only
+    /// [`install`](OrphanStash::install)ed into), or the reporter would hold a detached
+    /// half of the config-of-record.
+    pub orphan_defs: Arc<OrphanStash>,
+}
+
+/// The [`EffectiveDef`] of every service this session **orphaned** and that is still
+/// running, keyed by name: the baseline a re-adopt compares against, so a service cut
+/// and pasted back verbatim reports the drift it actually has (ADR-0028 amendment).
+///
+/// Invariant, re-established by [`reconcile`] on every reload: a name is in here iff it
+/// is (a) absent from `config` and (b) still running. An adopted id, a dead orphan, and
+/// an id that returns while stopped all leave — the stash cannot grow across reloads.
+/// A name also leaves the moment its instance **stops**, out of band from any reload
+/// ([`release`](Self::release)): that is the edge the host turns into a live card drop
+/// (ADR-0028 amendment), so a stopped orphan leaves nothing for the next reload to prune.
+///
+/// Shared (`Arc`) between the reload path and the host's reporter, hence the interior
+/// mutability: the two write from different threads, and a stash the reporter could not
+/// reach would be a second orphan-truth.
+#[derive(Default)]
+pub(crate) struct OrphanStash(std::sync::Mutex<HashMap<String, EffectiveDef>>);
+
+impl OrphanStash {
+    /// A stash pre-filled with `defs`. The run itself starts empty and only ever
+    /// [`install`](Self::install)s, so this is the tests' way of standing a
+    /// config-of-record up mid-sequence.
+    #[cfg(test)]
+    pub(crate) fn new(defs: HashMap<String, EffectiveDef>) -> Self {
+        Self(std::sync::Mutex::new(defs))
+    }
+
+    /// A clone of the current stash, for a reader that must not hold the lock across its
+    /// work — [`reconcile`] takes one at its top and computes from it.
+    pub(crate) fn snapshot(&self) -> HashMap<String, EffectiveDef> {
+        self.lock().clone()
+    }
+
+    /// Install a freshly reconciled stash, replacing the contents wholesale.
     ///
-    /// Invariant, re-established by [`reconcile`] on every reload: a name is in here iff it
-    /// is (a) absent from `config` and (b) still running. An adopted id, a dead orphan, and
-    /// an id that returns while stopped all leave — the stash cannot grow across reloads.
-    pub orphan_defs: HashMap<String, EffectiveDef>,
+    /// A [`release`](Self::release) landing *during* the reconcile that produced `next` is
+    /// overwritten (the reconcile's captured `running` set still held the name), so one
+    /// stash entry can outlive its stop edge. Bounded and unobservable: the client's card
+    /// is already gone and nothing re-adds it, and the entry is pruned at the very next
+    /// reload, by then out of `running`.
+    pub(crate) fn install(&self, next: HashMap<String, EffectiveDef>) {
+        *self.lock() = next;
+    }
+
+    /// Release `name`'s stash entry, reporting whether it was there — i.e. whether `name`
+    /// was a live orphan.
+    pub(crate) fn release(&self, name: &str) -> bool {
+        self.lock().remove(name).is_some()
+    }
+
+    /// Poison-tolerant lock: a panic in one holder must not wedge the reload path.
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, EffectiveDef>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 /// A service's **effective definition** (ADR-0028): the cloned service block plus the
@@ -1234,6 +1286,9 @@ pub(crate) fn reconcile(
     // `Config` clones per human keypress.
     let old_config = canonical(&old.config, schema);
     let new = &canonical(new, schema);
+    // The shared stash, read once: `reconcile` stays a pure function of its inputs, and a
+    // concurrent stop-edge `release` cannot change the verdicts mid-computation.
+    let stashed = old.orphan_defs.snapshot();
 
     let old_names: HashSet<&str> = old_config
         .services
@@ -1297,7 +1352,7 @@ pub(crate) fn reconcile(
         }
     }
     // An adopted id re-binds a running orphan, whose definition the cor stashed when it left
-    // (`orphan_defs`, read here *before* it is pruned below). So the same two questions get
+    // (`stashed`, read here *before* it is pruned below). So the same two questions get
     // the same two answers as on the replaced path — an orphan pasted back verbatim drifted
     // nothing — and the running-only gate is free, since an adopted id runs by construction.
     // A missing stash entry means the orphan's baseline was never recorded (unreachable via
@@ -1308,7 +1363,7 @@ pub(crate) fn reconcile(
             continue;
         };
         let new_def = effective_def(new, n);
-        match old.orphan_defs.get(name) {
+        match stashed.get(name) {
             Some(old_def) if *old_def == new_def => {} // Re-added verbatim: neither.
             Some(old_def) => {
                 changed.push(name.clone());
@@ -1329,8 +1384,7 @@ pub(crate) fn reconcile(
     // persistent orphan, in neither config and still running, is invisible to every bucket
     // above and stays. Newly-orphaned defs are snapshotted against `old_config`, i.e.
     // *before* the caller swaps the config that defines them.
-    let mut orphan_defs: HashMap<String, EffectiveDef> = old
-        .orphan_defs
+    let mut orphan_defs: HashMap<String, EffectiveDef> = stashed
         .iter()
         .filter(|(name, _)| !new_names.contains(name.as_str()) && running.contains(*name))
         .map(|(name, def)| (name.clone(), def.clone()))
@@ -6740,7 +6794,7 @@ from . import helper
     fn swap(new: Config, result: Reconcile) -> ConfigOfRecord {
         ConfigOfRecord {
             config: new,
-            orphan_defs: result.orphan_defs,
+            orphan_defs: Arc::new(OrphanStash::new(result.orphan_defs)),
             ..Default::default()
         }
     }
@@ -6815,6 +6869,56 @@ from . import helper
             );
             current = swap(load_src(ONLY_A), r);
         }
+    }
+
+    #[test]
+    fn a_reload_after_a_stop_edge_drop_is_a_no_op_for_that_name() {
+        // The host releases a stopped orphan's stash entry on its stop edge (its
+        // half is asserted in `host.rs`), so a reload that comes later has nothing left to
+        // prune — and, being in neither config and in no running set, the name lands in no
+        // bucket at all: no double-drop, no resurrection.
+        let mid = orphan_b();
+        assert!(
+            mid.orphan_defs.release("b"),
+            "the stop edge releases the live orphan's entry"
+        );
+        assert!(
+            !mid.orphan_defs.release("b"),
+            "a second stop edge for the same name releases nothing"
+        );
+
+        let r = reconcile(&mid, &load_src(ONLY_A), &running(&["a"]));
+        for (bucket, names) in [
+            ("added", &r.added),
+            ("replaced", &r.replaced),
+            ("orphaned", &r.orphaned),
+            ("dropped", &r.dropped),
+            ("adopted", &r.adopted),
+            ("stale", &r.stale),
+            ("changed", &r.changed),
+        ] {
+            assert!(
+                !names.iter().any(|n| n == "b"),
+                "the dropped orphan must not reappear in `{bucket}`: {names:?}"
+            );
+        }
+        assert!(
+            r.orphan_defs.is_empty(),
+            "the released entry is not re-added by the reload: {:?}",
+            r.orphan_defs.keys().collect::<Vec<_>>()
+        );
+
+        let after = swap(load_src(ONLY_A), r);
+        let back = reconcile(&after, &load_src(A_AND_B), &running(&["a"]));
+        assert_eq!(
+            back.added,
+            vec!["b"],
+            "a returning id is added, not adopted"
+        );
+        assert!(
+            back.adopted.is_empty(),
+            "there is no live orphan left to adopt"
+        );
     }
 
     #[test]

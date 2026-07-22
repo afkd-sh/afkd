@@ -33,6 +33,11 @@
 //!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
 //!    ([`backfill_latest_runs`]) derive a namespaced service's path segment independently, so
 //!    they must land on the same `__`-encoded directory over one shared fixture.
+//! 8. [`a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces`] — one service's card is
+//!    pulled by two frames: a reload's `dropped` verdict and the out-of-band
+//!    [`Meta::Dropped`](crate::proto::Meta::Dropped) an orphan's stop edge broadcasts. Same
+//!    verdict, different trigger, so the two folds must leave the same card set and the same
+//!    group rollups over one shared group fixture ([`orphan_group_snapshot`]).
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -967,4 +972,188 @@ fn namespaced_service_writes_and_reads_one_segment() {
         .expect("card");
     let log: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(log, vec!["[lunchbox::eu-1::部署2] 🚀 deploy ok"]);
+}
+
+/// The service the two drop surfaces below pull, and the fixture's orphan: namespaced,
+/// wide-unicode-iconed, and — the adversarial part — sharing its leaf name with
+/// `gamlaste::rutin` and its *prefix* with `older::chore_backup`, so a drop that matched on
+/// a segment or a prefix instead of the whole name would take a neighbour with it.
+pub(crate) const STOPPED_ORPHAN: &str = "older::chore";
+
+/// The dashboard the stop-edge drop is folded against, as the daemon would replay it:
+/// a three-member `gamla` group (one member in a **nested** `gamla::djup` sub-namespace,
+/// so the header's `(N)` is a transitive rollup, not a direct child count), a *second*
+/// group whose name has `gamla` as a prefix and whose member has the orphan's leaf name,
+/// and one bare un-namespaced service that belongs to no group at all.
+///
+/// Shared with `host.rs`'s stop-edge tests, which seed the daemon registry from this same
+/// list — so the daemon-side prune and the client-side fold are asserted over one fixture.
+pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
+    let entry = |name: &str, group: &str, icon: &str, label: &str, state: &str, orphan: bool| {
+        ServiceState {
+            name: name.to_string(),
+            state: state.to_string(),
+            trigger_label: label.to_string(),
+            trigger_detail: format!("{label} · seeded by the parity fixture"),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: group.to_string(),
+            icon: icon.to_string(),
+            orphan,
+            stale: false,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+        }
+    };
+    vec![
+        // The orphan: removed from the config, still running until the stop edge, so it
+        // carries the 🪦 bit the daemon folded in at the reload that orphaned it.
+        entry(
+            STOPPED_ORPHAN,
+            "gamla",
+            "🗄️",
+            "interval 1h..2h",
+            "stopped",
+            true,
+        ),
+        // Its prefix-sharing sibling, still configured — it must survive the drop.
+        entry("older::chore_backup", "gamla", "🔹", "daily", "idle", false),
+        // A nested member, wide unicode leaf: `gamla`'s count has to roll it up.
+        entry(
+            "gamla::djup::清理",
+            "gamla::djup",
+            "🧹",
+            "fswatch",
+            "idle",
+            false,
+        ),
+        // A different group that has `gamla` as a *name prefix*, holding the orphan's leaf.
+        entry("gamlaste::rutin", "gamlaste", "📦", "manual", "idle", false),
+        // A bare, un-namespaced service: a root peer row under no header.
+        entry("solo", "", "", "interval 5m", "idle", false),
+    ]
+}
+
+/// [`orphan_group_snapshot`] folded into a [`DashboardModel`] through the real
+/// `ServiceEvent::Added` reducer — the same fold a reload-added service takes — so the
+/// fixture's cards carry their group, icon and trigger exactly as the client builds them.
+fn orphan_group_model() -> DashboardModel {
+    let now = std::time::Instant::now();
+    let mut model = DashboardModel::seed("/sock", now, Vec::new());
+    for svc in orphan_group_snapshot() {
+        model.apply(
+            afkd_tui::ServiceEvent::Added {
+                service: svc.name,
+                trigger_label: svc.trigger_label,
+                trigger_detail: svc.trigger_detail,
+                trigger_fields: svc.trigger_fields,
+                confined: svc.confined,
+                group: svc.group,
+                icon: svc.icon,
+                is_poller: svc.is_poller,
+            },
+            now,
+        );
+    }
+    model
+}
+
+/// How many services the tree rolls up under `group`'s header — read out of the *rendered*
+/// row sequence, so the number is the one the operator sees in `(N)`, not a recount.
+fn group_members(model: &DashboardModel, group: &str) -> Option<usize> {
+    model.visible_rows().into_iter().find_map(|row| match row {
+        afkd_tui::model::VisibleRow::Group { name, members, .. } if name == group => Some(members),
+        _ => None,
+    })
+}
+
+fn card_names(model: &DashboardModel) -> Vec<&str> {
+    model.cards.iter().map(|c| c.name.as_str()).collect()
+}
+
+#[test]
+fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
+    // Criterion 8: a stopped orphan's card is pulled by a new out-of-band
+    // `Meta::Dropped` frame, while a reload's `dropped` verdict rides `Meta::Reloaded`. Two
+    // frames, one verdict — so they must fold identically. Assert it over one shared fixture
+    // rather than two hand-written expectations: same card set, same group rollups, read off
+    // each model with the same readers.
+    use crate::proto::{Frame, Meta};
+    use afkd_engine::log::LogSink;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let before = orphan_group_model();
+    assert_eq!(
+        group_members(&before, "gamla"),
+        Some(3),
+        "the fixture's group rolls up its nested member too"
+    );
+
+    let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+    let fold = |frame: Frame| {
+        let mut model = before.clone();
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let repaint = crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
+        (model, repaint)
+    };
+
+    let (stop_edge, stop_repaint) = fold(Frame::Meta(Meta::Dropped {
+        service: STOPPED_ORPHAN.to_string(),
+    }));
+    let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
+        message: "Config reloaded (1 change(s) applied)".into(),
+        added: Vec::new(),
+        changed: Vec::new(),
+        orphaned: Vec::new(),
+        adopted: Vec::new(),
+        stale: Vec::new(),
+        dropped: vec![STOPPED_ORPHAN.to_string()],
+        order: Vec::new(),
+    }));
+
+    // Parity, half one: the surviving card set. The prefix-sharing sibling and the
+    // same-leaf-name member of the neighbouring group are still there on both.
+    assert_eq!(
+        card_names(&stop_edge),
+        card_names(&reload),
+        "the two drop surfaces leave the same cards standing",
+    );
+    assert!(
+        !card_names(&stop_edge).contains(&STOPPED_ORPHAN),
+        "the stopped orphan's card is gone: {:?}",
+        card_names(&stop_edge),
+    );
+
+    // Parity, half two: every group's rollup, including the untouched neighbours — and the
+    // task's own criterion, that the count *drops by one*, read the same way before and after.
+    for group in ["gamla", "gamla::djup", "gamlaste"] {
+        assert_eq!(
+            group_members(&stop_edge, group),
+            group_members(&reload, group),
+            "the two drop surfaces agree on `{group}`'s member count",
+        );
+    }
+    assert_eq!(
+        group_members(&stop_edge, "gamla"),
+        group_members(&before, "gamla").map(|n| n - 1),
+        "dropping a member decrements its group's count",
+    );
+    assert_eq!(
+        group_members(&stop_edge, "gamlaste"),
+        group_members(&before, "gamlaste"),
+        "the neighbouring group that shares a name prefix and a leaf name is untouched",
+    );
+    assert_eq!(
+        stop_repaint,
+        crate::top::Repaint::Now,
+        "a drop repaints now"
+    );
 }

@@ -450,6 +450,18 @@ pub enum Meta {
         /// The service the no-op'd command named.
         service: String,
     },
+    /// A single service's card is **gone** — the out-of-band twin of
+    /// [`Reloaded`](Meta::Reloaded)'s `dropped` list: the same verdict, a different
+    /// trigger. Broadcast when an **orphaned** service (removed from the config, still
+    /// running) reaches `Stopped`: it is now neither configured nor running, so nothing
+    /// is left to show and its card is pulled without waiting for a reload that may never
+    /// come (ADR-0028 amendment). A *crashed* orphan is deliberately not dropped — its
+    /// card stays as evidence. Additive variant, so an older client decodes it to
+    /// [`Unknown`](Meta::Unknown) and ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    Dropped {
+        /// The service whose card is pulled.
+        service: String,
+    },
     /// An out-of-band error message the server sends to a client.
     Error {
         /// The error text.
@@ -1109,6 +1121,25 @@ mod tests {
             r#"{"type":"meta","meta":"control_no_op","service":"lunchbox::develop"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_op);
+    }
+
+    #[test]
+    fn meta_dropped_wire_tag_and_round_trips() {
+        // The out-of-band card drop: one `service` field, tagged `dropped`, additive (an
+        // older client decodes it to `Meta::Unknown` — the mechanism
+        // `unknown_meta_tag_decodes_to_the_catch_all` pins — so no PROTO_VERSION bump).
+        // A namespaced name, the shape a real orphan carries (`older::chore` sat under a
+        // `gamla` group header on the dashboard that reported this), so the tag survives a
+        // `::` in the payload.
+        let dropped = Frame::Meta(Meta::Dropped {
+            service: "older::chore".to_string(),
+        });
+        let line = to_line(&dropped);
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"dropped","service":"older::chore"}"#
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), dropped);
     }
 
     #[test]

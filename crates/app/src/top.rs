@@ -923,7 +923,7 @@ where
 /// already (`render_now` is held between heartbeat buckets) or off-screen unless the run
 /// view is open, so it rides the heartbeat instead of forcing a paint per 100 ms poll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-enum Repaint {
+pub(crate) enum Repaint {
     /// The fold changed nothing on screen (an ignored frame, or one carried downstream).
     #[default]
     None,
@@ -992,7 +992,7 @@ fn event_repaint(event: &Event) -> Repaint {
 /// other frame (snapshot / command / unknown meta / unknown) is ignored.
 ///
 /// Returns how urgently the fold wants paint ([`Repaint`]) — the caller's draw trigger.
-fn apply_frame<F>(
+pub(crate) fn apply_frame<F>(
     frame: Frame,
     model: &mut DashboardModel,
     log_sink_for: &F,
@@ -1063,6 +1063,13 @@ where
         // `Meta` arms — repaint now.
         Frame::Meta(Meta::ControlNoOp { service }) => {
             model.apply(ServiceEvent::ControlNoOp { service }, Instant::now());
+            Repaint::Now
+        }
+        // An orphan stopped, so the daemon pulled its card out of band from any reload — the
+        // same fold a reload's `dropped` verdict takes, one name at a time. No flash: the
+        // operator pressed the key, and a footer message for their own stop would be noise.
+        Frame::Meta(Meta::Dropped { service }) => {
+            model.apply(ServiceEvent::Dropped { service }, Instant::now());
             Repaint::Now
         }
         Frame::Meta(Meta::Reloaded {
@@ -2320,6 +2327,64 @@ mod tests {
             !gone.orphan,
             "the re-adopted service clears the orphan flag"
         );
+    }
+
+    #[test]
+    fn a_dropped_meta_frame_pulls_the_card() {
+        // The client half of the stop-edge drop: an orphan that stopped is neither configured
+        // nor running, so the daemon pulls its card out of band from any reload. One name at a
+        // time, the same fold a reload's `dropped` verdict takes. The fixture is the shape the
+        // report was filed against — namespaced names, one of them sharing the target's leaf
+        // segment and one its prefix — so a fold that matched on anything but the whole name
+        // would take a neighbour with it.
+        let mut model = model_with(vec![
+            card("older::chore", Badge::Stopped),
+            card("older::chore_backup", Badge::Idle),
+            card("gamlaste::rutin", Badge::Idle),
+        ]);
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        assert_eq!(
+            apply_frame(
+                Frame::Meta(Meta::Dropped {
+                    service: "older::chore".into(),
+                }),
+                &mut model,
+                &sink_for,
+                &mut sinks,
+            ),
+            Repaint::Now,
+            "a card leaving the dashboard is a lifecycle edge, not telemetry"
+        );
+        assert_eq!(
+            model
+                .cards
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["older::chore_backup", "gamlaste::rutin"],
+            "exactly the named card is pulled"
+        );
+        assert_eq!(
+            model.flash_message(Instant::now()),
+            None,
+            "the operator pressed the key; their own stop needs no footer message"
+        );
+
+        // A name the client does not know is inert — the §8 unknown-service rule, and what
+        // makes a drop racing a reconnect harmless.
+        assert_eq!(
+            apply_frame(
+                Frame::Meta(Meta::Dropped {
+                    service: "older::chore".into(),
+                }),
+                &mut model,
+                &sink_for,
+                &mut sinks,
+            ),
+            Repaint::Now,
+        );
+        assert_eq!(model.cards.len(), 2, "a repeated drop removes nothing more");
     }
 
     #[test]

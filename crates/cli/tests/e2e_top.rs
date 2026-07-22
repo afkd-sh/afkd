@@ -2591,6 +2591,92 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
 }
 
+/// **Stopping an orphan drops its row**, live and with no reload behind it. The sibling of
+/// [`top_ctrl_r_orphans_a_removed_running_service`]: it stops where the orphan's 🪦 row is
+/// standing, and this one presses `x` on it. A tombstoned service that is no longer running is
+/// neither configured nor alive, so there is nothing left to show — the daemon broadcasts the
+/// out-of-band drop on the stop edge and the row goes, taking one off its group's `(N)`, while
+/// the configured sibling merely keeps its own row. Previously the row sat there until the next
+/// reload, which may never come.
+#[test]
+fn top_stopping_an_orphan_drops_its_row() {
+    let dir = dir_with_config(
+        r#"
+        service grp::victim {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service grp::keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    // Both members Idle under a `grp` header that counts them both.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim")
+            && s.contains("keep")
+            && s.contains("grp (2)")),
+        "the client never rendered the two-member group; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j"); // step off the header onto `victim`, the row about to be orphaned
+
+    // Orphan it: rewrite the config without `victim` and reload. It keeps running, so its row
+    // survives with the 🪦 marker — the state this change starts from.
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        r#"
+        service grp::keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    )
+    .expect("rewrite config without service victim");
+    tui.send(b"\x12");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("victim")
+            && s.contains('🪦')
+            && s.contains("(orphan)")),
+        "the reload never orphaned the removed running service; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` on the orphan sends a wire `Stop`. The daemon settles it and, on that same stop edge,
+    // drops it: the row disappears — no reload, no reattach — and `grp` counts one member.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("victim")
+            && !s.contains('🪦')
+            && s.contains("grp (1)")
+            && s.contains("keep")),
+        "stopping the orphan never dropped its row; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(
+        tui.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(0),
+        "the daemon drains cleanly after the stop-edge drop"
+    );
+}
+
 /// A **late attach** lights the 🪦 orphan marker purely from the daemon's snapshot — the
 /// orphan-verdict half of the fix. A removed-but-still-**running** service stays in the
 /// daemon's seed registry, so the reconcile verdict must be folded into the snapshot entry's

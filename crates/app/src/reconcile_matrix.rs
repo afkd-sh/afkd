@@ -36,12 +36,13 @@
 //! suite (a wire/SIGHUP reload applied on the run path).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use afkd_config::{
     semantically_eq, variant_name, AgentOverride, Config, ConfigLoader, MemoryLoader, Step,
 };
 
-use super::{effective_def, ConfigOfRecord, Reconcile};
+use super::{effective_def, ConfigOfRecord, OrphanStash, Reconcile};
 use crate::factories::BuiltinSchema;
 
 // --- Fixtures and the one assertion helper ----------------------------------
@@ -839,7 +840,7 @@ fn orphan_then_readd(old: &str, new: &str) -> Reconcile {
 
     let cor = ConfigOfRecord {
         config: load_src(ONLY_A),
-        orphan_defs: orphaning.orphan_defs,
+        orphan_defs: Arc::new(OrphanStash::new(orphaning.orphan_defs)),
         ..Default::default()
     };
     let r = reconcile(&cor, &load_src(new), &running(&["a", "b"]));
@@ -3185,6 +3186,7 @@ mod props {
     //! The proptest strategies over [`super::gen`], and the four properties P1a/P1b/P2/P3.
 
     use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::sync::Arc;
 
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -3198,7 +3200,7 @@ mod props {
     use super::style_axes::{self, Bucket};
     use super::surface::{self, Cover};
     use super::{behaves_the_same, drift_between, drift_sets, load_files, load_src};
-    use super::{reconcile, ConfigOfRecord};
+    use super::{reconcile, ConfigOfRecord, OrphanStash};
     use afkd_config::Config;
 
     /// A short lowercase word: a command's text, an agent's model. Deliberately never
@@ -4526,7 +4528,7 @@ mod props {
             prop_assert!(orphaning.orphan_defs.contains_key(&target), "the orphan's def is stashed");
             let cor = ConfigOfRecord {
                 config: without,
-                orphan_defs: orphaning.orphan_defs,
+                orphan_defs: Arc::new(OrphanStash::new(orphaning.orphan_defs)),
                 ..Default::default()
             };
 

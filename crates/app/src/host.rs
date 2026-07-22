@@ -75,7 +75,7 @@ use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
     OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE, PROTO_VERSION,
 };
-use crate::DaemonLog;
+use crate::{DaemonLog, OrphanStash};
 
 /// How long the accept loop parks between stop checks, so a flipped shutdown flag is
 /// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
@@ -625,10 +625,20 @@ impl SocketHost {
     /// client. This is the one `Reporter` the run wires to **both** `build_first` and
     /// the supervisor, so trigger-origin diagnostics and fire/lifecycle events alike
     /// reach clients.
-    pub(crate) fn reporter(&self, inner: Arc<dyn Reporter>) -> Arc<dyn Reporter> {
+    ///
+    /// `orphans` is the run's shared orphan stash (the config-of-record's half): the
+    /// reporter releases a stopped orphan's entry and drops its card on that edge. Passed
+    /// per-reporter rather than through [`SocketHost::start`] so the host itself stays
+    /// reload-agnostic.
+    pub(crate) fn reporter(
+        &self,
+        inner: Arc<dyn Reporter>,
+        orphans: Arc<OrphanStash>,
+    ) -> Arc<dyn Reporter> {
         Arc::new(BroadcastReporter {
             inner,
             shared: Arc::clone(&self.shared),
+            orphans,
         })
     }
 
@@ -741,14 +751,11 @@ impl SocketHost {
         }
         // Prune each dropped service from the seed registry so a late attach / reconnect
         // agrees with the live view — the snapshot half of the fix. A name is never both
-        // added/changed and dropped, so this retain runs after the upserts safely.
-        if !dropped.is_empty() {
-            inner.services.retain(|s| !dropped.contains(&s.name));
-            // …and its state-dwell stamp with it, so the map does not accumulate residue for
-            // names no snapshot will ever read again.
-            inner
-                .state_entered_at
-                .retain(|name, _| !dropped.contains(name));
+        // added/changed and dropped, so this runs after the upserts safely. The very same
+        // prune the stop-edge drop performs (`prune_service`), so the two drop paths cannot
+        // drift.
+        for name in &dropped {
+            prune_service(&mut inner, name);
         }
         // Fold the two reconcile verdicts that leave the service *running* into the
         // snapshot entry's durable `orphan` bit: an orphaned name lights it, an adopted
@@ -838,6 +845,13 @@ struct BroadcastReporter {
     inner: Arc<dyn Reporter>,
     /// The shared client + state registry.
     shared: Shared,
+    /// The daemon's orphan stash, shared with the config-of-record: an orphan's stop edge
+    /// releases its entry here and drops its card in the same act (ADR-0028 amendment).
+    /// Off the daemon path — and when the UDS cannot bind, where no `BroadcastReporter`
+    /// exists at all — nothing releases the stash until the next reload, today's
+    /// behaviour: that path has no attached clients and no snapshot registry, so there is
+    /// no card to drop either.
+    orphans: Arc<OrphanStash>,
 }
 
 impl BroadcastReporter {
@@ -967,6 +981,33 @@ impl BroadcastReporter {
             .clients
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
+
+    /// Pull `service`'s card from every attached client and from the seed registry: the
+    /// out-of-band twin of a reload's `dropped` verdict, broadcast when an orphan stops
+    /// (ADR-0028 amendment). The registry prune is the same [`prune_service`] the reload
+    /// path runs, under the one lock that also fans the [`Meta::Dropped`] frame out — so a
+    /// client attaching either side of the drop reads one consistent card set.
+    fn broadcast_dropped(&self, service: &str) {
+        let line: Arc<str> = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::Dropped {
+                service: service.to_string(),
+            }))
+        )
+        .into();
+        let daemon = {
+            let mut inner = lock(&self.shared);
+            prune_service(&mut inner, service);
+            inner
+                .clients
+                .retain(|c| c.tx.try_send(line.clone()).is_ok());
+            inner.daemon_log.clone()
+        };
+        // Narrated outside the registry lock, as every other daemon-log write from here is.
+        if let Some(daemon) = daemon {
+            daemon.service(service, "dropped", Some("orphan stopped"));
+        }
+    }
 }
 
 impl Reporter for BroadcastReporter {
@@ -1004,6 +1045,18 @@ impl Reporter for BroadcastReporter {
                 paused,
             },
         );
+        // A **stopped orphan** has nothing left to show — it is out of the config and no
+        // longer running — so its card goes now rather than at a reload that may never come
+        // (ADR-0028 amendment). `release` is both the test and the act: a name is stashed iff
+        // it is a removed-but-still-running service, so a configured (parked) service and a
+        // second stop edge for the same orphan both take the false branch. That is also what
+        // makes the hook inert at the `service_paused(true)` emitters this is *not* aimed at
+        // (a boot-park, a stop of an unknown name, a stop of an already-`Stopped` entry): the
+        // stash cannot hold those names. Deliberately *after* `emit`, whose husk-append arm
+        // would otherwise re-create the very registry entry the drop prunes.
+        if paused && self.orphans.release(service) {
+            self.broadcast_dropped(service);
+        }
     }
 
     fn service_stopping(&self, service: &str) {
@@ -2063,6 +2116,19 @@ fn spawn_ack_watch(
         .ok();
 }
 
+/// Drop `name` from the seed registry — its entry and its state-dwell stamp — so a late
+/// attach / reconnect agrees with the live view rather than re-seeding a ghost row. The one
+/// prune both drop paths run (a reload's `dropped` verdict and an orphan's stop edge), so
+/// the two cannot drift.
+///
+/// Deliberately leaves `last_activity_at` (documented harmless residue: the snapshot only
+/// reads entries for services still in `services`) and `fire_started_at`/`next_fire_at`
+/// (already cleared by `emit`'s `"stopped"` arm).
+fn prune_service(inner: &mut Inner, name: &str) {
+    inner.services.retain(|s| s.name != name);
+    inner.state_entered_at.remove(name);
+}
+
 /// Lock a mutex, recovering the guard if a previous holder panicked. The registry
 /// carries no torn invariant, so recovering is correct (mirrors `webhook::lock`).
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2072,6 +2138,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parity::STOPPED_ORPHAN;
     use afkd_engine::control::{control_channel, ControlRequest};
     use afkd_engine::report::NoopReporter;
     use std::sync::mpsc::Receiver;
@@ -2553,7 +2620,7 @@ mod tests {
         }];
         let host =
             SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_armed("web");
 
         // A client attaching after the event sees the folded state atop the seed.
@@ -2580,7 +2647,7 @@ mod tests {
     #[test]
     fn event_fans_out_to_every_client() {
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut a = TestClient::connect(&path);
         let mut b = TestClient::connect(&path);
         a.attach();
@@ -2618,7 +2685,7 @@ mod tests {
         // `state: "crashed"` + `poisoned: true` from the snapshot — not a plain re-armable
         // crash. Without the persisted field a reconnect would drop the poison.
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_abandoned("web", "force-stopped; thread abandoned");
 
         let mut client = TestClient::connect(&path);
@@ -2646,7 +2713,7 @@ mod tests {
         // that lets `afkd top` seed the header `tok`/`$` from the daemon's real spend
         // rather than a client-side zero that resets on reconnect.
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         // Two confirmed fires accumulate; a `None` envelope (unconfirmed usage) adds nothing.
         observer.agent_finished("web", Some(3), Some(20_000), Some(0.05));
         observer.agent_finished("web", Some(2), Some(1_000), Some(0.01));
@@ -3081,6 +3148,314 @@ mod tests {
         drop(host);
     }
 
+    /// The stop-edge drop fixture: a host seeded with the **shared** orphan-group snapshot
+    /// (`parity::orphan_group_snapshot`, the same list the client-side parity test folds), a
+    /// broadcasting reporter over it, and the orphan stash the reporter releases from —
+    /// pre-filled with `stashed`, i.e. the state a reload leaves behind when it orphans a
+    /// still-running service.
+    struct StopEdge {
+        host: SocketHost,
+        path: PathBuf,
+        observer: Arc<dyn Reporter>,
+        orphans: Arc<OrphanStash>,
+        _rx: Receiver<ControlRequest>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// Build a [`StopEdge`]. The stashed defs are the **real** [`crate::EffectiveDef`]s the
+    /// reload path stores, computed from a loaded config by the same `effective_def` — not a
+    /// stand-in — so the stash under test holds what the daemon's really holds.
+    fn stop_edge(stashed: &[&str]) -> StopEdge {
+        use afkd_config::{ConfigLoader, MemoryLoader};
+
+        let src: String = stashed
+            .iter()
+            .map(|name| {
+                format!("service {name} {{ trigger interval {{ every 1h }} run {{ run_cmd \"true\" }} }}\n")
+            })
+            .collect();
+        let config = ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .expect("the fixture config loads");
+        let defs = stashed
+            .iter()
+            .map(|name| {
+                let svc = config
+                    .services
+                    .iter()
+                    .find(|s| s.name == *name)
+                    .expect("the fixture defines every stashed name");
+                ((*name).to_string(), crate::effective_def(&config, svc))
+            })
+            .collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, rx) = control_channel();
+        let seed = crate::parity::orphan_group_snapshot();
+        let host =
+            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+        let orphans = Arc::new(OrphanStash::new(defs));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::clone(&orphans));
+        StopEdge {
+            host,
+            path,
+            observer,
+            orphans,
+            _rx: rx,
+            _dir: dir,
+        }
+    }
+
+    /// The registry's current service names, in order — the list a late attach would seed.
+    fn registry_names(host: &SocketHost) -> Vec<String> {
+        lock(&host.shared)
+            .services
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn stopping_an_orphan_broadcasts_a_drop_and_prunes_the_seed_entry() {
+        // An orphan that reaches `Stopped` is neither configured nor running, so its card
+        // goes **now** — no reload anywhere in this test, and no reconnect. Two frames land, in
+        // order: the `ServicePaused` settle, then the out-of-band `Meta::Dropped`. The registry
+        // entry and its state-dwell stamp go with them, which is what makes a hypothetical
+        // reconnect agree instead of re-seeding a ghost row (the other half of "no reconnect").
+        let fx = stop_edge(&[STOPPED_ORPHAN]);
+        let mut client = TestClient::connect(&fx.path);
+        client.attach();
+
+        fx.observer.service_paused(STOPPED_ORPHAN, true);
+
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServicePaused {
+                service: STOPPED_ORPHAN.to_string(),
+                paused: true,
+            }),
+            "the stop settles on the wire first"
+        );
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Dropped {
+                service: STOPPED_ORPHAN.to_string(),
+            }),
+            "…and the card is pulled straight after, out of band from any reload"
+        );
+
+        // The seed registry agrees: exactly the orphan is gone. Its prefix-sharing sibling and
+        // the same-leaf-name member of the neighbouring group are untouched.
+        assert_eq!(
+            registry_names(&fx.host),
+            vec![
+                "older::chore_backup",
+                "gamla::djup::清理",
+                "gamlaste::rutin",
+                "solo",
+            ],
+            "the dropped orphan, and only it, leaves the seed registry"
+        );
+        assert!(
+            !lock(&fx.host.shared)
+                .state_entered_at
+                .contains_key(STOPPED_ORPHAN),
+            "the dwell stamp is pruned with the entry, like a reload's drop"
+        );
+
+        // A second stop edge for the same name (a racing/late `Stopped`, or a control `Stop`
+        // aimed at the now-`Stopped` entry) broadcasts no second drop: the stash released once,
+        // so `release` is false and the drop path is not re-entered. Proven by emitting a
+        // marker event behind it and finding that as the very next frame.
+        fx.observer.service_paused(STOPPED_ORPHAN, true);
+        fx.observer.service_armed("solo");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServicePaused {
+                service: STOPPED_ORPHAN.to_string(),
+                paused: true,
+            }),
+            "the repeat still settles…"
+        );
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "solo".to_string(),
+            }),
+            "…but the next frame is the marker, not a second drop"
+        );
+        drop(fx);
+    }
+
+    #[test]
+    fn stopping_an_orphan_releases_its_stash_entry() {
+        // The daemon-side retained recipe/stash is released at the *same* moment the card
+        // is dropped, not at some later reload — so a reload that does come has nothing left to
+        // prune (its half is asserted over `reconcile` in `lib.rs`).
+        let fx = stop_edge(&[STOPPED_ORPHAN]);
+        assert!(
+            fx.orphans.snapshot().contains_key(STOPPED_ORPHAN),
+            "the fixture starts from the state a reload's `orphaned` verdict leaves"
+        );
+
+        fx.observer.service_paused(STOPPED_ORPHAN, true);
+
+        assert!(
+            fx.orphans.snapshot().is_empty(),
+            "the stopped orphan's stash entry is released on its stop edge: {:?}",
+            fx.orphans.snapshot().keys().collect::<Vec<_>>()
+        );
+        drop(fx);
+    }
+
+    #[test]
+    fn stopping_a_configured_service_keeps_its_card() {
+        // A **parked** service is the whole point of `[x]` on a configured service — its
+        // card must stay. It is never in the stash, so `release` returns false and the drop
+        // path is not entered: the settle event is the only frame, and the entry survives with
+        // its metadata (a late attach still renders the parked card).
+        let fx = stop_edge(&[]); // an empty stash: nothing here is an orphan
+        let mut client = TestClient::connect(&fx.path);
+        client.attach();
+
+        fx.observer.service_paused("older::chore_backup", true);
+
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServicePaused {
+                service: "older::chore_backup".to_string(),
+                paused: true,
+            }),
+        );
+        // The next frame is the following event, so nothing was emitted in between.
+        fx.observer.service_armed("solo");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "solo".to_string(),
+            }),
+            "a configured service's stop broadcasts no drop"
+        );
+        let inner = lock(&fx.host.shared);
+        let entry = inner
+            .services
+            .iter()
+            .find(|s| s.name == "older::chore_backup")
+            .expect("the parked service keeps its card");
+        assert_eq!(entry.state, "stopped", "…settled, not removed");
+        assert_eq!(entry.icon, "🔹", "…with its seed metadata intact");
+        assert_eq!(entry.trigger_label, "daily");
+        drop(inner);
+        drop(fx);
+    }
+
+    #[test]
+    fn every_stop_edge_drops_the_orphan_once_including_a_drain() {
+        // Decision 5 of the plan, pinned so it stays deliberate: `drain_or_force` flips every
+        // running service to `Stopping` and each joiner lands on the *same* `finish_stop` →
+        // `service_paused(name, true)`. So a daemon shutdown drops every stopped orphan too —
+        // the same rule applied uniformly — while configured services merely settle. Driven at
+        // the reporter seam (the edge the drain reaches) rather than through a whole supervisor
+        // shutdown, with the fixture's two orphans and two survivors stopped in one pass.
+        let fx = stop_edge(&[STOPPED_ORPHAN, "gamlaste::rutin"]);
+        let mut client = TestClient::connect(&fx.path);
+        client.attach();
+
+        for name in [
+            STOPPED_ORPHAN,
+            "older::chore_backup",
+            "gamla::djup::清理",
+            "gamlaste::rutin",
+        ] {
+            fx.observer.service_paused(name, true);
+        }
+
+        // Six frames: one settle each, plus one drop per stashed orphan, in emission order.
+        let dropped: Vec<String> = std::iter::from_fn(|| client.read_line())
+            .take(6)
+            .filter_map(|line| match proto::from_line::<Frame>(line.trim_end()) {
+                Ok(Frame::Meta(Meta::Dropped { service })) => Some(service),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dropped,
+            vec![STOPPED_ORPHAN.to_string(), "gamlaste::rutin".to_string()],
+            "each stashed orphan drops exactly once; the configured services only settle"
+        );
+        assert!(
+            fx.orphans.snapshot().is_empty(),
+            "the drain empties the stash on the way out"
+        );
+        assert_eq!(
+            registry_names(&fx.host),
+            vec!["older::chore_backup", "gamla::djup::清理", "solo"],
+            "only the orphans left the registry"
+        );
+
+        // The racing/late second `Stopped` for an already-dropped orphan: no second drop (the
+        // stash released once). It does leave `emit`'s metadata-less husk behind — the same
+        // residue a post-drop event for a *reload*-dropped name leaves, since both paths share
+        // `emit`'s append arm — so the two drop paths stay identical here too.
+        fx.observer.service_paused(STOPPED_ORPHAN, true);
+        fx.observer.service_armed("solo");
+        let after: Vec<Frame> = std::iter::from_fn(|| client.read_line())
+            .take(2)
+            .map(|line| proto::from_line::<Frame>(line.trim_end()).expect("a frame"))
+            .collect();
+        assert_eq!(
+            after,
+            vec![
+                Frame::Event(Event::ServicePaused {
+                    service: STOPPED_ORPHAN.to_string(),
+                    paused: true,
+                }),
+                Frame::Event(Event::ServiceArmed {
+                    service: "solo".to_string(),
+                }),
+            ],
+            "a repeat stop edge broadcasts no second drop"
+        );
+        drop(fx);
+    }
+
+    #[test]
+    fn a_crashed_orphan_keeps_its_card() {
+        // Decision 1 of the plan, and the carve-out the supervisor already makes: a crash emits
+        // no stop edge (`finish_stop`'s `Crashing` arm re-announces `service_crashed` instead of
+        // `service_paused(true)`, so the `Crashed` alarm is not folded to a plain stop). A card
+        // silently vanishing on a crash would destroy the only evidence the operator has, so the
+        // orphan keeps its card *and* its stash entry, pruned at the next reload as today.
+        let fx = stop_edge(&[STOPPED_ORPHAN]);
+        let mut client = TestClient::connect(&fx.path);
+        client.attach();
+
+        fx.observer
+            .service_crashed(STOPPED_ORPHAN, "run_cmd exited 137");
+
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceCrashed {
+                service: STOPPED_ORPHAN.to_string(),
+                reason: "run_cmd exited 137".to_string(),
+                poisoned: false,
+            }),
+            "a crash broadcasts the crash, and nothing else"
+        );
+        assert!(
+            registry_names(&fx.host).contains(&STOPPED_ORPHAN.to_string()),
+            "the crashed orphan keeps its card as evidence"
+        );
+        assert!(
+            fx.orphans.snapshot().contains_key(STOPPED_ORPHAN),
+            "…and its stash entry, for the next reload to prune"
+        );
+        drop(fx);
+    }
+
     #[test]
     fn a_reload_result_marks_an_orphan_on_the_snapshot_and_clears_it_on_adoption() {
         // A removed-but-still-**running** service stays in the seed registry (nothing
@@ -3170,7 +3545,7 @@ mod tests {
 
         // The re-arm (the operator restarted to adopt) clears the durable bit, so the next
         // snapshot no longer lights `*`.
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_armed("victim");
         {
             let inner = lock(&host.shared);
@@ -3199,7 +3574,7 @@ mod tests {
         // seed snapshot (so the client can back-date the graph); once the fire settles the
         // next attacher's snapshot reads `0` again.
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.fire_started("web");
 
         let mut mid = TestClient::connect(&path);
@@ -3238,7 +3613,7 @@ mod tests {
         // §5 "exactly one timing cell"); a control stop (`service_paused(true)`) and a
         // crash both clear it too (not armed ⇒ no next fire).
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
 
         // No report yet: the armed-but-unreported service carries no countdown.
         assert_eq!(snapshot_next_ms(&path, "web"), None);
@@ -3376,7 +3751,7 @@ mod tests {
         // case (the card's observed 1h53m) is exercised where no clock is involved — the wire
         // round-trip in `proto.rs` and the render tests, which take `now` as a parameter.
         let (host, path, _rx, _dir) = started(&["web", "quiet"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_stopping("web");
         // Rewind the stamp instead of sleeping: the cross is `now − stamp`, so an old stamp
         // is indistinguishable from a long-running drain and the test stays deterministic.
@@ -3460,7 +3835,7 @@ mod tests {
         // its dwell, or a long-running state would read as freshly entered on every beat. A
         // genuine transition does reset it.
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_stopping("web");
         {
             let mut inner = lock(&host.shared);
@@ -3583,7 +3958,7 @@ mod tests {
         // only on the attach snapshot. Without this the client's one-time snapshot stamp
         // decays to `~0s` and sticks; the live frame keeps `Next` counting down.
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -3653,7 +4028,7 @@ mod tests {
     #[test]
     fn a_dead_client_is_pruned_and_never_blocks() {
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut live = TestClient::connect(&path);
         live.attach();
         {
@@ -3754,7 +4129,7 @@ mod tests {
         );
         // The observer never applied the badge, so it is told nothing. Prove it by pushing a
         // frame it *must* see and reading that instead: the no-op frame would be ahead of it.
-        let broadcast = host.reporter(Arc::new(NoopReporter));
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         broadcast.service_armed("lunchbox::develop");
         assert_eq!(
             observer.read::<Frame>(),
@@ -3790,7 +4165,7 @@ mod tests {
         drop(recv_request(&rx)); // undelivered
 
         // The next frame the client reads is the pushed event, not a revert.
-        let broadcast = host.reporter(Arc::new(NoopReporter));
+        let broadcast = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         broadcast.service_armed("lunchbox::develop");
         assert_eq!(
             client.read::<Frame>(),
@@ -3912,7 +4287,7 @@ mod tests {
     #[test]
     fn draining_broadcasts_quitting_and_stamps_the_attach_snapshot() {
         let (host, path, _rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut live = TestClient::connect(&path);
         live.attach();
 
@@ -3939,7 +4314,7 @@ mod tests {
         // control receiver (which would silently drop it), and the client is told why via
         // `Meta::Error` rather than failing silently. Belt for the client's optimistic gate.
         let (host, path, rx, _dir) = started(&["web"]);
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -4002,7 +4377,7 @@ mod tests {
             poisoned: false,
         }];
         let host = SocketHost::start(&path, sender, trigger, &states, None, None, None).unwrap();
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
 
@@ -4342,7 +4717,10 @@ mod tests {
 
         let (host, _path, _rx, _dir) = started(&["web"]);
         let recorder = Arc::new(Recorder::default());
-        let observer = host.reporter(Arc::clone(&recorder) as Arc<dyn Reporter>);
+        let observer = host.reporter(
+            Arc::clone(&recorder) as Arc<dyn Reporter>,
+            Arc::new(OrphanStash::default()),
+        );
         observer.fire_ok("web", Duration::from_millis(9));
         observer.service_crashed("web", "boom");
         assert_eq!(
@@ -4533,6 +4911,7 @@ mod tests {
         let reporter = BroadcastReporter {
             inner: Arc::new(NoopReporter),
             shared: Arc::clone(&shared),
+            orphans: Arc::new(OrphanStash::default()),
         };
         reporter.service_armed("web");
         assert_eq!(
@@ -4571,6 +4950,7 @@ mod tests {
         let reporter = BroadcastReporter {
             inner: Arc::new(NoopReporter),
             shared: Arc::clone(&shared),
+            orphans: Arc::new(OrphanStash::default()),
         };
 
         // One event still finds a free slot: a backed-up-but-alive client is not pruned.
@@ -4736,6 +5116,7 @@ mod tests {
         let reporter = BroadcastReporter {
             inner: Arc::new(NoopReporter),
             shared: Arc::clone(&shared),
+            orphans: Arc::new(OrphanStash::default()),
         };
         reporter.service_armed("web");
         assert_eq!(
@@ -4765,7 +5146,7 @@ mod tests {
         );
 
         // Event burst on the same host: the slow client is pruned.
-        let observer = host.reporter(Arc::new(NoopReporter));
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         for _ in 0..BURST {
             observer.service_armed("web");
         }
