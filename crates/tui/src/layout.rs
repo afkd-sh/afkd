@@ -11,6 +11,7 @@
 //!
 //! [`shell`]: crate::shell
 
+use std::ops::Range;
 use std::time::Instant;
 
 use crate::keys::{act, Keys};
@@ -161,6 +162,17 @@ pub struct Row {
     /// tree indent): the footer names the group from here, so it never has to strip
     /// connectors back off a rendered cell. Empty for a peek sub-row.
     pub name: String,
+    /// The byte range, inside [`service`](Self::service), that the **displayed** name occupies
+    /// — `lunchbox::digest` on a qualified row, `digest` on a leaf one, a group header's own
+    /// label segment, empty (`0..0`) for a peek, which names nothing. Computed *by
+    /// construction* from the composed prefix's length, never by searching the cell, so it
+    /// always lands on a char boundary and can never mistake a `::` inside a user-supplied icon
+    /// for structure. It exists so the shell can style the `::` **separators** inside the name
+    /// ([`shell::dim_separator_spans`](crate::shell)) without re-deriving that structure from
+    /// the rendered text — the same objection [`name`](Self::name) records for the footer. The
+    /// cell stays one measurable `String`: the spans the shell paints are a byte partition of
+    /// it, so the measured width is unchanged.
+    pub name_range: Range<usize>,
     /// The trigger·cadence label.
     pub trigger: String,
     /// The `Last Activity` cell (ADR-0030): the age since the service last emitted observable
@@ -558,16 +570,16 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     rollup.any_leaf_open,
                     now,
                 );
+                // The shared group label: chevron + folder icon + name + member count —
+                // `⊟ 📜 web.conf (2)` — and where its display name sits inside it. The header
+                // spells only the **leaf** segment (`selfdev`, not `afkd::selfdev`): its
+                // ancestors are the indent it hangs off, exactly as a member row drops the
+                // namespace its header already carries.
+                let (label, name_range) = group_label(collapsed, leaf_segment(name), members);
                 Row {
-                    // The connector, then the shared group label: chevron + folder icon +
-                    // name + member count — `⊟ 📜 web.conf (2)`. The header spells only the
-                    // **leaf** segment (`selfdev`, not `afkd::selfdev`): its ancestors are
-                    // the indent it hangs off, exactly as a member row drops the namespace
-                    // its header already carries.
-                    service: format!(
-                        "{prefix}{}",
-                        group_label(collapsed, leaf_segment(name), members)
-                    ),
+                    // The tree connector leads the label, so the name's range shifts with it.
+                    name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
+                    service: format!("{prefix}{label}"),
                     // The group's **full path** — the identity the footer names (a one-line
                     // footer has no indent to disambiguate two `selfdev`s), never the
                     // displayed leaf. The worded count beside it is recomputed there.
@@ -679,6 +691,8 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 };
                 Row {
                     service,
+                    // A peek line names no service, so it has no name region to style.
+                    name_range: 0..0,
                     name: String::new(),
                     trigger: String::new(),
                     // A peek line is a sub-row of a service, not a service with its own
@@ -823,17 +837,21 @@ pub(crate) fn service_row(
     // surface). Orphan and stale are mutually exclusive (removed vs. present).
     let orphan = !model.is_quitting() && card.orphan;
     let stale = !model.is_quitting() && card.stale;
+    // The reconcile marker rides the composed string, glued right of the status icon (🪦
+    // orphan / 🕸️ stale) — beside the diamond, not masking it, so `🔷🪦`/`🔸🕸️` both read.
+    // An unmarked row emits nothing there ([`reconcile_marker`]), so it reads icon + one
+    // space + name: only the rare marked row pays the marker's width.
+    let prefix = format!(
+        "{connector}{}{} ",
+        card_icon(card),
+        reconcile_marker(orphan, stale)
+    );
+    // The composed cell, and — from the prefix's own length, not a search — where the
+    // displayed name starts inside it ([`Row::name_range`]).
+    let service = format!("{prefix}{}", displayed_name(card, style));
     Row {
-        // The reconcile marker rides the composed string, glued right of the status icon (🪦
-        // orphan / 🕸️ stale) — beside the diamond, not masking it, so `🔷🪦`/`🔸🕸️` both read.
-        // An unmarked row emits nothing there ([`reconcile_marker`]), so it reads icon + one
-        // space + name: only the rare marked row pays the marker's width.
-        service: format!(
-            "{connector}{}{} {}",
-            card_icon(card),
-            reconcile_marker(orphan, stale),
-            displayed_name(card, style)
-        ),
+        name_range: prefix.len()..service.len(),
+        service,
         name: card.name.clone(),
         trigger: card.trigger_label.clone(),
         liveness: liveness.text,
@@ -1200,13 +1218,21 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
 /// The icon is keyed off `display`, not the path: [`group_icon`] tests a `.conf` **suffix**,
 /// which can only ever fall inside the last segment, so a leaf and its full path always select
 /// the same icon (pinned by `group_icon_reads_the_same_for_a_leaf_and_its_full_path`).
-fn group_label(collapsed: bool, display: &str, members: usize) -> String {
+///
+/// Returns the label **and** the byte range `display` occupies inside it — the group's
+/// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
+/// a search), so the shell can dim the `::` separators of a path the footer spells without
+/// touching the `(N)` count or the chevron.
+fn group_label(collapsed: bool, display: &str, members: usize) -> (String, Range<usize>) {
     let chevron = if collapsed {
         TREE_CHEVRON_COLLAPSED
     } else {
         TREE_CHEVRON_EXPANDED
     };
-    format!("{chevron} {} {display} ({members})", group_icon(display))
+    let prefix = format!("{chevron} {} ", group_icon(display));
+    let label = format!("{prefix}{display} ({members})");
+    let range = prefix.len()..prefix.len() + display.len();
+    (label, range)
 }
 
 /// The connector a tree row at `depth` draws before its own glyph: none at the root (the
@@ -1467,7 +1493,7 @@ fn footer(
             let svc_word = if n == 1 { "service" } else { "services" };
             let mut hints = vec![Hint::bare(format!(
                 "{} · {n} {svc_word} · ",
-                group_label(*collapsed, &row.name, n),
+                group_label(*collapsed, &row.name, n).0,
             ))];
             hints.extend(group_control_hints(&targets, keys));
             hints.extend(collapse);
@@ -3407,12 +3433,104 @@ mod tests {
             .expect("the depth-2 header");
         assert!(header
             .service
-            .ends_with(&group_label(false, leaf_segment("ops::db::backup"), 1)));
+            .ends_with(&group_label(false, leaf_segment("ops::db::backup"), 1).0));
         assert!(
             !header.service.contains("::"),
             "no ancestor path leaks into the cell: {:?}",
             header.service
         );
+    }
+
+    #[test]
+    fn name_range_addresses_the_displayed_name() {
+        // `Row::name_range` is the seam the shell slices to dim a name's `::` separators, so its
+        // one invariant — it addresses *exactly* the displayed name inside the composed cell —
+        // has to hold on every row kind, in both views. Driven over the nested fixture (a
+        // three-level wide-CJK leaf, a bare top-level row, nested group headers) with the
+        // deepest card marked an **orphan**, so its cell carries the 🪦 marker between the icon
+        // and the name — the composed prefix a search-based range would trip over. Slicing with
+        // `[..]` is itself the char-boundary proof: a mid-codepoint range panics here.
+        let mut m = nested_open();
+        m.cards
+            .iter_mut()
+            .find(|c| c.name == "ops::db::backup::夜間")
+            .expect("the depth-3 card")
+            .orphan = true;
+        for flat in [false, true] {
+            if flat {
+                m.apply_intent(crate::model::UiIntent::FlatToggle);
+            }
+            let v = view(&m, m.started);
+            let mut services = 0;
+            let mut headers = 0;
+            for row in &v.rows {
+                let displayed = &row.service[row.name_range.clone()];
+                match row.kind {
+                    RowKind::Service { .. } => {
+                        services += 1;
+                        let card = m
+                            .cards
+                            .iter()
+                            .find(|c| c.name == row.name)
+                            .expect("the row's card");
+                        // Flat view spells every name in full; the grouped tree spells the leaf
+                        // under a header and the whole name at top level — the same
+                        // `displayed_name` the cell was composed from.
+                        let style = if flat || card.group.is_empty() {
+                            NameStyle::Qualified
+                        } else {
+                            NameStyle::Leaf
+                        };
+                        assert_eq!(
+                            displayed,
+                            displayed_name(card, style),
+                            "flat={flat}: the range addresses the displayed name of {:?}",
+                            row.service
+                        );
+                        assert_eq!(
+                            row.name_range.end,
+                            row.service.len(),
+                            "a service name is the cell's tail: {:?}",
+                            row.service
+                        );
+                    }
+                    RowKind::Group { .. } => {
+                        headers += 1;
+                        assert_eq!(
+                            displayed,
+                            leaf_segment(&row.name),
+                            "flat={flat}: the header's range addresses its own leaf segment: {:?}",
+                            row.service
+                        );
+                        // Since ADR-0073 a header spells only its leaf
+                        // (pinned by `a_nested_row_shows_only_its_leaf_segment`), so there is
+                        // nothing for the shell to dim — the seam is wired, the path is absent.
+                        // A header that ever did spell one would dim it (asserted shell-side by
+                        // `dim_separator_spans_dims_a_group_path`).
+                        assert!(
+                            !displayed.contains("::"),
+                            "a header spells no path today: {displayed:?}"
+                        );
+                        assert!(
+                            row.service[row.name_range.end..].starts_with(" ("),
+                            "the member count trails the name, outside the range: {:?}",
+                            row.service
+                        );
+                    }
+                    // A peek names nothing, so it has no name region.
+                    RowKind::Peek { .. } => assert_eq!(row.name_range, 0..0),
+                }
+            }
+            assert_eq!(
+                services, 6,
+                "every card renders exactly one row (flat={flat})"
+            );
+            assert_eq!(
+                headers,
+                if flat { 0 } else { 6 },
+                "flat view emits no group headers"
+            );
+        }
     }
 
     #[test]
@@ -3483,7 +3601,7 @@ mod tests {
             assert!(
                 footer.starts_with(&format!(
                     "{} · {targets} {word} · ",
-                    group_label(false, path, targets)
+                    group_label(false, path, targets).0
                 )),
                 "{path}: the footer's two counts are the fan-out's: {footer:?}"
             );
@@ -7436,8 +7554,13 @@ mod tests {
             format!("{TREE_TOP_LEVEL_INDENT}{}", header.service),
             "the list row is the header row plus the top-level indent"
         );
+        // The name region travels with the cell: re-prefixing shifts it by the indent's own
+        // length, which is itself the assertion that `name_range` is composed from the prefix
+        // rather than searched for after the fact.
+        let shift = TREE_TOP_LEVEL_INDENT.len();
         let indented = Row {
             service: format!("{TREE_TOP_LEVEL_INDENT}{}", header.service),
+            name_range: header.name_range.start + shift..header.name_range.end + shift,
             ..header.clone()
         };
         assert_eq!(

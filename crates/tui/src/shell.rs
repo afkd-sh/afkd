@@ -14,6 +14,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Stdout};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,7 +43,7 @@ use crate::layout::{
 };
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
-use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent};
+use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent, SEP};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
     self, body_gutter, gutter, more_text, status_glyph, BodyKind, BodyRow, TreeRow, TreeView,
@@ -468,7 +469,10 @@ const SERVICE_COL_MIN: u16 = 8;
 /// whatever that row carries (nothing extra when unmarked); a `Group`
 /// header and an **empty** `Peek` likewise carry `row.service` raw; a **real** `Peek` empties
 /// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
-/// trace text must **not** inflate the column — it counts as zero. **Pure**.
+/// trace text must **not** inflate the column — it counts as zero. The span splits that arm
+/// draws ([`service_prefix_spans`], [`dim_separator_spans`]) are **colour-only**: every one of
+/// them is a byte partition that concatenates back to `row.service`, so measuring the string
+/// still measures exactly the spans that render. **Pure**.
 ///
 /// `pub(crate)` so [`layout::list_view`](crate::layout::list_view) can fold the same width over
 /// the **fully-expanded** row set (one drift surface — the measurement matches what renders).
@@ -2122,6 +2126,68 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
     }
 }
 
+/// Split a rendered cell so every `::` **separator** inside its displayed name recedes
+/// ([`recede_style`]) while the namespace and the leaf keep full weight — the `::` is
+/// structure, not content, and at full weight it fragments a qualified name into three
+/// equal-looking pieces the eye has to parse. `name` is the cell's
+/// [`Row::name_range`](crate::layout::Row::name_range): the byte range the *displayed* name
+/// occupies, handed down by the layout that composed the cell.
+///
+/// The range is what makes this honest. Splitting the whole cell on `::` at paint time would be
+/// cheaper, but the body is `{icon}{marker} {name}` with a **user-supplied** icon, so a `::`
+/// inside an icon would be dimmed as if it were structure — the same "re-deriving structure
+/// from rendered text is fragile" objection [`Row::name`](crate::layout::Row::name) already
+/// records for the footer. So the layout says where the name is and this only styles inside it.
+///
+/// The emitted spans are a byte **partition** of `cell` — they concatenate back to it exactly —
+/// so `sum(span widths) == cell.width()` by construction and the `Service` column's measured
+/// width ([`service_cell_content_width`]) is untouched: dimming changes colour, never advance
+/// width. A name with no separator (every `NameStyle::Leaf` row) yields the single raw span it
+/// yields today, byte-identical. A range that ever failed to address `cell` falls back to that
+/// flat span rather than panicking.
+///
+/// The separator rides the **shared** recede — one look, now three users (`Last Activity`
+/// stale, `Next` far, this) — so on the selection bar it drops its fg and cancels the row's
+/// BOLD instead of sinking a `DarkGray` into the blue. The glyphs are never blanked, only
+/// muted, so wherever the fg is unavailable the `DIM` still carries the cue and the name
+/// stays readable. **Pure**.
+fn dim_separator_spans(
+    cell: &str,
+    name: Range<usize>,
+    selected: bool,
+    color: bool,
+) -> Vec<Span<'static>> {
+    let flat = || vec![Span::raw(cell.to_string())];
+    // `get` rather than indexing: a stale range degrades to today's flat cell, never a panic.
+    let Some(displayed) = cell.get(name.clone()) else {
+        return flat();
+    };
+    if !displayed.contains(SEP) {
+        return flat();
+    }
+    let sep_style = recede_style(true, selected, color);
+    // Everything outside the name (connector, icon, marker, a group's `(N)` count) stays raw:
+    // only the name's own separators are structure this knows about.
+    let mut spans = Vec::new();
+    let raw = |s: &str| Span::raw(s.to_string());
+    if name.start > 0 {
+        spans.push(raw(&cell[..name.start]));
+    }
+    for (i, segment) in displayed.split(SEP).enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(SEP, sep_style));
+        }
+        // A leading/trailing/doubled separator yields an empty segment — nothing to paint.
+        if !segment.is_empty() {
+            spans.push(raw(segment));
+        }
+    }
+    if name.end < cell.len() {
+        spans.push(raw(&cell[name.end..]));
+    }
+    spans
+}
+
 /// Split a service row's composed string so its **leading tree connector** (`├─ `/`└─ `,
 /// [`TREE_CONNECTOR_MID`]/[`TREE_CONNECTOR_LAST`]) keeps **full weight** ([`connector_style`])
 /// while only the **content** (icon + reconcile marker + name) recedes with state — otherwise a
@@ -2136,15 +2202,26 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 /// inherits the whole-line tint and dims to DarkGray under `Stopped` exactly as today. Mirrors
 /// [`peek_prefix_spans`], which paints the group-continuation `│` with the same style.
 ///
-///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ two spans: the guide (reset fg / plain)
-///     then the content (raw, inherits the line).
-///   - a **top-level** un-namespaced row (a blank indent, so no `├─`/`└─` to match) ⇒ one raw
-///     span carrying the indent, styled as one piece — an emoji icon never starts with
-///     `├─`/`└─`, so there is no false split.
+///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ the guide (reset fg / plain) then the
+///     content (raw, inherits the line).
+///   - a **top-level** un-namespaced row (a blank indent, so no `├─`/`└─` to match) ⇒ the indent
+///     rides the content run, styled as one piece — an emoji icon never starts with `├─`/`└─`,
+///     so there is no false split.
+///
+/// The content run is then routed through [`dim_separator_spans`], which recedes the `::`
+/// separators inside the row's displayed name (`name`, the cell-relative
+/// [`Row::name_range`](crate::layout::Row::name_range), rebased past whatever the guide peeled)
+/// and leaves a separator-less name as the one raw span it is today.
 ///
 /// Under `!color` the guide is plain and `row_line_style` is neutral, so the two adjacent
-/// same-style spans re-join to a flat cell byte-for-byte — `NO_COLOR` is unchanged. **Pure**.
-fn service_prefix_spans(service: &str, color: bool) -> Vec<Span<'static>> {
+/// same-style spans re-join to a flat cell byte-for-byte — `NO_COLOR` is unchanged apart from
+/// the separators' `DIM`. **Pure**.
+fn service_prefix_spans(
+    service: &str,
+    name: Range<usize>,
+    selected: bool,
+    color: bool,
+) -> Vec<Span<'static>> {
     let guide_style = connector_style(color);
     match service
         .strip_prefix(TREE_CONNECTOR_MID)
@@ -2154,11 +2231,18 @@ fn service_prefix_spans(service: &str, color: bool) -> Vec<Span<'static>> {
                 .strip_prefix(TREE_CONNECTOR_LAST)
                 .map(|body| (TREE_CONNECTOR_LAST, body))
         }) {
-        Some((guide, body)) => vec![
-            Span::styled(guide.to_string(), guide_style),
-            Span::raw(body.to_string()),
-        ],
-        None => vec![Span::raw(service.to_string())],
+        Some((guide, body)) => {
+            let peeled = guide.len();
+            let mut spans = vec![Span::styled(guide.to_string(), guide_style)];
+            spans.extend(dim_separator_spans(
+                body,
+                name.start.saturating_sub(peeled)..name.end.saturating_sub(peeled),
+                selected,
+                color,
+            ));
+            spans
+        }
+        None => dim_separator_spans(service, name, selected, color),
     }
 }
 
@@ -2247,13 +2331,26 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             // guide keeps full weight — constant down the group — while a `Stopped` service's
             // icon + name recede under the whole-line tint (mirrors the peek path,
             // [`service_prefix_spans`]).
+            // The name's own `::` separators recede inside that content run
+            // ([`dim_separator_spans`]), so the namespace and the leaf read first.
             RowKind::Service { .. } => Cell::from(Line::from(service_prefix_spans(
                 row.service.as_str(),
+                row.name_range.clone(),
+                selected,
                 color,
             ))),
-            // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so the
-            // header reads as a section title over the services beneath it (`group_name_style`).
-            RowKind::Group { .. } => Cell::from(row.service.as_str()).style(group_name_style()),
+            // A group cell carries its icon-prefixed name (no reconcile marker), **bold** so the
+            // header reads as a section title over the services beneath it (`group_name_style`) —
+            // the cell style is unchanged; only its content is split so any `::` inside the name
+            // it spells recedes exactly as a service row's does. Its `(N)` count stays raw
+            // (it sits outside `name_range`).
+            RowKind::Group { .. } => Cell::from(Line::from(dim_separator_spans(
+                row.service.as_str(),
+                row.name_range.clone(),
+                selected,
+                color,
+            )))
+            .style(group_name_style()),
             // An **empty** peek carries its `gutter + empty` word within the Service column: the
             // leading group guide keeps the connector's full weight ([`peek_prefix_spans`]) while
             // the `▏ empty` body run rides the dim+italic peek style, so the group `│` reads
@@ -4426,8 +4523,11 @@ mod tests {
         // not a placeholder, for both connectors and both color values.
         for connector in [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST] {
             let service = format!("{connector}🔹 harbour_grooming");
+            // The layout's `name_range`: the composed prefix's length, so the name region is
+            // exactly the trailing name. It holds no `::`, so the body stays one span.
+            let name = service.len() - "harbour_grooming".len()..service.len();
             for color in [false, true] {
-                let spans = service_prefix_spans(&service, color);
+                let spans = service_prefix_spans(&service, name.clone(), false, color);
                 assert_eq!(spans.len(), 2, "connector row splits into guide + content");
                 assert_eq!(spans[0].content, connector, "guide span is the connector");
                 assert_eq!(
@@ -4454,12 +4554,16 @@ mod tests {
             // escape a `Stopped` row's whole-line tint; under `!color` it is plain (no fg), so
             // the two spans re-join to a flat cell byte-for-byte.
             assert_eq!(
-                service_prefix_spans(&service, true)[0].style.fg,
+                service_prefix_spans(&service, name.clone(), false, true)[0]
+                    .style
+                    .fg,
                 Some(Color::Reset),
                 "the guide reads terminal-default fg, not the badge tint"
             );
             assert_eq!(
-                service_prefix_spans(&service, false)[0].style.fg,
+                service_prefix_spans(&service, name.clone(), false, false)[0]
+                    .style
+                    .fg,
                 None,
                 "the guide carries no fg under !color"
             );
@@ -4467,13 +4571,410 @@ mod tests {
 
         // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
         // today's single-string cell; an emoji icon never opens a false split.
-        let flat = service_prefix_spans("🔹 harbour_dev", true);
+        let flat = service_prefix_spans("🔹 harbour_dev", 3.."🔹 harbour_dev".len(), false, true);
         assert_eq!(flat.len(), 1, "a connector-less row stays one span");
         assert_eq!(flat[0].content, "🔹 harbour_dev");
         assert_eq!(
             flat[0].style.fg, None,
             "no tint on a connector-less content span"
         );
+    }
+
+    /// The one **shared** fixture behind every `::`-recede assertion below — pure spans, the
+    /// three rendered surfaces, and the `NO_COLOR`/selected legs — so no two of them can drift
+    /// onto their own hand-written name. Deliberately adversarial rather than `foo::bar`:
+    ///
+    /// - `lunchbox::digest` — the card's own two-level example, under its group header (so its
+    ///   *row* spells the leaf and has nothing to dim, while flat view spells it in full),
+    /// - `lunchbox::promo::develop` — an n-level name (ADR-0073) with **two** separators,
+    /// - `harbour::夜間_backup` — a wide-unicode leaf on an **orphan** (ADR-0028) whose group is
+    ///   gone, so it is a *top-level* qualified row and its cell carries the 🪦 marker ahead of
+    ///   the name: the composed prefix a naive whole-cell split would misread.
+    fn namespaced_fixture() -> crate::model::DashboardModel {
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let card = |name: &str, group: &str, orphan: bool| {
+            let mut c = CardModel::seed(name, "monthly", false);
+            c.group = group.to_string();
+            c.badge = Badge::Idle;
+            c.orphan = orphan;
+            c
+        };
+        DashboardModel::seed(
+            "lunchbox.conf",
+            Instant::now(),
+            vec![
+                card("lunchbox::digest", "lunchbox", false),
+                card("lunchbox::promo::develop", "lunchbox::promo", false),
+                card("harbour::夜間_backup", "", true),
+            ],
+        )
+    }
+
+    /// The rendered `Service` cell of the row named `name`, as the shell paints it: the row the
+    /// real `list_view` emits, routed through the real [`row_cell`] span split. One seam, so a
+    /// test asserts over the very spans that reach the buffer.
+    fn service_spans(
+        m: &crate::model::DashboardModel,
+        name: &str,
+        selected: bool,
+        color: bool,
+    ) -> Vec<Span<'static>> {
+        let row = crate::layout::list_view(m, m.started, stock())
+            .rows
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("a row for {name}"));
+        service_prefix_spans(&row.service, row.name_range.clone(), selected, color)
+    }
+
+    #[test]
+    fn dim_separator_spans_dims_every_separator() {
+        // Every `::` inside the displayed name recedes through the SHARED
+        // `recede_style` while the namespace and leaf segments stay raw (no fg, no DIM), for a
+        // two-level name, an n-level one, and a wide-unicode/orphan-marked one, under both
+        // colour values. The spans are a byte partition of the cell, so the measured Service
+        // width is untouched.
+        let mut flat = namespaced_fixture();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        for (name, want_seps) in [
+            ("lunchbox::digest", 1),
+            ("lunchbox::promo::develop", 2),
+            ("harbour::夜間_backup", 1),
+        ] {
+            for color in [false, true] {
+                let spans = service_spans(&flat, name, false, color);
+                let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
+                assert_eq!(
+                    seps.len(),
+                    want_seps,
+                    "{name}: every separator gets its own span (color={color}): {spans:?}"
+                );
+                for sep in &seps {
+                    assert_eq!(
+                        sep.style,
+                        recede_style(true, false, color),
+                        "{name}: the separator rides the shared recede (color={color})"
+                    );
+                }
+                // The name's own segments — and the connector-less prefix around them — keep
+                // full weight: no fg of their own, no DIM to fight the separator's.
+                for span in spans.iter().filter(|s| s.content != SEP) {
+                    assert_eq!(
+                        span.style.fg, None,
+                        "{name}: {:?} keeps the line's own fg (color={color})",
+                        span.content
+                    );
+                    assert!(
+                        !span.style.add_modifier.contains(Modifier::DIM),
+                        "{name}: {:?} is not dimmed (color={color})",
+                        span.content
+                    );
+                }
+                // The drawn spans concatenate back to the cell, so
+                // the content-fit measurement measures exactly what renders.
+                let row = crate::layout::list_view(&flat, flat.started, stock())
+                    .rows
+                    .into_iter()
+                    .find(|r| r.name == name)
+                    .expect("the flat row");
+                let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(joined, row.service, "{name}: the spans partition the cell");
+                assert_eq!(
+                    joined.width() as u16,
+                    service_cell_content_width(&row),
+                    "{name}: dimming changes colour, never advance width"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_leaf_name_yields_no_separator_span() {
+        // A `NameStyle::Leaf` row — a member under its group header — spells no
+        // namespace, so there is no separator to dim and its cell comes out **byte-identical**
+        // to the connector peel it renders today (the guide span, then one raw body). Asserted
+        // over both an ASCII and a wide-unicode leaf, against the *empty-range* rendering of
+        // the same cell rather than a hand-written span list.
+        let mut m = namespaced_fixture();
+        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        for name in ["lunchbox::digest", "lunchbox::promo::develop"] {
+            for color in [false, true] {
+                let row = crate::layout::list_view(&m, m.started, stock())
+                    .rows
+                    .into_iter()
+                    .find(|r| r.name == name)
+                    .expect("the member row");
+                assert!(
+                    !row.service[row.name_range.clone()].contains(SEP),
+                    "{name}: a member row spells only its leaf: {:?}",
+                    row.service
+                );
+                let spans =
+                    service_prefix_spans(&row.service, row.name_range.clone(), false, color);
+                assert_eq!(
+                    spans,
+                    service_prefix_spans(&row.service, 0..0, false, color),
+                    "{name}: a separator-less name renders exactly today's spans (color={color})"
+                );
+                assert!(
+                    spans.iter().all(|s| s.content != SEP),
+                    "{name}: nothing is dimmed as a separator: {spans:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn separator_recede_under_no_color_is_dim_only() {
+        // With colour unavailable the recede carries no fg at all, so the `::` is
+        // still *painted* — `DIM` alone mutes it — and the cell still spells the whole
+        // qualified name. A vanished or blanked separator would make the name unparseable.
+        let mut flat = namespaced_fixture();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        let spans = service_spans(&flat, "lunchbox::promo::develop", false, false);
+        let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
+        assert_eq!(seps.len(), 2, "both separators still get their own span");
+        for sep in seps {
+            assert_eq!(
+                sep.style,
+                recede_style(true, false, false),
+                "the separator rides the shared recede's NO_COLOR leg: {sep:?}"
+            );
+            assert!(
+                sep.style.add_modifier.contains(Modifier::DIM),
+                "the DIM carries the recede where colour is unavailable: {sep:?}"
+            );
+        }
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            joined.ends_with("lunchbox::promo::develop"),
+            "the name still reads intact: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn selected_separator_drops_bold_not_glyph() {
+        // On the colour selection bar the separator drops its `DarkGray` (which would
+        // sink into the steel-blue) and **cancels** the row's BOLD instead, so it reads quieter
+        // than its neighbours without being repainted — exactly the shared recede's selected leg,
+        // asserted against that helper rather than a second hand-written style.
+        let mut flat = namespaced_fixture();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        let spans = service_spans(&flat, "lunchbox::promo::develop", true, true);
+        let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
+        assert_eq!(seps.len(), 2, "both separators are their own span");
+        for sep in seps {
+            assert_eq!(sep.style, recede_style(true, true, true));
+            assert_eq!(sep.style.fg, None, "no fg of its own on the bar");
+            assert!(
+                sep.style.sub_modifier.contains(Modifier::BOLD),
+                "the separator cancels the selected row's BOLD: {sep:?}"
+            );
+            assert!(
+                sep.style.add_modifier.contains(Modifier::DIM),
+                "the DIM still carries the recede on the bar: {sep:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dim_separator_spans_dims_a_group_path() {
+        // A group header's cell goes through the very same split, keyed off the
+        // header's own `name_range` — so any `::` a header ever spells recedes exactly like a
+        // service row's, while the chevron, folder icon and `(N)` member count around it stay
+        // raw. Driven over a group label spelling a **path** (`lunchbox::promo`), which is what
+        // the header would carry if it ever spelled one; that today's nested header spells only
+        // its leaf is pinned on the layout side by `name_range_addresses_the_displayed_name`.
+        let path = "lunchbox::promo";
+        let cell = format!("⊟ 📦 {path} (3)");
+        let range = "⊟ 📦 ".len().."⊟ 📦 ".len() + path.len();
+        let spans = dim_separator_spans(&cell, range, false, true);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, cell, "the spans partition the label");
+        let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
+        assert_eq!(seps.len(), 1, "the path's separator is dimmed: {spans:?}");
+        assert_eq!(seps[0].style, recede_style(true, false, true));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.contains("(3)") && s.style == Style::default()),
+            "the member count stays raw — it is outside the name: {spans:?}"
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content.starts_with("⊟ 📦 ") && s.style == Style::default()),
+            "the chevron + folder icon stay raw: {spans:?}"
+        );
+    }
+
+    /// Render just the run view's **pinned list-row header** for `row` — the real
+    /// [`render_split_header`] path, without the tree/log panes around it.
+    fn render_header_buf(
+        row: &Row,
+        w: u16,
+        color: bool,
+    ) -> Terminal<ratatui::backend::TestBackend> {
+        use ratatui::backend::TestBackend;
+        let cols: Vec<Column> = visible_columns().collect();
+        let mut terminal = Terminal::new(TestBackend::new(w, 1)).unwrap();
+        terminal
+            .draw(|frame| render_split_header(frame, row, &cols, Rect::new(0, 0, w, 1), color))
+            .unwrap();
+        terminal
+    }
+
+    /// The columns of the `::` on row `y` — every `:` glyph cell, in order.
+    fn separator_cols(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> Vec<u16> {
+        (0..w).filter(|&x| glyph(buf, x, y) == ":").collect()
+    }
+
+    #[test]
+    fn a_qualified_name_dims_its_separator_in_list_flat_and_run_header() {
+        // On every `:` cell: DIM + the recede's DarkGray; on the name glyphs either side of it:
+        // neither.
+        let m = namespaced_fixture();
+        let mut flat = m.clone();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        let (w, h) = (120u16, 12u16);
+
+        // Each surface as (what it is, its buffer, the row carrying the qualified name).
+        let grouped_term = render_list_buf(&m, w, h, true);
+        let flat_term = render_list_buf(&flat, w, h, true);
+        let header_row = crate::layout::service_row(
+            &m,
+            m.cards
+                .iter()
+                .find(|c| c.name == "lunchbox::promo::develop")
+                .expect("the card"),
+            "",
+            crate::layout::NameStyle::Qualified,
+            m.started,
+        );
+        let header_term = render_header_buf(&header_row, w, true);
+        let surfaces: [(&str, &ratatui::buffer::Buffer, &str); 3] = [
+            // The grouped list: the orphan's group is gone, so it renders top-level and
+            // qualified — with its 🪦 marker ahead of the name.
+            ("grouped list", grouped_term.backend().buffer(), "harbour"),
+            ("flat view", flat_term.backend().buffer(), "develop"),
+            ("run header", header_term.backend().buffer(), "develop"),
+        ];
+        for (what, buf, needle) in surfaces {
+            let y = (0..h)
+                .find(|&y| {
+                    row_text(buf, y, w).contains(needle) && row_text(buf, y, w).contains(':')
+                })
+                .unwrap_or_else(|| panic!("{what}: a row spelling a qualified name"));
+            let cols = separator_cols(buf, y, w);
+            assert!(
+                !cols.is_empty() && cols.len().is_multiple_of(2),
+                "{what}: the separators paint as whole `::` pairs: {cols:?} in {:?}",
+                row_text(buf, y, w)
+            );
+            for x in &cols {
+                assert!(
+                    cell_mod(buf, *x, y).contains(Modifier::DIM),
+                    "{what}: the separator at {x} is dimmed: {:?}",
+                    row_text(buf, y, w)
+                );
+                assert_eq!(
+                    cell_fg(buf, *x, y),
+                    Some(Color::DarkGray),
+                    "{what}: the separator at {x} recedes to DarkGray"
+                );
+            }
+            // The name glyph immediately left of the first separator, and right of the last,
+            // keep full weight — the leaf and the namespace read at the same weight as ever.
+            for x in [cols[0] - 1, cols[cols.len() - 1] + 1] {
+                assert!(
+                    !cell_mod(buf, x, y).contains(Modifier::DIM),
+                    "{what}: the name glyph at {x} is not dimmed: {:?}",
+                    row_text(buf, y, w)
+                );
+                assert_ne!(
+                    cell_fg(buf, x, y),
+                    Some(Color::DarkGray),
+                    "{what}: the name glyph at {x} keeps full weight"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_color_keeps_the_separator_legible() {
+        // With colour unavailable the separator must still be *painted* and
+        // carry its meaning through the recede's `DIM` — a blanked or vanished `::` would leave
+        // `lunchboxpromodevelop` on screen, unparseable. Same shared fixture, flat view (which
+        // spells every name in full).
+        let mut flat = namespaced_fixture();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        let (w, h) = (120u16, 12u16);
+        let term = render_list_buf(&flat, w, h, false);
+        let buf = term.backend().buffer();
+        let y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("lunchbox::promo::develop"))
+            .expect("the n-level row renders");
+        let cols = separator_cols(buf, y, w);
+        assert_eq!(cols.len(), 4, "both `::` still paint, all four colons");
+        for x in &cols {
+            assert_eq!(glyph(buf, *x, y), ":", "the glyph is not blanked");
+            assert!(
+                cell_mod(buf, *x, y).contains(Modifier::DIM),
+                "the DIM carries the recede under NO_COLOR (x={x})"
+            );
+        }
+        assert!(
+            row_text(buf, y, w).contains("lunchbox::promo::develop"),
+            "the whole name still reads: {:?}",
+            row_text(buf, y, w)
+        );
+    }
+
+    #[test]
+    fn a_selected_rows_separator_is_quiet_on_the_bar() {
+        // On the selection bar the separator must read *quieter* than its
+        // neighbours without losing legibility — the `::` cells keep the bar's background (not
+        // blanked, not repainted), carry DIM, and drop the row's BOLD, while the name glyphs on
+        // the same row keep that BOLD. This is `recede_style`'s selected leg used mid-string for
+        // the first time, so it is asserted through the buffer, not just the helper.
+        let mut flat = namespaced_fixture();
+        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        flat.select_initial(); // flat view has no headers — row 0 is the first service
+        let (w, h) = (120u16, 12u16);
+        let term = render_list_buf(&flat, w, h, true);
+        let buf = term.backend().buffer();
+        let y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("lunchbox::digest"))
+            .expect("the selected row renders");
+        let cols = separator_cols(buf, y, w);
+        assert_eq!(cols.len(), 2, "the `::` paints as two cells: {cols:?}");
+        for x in &cols {
+            assert_eq!(
+                glyph(buf, *x, y),
+                ":",
+                "the separator is not blanked on the bar"
+            );
+            assert_eq!(
+                cell_bg(buf, *x, y),
+                Some(SELECTION_BG),
+                "the separator keeps the selection bar under it (x={x})"
+            );
+            assert!(
+                cell_mod(buf, *x, y).contains(Modifier::DIM),
+                "the separator is dim on the bar (x={x})"
+            );
+            assert!(
+                !cell_mod(buf, *x, y).contains(Modifier::BOLD),
+                "the separator drops the selected row's BOLD (x={x})"
+            );
+        }
+        for x in [cols[0] - 1, cols[1] + 1] {
+            assert!(
+                cell_mod(buf, x, y).contains(Modifier::BOLD),
+                "the name glyph at {x} keeps the selected row's BOLD: {:?}",
+                row_text(buf, y, w)
+            );
+        }
     }
 
     #[test]
@@ -6295,6 +6796,7 @@ mod tests {
         // inflate the column (its cell is emptied and overpainted).
         use crate::tracetree::NodeStatus;
         let row = |service: &str, name: &str, kind: RowKind| Row {
+            name_range: 0..service.len(),
             service: service.to_string(),
             name: name.to_string(),
             trigger: String::new(),
@@ -8367,6 +8869,7 @@ mod tests {
         // `tail + 1 - body_rows`; no peek run returns `None`; a peek run that already fits returns
         // a floor the caller (`want > offset`) leaves alone.
         let svc = |kind: RowKind| Row {
+            name_range: 0..0,
             service: String::new(),
             name: String::new(),
             trigger: String::new(),
@@ -8509,8 +9012,11 @@ mod tests {
                     !guide_span.style.add_modifier.contains(Modifier::DIM),
                     "the group guide is NOT dimmed (color={color})"
                 );
+                let sibling_cell = format!("{TREE_CONNECTOR_MID}🤖   selfdev_builder");
                 let sibling = service_prefix_spans(
-                    &format!("{TREE_CONNECTOR_MID}🤖   selfdev_builder"),
+                    &sibling_cell,
+                    sibling_cell.len() - "selfdev_builder".len()..sibling_cell.len(),
+                    false,
                     color,
                 );
                 assert_eq!(

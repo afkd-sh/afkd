@@ -1282,8 +1282,9 @@ fn full_page(viewport: usize) -> usize {
 
 /// The namespace separator a group path is built from (ADR-0072/ADR-0073): the boundary
 /// [`build_rows`](DashboardModel::build_rows) buckets on, [`in_subtree`] tests against, and
-/// the ancestor walks step back over.
-const SEP: &str = "::";
+/// the ancestor walks step back over — and, in the shell, the run
+/// [`dim_separator_spans`](crate::shell) dims inside a displayed name.
+pub(crate) const SEP: &str = "::";
 
 /// Whether the group path `group` lies in the subtree rooted at the group path `path` — the
 /// node itself, or any descendant (`a::b` is in `a`'s subtree; `ab` is not). The single
