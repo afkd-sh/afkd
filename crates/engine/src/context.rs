@@ -598,8 +598,13 @@ mod tests {
         // handle is reachable and inert, there is no `self` to resolve outside a
         // supervised service, and the hand `Debug` prints both fields.
         let c = ctx();
-        assert!(!c.control.is_attached());
         assert!(c.service.is_none());
+        // Detached, in the spelling a `wait true` step sees it: no supervisor to resolve
+        // the request, so there is no waiter to hand back.
+        assert!(c
+            .control
+            .send_awaiting(crate::control::ServiceControl::Stop("svc".into()), &c.stop)
+            .is_none());
         // A no-op: does not panic, reaches no supervisor.
         c.control
             .send(crate::control::ServiceControl::Stop("svc".into()));
@@ -622,7 +627,6 @@ mod tests {
             .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
 
         assert_eq!(c.service.as_deref(), Some("svc"));
-        assert!(c.control.is_attached());
         c.control.send(ServiceControl::Restart {
             name: c.service.clone().unwrap(),
         });

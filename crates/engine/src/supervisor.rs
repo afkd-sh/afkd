@@ -6080,11 +6080,10 @@ mod tests {
         }
 
         fn record(&self, tag: &str, base: &RunContext) {
-            self.seen.lock().unwrap().push((
-                tag.to_string(),
-                base.service.clone(),
-                base.control.is_attached(),
-            ));
+            self.seen
+                .lock()
+                .unwrap()
+                .push((tag.to_string(), base.service.clone(), attached(base)));
         }
     }
 
@@ -6119,6 +6118,22 @@ mod tests {
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
         }
+    }
+
+    /// Whether `base`'s control handle reaches the supervisor, observed the way production
+    /// does: a detached handle has no supervisor to resolve a request, so it hands back no
+    /// waiter. The probe is a `Fire` at a name no fixture registers, whose dispatch arm is
+    /// an unknown-service `NoOp` — it touches no lifecycle state and emits no event, so it
+    /// cannot perturb the event assertions these tests turn on.
+    fn attached(base: &RunContext) -> bool {
+        base.control
+            .send_awaiting(
+                ServiceControl::Fire {
+                    name: "__attachment_probe__".into(),
+                },
+                &base.stop,
+            )
+            .is_some()
     }
 
     /// Assert every recorded body saw an attached control handle and knew its own name.

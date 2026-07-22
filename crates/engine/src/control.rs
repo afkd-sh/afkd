@@ -465,14 +465,6 @@ impl ControlHandle {
         });
         Some(waiter)
     }
-
-    /// Whether this handle reaches a supervisor. **No production reader**: every caller is
-    /// a test — production observes a detached handle through [`send`](Self::send) /
-    /// [`send_awaiting`](Self::send_awaiting) returning `None`. A change decides
-    /// whether a step reads it or it is ripped out.
-    pub fn is_attached(&self) -> bool {
-        self.sender.is_some()
-    }
 }
 
 /// Build a connected control pair: the [`ControlSender`] a producer holds and the
@@ -635,11 +627,10 @@ mod tests {
     }
 
     #[test]
-    fn a_detached_handle_reports_it_and_swallows_every_send() {
+    fn a_detached_handle_swallows_every_send() {
         // The `RunContext` default (ADR-0052 §5): a step outside a supervised service
         // holds a handle it can always call, which reaches nothing.
         let handle = ControlHandle::noop();
-        assert!(!handle.is_attached());
         handle.send(ServiceControl::Restart { name: "svc".into() });
     }
 
@@ -649,7 +640,6 @@ mod tests {
         // supervisor's `dispatch_control` reads off the receiver.
         let (sender, rx) = control_channel();
         let handle = ControlHandle::new(sender);
-        assert!(handle.is_attached());
         handle.send(ServiceControl::Restart { name: "svc".into() });
         assert!(
             matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
@@ -664,8 +654,11 @@ mod tests {
         let handle = ControlHandle::new(sender);
         drop(rx);
         handle.send(ServiceControl::Stop("svc".into()));
+        // Still attached — a detached handle would hand back `None` instead of a waiter.
         assert!(
-            handle.is_attached(),
+            handle
+                .send_awaiting(ServiceControl::Stop("svc".into()), &StopToken::new())
+                .is_some(),
             "attachment is about the sender, not the receiver"
         );
     }
