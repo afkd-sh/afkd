@@ -354,8 +354,10 @@ impl SettingsTree {
         }
     }
 
-    /// An optional duration setting: `default` when the key is absent, else parsed
-    /// by [`Self::duration`] (erroring when present but unparseable).
+    /// An optional duration setting: `default` when the key is absent, else parsed by
+    /// [`Self::duration`] (erroring when present but unparseable). **No production
+    /// reader**: every optional duration in the grammar wants a [`DurationSpec`] and goes
+    /// through [`Self::opt_duration_spec`], so only this module's tests call this.
     pub fn opt_duration(&self, key: &str, default: Duration) -> Result<Duration, SettingsError> {
         if self.has(key) {
             self.duration(key)

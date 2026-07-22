@@ -2434,10 +2434,12 @@ mod tests {
     /// again (it decayed precisely because nothing failed when a variant became unreachable).
     /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
     /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
-    /// (`Added`/`Orphaned`/`Adopted`/`Staled`) is constructed by [`apply_frame`]'s `Reloaded` arm; the
-    /// optimistic group (`Starting`/`Stopping`, and the `ControlNoOp` that takes one back)
-    /// is minted by the control dispatch and [`apply_frame`]'s `ControlNoOp` arm. The
-    /// reconcile group here includes `Changed` (a drifted service's fresh metadata).
+    /// (`Added`/`Changed`/`Orphaned`/`Adopted`/`Staled`/`Dropped`) is constructed by
+    /// [`apply_frame`]'s `Reloaded` arm; the optimistic group (`Starting`/`Stopping`, and the
+    /// `ControlNoOp` that takes one back) is minted by the control dispatch and
+    /// [`apply_frame`]'s `ControlNoOp` arm.
+    // Allowed because the guard is a *compile-time* check: it is never called, by design, so
+    // rustc sees it as dead. Deleting it would let a new `ServiceEvent` variant land unwired.
     #[allow(dead_code)]
     fn every_service_event_is_constructable(e: ServiceEvent) {
         match e {

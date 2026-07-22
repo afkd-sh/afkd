@@ -2007,6 +2007,9 @@ impl DashboardModel {
     /// mid-fire is still draining an agent a forced shutdown would interrupt. Mirrors
     /// [`in_flight_count`](Self::in_flight_count) at the name level via the shared
     /// [`is_in_flight`](CardModel::is_in_flight) predicate, so the two never drift.
+    /// **No production reader**: the count twin is rendered, the name list is not — only
+    /// this module's tests read it. A change decides whether the force-quit confirm
+    /// names the services or this is ripped out.
     pub fn in_flight_services(&self) -> impl Iterator<Item = &str> {
         self.cards
             .iter()
@@ -2329,7 +2332,10 @@ impl DashboardModel {
     /// How many **rows** are visible in the tree — group headers plus each expanded
     /// group's members (ADR-0066). The domain
     /// [`selected_index`](Self::selected_index) resolves into, so a group row is
-    /// selectable just like a service row.
+    /// selectable just like a service row. **No production reader**: production resolves
+    /// the selection through [`visible_rows`](Self::visible_rows) (`.nth`/`.len`), so only
+    /// this module's tests read the count. A change decides whether the selection
+    /// path reads it or it is ripped out.
     pub fn visible_count(&self) -> usize {
         self.visible_rows().len()
     }
@@ -3945,8 +3951,11 @@ impl DashboardModel {
         });
     }
 
-    /// Post a **pinned** flash that never auto-expires — used only by the no-supervisor
-    /// startup refusal (R5), which leaves the run stopped with nothing else to render.
+    /// Post a **pinned** flash that never auto-expires. **No production reader**: the
+    /// no-supervisor startup refusal (R5) that used to post one is gone, so the sole caller
+    /// is this module's test — though the never-expiring branch it produces is still live in
+    /// [`flash_message`](Self::flash_message). A change decides whether a terminal
+    /// condition pins a flash again or both halves are ripped out.
     pub fn pin_flash(&mut self, message: impl Into<String>) {
         self.flash = Some(Flash {
             message: message.into(),

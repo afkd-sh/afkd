@@ -466,8 +466,10 @@ impl ControlHandle {
         Some(waiter)
     }
 
-    /// Whether this handle reaches a supervisor — so a step can ask before building a
-    /// command it has nowhere to send.
+    /// Whether this handle reaches a supervisor. **No production reader**: every caller is
+    /// a test — production observes a detached handle through [`send`](Self::send) /
+    /// [`send_awaiting`](Self::send_awaiting) returning `None`. A change decides
+    /// whether a step reads it or it is ripped out.
     pub fn is_attached(&self) -> bool {
         self.sender.is_some()
     }

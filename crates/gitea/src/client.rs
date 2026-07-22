@@ -1069,12 +1069,6 @@ mod mock {
             });
         }
 
-        /// Register a repo label (so `label_id`/removal resolve a real id). The id
-        /// is derived from the registration order; `afkd/claimed` is auto-seeded.
-        pub fn add_label_def(&self, name: &str) -> Label {
-            self.label(name)
-        }
-
         /// Make every call belonging to `stage` fail with a transport error.
         pub fn fail(&self, stage: &'static str) {
             *lock(&self.fail_stage) = Some(stage);

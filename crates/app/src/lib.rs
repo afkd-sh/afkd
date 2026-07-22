@@ -895,7 +895,10 @@ pub(crate) struct ConfigOfRecord {
     /// One arm-recipe per service name. Retained as part of the config-of-record shape;
     /// ADR-0060 [D3] retired the interactive drive loop that cloned from this map on a
     /// per-service re-arm — headless re-arms from the freshly reconciled recipe set — so
-    /// the field is currently written (on each reload) but not read back.
+    /// the field is currently written (on each reload) but not read back. A change
+    /// decides whether the re-arm path reads it or it is ripped out.
+    // Allowed because the write side is live and the read side is gone; re-verified this
+    // sweep — the only assignment is in `headless.rs`, and nothing anywhere reads it.
     #[allow(dead_code)]
     pub recipes: HashMap<String, SupervisedService>,
     /// The orphan stash, **shared** with the host's `BroadcastReporter` so the reload path
@@ -1216,17 +1219,18 @@ pub(crate) struct Reconcile {
     /// config-of-record (and its recipe map) is swapped wholesale, and the user-visible
     /// signal for a replaced-and-drifted running service is `stale`. Hence no non-test
     /// reader — annotated rather than dropped, to keep the contract complete.
+    // Allowed because the readers are all tests (`reconcile_matrix.rs` and the in-crate
+    // reload tests assert on it), which rustc's `dead_code` lint does not count.
     #[allow(dead_code)]
     pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
     /// A removed id that is **not** running: its stale card is dropped from the
     /// dashboard synchronously on the reload-apply path and counted toward `removed`.
     pub dropped: Vec<String>,
-    /// A returning orphan re-adopted this reload. Part of the reconcile contract (and
-    /// asserted by the reconcile tests); ADR-0060 [D3] retired the interactive drive
-    /// loop that folded a re-adopt onto its dashboard, so there is no non-test reader —
-    /// annotated rather than dropped, to keep the contract complete (like `replaced`).
-    #[allow(dead_code)]
+    /// A returning orphan re-adopted this reload. Read by the headless reload-apply path:
+    /// broadcast to the client in the rich reload result (so the re-adopted card comes back
+    /// on the dashboard) and counted into the `reload_summary` line the daemon logs and
+    /// `afkd top` flashes.
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
     /// Every id whose effective definition drifted (the `stale` running subset plus the

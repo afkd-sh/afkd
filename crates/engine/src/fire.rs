@@ -60,7 +60,9 @@ impl FireSlot {
         self.pending = true;
     }
 
-    /// Whether a fire is currently pending.
+    /// Whether a fire is currently pending. **No production reader**: production drives the
+    /// slot through [`mark`](Self::mark) / [`take`](Self::take) alone, and only this
+    /// module's tests peek. A change decides whether it gains one or is ripped out.
     pub fn is_pending(self) -> bool {
         self.pending
     }

@@ -9,6 +9,10 @@
 //! poll → claim → re-read → lifecycle flow over the **real** `Gitlab` HTTP client
 //! needs a responder that answers many requests, so a small one lives here — pure
 //! test scaffolding, dependency-free `TcpListener`, matching the in-src `Stub`.
+// A `tests/common` module is compiled **into every integration-test binary in the
+// crate**, so a helper only some of those binaries use reads as dead in the others.
+// The allow is per-file rather than per-item because that membership changes with
+// every test file added or removed.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;

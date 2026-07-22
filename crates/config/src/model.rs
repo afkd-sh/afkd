@@ -92,7 +92,7 @@ pub struct TopSetting {
 /// carries the block body verbatim, and [`crate::keymap::lower_keymap`] interprets it
 /// (resolving scopes/actions/chords and validating collisions) at `validate` time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeysSetting {
+pub(crate) struct KeysSetting {
     /// The block body, opaque to the grammar and interpreted by the keymap lowering.
     pub settings: SettingsTree,
     /// Source line of the `keys` keyword.
