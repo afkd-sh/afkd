@@ -31,8 +31,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::keys::{act, Keys};
 use crate::layout::{
-    TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED, TREE_CONNECTOR_LAST,
-    TREE_CONNECTOR_MID, TREE_GUIDE_BAR_GLYPH, TREE_GUIDE_W,
+    PEEK_INDENT_W, TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED,
+    TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID, TREE_GUIDE_BAR_GLYPH, TREE_GUIDE_W,
 };
 use crate::legend::Hint;
 use crate::logring::LogRing;
@@ -72,20 +72,17 @@ pub enum Connector {
 }
 
 /// One ancestor **guide column** above a row: whether it draws a `│` continuation, and how
-/// many cells wide it is. The width is per-surface, because the two surfaces put different
-/// things between a parent's connector and its icon:
+/// many cells wide it is. The width is per-surface, because the two surfaces nest differently:
 ///
 /// - The **run tree** ([`flatten`]) emits [`Guide::fixed`] — every column is
-///   [`TREE_GUIDE_W`] cells, matching a connector's width, because `gutter` draws a 2-cell
-///   chevron on every ancestor and a child's elbow descends from that chevron.
-/// - The service-view **peek** ([`active_branch_peek`]) draws no chevron, so a child's elbow
-///   must hang off the parent's *icon*; each column carries its ancestor's
-///   [`icon_advance`] on top of the connector width, and a root (which draws no connector)
-///   contributes an icon-only [`Guide::pad`].
+///   [`TREE_GUIDE_W`] cells, matching a connector's width, so a child's elbow descends from
+///   its parent's chevron.
+/// - The service-view **peek** ([`active_branch_peek`]) draws no box-drawing at all: every
+///   column is a uniform [`Guide::pad`] of [`PEEK_INDENT_W`] cells, so a row simply sits two
+///   spaces right of its parent.
 ///
-/// A width-0 column renders as nothing at all — not a space — so a width-1-icon root
-/// (`⊘`/`∥`/`⟳`) costs its children no indent. `bar` is ignored at width 0; by construction
-/// only a root column can be 0 and a root column never draws a bar, so no `│` is swallowed.
+/// A width-0 column renders as nothing at all — not a space. `bar` is ignored at width 0;
+/// no caller produces one today, so no `│` is swallowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guide {
     /// `true` draws a `│` continuation (that ancestor has a sibling still below it), `false`
@@ -96,9 +93,9 @@ pub struct Guide {
 }
 
 impl Guide {
-    /// The run tree's fixed [`TREE_GUIDE_W`]-cell column — one connector's width, no icon
-    /// awareness. The **only** constructor [`flatten`] calls, which is what keeps the run
-    /// view's geometry byte-identical while the peek widens.
+    /// The run tree's fixed [`TREE_GUIDE_W`]-cell column — one connector's width. The
+    /// **only** constructor [`flatten`] calls, which is what keeps the run view's geometry
+    /// byte-identical while the peek indents on its own [`PEEK_INDENT_W`] rule.
     pub fn fixed(bar: bool) -> Guide {
         Guide {
             bar,
@@ -106,8 +103,8 @@ impl Guide {
         }
     }
 
-    /// A pure padding column of `width` cells, drawing no bar — the peek's root slot, which
-    /// reserves only the root icon's advance because a root draws no connector.
+    /// A pure padding column of `width` cells, drawing no bar — the peek's uniform indent
+    /// column ([`PEEK_INDENT_W`] cells), the only shape [`active_branch_peek`] emits.
     pub fn pad(width: usize) -> Guide {
         Guide { bar: false, width }
     }
@@ -129,7 +126,7 @@ pub struct TreeRow {
     /// blank `   `. Every column [`flatten`] emits is a fixed [`Guide::fixed`]
     /// ([`TREE_GUIDE_W`] cells) — the **run tree** stays on fixed columns because `gutter`
     /// draws a chevron between an ancestor's connector and its icon. The peek's
-    /// [`PeekLine::guides`] follow a different, icon-aware rule.
+    /// [`PeekLine::guides`] follow a different, uniform [`PEEK_INDENT_W`] rule.
     pub guides: Vec<Guide>,
     /// This node's own connector (`├─`/`└─`/none for a root).
     pub connector: Connector,
@@ -874,8 +871,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// The guides-then-connector prefix a row draws before its chevron/glyph — the ancestor
 /// `│  `/`   ` guide columns followed by this node's own `├─`/`└─` connector (nothing for a
 /// root). Extracted from [`gutter`] as the **single** connector implementation, so the
-/// service-view peek's mini-tree ([`active_branch_peek`]) reuses it rather than reimplementing
-/// the box-drawing (the card's "reuse the tree's gutter/connector" ask).
+/// service-view peek ([`active_branch_peek`]) reuses it rather than reimplementing the indent —
+/// it passes [`Connector::None`] on every row, which reduces this to the guide columns alone.
 pub(crate) fn connector_prefix(guides: &[Guide], connector: Connector) -> String {
     let mut s = String::new();
     push_guides(&mut s, guides);
@@ -1073,17 +1070,19 @@ pub struct PeekLine {
     elapsed_ms: u64,
     /// The civil time the node opened — a running node's ticking TOOK anchor.
     at: StampTime,
-    /// The mini-tree's ancestor guide columns above this peek row — the same fact a
-    /// [`TreeRow`] carries, drawn by the shared [`connector_prefix`] so the peek nests like a
-    /// scoped slice of the run tree. Empty for a depth-0 (flat/not-yet-nested) row.
+    /// The ancestor indent columns above this peek row — the same fact a [`TreeRow`] carries,
+    /// drawn by the shared [`connector_prefix`] so the peek nests without a second rail.
+    /// Empty for a depth-0 (flat/not-yet-nested) row.
     ///
     /// **One column per ancestor, the root included** (`guides.len() == depth`, *not* the
-    /// tree's `depth - 1`), each widened by that ancestor's [`icon_advance`]: the peek draws
-    /// **no chevron**, so a child's connector hangs directly off its parent's icon. A root
-    /// draws no connector, so it contributes an icon-only [`Guide::pad`] — the slot the run
-    /// tree has no need of.
+    /// tree's `depth - 1`), every one a uniform [`Guide::pad`] of [`PEEK_INDENT_W`] cells: a
+    /// row sits exactly two spaces right of its parent, at any depth and any icon width.
     pub guides: Vec<Guide>,
-    /// This peek row's own tree connector (`├─`/`└─`/none), drawn after the service `▏` bar.
+    /// Always [`Connector::None`] — the peek **indents**, it draws no box-drawing. Its
+    /// ancestor chain is linear and its one leaf level is glyph-distinguished, so `├─`/`└─`
+    /// carried no information while costing the label its columns. The field stays (rather
+    /// than the peek forking its own prefix builder) so [`connector_prefix`] is shared with
+    /// the run tree verbatim.
     pub connector: Connector,
 }
 
@@ -1100,10 +1099,9 @@ impl PeekLine {
     /// mini-tree — the same label/rail construction as [`from_node`], carrying the `guides`
     /// and `connector` the shell draws to nest the row.
     ///
-    /// The label is `{kind_glyph} {node_line}` — connector then icon, with **nothing between
-    /// them**. That absent chevron (which the run tree's [`gutter`] does draw) is why the
-    /// caller's icon-aware [`Guide`] columns land a child's elbow unambiguously on its
-    /// parent's icon.
+    /// The label is `{kind_glyph} {node_line}` — the indent then the icon, with **nothing
+    /// between them** (no chevron, unlike the run tree's [`gutter`]), so the kind glyph is
+    /// what distinguishes the rows the flat indent no longer connects.
     pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> PeekLine {
         PeekLine {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
@@ -1147,10 +1145,10 @@ impl RailNode for PeekLine {
 /// scoped slice of the run tree rather than a flat list.
 ///
 /// The active branch is a *linear* chain (each ancestor the only node shown at its level) plus
-/// one sibling group of leaves, so a row's guides/connector are fully determined by its index
-/// and the ancestors' icon widths — there is no cross-sibling `│` continuation to track. Each
-/// column is [icon-aware](Guide) so a child's connector hangs off its parent's icon rather than
-/// drifting a cell left per level. The **full** path renders, root to
+/// one sibling group of leaves, so a row's indent is fully determined by its index — there is
+/// no cross-sibling `│` continuation to track, and no connector worth drawing (see
+/// [`PeekLine::connector`]). Every level is a flat [`PEEK_INDENT_W`] pad, which spends the
+/// peek's scarce width on the label rather than on box-drawing. The **full** path renders, root to
 /// innermost container — one row per ancestor, no elision — so the height is bounded at
 /// `depth + PEEK_LINES` rows (the ancestor depth is small by construction; the rolling leaf
 /// level is the only true explosion axis and keeps its `max_leaves` cap). An empty tree yields
@@ -1192,63 +1190,37 @@ pub fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> 
     }
     path.reverse();
 
-    // The mini-tree's guide columns, one per ancestor in `path` — computed **once** here and
-    // sliced per row, so the ancestor rows and the rolling leaves cannot drift into two
-    // different indents. A child's connector must start on its parent's icon's last cell, and
-    // the peek draws no chevron between the two, so an ancestor's column is its own connector
-    // width (0 for the root, which draws none; `TREE_GUIDE_W` otherwise) plus its
-    // [`icon_advance`]. No column draws a bar: the ancestor chain is linear, so there is no
-    // cross-sibling continuation to carry.
-    let columns: Vec<Guide> = path
-        .iter()
-        .enumerate()
-        .map(|(j, &id)| {
-            let advance = tree.get(id).map(|n| icon_advance(n.kind)).unwrap_or(0);
-            if j == 0 {
-                Guide::pad(advance)
-            } else {
-                Guide::pad(TREE_GUIDE_W + advance)
-            }
-        })
-        .collect();
+    // The indent columns, one per ancestor in `path` — computed **once** here and sliced per
+    // row, so the ancestor rows and the rolling leaves cannot drift into two different
+    // indents. Every column is the same `PEEK_INDENT_W` pad, the root's included: no bar (the
+    // ancestor chain is linear, so there is no cross-sibling continuation to carry) and no
+    // connector width (see [`PeekLine::connector`] — the peek draws no box-drawing at all).
+    let columns: Vec<Guide> = vec![Guide::pad(PEEK_INDENT_W); path.len()];
 
     let mut out: Vec<PeekLine> = Vec::new();
-    // Ancestor rows: the full chain, root first, one row per ancestor (no elision). Index 0
-    // (the root) draws no connector; every deeper ancestor is the sole node shown at its level,
-    // so it draws `└─` under the columns of the ancestors above it.
+    // Ancestor rows: the full chain, root first, one row per ancestor (no elision), each
+    // indented by the columns of the ancestors above it.
     for (i, &id) in path.iter().enumerate() {
-        let connector = if i == 0 {
-            Connector::None
-        } else {
-            Connector::Last
-        };
         let guides = columns[..i].to_vec();
         if let Some(node) = tree.get(id) {
-            out.push(PeekLine::from_node_at(node, guides, connector));
+            out.push(PeekLine::from_node_at(node, guides, Connector::None));
         }
     }
 
     // The rolling leaf level: the newest `max_leaves` children off the tail of the group,
     // preserving open order. A leaf hangs off the innermost container, so it carries the full
-    // `columns` set — every ancestor above it, root included; the newest shown leaf is the
-    // group's true last child, so it draws `└─` and the rest `├─`.
+    // `columns` set — every ancestor above it, root included.
     let level = path.len();
     let start = rolling_group.len().saturating_sub(max_leaves);
     let window = &rolling_group[start..];
-    let last_idx = window.len().saturating_sub(1);
-    for (i, &id) in window.iter().enumerate() {
+    for &id in window {
         let Some(node) = tree.get(id) else { continue };
-        let (guides, connector) = if level == 0 {
-            (Vec::new(), Connector::None)
+        let guides = if level == 0 {
+            Vec::new()
         } else {
-            let connector = if i == last_idx {
-                Connector::Last
-            } else {
-                Connector::Mid
-            };
-            (columns.clone(), connector)
+            columns.clone()
         };
-        out.push(PeekLine::from_node_at(node, guides, connector));
+        out.push(PeekLine::from_node_at(node, guides, Connector::None));
     }
     out
 }
@@ -1304,36 +1276,14 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
     }
 }
 
-/// The cells a parent's icon pushes its children right by, past its connector: the icon's
-/// display width minus one, because a child's connector must start on the icon's **last**
-/// cell (where every tree guide hangs off its node), not past it.
-///
-/// Per-ancestor, never a blanket `+1`: the width-2 emoji (`🚀🤖🔧🌿🔒`) advance 1, but the
-/// VS15 width-1 symbols (`⚙✎⊘∥⟳⏱⚑`) advance **0**, so a `⊘`/`∥`/`⟳` ancestor keeps its
-/// children on the plain connector column.
-fn icon_advance(kind: NodeKind) -> usize {
-    UnicodeWidthStr::width(kind_glyph(kind)).saturating_sub(1)
-}
-
-/// The display column a rendered line's `├─`/`└─` connector starts at. Half of the alignment
-/// identity the peek upholds — **a child's connector starts on its parent's icon's last
-/// cell** — measured off the rendered string rather than recomputed, and shared by the
-/// treeview and layout tests so both surfaces read the identity one way.
+/// The display column `icon` starts at on a rendered line — the peek's geometry, measured off
+/// the rendered string rather than recomputed. Shared by the treeview and layout tests so both
+/// surfaces read the rule (**level *n*'s icon starts [`PEEK_INDENT_W`]`* n` cells past the
+/// root's**) one way, each relative to its own outer gutter.
 #[cfg(test)]
-pub(crate) fn connector_col(line: &str) -> usize {
-    let at = line
-        .find(['├', '└'])
-        .expect("a nested row draws a connector");
-    UnicodeWidthStr::width(&line[..at])
-}
-
-/// The display column `icon`'s **last** cell occupies on a rendered line — the other half of
-/// the identity [`connector_col`] measures against. A width-2 emoji's last cell is one past
-/// where it starts; a width-1 VS15 symbol's *is* where it starts.
-#[cfg(test)]
-pub(crate) fn icon_last_cell_col(line: &str, icon: &str) -> usize {
+pub(crate) fn icon_col(line: &str, icon: &str) -> usize {
     let at = line.find(icon).expect("the row draws its kind icon");
-    UnicodeWidthStr::width(&line[..at]) + UnicodeWidthStr::width(icon) - 1
+    UnicodeWidthStr::width(&line[..at])
 }
 
 /// The status glyph for a row (ADR-0068): the named set `✓ ✗ ⋯ ⊘` plus the derived
@@ -2492,8 +2442,9 @@ mod tests {
         (pl.label.as_str(), pl.guides.clone(), pl.connector)
     }
 
-    /// The peek's bar-less guide columns, spelled by width — the shape
-    /// [`active_branch_peek`] emits (a linear ancestor chain draws no continuation bar).
+    /// The peek's bar-less indent columns, spelled by width — the shape
+    /// [`active_branch_peek`] emits (a linear ancestor chain draws no continuation bar), which
+    /// is uniformly `PEEK_INDENT_W` per level.
     fn pads(widths: &[usize]) -> Vec<Guide> {
         widths.iter().copied().map(Guide::pad).collect()
     }
@@ -2506,9 +2457,9 @@ mod tests {
 
     #[test]
     fn active_branch_peek_nests_ancestors_and_leaves() {
-        // AC "leaf under agent under wf renders indented with connectors, not flat": the peek
-        // is the ancestor path (wf, agent) then the leaves, each carrying the guides/connector
-        // that nest it — never a flat depth-0 list.
+        // AC "leaf under agent under wf renders indented, not flat": the peek is the ancestor
+        // path (wf, agent) then the leaves, each carrying the two-cell indent columns that nest
+        // it — never a flat depth-0 list, and never any box-drawing.
         let mut tree = TraceTree::default();
         tree.apply(opened_kind(1, None, NodeKind::Workflow, "wf foo"));
         tree.apply(opened_kind(2, Some(1), NodeKind::Agent, "agent whatever"));
@@ -2521,7 +2472,7 @@ mod tests {
         assert_eq!(
             peek.iter().map(peek_shape).collect::<Vec<_>>(),
             vec![
-                // Ancestors: the root draws no connector; agent is the sole node at its level.
+                // Ancestors: the root sits flush, the agent one 2-cell column in.
                 (
                     format!("{} wf foo", g(NodeKind::Workflow)).as_str(),
                     vec![],
@@ -2529,25 +2480,25 @@ mod tests {
                 ),
                 (
                     format!("{} agent whatever", g(NodeKind::Agent)).as_str(),
-                    pads(&[1]),
-                    Connector::Last,
+                    pads(&[2]),
+                    Connector::None,
                 ),
-                // Leaves under agent: the root 🚀's 1-cell icon pad, then agent 🤖's
-                // `3 + 1` column — `├─` then the newest `└─`.
+                // Leaves under agent: one 2-cell column per ancestor (root + agent), no
+                // connector — the kind glyph is what tells the rows apart.
                 (
                     format!("{} bash x", g(NodeKind::Cmd)).as_str(),
-                    pads(&[1, 4]),
-                    Connector::Mid,
+                    pads(&[2, 2]),
+                    Connector::None,
                 ),
                 (
                     format!("{} bash y", g(NodeKind::Cmd)).as_str(),
-                    pads(&[1, 4]),
-                    Connector::Mid,
+                    pads(&[2, 2]),
+                    Connector::None,
                 ),
                 (
                     format!("{} edit z", g(NodeKind::Fs)).as_str(),
-                    pads(&[1, 4]),
-                    Connector::Last,
+                    pads(&[2, 2]),
+                    Connector::None,
                 ),
             ]
         );
@@ -2606,7 +2557,7 @@ mod tests {
     #[test]
     fn active_branch_peek_shows_full_deep_ancestor_path() {
         // AC "deep run shows every ancestor, no `…` at any depth": a 6-deep container chain
-        // renders whole (root, a2..a6) — one row per ancestor, indented with connectors — then
+        // renders whole (root, a2..a6) — one row per ancestor, each 2 cells in — then
         // the leaf, for `depth + PEEK_LINES` rows (here 6 + 1). No row is elided.
         let mut tree = TraceTree::default();
         // A 6-deep container chain 1→2→3→4→5→6, then a leaf 7 under 6.
@@ -2624,9 +2575,8 @@ mod tests {
         let peek = active_branch_peek(&tree, PEEK_LINES);
         let g = kind_glyph;
         // Container of leaf 7 is node 6; the full path [1,2,3,4,5,6] renders — no `…` anywhere —
-        // then leaf 7 at level 6. Each deeper ancestor is the sole node at its level (`└─`), under
-        // one bar-less column per ancestor above it: the 🚀 root pads 1 (its icon's advance, no
-        // connector), every 🤖 ancestor `3 + 1`. The leaf carries all six.
+        // then leaf 7 at level 6. One 2-cell column per ancestor above the row, whatever those
+        // ancestors' icons measure; the leaf carries all six.
         assert_eq!(
             peek.iter().map(peek_shape).collect::<Vec<_>>(),
             vec![
@@ -2637,33 +2587,33 @@ mod tests {
                 ),
                 (
                     format!("{} a2", g(NodeKind::Agent)).as_str(),
-                    pads(&[1]),
-                    Connector::Last,
+                    pads(&[2]),
+                    Connector::None,
                 ),
                 (
                     format!("{} a3", g(NodeKind::Agent)).as_str(),
-                    pads(&[1, 4]),
-                    Connector::Last,
+                    pads(&[2; 2]),
+                    Connector::None,
                 ),
                 (
                     format!("{} a4", g(NodeKind::Agent)).as_str(),
-                    pads(&[1, 4, 4]),
-                    Connector::Last,
+                    pads(&[2; 3]),
+                    Connector::None,
                 ),
                 (
                     format!("{} a5", g(NodeKind::Agent)).as_str(),
-                    pads(&[1, 4, 4, 4]),
-                    Connector::Last,
+                    pads(&[2; 4]),
+                    Connector::None,
                 ),
                 (
                     format!("{} a6", g(NodeKind::Agent)).as_str(),
-                    pads(&[1, 4, 4, 4, 4]),
-                    Connector::Last,
+                    pads(&[2; 5]),
+                    Connector::None,
                 ),
                 (
                     format!("{} leaf", g(NodeKind::Cmd)).as_str(),
-                    pads(&[1, 4, 4, 4, 4, 4]),
-                    Connector::Last,
+                    pads(&[2; 6]),
+                    Connector::None,
                 ),
             ]
         );
@@ -2886,17 +2836,11 @@ mod tests {
             !labels.iter().any(|l| l.contains("commit.blocked")),
             "the trailing guard must not appear — the peek descends past it into the agent"
         );
-        // The leaf rows nest under the agent: the 🚀 root's 1-cell pad then a `3 + 1` column per
-        // width-2 ancestor below it, newest is `└─`.
-        let leaf_rows = &peek[3..];
-        for (i, row) in leaf_rows.iter().enumerate() {
-            assert_eq!(row.guides, pads(&[1, 4, 4]), "leaves sit three levels deep");
-            let want = if i == leaf_rows.len() - 1 {
-                Connector::Last
-            } else {
-                Connector::Mid
-            };
-            assert_eq!(row.connector, want);
+        // The leaf rows nest under the agent: one 2-cell column per ancestor (wf, wf, agent),
+        // and no connector on any of them.
+        for row in &peek[3..] {
+            assert_eq!(row.guides, pads(&[2; 3]), "leaves sit three levels deep");
+            assert_eq!(row.connector, Connector::None);
         }
     }
 
@@ -2956,9 +2900,9 @@ mod tests {
                         kind_glyph(NodeKind::Guard)
                     )
                     .as_str(),
-                    // The 🚀 root's icon pad — the guard's `└─` hangs off the icon's right cell.
-                    pads(&[1]),
-                    Connector::Last,
+                    // One level under the 🚀 root: two cells in, no connector.
+                    pads(&[2]),
+                    Connector::None,
                 ),
             ]
         );
@@ -2980,15 +2924,16 @@ mod tests {
             .join("\n")
     }
 
-    /// The alignment identity, asserted over consecutive rendered rows of a *linear* ancestor
-    /// chain: each row's connector starts on the previous row's icon's last cell. States the
-    /// rule rather than transcribing columns, so it holds at every depth and every icon width.
-    fn assert_children_hang_off_the_parent_icon(lines: &[&str], icons: &[&str]) {
+    /// The peek's indent rule, asserted over consecutive rendered rows of a *linear* ancestor
+    /// chain: each row's icon starts exactly [`PEEK_INDENT_W`] cells right of the row above it.
+    /// States the rule rather than transcribing columns, so it holds at every depth — and, over
+    /// chains of differing glyph width, pins that the step is *not* icon-aware any more.
+    fn assert_icons_step_two_per_level(lines: &[&str], icons: &[&str]) {
         for (i, pair) in lines.windows(2).enumerate() {
             assert_eq!(
-                connector_col(pair[1]),
-                icon_last_cell_col(pair[0], icons[i]),
-                "row {} must hang off the icon above it:\n{}\n{}",
+                icon_col(pair[1], icons[i + 1]) - icon_col(pair[0], icons[i]),
+                PEEK_INDENT_W,
+                "row {} must sit one indent right of the row above it:\n{}\n{}",
                 i + 1,
                 pair[0],
                 pair[1]
@@ -2997,95 +2942,76 @@ mod tests {
     }
 
     #[test]
-    fn peek_columns_hang_children_off_the_parent_icons_right_cell() {
-        // A width-2 chain 🔒 → 🚀 → 🚀 nests each
-        // child's `└─` under its parent icon's **right** cell — no drift, at any depth. The old
-        // fixed-3 columns rendered every child one cell left of this.
-        let mut tree = TraceTree::default();
-        tree.apply(opened_kind(1, None, NodeKind::Sandbox, "selfdev_sandbox"));
-        tree.apply(opened_kind(2, Some(1), NodeKind::Workflow, "selfdev_task"));
-        tree.apply(opened_kind(
-            3,
-            Some(2),
-            NodeKind::Workflow,
-            "selfdev_commit",
-        ));
-        // A leaf under `commit` makes it the innermost container, so the ancestor path is the
-        // whole three-node chain the card's diagram shows.
-        tree.apply(opened_kind(4, Some(3), NodeKind::Cmd, "git commit"));
+    fn peek_indents_two_cells_per_level_regardless_of_icon_width() {
+        // The peek indents `PEEK_INDENT_W` per level and draws no box-drawing at all.
+        // Three chains whose icons measure differently — all-width-2 🔒 → 🚀 → 🚀 → ⚙, mixed
+        // 🔒 → ⊘ → 🚀 → 🔧, and a width-1 ⊘ root (which the old icon-aware columns collapsed to
+        // a zero-width slot) — must step by the *same* number of columns. That is what proves
+        // the indent no longer widens by its ancestor's glyph. (What the reclaimed cells buy the
+        // label is measured in `peek_rail_st_holds_one_column_across_mixed_icon_widths`.)
+        let chain = |steps: &[(NodeKind, &str)]| -> Vec<PeekLine> {
+            let mut tree = TraceTree::default();
+            for (i, (kind, label)) in steps.iter().enumerate() {
+                let id = i as u64 + 1;
+                tree.apply(opened_kind(id, (id > 1).then_some(id - 1), *kind, label));
+            }
+            active_branch_peek(&tree, PEEK_LINES)
+        };
+        let icons = |steps: &[(NodeKind, &str)]| -> Vec<&'static str> {
+            steps.iter().map(|(k, _)| kind_glyph(*k)).collect()
+        };
 
-        let peek = active_branch_peek(&tree, PEEK_LINES);
-        let block = peek_block(&peek);
-        let ancestors: Vec<&str> = block.lines().take(3).collect();
+        let wide = [
+            (NodeKind::Sandbox, "selfdev_sandbox"),
+            (NodeKind::Workflow, "selfdev_task"),
+            (NodeKind::Workflow, "selfdev_commit"),
+            (NodeKind::Cmd, "git commit"),
+        ];
+        let mixed = [
+            (NodeKind::Sandbox, "selfdev_sandbox"),
+            (NodeKind::Guard, "test -d .git"),
+            (NodeKind::Workflow, "selfdev_task"),
+            (NodeKind::Tool, "Bash cargo test"),
+        ];
+        let narrow = [
+            (NodeKind::Guard, "test -d .git"),
+            (NodeKind::Workflow, "selfdev_task"),
+            (NodeKind::Cmd, "cargo test"),
+        ];
+
         assert_eq!(
-            ancestors.join("\n"),
+            peek_block(&chain(&wide)),
             "▏ 🔒 selfdev_sandbox\n\
-             ▏  └─ 🚀 selfdev_task\n\
-             ▏      └─ 🚀 selfdev_commit",
-            "the card's CORRECT block, rendered:\n{block}"
+             ▏   🚀 selfdev_task\n\
+             ▏     🚀 selfdev_commit\n\
+             ▏       ⚙\u{fe0e} git commit",
+            "a width-2 chain steps two cells a level"
         );
-        // The same shape as a rule, not a transcription — including the leaf row below.
-        let lines: Vec<&str> = block.lines().collect();
-        assert_children_hang_off_the_parent_icon(
-            &lines,
-            &[
-                kind_glyph(NodeKind::Sandbox),
-                kind_glyph(NodeKind::Workflow),
-                kind_glyph(NodeKind::Workflow),
-            ],
-        );
-    }
-
-    #[test]
-    fn peek_columns_advance_per_ancestor_not_by_a_constant() {
-        // The advance is the ancestor's own `icon_width − 1`, so a width-1 VS15 ancestor
-        // (⊘/∥/⟳) costs its children **nothing** and keeps today's column, while a width-2
-        // ancestor costs one. A blanket `+1` would over-indent the width-1 chains.
-        assert_eq!(icon_advance(NodeKind::Guard), 0, "⊘ is width 1");
-        assert_eq!(icon_advance(NodeKind::Parallel), 0, "∥ is width 1");
-        assert_eq!(icon_advance(NodeKind::Repeat), 0, "⟳ is width 1");
-        assert_eq!(icon_advance(NodeKind::Sandbox), 1, "🔒 is width 2");
-
-        // A width-1 root: its column is width 0 — it draws nothing at all, not a space — so the
-        // chain below it renders byte-identically to the pre-fix (fixed-3) output.
-        let mut narrow = TraceTree::default();
-        narrow.apply(opened_kind(1, None, NodeKind::Guard, "test -d .git"));
-        narrow.apply(opened_kind(2, Some(1), NodeKind::Workflow, "selfdev_task"));
-        narrow.apply(opened_kind(3, Some(2), NodeKind::Cmd, "cargo test"));
-        let narrow_peek = active_branch_peek(&narrow, PEEK_LINES);
         assert_eq!(
-            peek_block(&narrow_peek),
+            peek_block(&chain(&mixed)),
+            "▏ 🔒 selfdev_sandbox\n\
+             ▏   ⊘\u{fe0e} test -d .git\n\
+             ▏     🚀 selfdev_task\n\
+             ▏       🔧 Bash cargo test",
+            "mixed icon widths step exactly as the width-2 chain does"
+        );
+        assert_eq!(
+            peek_block(&chain(&narrow)),
             "▏ ⊘\u{fe0e} test -d .git\n\
-             ▏ └─ 🚀 selfdev_task\n\
-             ▏     └─ ⚙\u{fe0e} cargo test",
-            "a width-1 root costs its children no indent"
+             ▏   🚀 selfdev_task\n\
+             ▏     ⚙\u{fe0e} cargo test",
+            "a width-1 root indents its children like any other"
         );
 
-        // Mixed widths at every depth: 🔒(+1) → ⊘(+0) → 🚀(+1), so the connectors land at 1, 4
-        // and 8 cells past the body bar — never a constant step.
-        let mut mixed = TraceTree::default();
-        mixed.apply(opened_kind(1, None, NodeKind::Sandbox, "selfdev_sandbox"));
-        mixed.apply(opened_kind(2, Some(1), NodeKind::Guard, "test -d .git"));
-        mixed.apply(opened_kind(3, Some(2), NodeKind::Workflow, "selfdev_task"));
-        mixed.apply(opened_kind(4, Some(3), NodeKind::Tool, "Bash cargo test"));
-        let mixed_peek = active_branch_peek(&mixed, PEEK_LINES);
-        let block = peek_block(&mixed_peek);
-        assert_eq!(
-            block,
-            "▏ 🔒 selfdev_sandbox\n\
-             ▏  └─ ⊘\u{fe0e} test -d .git\n\
-             ▏     └─ 🚀 selfdev_task\n\
-             ▏         └─ 🔧 Bash cargo test",
-        );
-        let lines: Vec<&str> = block.lines().collect();
-        assert_children_hang_off_the_parent_icon(
-            &lines,
-            &[
-                kind_glyph(NodeKind::Sandbox),
-                kind_glyph(NodeKind::Guard),
-                kind_glyph(NodeKind::Workflow),
-            ],
-        );
+        for steps in [&wide[..], &mixed[..], &narrow[..]] {
+            let block = peek_block(&chain(steps));
+            assert!(
+                !block.contains(['├', '└', '─', '│']),
+                "no box-drawing survives anywhere in the peek:\n{block}"
+            );
+            let lines: Vec<&str> = block.lines().collect();
+            assert_icons_step_two_per_level(&lines, &icons(steps));
+        }
     }
 
     #[test]
@@ -3119,9 +3045,10 @@ mod tests {
 
     #[test]
     fn peek_rail_st_holds_one_column_across_mixed_icon_widths() {
-        // The OUT/TOOK/ST rail is right-flushed,
-        // so a deeper (and now wider) gutter must shed *label*, never move `ST`. Mixed icon
-        // widths + a long label at the deepest row is the shape that would break it.
+        // The OUT/TOOK/ST rail is right-flushed, so the
+        // gutter's width is spent out of the *label*, never out of `ST`'s column. Mixed icon
+        // widths + a long unicode label at the deepest row is the shape that would break it —
+        // and the shape that shows the flat indent handing those cells back.
         let mut tree = TraceTree::default();
         tree.apply(opened_kind(1, None, NodeKind::Sandbox, "selfdev_sandbox"));
         tree.apply(opened_kind(2, Some(1), NodeKind::Workflow, "selfdev_task"));
@@ -3163,6 +3090,46 @@ mod tests {
             lines[3].contains("активная"),
             "unicode survives the elision: {:?}",
             lines[3]
+        );
+
+        // The reclaimed cells land in the label. Render the *same* deepest row through the
+        // gutter the old icon-aware mini-tree drew (the 🔒 root's 1-cell icon pad, then a
+        // connector width plus each width-2 ancestor's advance, then its own `└─`) — 6 cells
+        // wider than the flat indent — and the very same `rail_line` shows strictly less of the
+        // command, with `ST` on the identical column either way.
+        let deepest = &active_branch_peek(&tree, PEEK_LINES)[3];
+        let flat_gutter = format!(
+            "{TREE_BODY_BAR}{}",
+            connector_prefix(&deepest.guides, deepest.connector)
+        );
+        let boxed_gutter = format!(
+            "{TREE_BODY_BAR}{}",
+            connector_prefix(&pads(&[1, 4, 4]), Connector::Last)
+        );
+        assert_eq!(
+            UnicodeWidthStr::width(boxed_gutter.as_str())
+                - UnicodeWidthStr::width(flat_gutter.as_str()),
+            3 * PEEK_INDENT_W,
+            "the flat indent is six cells narrower at depth 3"
+        );
+        let boxed = peek_row_line(deepest, Some(stamp()), pane_w, &boxed_gutter);
+        // The label is what sits between the gutter and the `…` the budget elides at.
+        let label_w = |line: &str, gutter: &str| -> usize {
+            let rest = line
+                .strip_prefix(gutter)
+                .expect("the row leads with its gutter");
+            let cut = rest.find('…').expect("the long label elides");
+            UnicodeWidthStr::width(&rest[..cut])
+        };
+        assert!(
+            label_w(&lines[3], &flat_gutter) > label_w(&boxed, &boxed_gutter),
+            "the flat indent hands its cells to the label:\n{:?}\n{boxed:?}",
+            lines[3]
+        );
+        assert_eq!(
+            UnicodeWidthStr::width(boxed.as_str()),
+            pane_w,
+            "either gutter, ST still lands on the last column: {boxed:?}"
         );
     }
 

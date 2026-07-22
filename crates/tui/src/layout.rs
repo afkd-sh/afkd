@@ -109,12 +109,17 @@ pub(crate) const TREE_GUIDE_BAR_GLYPH: char = '│';
 #[cfg(test)]
 pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
 
-/// The display width both guide glyphs paint — the run tree's fixed guide column, and the
-/// base width the peek's icon-aware columns widen from
+/// The display width both guide glyphs paint — the run tree's fixed guide column
 /// ([`Guide`](crate::treeview::Guide)). Pinned to the glyphs themselves by
 /// `tree_guide_width_matches_the_guide_glyphs`, so the measured column and the painted one
 /// cannot drift.
 pub(crate) const TREE_GUIDE_W: usize = 3;
+
+/// The service-view peek's per-level indent: **two spaces**, no box-drawing. The peek is a
+/// linear ancestor chain plus one rolling leaf level, so connectors carried no information
+/// there while costing the label three-plus cells a level — the peek's whole point is the
+/// label. Contrast [`TREE_GUIDE_W`], the run tree's connector-width column, which stays.
+pub(crate) const PEEK_INDENT_W: usize = 2;
 
 /// The bar prefixing a run-tree **body** row — a leaf node's own output shown beneath it
 /// (ADR-0068). A left one-eighth block `▏` then a space (`▏ `, two cells), drawn at the
@@ -661,8 +666,9 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // overpaint). Every other cell is empty — a peek carries no state/counts/timing.
                 use unicode_width::UnicodeWidthStr;
                 // The base gutter is the service-alignment indent + `▏ ` body bar (unchanged); a
-                // nested peek row then draws the mini-tree box-drawing *after* it via the shared
-                // `connector_prefix`, so the peek reads as a scoped slice of the run tree.
+                // nested peek row then draws its `PEEK_INDENT_W`-per-level indent *after* it via
+                // the shared `connector_prefix`, so the peek nests without a second prefix
+                // builder.
                 let base = peek_gutter(guides, icon_width);
                 let gutter = match line {
                     Some(pl) => format!(
@@ -3851,8 +3857,8 @@ mod tests {
 
     #[test]
     fn tree_guide_width_matches_the_guide_glyphs() {
-        // `TREE_GUIDE_W` is the arithmetic the peek's variable-width columns widen from, so it
-        // must equal what the guide glyphs actually paint — both of them.
+        // `TREE_GUIDE_W` is the width the run tree's gutter arithmetic assumes, so it must equal
+        // what the guide glyphs actually paint — both of them.
         use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
         assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BAR), TREE_GUIDE_W);
         assert_eq!(UnicodeWidthStr::width(TREE_GUIDE_BLANK), TREE_GUIDE_W);
@@ -7372,13 +7378,13 @@ mod tests {
     }
 
     #[test]
-    fn peek_renders_nested_branch_with_connectors() {
-        // AC "a leaf under an agent under a workflow renders indented under its real parents,
-        // with connectors — not flat": drive a real `wf → agent → 3 leaves` branch on a peeked
-        // service (the innermost leaf an adversarial multi-line + unicode + long command),
-        // render the list, and assert each peek row's Service cell carries the `▏` body bar then
-        // the mini-tree connectors from the shared `connector_prefix` — the ancestor path always
-        // shown, the newest leaf drawing `└─`.
+    fn peek_renders_nested_branch_indented_without_connectors() {
+        // AC "a leaf under an agent under a workflow renders indented under its real parents —
+        // not flat": drive a real `wf → agent → 3 leaves` branch on a peeked service (the
+        // innermost leaf an adversarial multi-line + unicode + long command), render the list,
+        // and assert each peek row's Service cell carries the `▏` body bar then the mini-tree's
+        // flat `PEEK_INDENT_W`-per-level indent from the shared `connector_prefix` — the
+        // ancestor path always shown, no box-drawing anywhere.
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
         let mut m = DashboardModel::seed(
@@ -7453,13 +7459,13 @@ mod tests {
                 "peek keeps the body bar: {svc:?}"
             );
         }
-        // The mini-tree box-drawing is the shared `connector_prefix`, drawn after the bar. The
+        // The mini-tree indent is the shared `connector_prefix`, drawn after the bar. The
         // ancestor path (wf root, agent) is always shown; the leaves nest one level deeper.
         let bar = TREE_BODY_BAR;
         let cp = crate::treeview::connector_prefix;
         use crate::treeview::{Connector, Guide};
-        // The peek's icon-aware guide columns: the 🚀 root pads its icon's 1-cell advance (it
-        // draws no connector), the 🤖 agent a connector width plus its own advance.
+        // The peek's uniform indent columns: one `PEEK_INDENT_W` pad per ancestor, no
+        // box-drawing on any row.
         let pads = |ws: &[usize]| -> Vec<Guide> { ws.iter().copied().map(Guide::pad).collect() };
         // Workflow root: no connector (index 0) — the ancestor row is present and flat under the
         // bar, prefixed by its kind glyph (read through `kind_glyph`, so a future re-swap tracks).
@@ -7471,47 +7477,50 @@ mod tests {
             "workflow ancestor row: {:?}",
             peeks[0]
         );
-        // agent: sole node at its level → `└─`, under the root's icon pad.
+        // agent: one indent column in from the root, no connector.
         assert!(
-            peeks[1].contains(&format!("{bar}{}", cp(&pads(&[1]), Connector::Last))),
-            "agent draws └─ after the bar: {:?}",
+            peeks[1].contains(&format!("{bar}{}", cp(&pads(&[2]), Connector::None))),
+            "agent indents one level after the bar: {:?}",
             peeks[1]
         );
-        // Leaves under the agent: the first two `├─`, the newest `└─`.
-        assert!(
-            peeks[2].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Mid))),
-            "first leaf draws ├─: {:?}",
-            peeks[2]
-        );
-        assert!(
-            peeks[3].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Mid))),
-            "second leaf draws ├─: {:?}",
-            peeks[3]
-        );
-        assert!(
-            peeks[4].contains(&format!("{bar}{}", cp(&pads(&[1, 4]), Connector::Last))),
-            "the newest leaf draws └─: {:?}",
-            peeks[4]
-        );
-        // The identity this change fixes, measured off the **rendered** rows rather than a
-        // hardcoded column: every child's connector starts on its parent's icon's *last* cell.
-        // `agent` hangs off `wf`'s 🚀, each leaf off `agent`'s 🤖.
-        use crate::treeview::{connector_col, icon_last_cell_col};
+        // Leaves under the agent: two indent columns (root + agent), still no connector.
+        for leaf in &peeks[2..] {
+            assert!(
+                leaf.contains(&format!("{bar}{}", cp(&pads(&[2, 2]), Connector::None))),
+                "leaf indents two levels: {leaf:?}"
+            );
+        }
+        // The geometry this change installs, measured off the **rendered** rows rather than a
+        // hardcoded column: level *n*'s icon starts `PEEK_INDENT_W * n` past the root's, and no
+        // box-drawing survives anywhere in the block.
+        use crate::treeview::icon_col;
         let wf_icon = crate::treeview::kind_glyph(NodeKind::Workflow);
         let agent_icon = crate::treeview::kind_glyph(NodeKind::Agent);
+        let root_col = icon_col(&peeks[0], wf_icon);
         assert_eq!(
-            connector_col(&peeks[1]),
-            icon_last_cell_col(&peeks[0], wf_icon),
-            "agent's └─ hangs off the workflow icon: {:?} / {:?}",
+            icon_col(&peeks[1], agent_icon) - root_col,
+            PEEK_INDENT_W,
+            "agent sits one indent right of the workflow: {:?} / {:?}",
             peeks[0],
             peeks[1]
         );
-        for leaf in &peeks[2..] {
+        for (leaf, kind) in peeks[2..]
+            .iter()
+            .zip([NodeKind::Cmd, NodeKind::Fs, NodeKind::Tool])
+        {
             assert_eq!(
-                connector_col(leaf),
-                icon_last_cell_col(&peeks[1], agent_icon),
-                "leaf connector hangs off the agent icon: {:?} / {leaf:?}",
-                peeks[1]
+                icon_col(leaf, crate::treeview::kind_glyph(kind)) - root_col,
+                2 * PEEK_INDENT_W,
+                "leaf sits two indents right of the workflow: {:?} / {leaf:?}",
+                peeks[0]
+            );
+        }
+        // The whole rendered row, outer gutter included — the service is top-level, so nothing
+        // but the peek could contribute a box-drawing glyph here.
+        for svc in &peeks {
+            assert!(
+                !svc.contains(['├', '└', '─', '│']),
+                "the peek draws no box-drawing: {svc:?}"
             );
         }
 
