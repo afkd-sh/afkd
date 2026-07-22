@@ -582,13 +582,13 @@ impl AgentOverride {
     /// deep-merged with this override's `worker` settings (ADR-0007 §5). A key in
     /// the override replaces the definition's for scalars/lists/flags; a block in
     /// both merges recursively; lists replace, never append.
-    pub fn effective_settings(&self, definition: &SettingsTree) -> SettingsTree {
+    pub(crate) fn effective_settings(&self, definition: &SettingsTree) -> SettingsTree {
         deep_merge(definition, &self.worker)
     }
 
     /// The effective deadline of this call: the override's `timeout` when present,
     /// else the definition's (ADR-0007 §5, replace semantics).
-    pub fn effective_timeout(&self, definition: Duration) -> Duration {
+    pub(crate) fn effective_timeout(&self, definition: Duration) -> Duration {
         self.timeout.unwrap_or(definition)
     }
 
@@ -596,7 +596,7 @@ impl AgentOverride {
     /// `skills` when present (replacing the definition's, including an explicit
     /// empty list that clears it), else the definition's — the **replace, not
     /// append** semantics `timeout` already follows (ADR-0007 §5).
-    pub fn effective_skills(&self, definition: &[String]) -> Vec<String> {
+    pub(crate) fn effective_skills(&self, definition: &[String]) -> Vec<String> {
         match &self.skills {
             Some(skills) => skills.clone(),
             None => definition.to_vec(),

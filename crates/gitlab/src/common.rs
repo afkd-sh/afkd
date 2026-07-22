@@ -34,20 +34,20 @@ pub use afkd_forge::{
 pub const CLAIMED_LABEL: &str = "afkd::claimed";
 
 /// The scratch sub-location holding the bare MR iid (MR-review trigger).
-pub const MR_DIR: &str = "mr";
+pub(crate) const MR_DIR: &str = "mr";
 
 /// Env var carrying the personal/project access token to the worker child.
 pub const ENV_TOKEN: &str = "GITLAB_TOKEN";
 /// Env var carrying the instance base URL to the worker child.
 pub const ENV_BASE_URL: &str = "GITLAB_BASE_URL";
 /// Env var carrying the active project (raw setting) to the worker child.
-pub const ENV_PROJECT: &str = "GITLAB_PROJECT";
+pub(crate) const ENV_PROJECT: &str = "GITLAB_PROJECT";
 /// Env var carrying the active issue iid to the worker child.
 pub const ENV_ISSUE_NUMBER: &str = "GITLAB_ISSUE_NUMBER";
 /// Env var carrying the active MR iid to the worker child.
-pub const ENV_MR_NUMBER: &str = "GITLAB_MR_NUMBER";
+pub(crate) const ENV_MR_NUMBER: &str = "GITLAB_MR_NUMBER";
 /// Env var carrying the active MR's source branch to the worker child.
-pub const ENV_MR_BRANCH: &str = "GITLAB_MR_BRANCH";
+pub(crate) const ENV_MR_BRANCH: &str = "GITLAB_MR_BRANCH";
 
 /// The credentials merged into every run's environment: the token and base URL
 /// (the project + number are per-unit and merged at run time). Built once from
@@ -130,7 +130,7 @@ pub fn won_claim(assignees: &[User], me: &User) -> bool {
 /// we won. On a lost race the claim is released (remove the label by name + clear
 /// assignees) so the rival keeps it. The claim runs in the drive loop **before**
 /// `on_claim`.
-pub fn claim_item(
+pub(crate) fn claim_item(
     client: &dyn GitlabClient,
     project: &Project,
     kind: ItemKind,

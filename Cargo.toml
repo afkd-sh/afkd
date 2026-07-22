@@ -34,10 +34,18 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.390"
+version = "0.1.391"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"
+
+[workspace.lints.rust]
+# A `pub` item no caller outside its crate can reach overstates its audience, and
+# in a workspace of many small crates that is exactly what makes "load-bearing vs.
+# leftover" hard to read. `warn` rather than `deny` so a local `cargo build` stays
+# usable; CI and `tools/bcx` run clippy with `-D warnings`, so a regression still
+# reddens the gate.
+unreachable_pub = "warn"
 
 [workspace.dependencies]
 # core

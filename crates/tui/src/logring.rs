@@ -64,7 +64,7 @@ impl LogRing {
     /// run-tree body rows ([`with_bodies`](crate::treeview::with_bodies)) and the scoped
     /// log pane ([`expand`](crate::logview)) fold, so a node's own output can never diverge
     /// between the two surfaces (asserted by the `parity` test).
-    pub fn node_entries(&self, node: u64) -> impl Iterator<Item = &LogEntry> + '_ {
+    pub(crate) fn node_entries(&self, node: u64) -> impl Iterator<Item = &LogEntry> + '_ {
         self.iter().filter(move |e| e.node == Some(node))
     }
 
@@ -95,7 +95,7 @@ impl Default for LogRing {
 /// only the lines written in the `[register, disk-read]` window — milliseconds — so this is
 /// orders of magnitude of headroom, while bounding both the guard's memory and the worst-case
 /// over-drop the content key admits (see [`LogSeam`]).
-pub const SEAM_GUARD_LINES: usize = 256;
+pub(crate) const SEAM_GUARD_LINES: usize = 256;
 
 /// The log ring's **idempotent key** — the structural analogue of `TraceTree::open`'s same-id
 /// `Opened` no-op, for the ring that has no ids.

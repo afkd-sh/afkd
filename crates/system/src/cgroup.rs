@@ -38,7 +38,7 @@ use nix::unistd::{getpid, Pid};
 /// lines are skipped, and `self_pid` is excluded so the caller never signals
 /// itself. Duplicate lines are preserved as-is (the kernel never emits them; a
 /// caller SIGKILLing the same pid twice is harmless).
-pub fn cgroup_stragglers(procs_listing: &str, self_pid: i32) -> Vec<i32> {
+pub(crate) fn cgroup_stragglers(procs_listing: &str, self_pid: i32) -> Vec<i32> {
     procs_listing
         .lines()
         .filter_map(|line| line.trim().parse::<i32>().ok())

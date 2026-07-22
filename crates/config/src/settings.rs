@@ -130,7 +130,7 @@ impl SettingsTree {
     }
 
     /// The source line of the block's opening brace (`0` when unknown).
-    pub fn block_line(&self) -> usize {
+    pub(crate) fn block_line(&self) -> usize {
         self.block_line
     }
 
@@ -235,7 +235,7 @@ impl SettingsTree {
     /// A range whose bounds fail [`DurationSpec::bounds_ok`] (`lo == hi` or
     /// `lo > hi`) is a [`SettingsError`] naming the key and line, so `validate`
     /// surfaces it without ever sampling.
-    pub fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
+    pub(crate) fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => {

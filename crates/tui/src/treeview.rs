@@ -176,7 +176,7 @@ pub(crate) const BODY_ELIDE: usize = 5;
 /// (ADR-0068). Carries only facts — the parent leaf's continuation guides and the body
 /// content; the shell draws the dim `▏` bar + text, the `tree_view` pass budget-truncates.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BodyRow {
+pub(crate) struct BodyRow {
     /// The leaf node this output belongs to — the ring filter key and the `o`/`enter`
     /// jump-to-log anchor.
     pub node: u64,
@@ -191,7 +191,7 @@ pub struct BodyRow {
 /// A body row's content (ADR-0068): one of the leaf's output lines (width-budgeted by
 /// [`tree_view`]) or the `… N more` elision row.
 #[derive(Debug, Clone, PartialEq)]
-pub enum BodyKind {
+pub(crate) enum BodyKind {
     /// One output line of the leaf.
     Line(String),
     /// `N` output lines beyond the shown first [`BODY_ELIDE`] were elided.
@@ -200,7 +200,7 @@ pub enum BodyKind {
 
 /// A visible run-tree row (ADR-0068): a node row, or one of a leaf's own body rows.
 #[derive(Debug, Clone, PartialEq)]
-pub enum TreeVisibleRow {
+pub(crate) enum TreeVisibleRow {
     /// A flattened tree node row.
     Node(TreeRow),
     /// One body row beneath an expanded/failed leaf.
@@ -212,7 +212,7 @@ pub enum TreeVisibleRow {
 /// `Tree` pane title over the rows + scrollbar; the split's single focus-aware footer is
 /// owned by the shell ([`split_footer`]), not this pane.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TreeView {
+pub(crate) struct TreeView {
     /// The title-bar text: `afkd › service · state`. Retained on the neutral view (and
     /// validated by the builder tests' scroll math), but the split pane renders a fixed
     /// `Tree` label — the header row already names the service.
@@ -234,7 +234,7 @@ pub struct TreeView {
 /// An evicted node's lines are simply absent from the filtered walk, so it shows nothing —
 /// never another node's lines. This is the one walk `tree_view` slices and the shell
 /// renders, so the clamp count and the render count are equal by construction.
-pub fn with_bodies(
+pub(crate) fn with_bodies(
     node_rows: Vec<TreeRow>,
     log: &LogRing,
     expanded: &BTreeSet<u64>,
@@ -347,7 +347,11 @@ fn subtree_has_failure(tree: &TraceTree, node: &Node) -> bool {
 /// subtree failed auto-expands so the `✗` is reachable — the `&&` short-circuits so the
 /// failure walk runs *only* for the sole default-collapsed kind (Agent), never for an
 /// already-expanded kind.
-pub fn is_row_collapsed(tree: &TraceTree, node: &Node, overrides: &BTreeMap<u64, bool>) -> bool {
+pub(crate) fn is_row_collapsed(
+    tree: &TraceTree,
+    node: &Node,
+    overrides: &BTreeMap<u64, bool>,
+) -> bool {
     if node.children.is_empty() {
         return false;
     }
@@ -553,7 +557,7 @@ pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
 /// ever overwriting it — the deepest rows (the widest gutters, the smallest budgets) elide
 /// first (ADR-0068). The rail's internal cell widths are uniform across rows, so `ST` lands
 /// on one fixed screen column at every depth.
-pub fn tree_view(
+pub(crate) fn tree_view(
     model: &DashboardModel,
     viewport: usize,
     now: StampTime,
@@ -1102,7 +1106,7 @@ impl PeekLine {
     /// The label is `{kind_glyph} {node_line}` — the indent then the icon, with **nothing
     /// between them** (no chevron, unlike the run tree's [`gutter`]), so the kind glyph is
     /// what distinguishes the rows the flat indent no longer connects.
-    pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> PeekLine {
+    pub(crate) fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> PeekLine {
         PeekLine {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
             kind: node.kind,
@@ -1165,7 +1169,7 @@ impl RailNode for PeekLine {
 /// agent is still the newest container) while giving a finished run the same nested shape —
 /// and, when the newest fire is still a bare root, keeps the last fire that has content on
 /// screen instead of blanking to one row (see [`TraceTree::peek_container`]).
-pub fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
+pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
     // The rolling leaf group + the innermost container. Anchor on the newest node *with
     // children* ([`TraceTree::peek_container`]) so a finished run descends past a trailing
     // childless guard to the real container (the agent) and rolls its tool leaves — reading
@@ -1294,7 +1298,7 @@ pub(crate) fn icon_col(line: &str, icon: &str) -> usize {
 /// Each glyph carries a trailing VS15 (`\u{fe0e}`): it sits *in* the `ST` cell, so an
 /// emoji-presentation terminal painting `✓`/`✗` 2 columns wide would over-fill the rail
 /// and shift it. VS15 forces text presentation (painted 1 == measured 1, alignment-safe).
-pub fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
+pub(crate) fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
     if recovered {
         return "↻\u{fe0e}";
     }

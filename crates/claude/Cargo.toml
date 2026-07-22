@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd Claude worker provider: the real engine::Worker that spawns `claude` into a tracked process group and races its per-run deadline. The only worker vendor."
 
+[lints]
+workspace = true
+
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true

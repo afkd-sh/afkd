@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 /// disagree refuse via [`check_proto`]. Bump this only for a breaking change;
 /// additive growth (new fields, new message types) is forward-compatible and
 /// needs no bump.
-pub const PROTO_VERSION: u32 = 1;
+pub(crate) const PROTO_VERSION: u32 = 1;
 
 /// The most bytes either end buffers for a single inbound JSONL frame before it stops
 /// growing the read buffer. A peer that sends a huge line with no newline would otherwise
@@ -47,7 +47,7 @@ pub const PROTO_VERSION: u32 = 1;
 /// `MAX_LINE`-bounded chunks that each fail to decode and are skipped, never buffered
 /// whole. Mirrors the webhook seam's `MAX_BODY` cap (64 KiB): no legitimate handshake,
 /// command, or event frame comes anywhere near it.
-pub const MAX_LINE: usize = 64 * 1024;
+pub(crate) const MAX_LINE: usize = 64 * 1024;
 
 /// A codec fault. `to_line` cannot produce one (every wire type is plainly
 /// serializable), so it returns `String` directly; these arise only on the
@@ -78,7 +78,7 @@ pub enum ProtoError {
 /// password-less `Hello` on a gated endpoint — [`Challenge`](Handshake::Challenge).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "afkd", rename_all = "snake_case")]
-pub enum Handshake {
+pub(crate) enum Handshake {
     /// Client → server: "I speak `proto`, here is my password (if any)". The
     /// password is present only when the client supplies one (§6); the codec
     /// merely carries it — the constant-time check is a later change.
@@ -992,7 +992,7 @@ pub struct TraceStamp {
 /// `\n` framing is the I/O layer's concern and is **not** appended here. Cannot
 /// fail for the wire types (every field is plainly serializable), so it returns
 /// `String` directly.
-pub fn to_line<T: Serialize>(msg: &T) -> String {
+pub(crate) fn to_line<T: Serialize>(msg: &T) -> String {
     // `serde_json::to_string` produces compact JSON and escapes any interior
     // newline, so the result is guaranteed to be exactly one line. It errors only
     // on a serializer that fails or a non-string map key — neither reachable for
@@ -1014,7 +1014,7 @@ pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T, ProtoError> {
 /// the daemon on the incoming [`Hello`](Handshake::Hello)'s `proto` (to choose
 /// [`Welcome`](Handshake::Welcome) vs [`Reject`](Handshake::Reject)), the client
 /// on the returned [`Welcome`](Handshake::Welcome)'s `proto`.
-pub fn check_proto(theirs: u32) -> Result<(), ProtoError> {
+pub(crate) fn check_proto(theirs: u32) -> Result<(), ProtoError> {
     if theirs == PROTO_VERSION {
         Ok(())
     } else {

@@ -33,7 +33,7 @@ use crate::wallclock::{CivilTime, Weekday};
 
 /// A minute is cheap (one extra `civil_now` per minute of idle) yet keeps fire time
 /// accurate to within the cadence.
-pub const MAX_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The minutes-of-day span of one day (`24 * 60`), the wrap point the schedule
 /// search rolls over at when no target remains today.
@@ -47,7 +47,7 @@ const MINUTES_PER_DAY: u32 = 24 * 60;
 /// [`MAX_WAIT`] step, so the loop re-reads `civil_now` and recomputes without firing
 /// until the final, target-reaching segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NextFire {
+pub(crate) struct NextFire {
     /// How long to wait before the next clock read (capped at [`MAX_WAIT`]).
     pub gap: Duration,
     /// Whether waiting `gap` lands exactly on a firing instant (`true`) or is only a
@@ -139,7 +139,7 @@ impl DailySchedule {
     /// for the next minute strictly greater than the current minute-of-day. Returns
     /// a capped, non-reaching step when the true gap exceeds [`MAX_WAIT`] or —
     /// defensively — when no slot is found in the horizon.
-    pub fn next_gap(&self, now: &CivilTime) -> NextFire {
+    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextFire {
         next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
             self.day_pick(day_minutes, same_day)
         })
@@ -151,7 +151,7 @@ impl DailySchedule {
     /// about *when* — `next_gap` merely caps the same slot at [`MAX_WAIT`] for the drive
     /// loop's drift-recheck, while this returns the true 4h-out target the dashboard
     /// counts down (ADR-0070 §1).
-    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
         next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
             self.day_pick(day_minutes, same_day)
         })
@@ -201,7 +201,7 @@ impl HourlySchedule {
     /// active `between` window (when one is set). Edge-triggered: a fire exactly at
     /// `now` is skipped; the search asks for the next minute-of-day strictly greater
     /// than the current one.
-    pub fn next_gap(&self, now: &CivilTime) -> NextFire {
+    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextFire {
         next_gap_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
             self.day_pick(day_minutes, same_day)
         })
@@ -210,7 +210,7 @@ impl HourlySchedule {
     /// The **uncapped** remaining to the next firing instant, or `None` when no slot is
     /// reachable in the horizon. Shares the same search and `day_pick` predicate as
     /// [`Self::next_gap`] (see [`DailySchedule::next_in`]).
-    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
         next_minutes_over_days(now, &self.days, SEARCH_DAYS, |day_minutes, same_day| {
             self.day_pick(day_minutes, same_day)
         })
@@ -344,7 +344,7 @@ impl MonthlySchedule {
     /// A month lacking a configured day is simply skipped — no clamp, no shift
     /// (ADR-0048). Returns a capped, non-reaching step when the true gap exceeds
     /// [`MAX_WAIT`] or — defensively — when no day is reachable in the horizon.
-    pub fn next_gap(&self, now: &CivilTime) -> NextFire {
+    pub(crate) fn next_gap(&self, now: &CivilTime) -> NextFire {
         match self.next_minutes(now) {
             Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
             // No reachable day inside the horizon (a degenerate all-overshoot set with no
@@ -360,7 +360,7 @@ impl MonthlySchedule {
     /// reachable in the [`SEARCH_MONTHS`] horizon. Shares the calendar month-walk of
     /// [`Self::next_gap`] via [`Self::next_minutes`], so the capped drive wait and this
     /// uncapped target agree on the same instant (ADR-0070 §1).
-    pub fn next_in(&self, now: &CivilTime) -> Option<Duration> {
+    pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
         self.next_minutes(now)
             .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
     }

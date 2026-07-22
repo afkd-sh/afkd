@@ -39,8 +39,8 @@ pub mod keys;
 pub mod layout;
 pub mod legend;
 pub mod logring;
-pub mod logsink;
-pub mod logview;
+pub(crate) mod logsink;
+pub(crate) mod logview;
 pub mod model;
 pub mod ring;
 pub mod scrollbar;
@@ -54,19 +54,19 @@ use std::sync::Arc;
 use afkd_engine::report::Reporter;
 
 pub use event::{ChannelReporter, ServiceEvent};
-pub use infoview::{info_view, InfoView};
+pub use infoview::InfoView;
 pub use keys::Keys;
 pub use layout::{list_view, ListView, Row};
-pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY, SEAM_GUARD_LINES};
+pub use logring::{LogRing, LogSeam, LOG_RING_CAPACITY};
 pub use logsink::{sanitize_log_line, ChannelLogSink, LogLine};
-pub use logview::{log_view, LogView, Scrollbar};
+pub use logview::Scrollbar;
 pub use model::{
-    config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, LogScroll, Pane,
-    PendingConfirm, RunState, UiIntent, UiState, ViewMode, ViewState,
+    config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, Pane, PendingConfirm,
+    RunState, UiIntent, UiState, ViewMode, ViewState,
 };
 pub use shell::{quitting_refuses, Control, Shell};
-pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
-pub use treeview::{render_offline, tree_view, Connector, Guide, TreeRow, TreeView};
+pub use tracetree::TraceTree;
+pub use treeview::{render_offline, Connector, Guide, TreeRow};
 
 /// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the
 /// app attaches to the [`Supervisor`](afkd_engine::supervisor::Supervisor) (via
@@ -84,7 +84,7 @@ pub fn observer() -> (Arc<dyn Reporter>, Receiver<ServiceEvent>) {
 /// overflow (the scrollback shows a gap, never a stall). `4096` is generous enough
 /// that a normal burst between two ~100 ms ticks is never lost, while bounding the
 /// in-flight memory a runaway service can pin.
-pub const LOG_CHANNEL_CAPACITY: usize = 4096;
+pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 
 /// Build the log-capture channel and a per-service sink factory (ADR-0027): the
 /// [`Receiver`] the shell's tick loop drains into each service's

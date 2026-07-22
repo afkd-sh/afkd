@@ -49,7 +49,7 @@ impl CommandStatus {
     /// `Failed`, without exposing the private `code` — a purely additive read that
     /// leaves [`succeeded`](CommandStatus::succeeded) (and so `Guard::Cmd`
     /// truthiness) untouched.
-    pub fn was_signalled(&self) -> bool {
+    pub(crate) fn was_signalled(&self) -> bool {
         self.code.is_none()
     }
 }

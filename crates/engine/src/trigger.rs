@@ -552,7 +552,7 @@ impl NoneTrigger {
     /// The idle cap the drive loop parks over between fires. A fire (or a stop) wakes it
     /// immediately via the gate's child token, so this only bounds a spurious re-arm — it
     /// is not a schedule (a `none` service never fires on the clock).
-    pub const IDLE_CAP: Duration = Duration::from_secs(3600);
+    pub(crate) const IDLE_CAP: Duration = Duration::from_secs(3600);
 
     /// A `none` trigger building each run from `base`, firing only on the operator's `[t]`.
     pub fn new(base: RunContext) -> Self {

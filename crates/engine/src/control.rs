@@ -456,7 +456,11 @@ impl ControlHandle {
     ///
     /// `stop` is the waiting step's own token; the ack's wake is a child of it, so a
     /// daemon shutdown drains the wait.
-    pub fn send_awaiting(&self, control: ServiceControl, stop: &StopToken) -> Option<AckWaiter> {
+    pub(crate) fn send_awaiting(
+        &self,
+        control: ServiceControl,
+        stop: &StopToken,
+    ) -> Option<AckWaiter> {
         let sender = self.sender.as_ref()?;
         let (ack, waiter) = AckWaiter::pair(stop);
         sender.send_request(ControlRequest {

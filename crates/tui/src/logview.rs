@@ -27,14 +27,15 @@ use crate::model::DashboardModel;
 // The scrollbar thumb math (ADR-0027) now lives in the shared [`crate::scrollbar`]
 // module the run-tree view also consumes; re-exported here so `logview::Scrollbar` (the
 // `lib.rs` re-export) and this module's callers/tests resolve unchanged.
-pub use crate::scrollbar::{scrollbar, Scrollbar};
+pub(crate) use crate::scrollbar::scrollbar;
+pub use crate::scrollbar::Scrollbar;
 
 /// The neutral log view: a title bar, the visible physical rows, and the scrollbar
 /// geometry (ADR-0027/0042). The shell renders it as the **log pane** of the combined run
 /// view (ADR-0071) — a fixed `Log` pane title over the rows + scrollbar; the split's single
 /// focus-aware footer is owned by the shell ([`crate::treeview::split_footer`]), not this pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogView {
+pub(crate) struct LogView {
     /// The title-bar text: `afkd › N service · state · elapsed · start–end/total`. Retained
     /// on the neutral view (and validated by the builder tests' scroll math via the
     /// `start–end/total` range), but the split pane renders a fixed `Log` label — the header
@@ -63,7 +64,7 @@ pub struct LogView {
 /// markers + display-width-wrapped lines); every scroll quantity — `top`, the range
 /// label, the scrollbar — then operates over that physical-row space, so a wrapped line
 /// counts as its full span and `total` is width-coupled (a resize changes it).
-pub fn log_view(
+pub(crate) fn log_view(
     model: &DashboardModel,
     now: Instant,
     viewport: usize,

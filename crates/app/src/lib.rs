@@ -94,10 +94,11 @@ pub use headless::run_headless;
 mod atomic;
 
 mod status;
-pub use status::{now_ms, render_status, StatusHandle, StatusReport};
+pub use status::{now_ms, render_status, StatusReport};
 
 mod claims;
-pub use claims::{set_claim_journal, FileClaimJournal};
+pub(crate) use claims::set_claim_journal;
+pub use claims::FileClaimJournal;
 
 mod keepalive;
 
@@ -1408,7 +1409,7 @@ pub(crate) fn reconcile(
 /// A `Graceful` drain maps to `Success`, a `Forced` one to `Interrupted`. The
 /// `afkd_quit` step drains the daemon and exits through this same `Graceful →
 /// Success` path (exit 0); the process manager owns relaunch.
-pub fn outcome_of(shutdown: Shutdown) -> Outcome {
+pub(crate) fn outcome_of(shutdown: Shutdown) -> Outcome {
     match shutdown {
         Shutdown::Graceful => Outcome::Success,
         Shutdown::Forced => Outcome::Interrupted,
@@ -2583,7 +2584,7 @@ pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
 }
 
 /// The per-home claim-journal path, `~/.afkd/claims.json` (ADR-0059).
-pub fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
+pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
 }
 

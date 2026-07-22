@@ -93,7 +93,7 @@ impl InfoView {
 /// running total rather than `0s`. Returns `None` when the model is not in the info view
 /// or the detailed service is unknown. `keys` is the effective keymap the footer sources
 /// its glyphs from (keybindings slice 3), handed in as data like `now`.
-pub fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option<InfoView> {
+pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option<InfoView> {
     let card = model.info_card()?;
 
     let title = format!("afkd › {} · {}", card.name, card.badge.label());

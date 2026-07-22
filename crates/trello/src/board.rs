@@ -299,7 +299,9 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
 }
 
 #[cfg(test)]
-pub use mock::{Action, MockBoard, SELF_ID};
+pub(crate) use mock::SELF_ID;
+#[cfg(test)]
+pub use mock::{Action, MockBoard};
 
 #[cfg(test)]
 mod mock {
@@ -332,7 +334,7 @@ mod mock {
 
     /// The member id [`MemberRef::SelfMember`] resolves to on a mock board, so the
     /// common case needs no seeding. Matches the author of a posted comment.
-    pub const SELF_ID: &str = "mock-self";
+    pub(crate) const SELF_ID: &str = "mock-self";
 
     /// What a recorded board mutation was.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,7 +420,7 @@ mod mock {
         }
 
         /// Add a named list, returning its id (its name doubles as its id).
-        pub fn add_list(&self, name: &str) -> String {
+        pub(crate) fn add_list(&self, name: &str) -> String {
             let mut lists = lock(&self.lists);
             lists.push(List {
                 id: name.to_string(),
@@ -429,7 +431,7 @@ mod mock {
         }
 
         /// Add a card to a list with a title and description.
-        pub fn add_card(&self, list: &str, id: &str, title: &str, description: &str) {
+        pub(crate) fn add_card(&self, list: &str, id: &str, title: &str, description: &str) {
             lock(&self.lists)
                 .iter_mut()
                 .find(|l| l.id == list)
@@ -449,7 +451,7 @@ mod mock {
         /// Seed a checklist named `name` on a card, its items given as
         /// `(id, name, complete)` triples — mirroring `add_card`/`seed_comment`,
         /// so a test can attach the acceptance contract the trigger renders.
-        pub fn seed_checklist(&self, card: &str, name: &str, items: &[(&str, &str, bool)]) {
+        pub(crate) fn seed_checklist(&self, card: &str, name: &str, items: &[(&str, &str, bool)]) {
             lock(&self.cards)
                 .get_mut(card)
                 .expect("card exists")
@@ -469,7 +471,7 @@ mod mock {
 
         /// Seed a member id onto a card, as the board reports it in `idMembers` —
         /// what the `require_member` intake gate filters on.
-        pub fn seed_card_member(&self, card: &str, member_id: &str) {
+        pub(crate) fn seed_card_member(&self, card: &str, member_id: &str) {
             lock(&self.cards)
                 .get_mut(card)
                 .expect("card exists")
@@ -479,7 +481,7 @@ mod mock {
 
         /// Seed a label name onto a card, as the board reports it in the card's
         /// `labels` array — what the `require_label` intake gate filters on.
-        pub fn seed_card_label(&self, card: &str, label_name: &str) {
+        pub(crate) fn seed_card_label(&self, card: &str, label_name: &str) {
             lock(&self.cards)
                 .get_mut(card)
                 .expect("card exists")
@@ -489,12 +491,12 @@ mod mock {
 
         /// Seed a member of the *board* (not of a card), so a
         /// [`MemberRef::Username`] resolves to `id`.
-        pub fn seed_board_member(&self, username: &str, id: &str) {
+        pub(crate) fn seed_board_member(&self, username: &str, id: &str) {
             lock(&self.members).insert(username.to_string(), id.to_string());
         }
 
         /// How many times `resolve_member` has been called on this board.
-        pub fn resolve_count(&self) -> u64 {
+        pub(crate) fn resolve_count(&self) -> u64 {
             self.resolves.load(Ordering::SeqCst)
         }
 
@@ -502,7 +504,7 @@ mod mock {
         /// epoch (the explicit post time the claim lock reasons about), authored by
         /// the generic `"seed"` identity — the common case for the claim-lock tests,
         /// which do not reason about authorship.
-        pub fn seed_comment(&self, card: &str, id: &str, text: &str, secs: u64) {
+        pub(crate) fn seed_comment(&self, card: &str, id: &str, text: &str, secs: u64) {
             self.seed_comment_by(card, id, text, "seed", secs);
         }
 
@@ -511,14 +513,21 @@ mod mock {
         /// [`SELF_ID`] to seed a comment afkd authored, or a board member id to seed
         /// a human's. The display name defaults to the id, which is the real
         /// parser's own fallback when the board names no `memberCreator`.
-        pub fn seed_comment_by(&self, card: &str, id: &str, text: &str, author: &str, secs: u64) {
+        pub(crate) fn seed_comment_by(
+            &self,
+            card: &str,
+            id: &str,
+            text: &str,
+            author: &str,
+            secs: u64,
+        ) {
             self.seed_comment_named(card, id, text, author, author, secs);
         }
 
         /// Seed a comment whose member id and display name differ — the real shape
         /// of a board member's comment, and what an attribution test needs to tell
         /// the identity key apart from the rendered name.
-        pub fn seed_comment_named(
+        pub(crate) fn seed_comment_named(
             &self,
             card: &str,
             id: &str,
@@ -558,7 +567,7 @@ mod mock {
 
         /// Set the wall-clock base (seconds since epoch) the next posted comment
         /// is stamped with, so a test controls a fresh claim's post time.
-        pub fn set_clock(&self, secs: u64) {
+        pub(crate) fn set_clock(&self, secs: u64) {
             self.next_post.store(secs, Ordering::SeqCst);
         }
 
@@ -568,7 +577,7 @@ mod mock {
         }
 
         /// The current comments on a card (for assertions).
-        pub fn comments_on(&self, card: &str) -> Vec<Comment> {
+        pub(crate) fn comments_on(&self, card: &str) -> Vec<Comment> {
             lock(&self.cards)
                 .get(card)
                 .map(|c| c.comments.clone())

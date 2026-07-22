@@ -127,7 +127,7 @@ struct ContentPiece {
 /// (ADR-0035 amendment). Only a line that does not parse as JSON survives raw, as a
 /// genuine "we have no idea what this is" case. Returned strings carry no trailing
 /// newline; the drain frames each physical line itself.
-pub fn decode_event(line: &str) -> Vec<String> {
+pub(crate) fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
         Ok(frame) => render_frame(&frame),
@@ -229,7 +229,7 @@ fn flatten_result(content: &ToolResultContent) -> String {
 /// `id`/`tool_use_id`/`is_error`/`parent_tool_use_id` fields, which `input` key names a
 /// tool's `OUT`, and the per-tool line/diff shape. The engine's [`TraceEvent`] carries
 /// only plain enums and strings.
-pub struct StreamState {
+pub(crate) struct StreamState {
     /// The agent's own node — the default parent for a tool call, and the fallback when
     /// a child frame names a `parent_tool_use_id` this stream never opened.
     parent: Option<u64>,
@@ -268,7 +268,7 @@ enum PendingOut {
 impl StreamState {
     /// A fresh correlator whose tool nodes parent onto `parent` (the agent's node) and
     /// draw ids from `ids` (the service's shared allocator, cloned from the handle).
-    pub fn new(parent: Option<u64>, ids: Arc<AtomicU64>) -> Self {
+    pub(crate) fn new(parent: Option<u64>, ids: Arc<AtomicU64>) -> Self {
         Self {
             parent,
             ids,
@@ -281,7 +281,7 @@ impl StreamState {
     /// rendered lines [`decode_event`] would yield (byte-identical), and the trace events
     /// this line correlated. A line that does not parse mirrors `decode_event`'s raw-line
     /// fallback and correlates nothing.
-    pub fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
+    pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
             Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
@@ -439,7 +439,7 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
 /// empty-input arm `classify` already treats as `NoReply`. The result line no
 /// longer prints to the log (ADR-0035 amendment), but the raw bytes it is scanned
 /// from are still accumulated, so this keeps working unchanged.
-pub fn result_envelope(stdout: &str) -> Option<&str> {
+pub(crate) fn result_envelope(stdout: &str) -> Option<&str> {
     stdout.lines().rev().find(|line| {
         serde_json::from_str::<Value>(line.trim())
             .ok()

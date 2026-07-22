@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd: turn tasks from a configurable source into AI-driven changes (the thin CLI binary)."
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "afkd"
 path = "src/main.rs"

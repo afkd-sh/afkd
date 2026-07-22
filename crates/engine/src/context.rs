@@ -242,7 +242,7 @@ impl RunContext {
     /// the skill-prepare warnings) routes into the service's scrollback in interactive
     /// mode; left the console [`stdio_sink`](crate::log::stdio_sink) unless stamped, so
     /// headless output is byte-for-byte unchanged.
-    pub fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
+    pub(crate) fn with_log(mut self, log: Arc<dyn LogSink>) -> Self {
         self.log = log;
         self
     }
@@ -344,7 +344,7 @@ impl RunContext {
     /// spawn inside the body is the meet of every enclosing scope (ADR-0011 §2).
     /// The push is **key-blind** — it only moves an opaque attachment onto the
     /// stack; the meet over the stack is the `afkd-sandbox` algebra's job.
-    pub fn with_pushed_sandbox(&self, policy: SandboxPolicy) -> Self {
+    pub(crate) fn with_pushed_sandbox(&self, policy: SandboxPolicy) -> Self {
         let mut sandbox = self.sandbox.clone();
         sandbox.0.push(policy);
         Self {
@@ -356,7 +356,7 @@ impl RunContext {
     /// A copy of this context with the working directory switched to `dir`
     /// (used when a worktree body runs inside an isolated copy; the scratch
     /// directory deliberately still points outside it).
-    pub fn with_working_dir(&self, dir: impl Into<PathBuf>) -> Self {
+    pub(crate) fn with_working_dir(&self, dir: impl Into<PathBuf>) -> Self {
         Self {
             working_dir: dir.into(),
             ..self.clone()
@@ -407,7 +407,7 @@ impl RunContext {
     ///
     /// A message naming the variable when a referenced run-injected var has no value
     /// in this run's environment: fail-closed, never the literal.
-    pub fn bind_run_env(&self, raw: &str) -> Result<String, String> {
+    pub(crate) fn bind_run_env(&self, raw: &str) -> Result<String, String> {
         afkd_config::late_bind_run_env(raw, &self.extra_env)
     }
 
@@ -419,7 +419,7 @@ impl RunContext {
     /// It stays **infallible**: a `@{env:…}` operand is already late-bound by the time
     /// it reaches here (the interpreter binds a step's operands at dispatch), so this
     /// only ever anchors a real path.
-    pub fn resolve_path(&self, raw: &str) -> PathBuf {
+    pub(crate) fn resolve_path(&self, raw: &str) -> PathBuf {
         let path = PathBuf::from(raw);
         if path.is_absolute() {
             path

@@ -53,7 +53,7 @@ use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 /// **indeterminate** (ADR-0014 §6: a hung probe cannot stall the command). A
 /// benign `--version`-class call returns near-instantly; this is the generous
 /// ceiling that catches a wedged binary.
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Whether the host satisfied one probe (ADR-0014 §6). The gate collapses the
 /// three to two (ready ⇒ pass; the other two ⇒ fail), but the executor keeps the

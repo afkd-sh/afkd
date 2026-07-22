@@ -32,7 +32,7 @@ use afkd_engine::trace::{
 /// root. Mirrors [`LOG_RING_CAPACITY`](crate::logring::LOG_RING_CAPACITY): generous
 /// enough for a deep run's tree, bounded so a chatty agent cannot grow memory without
 /// limit. The bound may be transiently exceeded rather than half-evict a live run.
-pub const TRACE_TREE_CAPACITY: usize = 2000;
+pub(crate) const TRACE_TREE_CAPACITY: usize = 2000;
 
 /// A node's status in the folded tree: the engine's five terminal/transient states plus
 /// the **client-only** [`Unknown`](NodeStatus::Unknown) — the reconciliation status the
@@ -193,7 +193,7 @@ impl TraceTree {
     /// ancestors and its children are all inside one fire; the peek can never mix two.
     /// `O(#roots from the end + trailing childless nodes in that fire)` — the reverse `roots`
     /// scan short-circuits an all-childless tree without touching the node map at all.
-    pub fn peek_container(&self) -> Option<u64> {
+    pub(crate) fn peek_container(&self) -> Option<u64> {
         let root_id = *self
             .roots
             .iter()
@@ -220,7 +220,7 @@ impl TraceTree {
     /// ever be mistaken for another's. A run with any nesting never reaches here at all
     /// ([`peek_container`](Self::peek_container) answers first), so this only trims the shallowest
     /// runs there are.
-    pub fn latest_run_roots(&self) -> &[u64] {
+    pub(crate) fn latest_run_roots(&self) -> &[u64] {
         &self.roots[self.roots.len().saturating_sub(1)..]
     }
 
@@ -253,7 +253,7 @@ impl TraceTree {
     /// as a leaf). Container kinds — an [`Agent`](NodeKind::Agent) open between tool calls,
     /// a [`Workflow`](NodeKind::Workflow) — deliberately don't count: a quiet agent with no
     /// open leaf still climbs, preserving the genuine gone-silent signal.
-    pub fn has_open_leaf(&self) -> bool {
+    pub(crate) fn has_open_leaf(&self) -> bool {
         self.nodes.values().any(|n| {
             n.status == NodeStatus::Running && matches!(n.kind, NodeKind::Cmd | NodeKind::Tool)
         })

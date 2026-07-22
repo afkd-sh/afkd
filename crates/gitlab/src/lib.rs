@@ -40,8 +40,8 @@ pub mod trigger_issue;
 pub mod trigger_mr;
 
 pub use client::{
-    encode_project, gitlab_api_base, Gitlab, GitlabClient, GitlabError, Issue, ItemKind,
-    MergeRequest, Note, Project, User,
+    gitlab_api_base, Gitlab, GitlabClient, GitlabError, Issue, ItemKind, MergeRequest, Note,
+    Project, User,
 };
 pub use settings::{
     issue_config, mr_review_config, settings_keys, GitlabConfig, LifecycleAction, DURATION_KEYS,

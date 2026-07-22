@@ -19,7 +19,7 @@ use crate::board::{BoardClient, BoardError, Card, CheckItem, Checklist, Comment}
 use crate::settings::{ListPosition, MemberRef};
 
 /// The Trello REST base (`https://api.trello.com/1`).
-pub const TRELLO_BASE: &str = "https://api.trello.com/1";
+pub(crate) const TRELLO_BASE: &str = "https://api.trello.com/1";
 
 /// How long a board call waits to establish a connection before giving up. A
 /// wedged socket must not park a unit thread forever (it would never reach the
@@ -76,7 +76,7 @@ impl TrelloClient {
     /// quickly; production paths take the defaults.
     ///
     /// [`timeout_write`]: ureq::AgentBuilder::timeout_write
-    pub fn with_base_timeouts(
+    pub(crate) fn with_base_timeouts(
         base: impl Into<String>,
         key: impl Into<String>,
         token: impl Into<String>,
@@ -495,7 +495,10 @@ pub fn object_id_timestamp(id: &str) -> Option<SystemTime> {
 }
 
 /// Parse a board's `lists` array into `(id, name)` pairs.
-pub fn parse_lists(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
+pub(crate) fn parse_lists(
+    stage: &'static str,
+    body: &str,
+) -> Result<Vec<(String, String)>, BoardError> {
     let value = decode(stage, body)?;
     let array = value
         .as_array()
@@ -534,7 +537,10 @@ pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<(String, Stri
 ///
 /// Mirrors [`parse_labels`]: the username→id resolve needs only those two fields,
 /// so a member missing either is skipped (they can never match a configured name).
-pub fn parse_members(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
+pub(crate) fn parse_members(
+    stage: &'static str,
+    body: &str,
+) -> Result<Vec<(String, String)>, BoardError> {
     let value = decode(stage, body)?;
     let array = value
         .as_array()
@@ -550,7 +556,7 @@ pub fn parse_members(stage: &'static str, body: &str) -> Result<Vec<(String, Str
 }
 
 /// Parse the `id` of the authed member from a `GET /members/me` response body.
-pub fn parse_member_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
+pub(crate) fn parse_member_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
     let value = decode(stage, body)?;
     value
         .get("id")
@@ -560,7 +566,7 @@ pub fn parse_member_id(stage: &'static str, body: &str) -> Result<String, BoardE
 }
 
 /// Parse the `id` of a freshly created object (a label) from its response body.
-pub fn parse_created_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
+pub(crate) fn parse_created_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
     let value = decode(stage, body)?;
     value
         .get("id")
@@ -574,7 +580,7 @@ pub fn parse_created_id(stage: &'static str, body: &str) -> Result<String, Board
 /// `shortLink` arrives for free in Trello's default card fields (the `list_cards`
 /// fetch passes no `fields=`). A missing, non-string, or empty one falls back to
 /// the card's `id`, so [`Card::short_link`] is always a usable name component.
-pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
+pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
     let value = decode(stage, body)?;
     let array = value
         .as_array()
@@ -608,7 +614,7 @@ pub fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardEr
 /// Trello's default card fields (the `list_cards` fetch passes no `fields=`), so
 /// the intake gate costs no extra request. An absent or non-array field yields an
 /// empty vec and a non-string element is skipped — never a panic.
-pub fn parse_members_field(card: &Value) -> Vec<String> {
+pub(crate) fn parse_members_field(card: &Value) -> Vec<String> {
     card.get("idMembers")
         .and_then(Value::as_array)
         .map(|a| {
@@ -626,7 +632,7 @@ pub fn parse_members_field(card: &Value) -> Vec<String> {
 /// costs no extra request. An absent or non-array field yields an empty vec, and a
 /// colour-only label — one whose `name` is missing, empty, or not a string — is
 /// skipped rather than matched. Never panics.
-pub fn parse_labels_field(card: &Value) -> Vec<String> {
+pub(crate) fn parse_labels_field(card: &Value) -> Vec<String> {
     card.get("labels")
         .and_then(Value::as_array)
         .map(|a| {
@@ -642,7 +648,7 @@ pub fn parse_labels_field(card: &Value) -> Vec<String> {
 /// Parse a card object's nested `checklists` array (from the
 /// `checklists=all&checkItems=all` fetch). An absent or non-array field yields an
 /// empty vec; checklists are kept in fetch order.
-pub fn parse_checklists(card: &Value) -> Vec<Checklist> {
+pub(crate) fn parse_checklists(card: &Value) -> Vec<Checklist> {
     card.get("checklists")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(parse_checklist).collect())
@@ -684,7 +690,7 @@ pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<Comment>, B
 }
 
 /// Parse the single comment-action returned by posting a comment.
-pub fn parse_posted(stage: &'static str, body: &str) -> Result<Comment, BoardError> {
+pub(crate) fn parse_posted(stage: &'static str, body: &str) -> Result<Comment, BoardError> {
     let value = decode(stage, body)?;
     action_to_comment(&value).ok_or_else(|| decode_err(stage, "posted comment missing id/text"))
 }

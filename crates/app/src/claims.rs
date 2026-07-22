@@ -27,7 +27,7 @@ static CLAIM_JOURNAL: OnceLock<Arc<dyn ClaimJournal>> = OnceLock::new();
 
 /// Install the process claim journal (idempotent; a second install is ignored). Called
 /// once by `run_headless` before the services are built.
-pub fn set_claim_journal(journal: Arc<dyn ClaimJournal>) {
+pub(crate) fn set_claim_journal(journal: Arc<dyn ClaimJournal>) {
     let _ = CLAIM_JOURNAL.set(journal);
 }
 

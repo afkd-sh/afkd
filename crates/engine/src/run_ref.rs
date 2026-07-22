@@ -47,7 +47,7 @@ const UNSTAMPED_RUN_NAME: &str = "unknown";
 /// legalize `@{run:thread}` inside an `on_claim` comment and `@{run:cost}` inside a
 /// session key, so the two lists are kept apart. Consumed by the app's load-time
 /// keyless-gate check via [`mentions_pre_run`].
-pub const PRE_RUN_KEYS: [&str; 1] = ["thread"];
+pub(crate) const PRE_RUN_KEYS: [&str; 1] = ["thread"];
 
 /// The `@{run:` opener a genuine reference starts with (the `run:` namespace inside
 /// the const pass's `@{…}` interpolation form).

@@ -98,13 +98,13 @@ const TRACE_FILE: &str = "trace.jsonl";
 // internal). ---
 
 /// Env var carrying the board API key to the worker child.
-pub const ENV_API_KEY: &str = "TRELLO_API_KEY";
+pub(crate) const ENV_API_KEY: &str = "TRELLO_API_KEY";
 /// Env var carrying the board token to the worker child.
 pub const ENV_TOKEN: &str = "TRELLO_TOKEN";
 /// Env var carrying the board id to the worker child.
-pub const ENV_BOARD_ID: &str = "TRELLO_BOARD_ID";
+pub(crate) const ENV_BOARD_ID: &str = "TRELLO_BOARD_ID";
 /// Env var carrying the active card id to the worker child.
-pub const ENV_CARD_ID: &str = "TRELLO_CARD_ID";
+pub(crate) const ENV_CARD_ID: &str = "TRELLO_CARD_ID";
 
 /// One card taken on as a unit of work.
 struct Unit {

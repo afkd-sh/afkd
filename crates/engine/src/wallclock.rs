@@ -39,13 +39,13 @@ pub struct CivilTime {
 impl CivilTime {
     /// The time-of-day as whole minutes since midnight (`0..=1439`), the unit the
     /// schedule arithmetic compares `at` targets against.
-    pub fn minutes_of_day(&self) -> u32 {
+    pub(crate) fn minutes_of_day(&self) -> u32 {
         u32::from(self.hour) * 60 + u32::from(self.minute)
     }
 
     /// The seconds elapsed past the current minute boundary (`0..=59`), used to
     /// align a fire onto the exact start of a target minute.
-    pub fn seconds_into_minute(&self) -> u32 {
+    pub(crate) fn seconds_into_minute(&self) -> u32 {
         u32::from(self.second)
     }
 }
@@ -81,7 +81,7 @@ impl Weekday {
     /// The next weekday in the Mon→Sun cycle (Sun wraps to Mon). Used by the
     /// schedule arithmetic to step forward day by day looking for the next allowed
     /// `days` slot.
-    pub fn succ(self) -> Weekday {
+    pub(crate) fn succ(self) -> Weekday {
         match self {
             Weekday::Mon => Weekday::Tue,
             Weekday::Tue => Weekday::Wed,

@@ -44,26 +44,26 @@
 /// a no-op (the burst coalesces). Taking it clears it and reports whether one fire
 /// was pending — exactly one follow-up run, then re-evaluate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct FireSlot {
+pub(crate) struct FireSlot {
     pending: bool,
 }
 
 impl FireSlot {
     /// An empty slot (no fire pending).
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { pending: false }
     }
 
     /// Mark a fire pending. Idempotent: a second mark before [`Self::take`] is a
     /// no-op, so a burst of fires during one run collapses to the single slot.
-    pub fn mark(&mut self) {
+    pub(crate) fn mark(&mut self) {
         self.pending = true;
     }
 
     /// Take the pending fire: clear the slot and report whether one was queued. A
     /// run completing with the slot set runs exactly **one** more time, then
     /// re-evaluates against a now-empty slot.
-    pub fn take(&mut self) -> bool {
+    pub(crate) fn take(&mut self) -> bool {
         let was = self.pending;
         self.pending = false;
         was
@@ -122,7 +122,7 @@ impl FireGate {
     /// A child of `stop` (so a real stop cascades in and drains the wait); if a fire is
     /// already pending it is born flipped, so the wait returns at once and never misses
     /// a fire that arrived between beats (or in the UI-gate race).
-    pub fn begin_wait(&self, stop: &StopToken) -> StopToken {
+    pub(crate) fn begin_wait(&self, stop: &StopToken) -> StopToken {
         let mut inner = self.lock();
         let child = stop.child();
         if inner.pending {
@@ -135,7 +135,7 @@ impl FireGate {
     /// Clear the installed wake child once the loop's wait has returned. A later
     /// `request` before the next [`Self::begin_wait`] still sets the pending flag, so
     /// the fire is honoured on the next beat.
-    pub fn end_wait(&self) {
+    pub(crate) fn end_wait(&self) {
         self.lock().wake = None;
     }
 

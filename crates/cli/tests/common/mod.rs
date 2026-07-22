@@ -45,7 +45,7 @@
 // every test file added or removed.
 #![allow(dead_code)]
 
-pub mod loopback;
+pub(crate) mod loopback;
 
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -59,10 +59,10 @@ use tempfile::TempDir;
 
 /// The marker every guarded config touches **last**; its appearance means the
 /// fire's observable work has fully completed.
-pub const DONE: &str = "done.marker";
+pub(crate) const DONE: &str = "done.marker";
 
 /// The path to the freshly built `afkd` binary.
-pub fn bin_path() -> PathBuf {
+pub(crate) fn bin_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 
@@ -119,7 +119,7 @@ fn arm_pdeathsig(cmd: &mut Command) {
 /// `SIGKILL` floor so a wedged daemon can never linger. On the normal path the guard is
 /// already emptied by [`wait_or_kill`] (or [`into_child`](Self::into_child)), so `Drop`
 /// no-ops and none of this teardown cost is paid.
-pub struct Daemon(Option<Child>);
+pub(crate) struct Daemon(Option<Child>);
 
 /// How long `Drop` waits for the first `SIGINT`'s graceful drain before forcing, and
 /// then for the forced `kill_all` before the `SIGKILL` floor. Only ever paid on the
@@ -129,14 +129,14 @@ const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 impl Daemon {
     /// Wrap a freshly spawned child so it is killed and reaped on drop.
-    pub fn new(child: Child) -> Self {
+    pub(crate) fn new(child: Child) -> Self {
         Self(Some(child))
     }
 
     /// Consume the guard, handing back the raw `Child` — for the reap helpers that take
     /// ownership and wait on it themselves ([`wait_or_kill`]). The emptied guard's later
     /// `Drop` is a no-op.
-    pub fn into_child(mut self) -> Child {
+    pub(crate) fn into_child(mut self) -> Child {
         self.0.take().expect("Daemon child already taken")
     }
 }
@@ -203,7 +203,7 @@ fn reap_within(child: &mut Child, budget: Duration) -> bool {
 /// has **reaped** its child leaves `ESRCH` here (fully gone, not a zombie), so the
 /// leak-proof tests poll this to `false`. For a grandchild the test never reaps itself,
 /// prefer [`proc_live`] (a lingering zombie still answers `kill 0`).
-pub fn pid_present(pid: i32) -> bool {
+pub(crate) fn pid_present(pid: i32) -> bool {
     // SAFETY: signal 0 performs error checking without sending a signal.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
@@ -213,7 +213,7 @@ pub fn pid_present(pid: i32) -> bool {
 /// are reaped by init (a subreaper), not the test, so after their group is SIGKILLed
 /// they may briefly linger as zombies that still answer `kill(pid, 0)`. Linux-only,
 /// consistent with the rest of this Linux-only suite.
-pub fn proc_live(pid: i32) -> bool {
+pub(crate) fn proc_live(pid: i32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false; // no entry → gone
     };
@@ -230,7 +230,7 @@ pub fn proc_live(pid: i32) -> bool {
 /// helpers point `HOME` at this dir, so `afkd run`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
-pub fn dir_with_config(config: &str) -> TempDir {
+pub(crate) fn dir_with_config(config: &str) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     let conf = dir.path().join(".afkd").join("afkd.conf");
     std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
@@ -242,7 +242,7 @@ pub fn dir_with_config(config: &str) -> TempDir {
 /// config seeded by [`dir_with_config`]. `include` targets resolve relative to
 /// the main config file's directory (`<dir>/.afkd/`), so this is where an
 /// included `.conf` must land to be spliced in.
-pub fn write_sibling(dir: &Path, rel: &str, body: &str) {
+pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     let path = dir.join(".afkd").join(rel);
     std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk sibling dir");
     std::fs::write(&path, body).expect("write sibling file");
@@ -252,7 +252,7 @@ pub fn write_sibling(dir: &Path, rel: &str, body: &str) {
 /// `run PATH` case (ADR-0018), where the config is deliberately NOT the default,
 /// so only an explicit positional can locate it (the positional overrides the
 /// `$HOME` default, so these tests need no controlled home).
-pub fn dir_with_named_config(name: &str, config: &str) -> TempDir {
+pub(crate) fn dir_with_named_config(name: &str, config: &str) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     std::fs::write(dir.path().join(name), config).expect("write config");
     dir
@@ -262,14 +262,14 @@ pub fn dir_with_named_config(name: &str, config: &str) -> TempDir {
 /// child's stdin. Owns the master fd; writing to it delivers keystrokes to the TUI
 /// exactly as a terminal would (crossterm reads key events from stdin when stdin is
 /// a TTY — which the slave is).
-pub struct PtyMaster {
+pub(crate) struct PtyMaster {
     fd: OwnedFd,
 }
 
 impl PtyMaster {
     /// Write raw bytes (keystrokes) to the terminal master — e.g. `b"q"` to begin a
     /// graceful quit. Panics on a write error; a short-write loops until drained.
-    pub fn write_all(&self, bytes: &[u8]) {
+    pub(crate) fn write_all(&self, bytes: &[u8]) {
         let mut written = 0;
         while written < bytes.len() {
             let n = unsafe {
@@ -332,7 +332,7 @@ const CAPTURE_COLS: u16 = 100;
 /// screen grid. Tests [`send`](Self::send) keystrokes to the master and
 /// [`wait_until`](Self::wait_until) the *rendered* screen satisfies a predicate — a
 /// redraw signal, never a fixed settle sleep.
-pub struct CapturedTui {
+pub(crate) struct CapturedTui {
     /// The `afkd top` client, guarded so a panicking capture test does not leak it (and
     /// its blocked reader thread). Its `Drop` kills+reaps the client, which closes the
     /// slave fds so the master read hits `EIO` and the `_reader` thread ends.
@@ -349,13 +349,13 @@ pub struct CapturedTui {
 impl CapturedTui {
     /// Write raw keystroke bytes to the terminal master — e.g. `b"x"` to stop the
     /// selected service, `b"\x12"` for Ctrl-R (reload). Reuses [`PtyMaster::write_all`].
-    pub fn send(&self, bytes: &[u8]) {
+    pub(crate) fn send(&self, bytes: &[u8]) {
         self.master.write_all(bytes);
     }
 
     /// The current reconstructed visible screen as text (rows joined by `\n`, trailing
     /// blanks trimmed). Assertions are plain substring checks against this.
-    pub fn screen(&self) -> String {
+    pub(crate) fn screen(&self) -> String {
         self.parser
             .lock()
             .expect("parser mutex")
@@ -369,7 +369,7 @@ impl CapturedTui {
     /// column at every tree depth — which the trailing-blank-trimmed [`screen`](Self::screen)
     /// string cannot show. Matches on the base char so a trailing VS15 (`\u{fe0e}`, the
     /// text-presentation selector the tree glyphs carry) doesn't defeat the lookup.
-    pub fn glyph_columns(&self, g: char) -> Vec<u16> {
+    pub(crate) fn glyph_columns(&self, g: char) -> Vec<u16> {
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
         let (rows, cols) = screen.size();
@@ -392,7 +392,7 @@ impl CapturedTui {
     /// test assert a *styled run* end to end — e.g. that the header's whole drain segment
     /// carries one hue, and that it is the same hue the `Stopping` badge paints on a service
     /// row — instead of only its text.
-    pub fn row_cells(&self, row: u16) -> Vec<(String, vt100::Color)> {
+    pub(crate) fn row_cells(&self, row: u16) -> Vec<(String, vt100::Color)> {
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
         let (_, cols) = screen.size();
@@ -414,7 +414,7 @@ impl CapturedTui {
     /// `SELECTION_BG` (`Color::Indexed(24)`) under color, or `REVERSED` under `NO_COLOR` —
     /// so the assertion is palette-independent. `REVERSED` appears nowhere else in the TUI,
     /// so neither cue can be confused with another surface.
-    pub fn selection_bar_rows(&self) -> Vec<String> {
+    pub(crate) fn selection_bar_rows(&self) -> Vec<String> {
         let parser = self.parser.lock().expect("parser mutex");
         let screen = parser.screen();
         let (rows, cols) = screen.size();
@@ -440,7 +440,7 @@ impl CapturedTui {
     /// current independently, so the decision to proceed is driven by *what has
     /// rendered* — the 20 ms cadence is only how often we re-inspect, never a settle
     /// delay.
-    pub fn wait_until(&self, budget: Duration, pred: impl Fn(&str) -> bool) -> bool {
+    pub(crate) fn wait_until(&self, budget: Duration, pred: impl Fn(&str) -> bool) -> bool {
         let deadline = Instant::now() + budget;
         loop {
             if pred(&self.screen()) {
@@ -457,7 +457,7 @@ impl CapturedTui {
     /// [`selection_bar_rows`](Self::selection_bar_rows) until `pred` accepts it, returning
     /// the accepted rows as `Ok` and the last-seen rows as `Err` so a failing caller can
     /// report what the grid actually held.
-    pub fn wait_for_selection(
+    pub(crate) fn wait_for_selection(
         &self,
         budget: Duration,
         pred: impl Fn(&[String]) -> bool,
@@ -477,7 +477,7 @@ impl CapturedTui {
 
     /// Wait for the child to exit within `budget`, collecting its output (a thin reuse of
     /// [`wait_or_kill`]) — for the quit test's exit-code assertion after a `q`.
-    pub fn wait_exit(self, budget: Duration) -> Output {
+    pub(crate) fn wait_exit(self, budget: Duration) -> Output {
         wait_or_kill(self.child, budget)
     }
 }
@@ -488,7 +488,7 @@ impl CapturedTui {
 /// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
 /// would back-pressure the TUI mid-`draw()`. `HOME` is pinned to `dir` exactly as
 /// [`spawn_headless`] does, so `afkd top` resolves the seeded default socket/config.
-pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
+pub(crate) fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
     spawn_captured_with_env(dir, args, &[])
 }
 
@@ -497,7 +497,7 @@ pub fn spawn_captured(dir: &Path, args: &[&str]) -> CapturedTui {
 /// [`spawn_headless_with_env`]. The quit-drain test uses it to lead the child's `PATH` with a
 /// stub `claude`, so a `run_agent` fire parks in flight while the drain frame is captured.
 /// [`spawn_captured`] delegates here with an empty slice, so existing callers are unchanged.
-pub fn spawn_captured_with_env(
+pub(crate) fn spawn_captured_with_env(
     dir: &Path,
     args: &[&str],
     extra_env: &[(&str, &str)],
@@ -510,7 +510,7 @@ pub fn spawn_captured_with_env(
 /// same geometry the child laid its frame out against — which is what lets a test observe
 /// a *width-dependent* layout (the list hides its `Runs`/`Errors` columns on a narrow
 /// terminal) end-to-end rather than only through a `TestBackend`.
-pub fn spawn_captured_sized(
+pub(crate) fn spawn_captured_sized(
     dir: &Path,
     args: &[&str],
     extra_env: &[(&str, &str)],
@@ -577,7 +577,7 @@ pub fn spawn_captured_sized(
 
 /// Run a one-shot subcommand-style spawn with piped stdio (no PTY) — the historic
 /// helper kept for callers that do not drive the interactive TUI.
-pub fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
+pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
     let mut cmd = Command::new(bin_path());
     cmd.current_dir(dir)
         .env("HOME", dir)
@@ -591,7 +591,7 @@ pub fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
 /// default to `<dir>/.afkd/afkd.conf`.
-pub fn run_subcommand(dir: &Path, sub: &str) -> Output {
+pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
     Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
@@ -604,7 +604,7 @@ pub fn run_subcommand(dir: &Path, sub: &str) -> Output {
 /// supervisor's shutdown (`libc::SIGINT`/`libc::SIGTERM` → graceful drain, a second
 /// → forced) and its config reload (`libc::SIGHUP`). The pid comes straight from the
 /// just-spawned `Child`.
-pub fn signal_child(child: &Child, signum: libc::c_int) {
+pub(crate) fn signal_child(child: &Child, signum: libc::c_int) {
     // SAFETY: `kill` with a live child pid and a valid signal number.
     unsafe {
         libc::kill(child.id() as libc::pid_t, signum);
@@ -615,7 +615,7 @@ pub fn signal_child(child: &Child, signum: libc::c_int) {
 /// and `AFKD_HOME` cleared — the server/daemon path. stdin is null; stdout/stderr
 /// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
 /// [`signal_child`] and reaps via [`wait_or_kill`].
-pub fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
+pub(crate) fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
     spawn_headless_with_env(dir, args, &[])
 }
 
@@ -627,7 +627,11 @@ pub fn spawn_headless(dir: &Path, args: &[&str]) -> Daemon {
 /// reported handshake version so an e2e can force daemon≠client and exercise the version
 /// skew display). [`spawn_headless`] delegates here with an empty slice, so existing
 /// callers are byte-identical.
-pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Daemon {
+pub(crate) fn spawn_headless_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Daemon {
     let mut cmd = Command::new(bin_path());
     cmd.current_dir(dir)
         .env("HOME", dir)
@@ -646,7 +650,7 @@ pub fn spawn_headless_with_env(dir: &Path, args: &[&str], extra_env: &[(&str, &s
 /// observable work — then send `signum` (SIGINT/SIGTERM) to drain it and collect the
 /// output. The shared engine behind [`run_observing`] and friends. Panics if the
 /// sentinel never appears within ten seconds.
-pub fn run_observing_headless(
+pub(crate) fn run_observing_headless(
     dir: &Path,
     args: &[&str],
     sentinel: &str,
@@ -667,7 +671,7 @@ pub fn run_observing_headless(
 }
 
 /// Poll for `path` to exist, up to `budget`. Returns whether it appeared.
-pub fn wait_for(path: &Path, budget: Duration) -> bool {
+pub(crate) fn wait_for(path: &Path, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
     loop {
         if path.exists() {
@@ -683,7 +687,7 @@ pub fn wait_for(path: &Path, budget: Duration) -> bool {
 /// Wait for `child` to exit within `budget`, collecting its output. If it does
 /// not, SIGKILL it and panic — so a stuck supervisor fails the test loudly
 /// instead of hanging the test binary forever.
-pub fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
+pub(crate) fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
     let child = child.into_child();
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -703,7 +707,7 @@ pub fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
 /// (relative to `dir`) appears — proving a fire completed its observable work — then
 /// `SIGINT` for a graceful drain and return the collected output. Panics if the
 /// sentinel never appears within ten seconds.
-pub fn run_observing(dir: &Path, sentinel: &str) -> Output {
+pub(crate) fn run_observing(dir: &Path, sentinel: &str) -> Output {
     run_observing_headless(dir, &[], sentinel, libc::SIGINT)
 }
 
@@ -711,7 +715,7 @@ pub fn run_observing(dir: &Path, sentinel: &str) -> Output {
 /// `HOME` is pinned to `dir` by [`spawn_headless`], so the empty args resolve the seeded
 /// default config ([`dir_with_config`]). Headless, a bare run and its `run`-alias are the
 /// same invocation, so this is a thin delegate to [`run_observing`].
-pub fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
+pub(crate) fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
     run_observing(dir, sentinel)
 }
 
@@ -722,7 +726,7 @@ pub fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
 /// (the seam in `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends
 /// `SIGINT`, and asserts the exit-0 drain plus that the sentinel appeared — the same
 /// contract as [`run_observing`], with the pinned-clock env added.
-pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
+pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
     let child = spawn_headless_with_env(dir, &[], &[("AFKD_FAKE_NOW", fake_now)]);
     let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
     // `SIGINT` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
@@ -739,7 +743,7 @@ pub fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Outp
 /// The run/observe/drain cycle with explicit `args` — e.g. an explicit `[PATH]`
 /// (ADR-0029). Bare `afkd` already carries the run intent; the `args` are passed
 /// straight through to [`run_observing_headless`]. Panics if the sentinel never appears.
-pub fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Output {
+pub(crate) fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Output {
     run_observing_headless(dir, args, sentinel, libc::SIGINT)
 }
 
@@ -755,7 +759,7 @@ pub fn run_observing_with_args(dir: &Path, args: &[&str], sentinel: &str) -> Out
 /// (a same-second collision appends a `-<millis>` suffix to the run dir's name), and a
 /// service's `init`/`cleanup` bodies mint run dirs of their own. Assert **existentially**
 /// over the returned logs, never by index or count.
-pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
+pub(crate) fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
     let runs = root.join(".afkd").join("runs").join(service);
     let Ok(entries) = std::fs::read_dir(&runs) else {
         return Vec::new();
@@ -772,7 +776,7 @@ pub fn run_logs(root: &Path, service: &str) -> Vec<PathBuf> {
 /// The `trace.jsonl` paths under every attempt dir of `service` (ADR-0068), the trace
 /// sibling of [`run_logs`]. Existential like `run_logs`: a service's later polls may mint
 /// extra run dirs, so callers `find` the attempt that did the work rather than index.
-pub fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
+pub(crate) fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
     let runs = root.join(".afkd").join("runs").join(service);
     let Ok(entries) = std::fs::read_dir(&runs) else {
         return Vec::new();
@@ -787,7 +791,7 @@ pub fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
 }
 
 /// Read a produced artifact (relative to `dir`), trimmed of trailing newline.
-pub fn read_trimmed(dir: &Path, name: &str) -> String {
+pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))
         .unwrap_or_else(|e| panic!("read {name}: {e}"))
         .trim_end()
@@ -795,7 +799,7 @@ pub fn read_trimmed(dir: &Path, name: &str) -> String {
 }
 
 /// Whether `git` is on PATH (the worktree suite skips loudly if it is not).
-pub fn git_available() -> bool {
+pub(crate) fn git_available() -> bool {
     Command::new("git")
         .arg("--version")
         .stdout(Stdio::null())
@@ -809,7 +813,7 @@ pub fn git_available() -> bool {
 /// not — the `git_available` idiom, so a `bwrap`-less host stays green). Only a
 /// cheap PATH probe; whether a confined run can actually *execute* here (userns may
 /// be denied) is the stronger [`sandbox_confinement_usable`] gate.
-pub fn bwrap_available() -> bool {
+pub(crate) fn bwrap_available() -> bool {
     Command::new("bwrap")
         .arg("--version")
         .stdout(Stdio::null())
@@ -828,7 +832,7 @@ pub fn bwrap_available() -> bool {
 /// namespaces are denied (the nested-sandbox CI case `live_bwrap_confinement.rs`
 /// guards). Non-panicking — it returns a bool and does not use `run_observing`'s
 /// asserts, so a denied-userns host degrades to a loud skip, not a failure.
-pub fn sandbox_confinement_usable() -> bool {
+pub(crate) fn sandbox_confinement_usable() -> bool {
     let dir = dir_with_config(
         r#"
         sandbox locked { network none; read_only "/usr" "/etc" }
@@ -851,7 +855,7 @@ pub fn sandbox_confinement_usable() -> bool {
 
 /// Whether `python3` is on PATH (the bundled-skill suite skips loudly if it is
 /// not — the `git_available` idiom, so a python-less CI image stays green).
-pub fn python3_available() -> bool {
+pub(crate) fn python3_available() -> bool {
     Command::new("python3")
         .arg("--version")
         .stdout(Stdio::null())
@@ -866,7 +870,7 @@ pub fn python3_available() -> bool {
 /// set independently (e.g. a stub `git` present, or an empty dir so `git` is
 /// absent) without disturbing how python itself is located. Panics if none
 /// resolves — callers gate on [`python3_available`] first.
-pub fn python3_path() -> PathBuf {
+pub(crate) fn python3_path() -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .map(|dir| dir.join("python3"))
@@ -878,7 +882,7 @@ pub fn python3_path() -> PathBuf {
 /// joined with `../../skills`. Lets a bundled-skill test run the real skill script
 /// (e.g. `skill_path("gitea/post_comment.py")`). Breaks loudly (file-not-found) if
 /// the skills tree moves, rather than silently passing.
-pub fn skill_path(rel: &str) -> PathBuf {
+pub(crate) fn skill_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../skills")
         .join(rel)
@@ -887,7 +891,7 @@ pub fn skill_path(rel: &str) -> PathBuf {
 /// Turn `dir` into a git repo with one commit, so `HEAD` exists for
 /// `in_worktree HEAD`. Commits whatever already lives in `dir` (the seeded
 /// `afkd.conf` plus a seed file).
-pub fn git_init_repo(dir: &Path) {
+pub(crate) fn git_init_repo(dir: &Path) {
     let git = |args: &[&str]| {
         let ok = Command::new("git")
             .current_dir(dir)

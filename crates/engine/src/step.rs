@@ -94,7 +94,7 @@ impl RunFacts {
 
     /// Stamp the fire's measured wall-clock span onto these facts (the
     /// `ReportingRunner` bracket, ADR-0024).
-    pub fn with_duration(mut self, duration: Duration) -> Self {
+    pub(crate) fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
     }

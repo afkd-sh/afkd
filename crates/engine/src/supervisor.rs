@@ -408,7 +408,7 @@ enum ServiceState {
 /// leak and about the real cure — bounding the trigger I/O, not the force key. Rendered by
 /// the front-end as the `Crashed` reason on a poisoned card, and pointed at by the `[s]`
 /// re-arm gate the front-end suppresses.
-pub const FORCE_ABANDON_REASON: &str =
+pub(crate) const FORCE_ABANDON_REASON: &str =
     "force-stopped; thread abandoned — restart the daemon to reclaim it (the fix is bounding the trigger I/O)";
 
 /// One supervised service the run loop owns: its retained recipe (so a stopped service

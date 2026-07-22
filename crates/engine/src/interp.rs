@@ -53,7 +53,7 @@ use crate::worktree::Worktrees;
 /// Reading a file needs the `FileSystem` seam, so prompt resolution lives with
 /// the interpreter rather than in the leaf `context` module (which must not
 /// depend upward on the seam modules).
-pub fn resolve_prompt(
+pub(crate) fn resolve_prompt(
     prompt: &Prompt,
     ctx: &RunContext,
     fs: &dyn FileSystem,

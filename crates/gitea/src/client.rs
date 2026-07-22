@@ -95,7 +95,7 @@ impl Issue {
 
     /// Whether `login` is one of the issue's assignees. The assignment-gated
     /// eligibility fallback used when a repo does not define the source label.
-    pub fn assigned_to(&self, login: &str) -> bool {
+    pub(crate) fn assigned_to(&self, login: &str) -> bool {
         self.assignees.iter().any(|u| u.login == login)
     }
 }
@@ -642,7 +642,7 @@ pub fn parse_user(stage: &'static str, body: &str) -> Result<User, GiteaError> {
 }
 
 /// Parse an org-repos array into [`Repo`]s (each `full_name` → `owner/name`).
-pub fn parse_repos(stage: &'static str, body: &str) -> Result<Vec<Repo>, GiteaError> {
+pub(crate) fn parse_repos(stage: &'static str, body: &str) -> Result<Vec<Repo>, GiteaError> {
     let value = decode(stage, body)?;
     Ok(as_array(stage, &value, "repos")?
         .iter()
@@ -977,7 +977,7 @@ mod mock {
         }
 
         /// Seed an org's repository list.
-        pub fn set_org_repos(&self, org: &str, repos: &[Repo]) {
+        pub(crate) fn set_org_repos(&self, org: &str, repos: &[Repo]) {
             lock(&self.repos).insert(org.to_string(), repos.to_vec());
         }
 
@@ -989,7 +989,7 @@ mod mock {
         /// Seed an open issue with the given labels **and** assignees. Unlike
         /// driving `patch_assignees`, this records no `Action`, so it seeds a
         /// starting state without polluting the recorded-mutation assertions.
-        pub fn add_issue_assigned(
+        pub(crate) fn add_issue_assigned(
             &self,
             number: u64,
             title: &str,
@@ -1044,7 +1044,14 @@ mod mock {
 
         /// Seed a comment with an explicit body — what the brief actually renders,
         /// so an attribution test can carry real prose rather than `comment <id>`.
-        pub fn add_comment_body(&self, index: u64, id: u64, author: &str, body: &str, secs: u64) {
+        pub(crate) fn add_comment_body(
+            &self,
+            index: u64,
+            id: u64,
+            author: &str,
+            body: &str,
+            secs: u64,
+        ) {
             lock(&self.comments)
                 .entry(index)
                 .or_default()

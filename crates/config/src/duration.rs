@@ -63,7 +63,7 @@ impl DurationSpec {
     /// requires `lo < hi` (an equal or inverted range is a config error). Ordering
     /// is checked here, not in [`parse_duration_spec`], so a bad range still parses
     /// as a `Range` and the reader can name the key/line.
-    pub fn bounds_ok(&self) -> bool {
+    pub(crate) fn bounds_ok(&self) -> bool {
         match self {
             Self::Fixed(_) => true,
             Self::Range { lo, hi } => lo < hi,
@@ -78,7 +78,7 @@ impl DurationSpec {
 /// duration typo does. Parsing is **lenient on ordering** — `3m..2m` parses to a
 /// `Range` and is rejected later by [`DurationSpec::bounds_ok`], so the reader can
 /// attach the key/line to the diagnostic.
-pub fn parse_duration_spec(s: &str) -> Option<DurationSpec> {
+pub(crate) fn parse_duration_spec(s: &str) -> Option<DurationSpec> {
     match s.split_once("..") {
         Some((lo, hi)) => Some(DurationSpec::Range {
             lo: parse_duration(lo)?,

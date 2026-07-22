@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd GitLab issue+MR-review trigger provider: the engine::Triggers that claim issues and iterate the bot's own merge requests over the GitLab REST API, with a mockable client seam keeping their claim/eligibility/watermark/lifecycle logic offline-testable. The only GitLab vendor."
 
+[lints]
+workspace = true
+
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true

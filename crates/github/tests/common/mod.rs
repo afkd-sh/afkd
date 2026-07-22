@@ -32,14 +32,14 @@ use afkd_engine::sync::StopToken;
 
 /// One captured request: method, target (`path?query`), and body.
 #[derive(Clone, Debug)]
-pub struct Captured {
+pub(crate) struct Captured {
     pub method: String,
     pub target: String,
     pub body: String,
 }
 
 impl Captured {
-    pub fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or("")
     }
 }
@@ -58,7 +58,7 @@ struct Router {
 }
 
 /// A running loopback forge answering the real `Gitea` client's requests.
-pub struct Forge {
+pub(crate) struct Forge {
     base: String,
     port: u16,
     captured: Arc<Mutex<Vec<Captured>>>,
@@ -68,24 +68,24 @@ pub struct Forge {
 
 /// Builder for a scripted [`Forge`].
 #[derive(Default)]
-pub struct ForgeBuilder {
+pub(crate) struct ForgeBuilder {
     router: Router,
 }
 
 impl ForgeBuilder {
-    pub fn get(self, path: &str, body: &str) -> Self {
+    pub(crate) fn get(self, path: &str, body: &str) -> Self {
         self.route("GET", path, 200, body)
     }
-    pub fn post(self, path: &str, body: &str) -> Self {
+    pub(crate) fn post(self, path: &str, body: &str) -> Self {
         self.route("POST", path, 200, body)
     }
-    pub fn patch(self, path: &str, body: &str) -> Self {
+    pub(crate) fn patch(self, path: &str, body: &str) -> Self {
         self.route("PATCH", path, 200, body)
     }
-    pub fn delete(self, path: &str, body: &str) -> Self {
+    pub(crate) fn delete(self, path: &str, body: &str) -> Self {
         self.route("DELETE", path, 200, body)
     }
-    pub fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
+    pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
             method: method.to_string(),
             path: path.to_string(),
@@ -94,12 +94,12 @@ impl ForgeBuilder {
         });
         self
     }
-    pub fn default_body(mut self, body: &str) -> Self {
+    pub(crate) fn default_body(mut self, body: &str) -> Self {
         self.router.default_body = body.to_string();
         self
     }
 
-    pub fn start(mut self) -> Forge {
+    pub(crate) fn start(mut self) -> Forge {
         if self.router.default_body.is_empty() {
             self.router.default_body = "[]".to_string();
         }
@@ -191,30 +191,30 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
 }
 
 impl Forge {
-    pub fn builder() -> ForgeBuilder {
+    pub(crate) fn builder() -> ForgeBuilder {
         ForgeBuilder::default()
     }
-    pub fn base_url(&self) -> &str {
+    pub(crate) fn base_url(&self) -> &str {
         &self.base
     }
-    pub fn captured(&self) -> Vec<Captured> {
+    pub(crate) fn captured(&self) -> Vec<Captured> {
         self.captured
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-    pub fn saw(&self, method: &str, path_contains: &str) -> bool {
+    pub(crate) fn saw(&self, method: &str, path_contains: &str) -> bool {
         self.captured()
             .iter()
             .any(|c| c.method == method && c.path().contains(path_contains))
     }
-    pub fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
+    pub(crate) fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
         self.captured().iter().any(|c| {
             c.method == method && c.path().contains(path_contains) && c.body.contains(body_contains)
         })
     }
     /// Poll until [`saw`](Self::saw) holds or `budget` elapses.
-    pub fn wait_saw(&self, method: &str, path_contains: &str, budget: Duration) -> bool {
+    pub(crate) fn wait_saw(&self, method: &str, path_contains: &str, budget: Duration) -> bool {
         let deadline = Instant::now() + budget;
         loop {
             if self.saw(method, path_contains) {
@@ -240,19 +240,19 @@ impl Drop for Forge {
 
 /// A `Clock` that hands out a scripted queue of wait outcomes (the engine's
 /// `FakeClock` is `#[cfg(test)]`, so a small local one lives here).
-pub struct ScriptClock {
+pub(crate) struct ScriptClock {
     ticks: Mutex<VecDeque<WaitOutcome>>,
 }
 
 impl ScriptClock {
     /// A clock that yields `outcomes` in order, then `Interrupted` forever.
-    pub fn new(outcomes: impl IntoIterator<Item = WaitOutcome>) -> Self {
+    pub(crate) fn new(outcomes: impl IntoIterator<Item = WaitOutcome>) -> Self {
         Self {
             ticks: Mutex::new(outcomes.into_iter().collect()),
         }
     }
     /// One `Elapsed` (a single poll) then `Interrupted`.
-    pub fn one_poll() -> Self {
+    pub(crate) fn one_poll() -> Self {
         Self::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted])
     }
 }
@@ -272,23 +272,23 @@ impl Clock for ScriptClock {
 
 /// A `StepsRunner` that returns a scripted queue of `Signal`s and records the
 /// contexts it was handed (so a test can assert the run's env/scratch).
-pub struct ScriptRunner {
+pub(crate) struct ScriptRunner {
     signals: Mutex<VecDeque<Signal>>,
     seen: Mutex<Vec<RunContext>>,
 }
 
 impl ScriptRunner {
-    pub fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
+    pub(crate) fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
         Self {
             signals: Mutex::new(signals.into_iter().collect()),
             seen: Mutex::new(Vec::new()),
         }
     }
     /// A runner whose single fire proceeds cleanly.
-    pub fn proceeding() -> Self {
+    pub(crate) fn proceeding() -> Self {
         Self::new([Signal::Proceed])
     }
-    pub fn seen(&self) -> Vec<RunContext> {
+    pub(crate) fn seen(&self) -> Vec<RunContext> {
         self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -313,21 +313,21 @@ impl StepsRunner for ScriptRunner {
 /// A `Reporter` recording each tagged event (the trigger raises its own poll/claim
 /// diagnostics as `service_error` signals).
 #[derive(Default)]
-pub struct RecordingReporter(Mutex<Vec<String>>);
+pub(crate) struct RecordingReporter(Mutex<Vec<String>>);
 
 impl RecordingReporter {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
     /// A [`ReportHandle`] bound to service `svc` that forwards into this recorder.
-    pub fn handle(self: &Arc<Self>, svc: &str) -> ReportHandle {
+    pub(crate) fn handle(self: &Arc<Self>, svc: &str) -> ReportHandle {
         ReportHandle::new(Arc::clone(self) as Arc<dyn Reporter>, svc)
     }
-    pub fn events(&self) -> Vec<String> {
+    pub(crate) fn events(&self) -> Vec<String> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     /// Whether any recorded event starts with `prefix` (e.g. `service_error:`).
-    pub fn saw(&self, prefix: &str) -> bool {
+    pub(crate) fn saw(&self, prefix: &str) -> bool {
         self.events().iter().any(|e| e.starts_with(prefix))
     }
     fn push(&self, s: String) {

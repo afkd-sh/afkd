@@ -366,7 +366,7 @@ pub fn gitlab_api_base(base_url: &str) -> String {
 /// through; anything else (a path-with-namespace) is percent-encoded, escaping every
 /// byte outside the unreserved set (`A–Z a–z 0–9 - _ . ~`), so `group/widgets`
 /// becomes `group%2Fwidgets`.
-pub fn encode_project(project: &str) -> String {
+pub(crate) fn encode_project(project: &str) -> String {
     if !project.is_empty() && project.bytes().all(|b| b.is_ascii_digit()) {
         return project.to_string();
     }
@@ -700,7 +700,7 @@ pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, Gitla
 }
 
 /// Parse a merge-requests array into [`MergeRequest`]s.
-pub fn parse_mrs(stage: &'static str, body: &str) -> Result<Vec<MergeRequest>, GitlabError> {
+pub(crate) fn parse_mrs(stage: &'static str, body: &str) -> Result<Vec<MergeRequest>, GitlabError> {
     let value = decode(stage, body)?;
     Ok(as_array(stage, &value, "merge requests")?
         .iter()
@@ -709,7 +709,7 @@ pub fn parse_mrs(stage: &'static str, body: &str) -> Result<Vec<MergeRequest>, G
 }
 
 /// Parse a single item's `assignees` array (the claim re-read).
-pub fn parse_assignees(stage: &'static str, body: &str) -> Result<Vec<User>, GitlabError> {
+pub(crate) fn parse_assignees(stage: &'static str, body: &str) -> Result<Vec<User>, GitlabError> {
     let value = decode(stage, body)?;
     Ok(value
         .get("assignees")
@@ -719,7 +719,7 @@ pub fn parse_assignees(stage: &'static str, body: &str) -> Result<Vec<User>, Git
 }
 
 /// Parse a notes array into [`Note`]s.
-pub fn parse_notes(stage: &'static str, body: &str) -> Result<Vec<Note>, GitlabError> {
+pub(crate) fn parse_notes(stage: &'static str, body: &str) -> Result<Vec<Note>, GitlabError> {
     let value = decode(stage, body)?;
     Ok(as_array(stage, &value, "notes")?
         .iter()
@@ -1021,7 +1021,13 @@ mod mock {
         }
 
         /// Seed an open MR authored by `(author_id, author_name)`, on `source_branch`.
-        pub fn add_mr(&self, iid: u64, author_id: u64, author_name: &str, source_branch: &str) {
+        pub(crate) fn add_mr(
+            &self,
+            iid: u64,
+            author_id: u64,
+            author_name: &str,
+            source_branch: &str,
+        ) {
             lock(&self.mrs).push(MergeRequest {
                 iid,
                 title: format!("MR {iid}"),
@@ -1039,7 +1045,14 @@ mod mock {
 
         /// Seed a note on an MR by `(author_id, author_name)`, updated `secs` after
         /// epoch.
-        pub fn add_note(&self, iid: u64, id: u64, author_id: u64, author_name: &str, secs: u64) {
+        pub(crate) fn add_note(
+            &self,
+            iid: u64,
+            id: u64,
+            author_id: u64,
+            author_name: &str,
+            secs: u64,
+        ) {
             lock(&self.notes).entry(iid).or_default().push(Note {
                 id,
                 body: format!("note {id}"),

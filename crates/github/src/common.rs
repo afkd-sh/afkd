@@ -37,7 +37,7 @@ pub const PR_DIR: &str = "pr";
 /// Env var carrying the personal access token to the worker child.
 pub const ENV_TOKEN: &str = "GITHUB_TOKEN";
 /// Env var carrying the GitHub host to the worker child.
-pub const ENV_HOST: &str = "GITHUB_HOST";
+pub(crate) const ENV_HOST: &str = "GITHUB_HOST";
 /// Env var carrying the active repository (`owner/name`) to the worker child.
 pub const ENV_REPO: &str = "GITHUB_REPO";
 /// Env var carrying the active issue number to the worker child.

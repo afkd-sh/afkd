@@ -333,7 +333,10 @@ impl ResolvedSkill {
 ///   consistent with the DSL): a missing bracket or an empty program token is a
 ///   malformed manifest, surfaced with the skill dir and a one-line reason so the
 ///   caller can map it onto its own config error.
-pub fn declared_executables(dir: &Path, fs: &dyn FileSystem) -> Result<Vec<String>, ManifestError> {
+pub(crate) fn declared_executables(
+    dir: &Path,
+    fs: &dyn FileSystem,
+) -> Result<Vec<String>, ManifestError> {
     let manifest = dir.join(SKILL_MANIFEST);
     let text = fs.read(&manifest).map_err(|err| ManifestError {
         dir: dir.to_path_buf(),
@@ -469,7 +472,7 @@ impl std::error::Error for ManifestError {}
 /// **no-op**: `None`, nothing staged. Inside a worktree body the scratch is still the
 /// run's scratch (outside the worktree copy), so the plugin stages there — never in
 /// the copy's `.claude/`.
-pub fn prepare_skills(
+pub(crate) fn prepare_skills(
     prep: &SkillPrep,
     worker_kind: &str,
     skills: &[String],

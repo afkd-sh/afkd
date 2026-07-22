@@ -42,7 +42,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `Sync` — an `in_parallel` branch borrows the interpreter's seams across scoped
 /// threads (ADR-0009 §4), so every seam (real or fake) must be `Sync`.
 #[derive(Default)]
-pub struct MockFs {
+pub(crate) struct MockFs {
     present: Mutex<HashSet<PathBuf>>,
     /// The subset of `present` paths that are directories (ADR-0033 §6): tracked
     /// so `is_dir`, strict `create_dir`/`remove_dir`, and `remove_dir_all` model
@@ -60,44 +60,44 @@ pub struct MockFs {
 
 impl MockFs {
     /// An empty filesystem.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// A filesystem whose [`FileSystem::link_skill`] always fails (records the
     /// attempt, returns an error) — for the non-fatal link-failure path.
-    pub fn failing_links(mut self) -> Self {
+    pub(crate) fn failing_links(mut self) -> Self {
         self.fail_links = true;
         self
     }
 
     /// Make `path` exist with `contents` (readable and present).
-    pub fn put(&self, path: impl Into<PathBuf>, contents: impl Into<String>) {
+    pub(crate) fn put(&self, path: impl Into<PathBuf>, contents: impl Into<String>) {
         let path = path.into();
         lock(&self.present).insert(path.clone());
         lock(&self.contents).insert(path, contents.into());
     }
 
     /// Make `path` exist with no readable contents.
-    pub fn touch(&self, path: impl Into<PathBuf>) {
+    pub(crate) fn touch(&self, path: impl Into<PathBuf>) {
         lock(&self.present).insert(path.into());
     }
 
     /// Make `path` exist as a directory (ADR-0033 §6) — the dir-seeding companion
     /// to [`Self::touch`].
-    pub fn mkdir(&self, path: impl Into<PathBuf>) {
+    pub(crate) fn mkdir(&self, path: impl Into<PathBuf>) {
         let path = path.into();
         lock(&self.present).insert(path.clone());
         lock(&self.dirs).insert(path);
     }
 
     /// Paths passed to [`FileSystem::delete`], in order.
-    pub fn deleted(&self) -> Vec<PathBuf> {
+    pub(crate) fn deleted(&self) -> Vec<PathBuf> {
         lock(&self.deleted).clone()
     }
 
     /// The `(src, dst)` link-skill calls, in order (ADR-0017 §6).
-    pub fn linked(&self) -> Vec<(PathBuf, PathBuf)> {
+    pub(crate) fn linked(&self) -> Vec<(PathBuf, PathBuf)> {
         lock(&self.linked).clone()
     }
 }
@@ -230,7 +230,7 @@ impl FileSystem for MockFs {
 /// command lines it was asked to run. `Mutex`-backed so the mock
 /// is `Sync` for the `in_parallel` scoped-thread fan-out (ADR-0009 §4).
 #[derive(Default)]
-pub struct MockCommands {
+pub(crate) struct MockCommands {
     scripted: Mutex<VecDeque<CommandOutcome>>,
     seen: Mutex<Vec<String>>,
     /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order.
@@ -256,14 +256,14 @@ pub struct MockCommands {
 
 impl MockCommands {
     /// A runner with no scripted statuses (defaults to success).
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Queue the status a later [`CommandRunner::run`] call returns, wrapped in a
     /// neutral [`CommandOutcome`] (zero duration, no output) — so the ~80 existing
     /// `push(CommandStatus::…)` call sites are unchanged after the seam widening.
-    pub fn push(&self, status: CommandStatus) {
+    pub(crate) fn push(&self, status: CommandStatus) {
         lock(&self.scripted).push_back(CommandOutcome {
             status,
             ..CommandOutcome::ok()
@@ -272,47 +272,47 @@ impl MockCommands {
 
     /// Queue a full [`CommandOutcome`] a later [`CommandRunner::run`] call returns —
     /// for the tests that script a specific measured duration or output line count.
-    pub fn push_outcome(&self, outcome: CommandOutcome) {
+    pub(crate) fn push_outcome(&self, outcome: CommandOutcome) {
         lock(&self.scripted).push_back(outcome);
     }
 
     /// The command lines run, in order (verbatim).
-    pub fn seen(&self) -> Vec<String> {
+    pub(crate) fn seen(&self) -> Vec<String> {
         lock(&self.seen).clone()
     }
 
     /// The confinement attachment lists each `run` call carried on its context,
     /// in call order (ADR-0015 §2) — used to assert an `in_sandbox` scope pushed
     /// its policy for the body's dynamic extent and popped it after.
-    pub fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
+    pub(crate) fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
         lock(&self.sandbox_stacks).clone()
     }
 
     /// The backing stores each `run` call carried on its context, in call order
     /// (ADR-0015 §5/§6) — used to assert `in_worktree` stamped the copy's store
     /// onto the body's spawns and left the surrounding context's store empty.
-    pub fn backing_stores(&self) -> Vec<crate::worktree::BackingStore> {
+    pub(crate) fn backing_stores(&self) -> Vec<crate::worktree::BackingStore> {
         lock(&self.backing_stores).clone()
     }
 
     /// The environment additions each `run` call carried on its context, in call
     /// order (ADR-0023) — used to assert an `in_env` scope merged its bindings onto
     /// the spawn and left the surrounding context's env unchanged.
-    pub fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
+    pub(crate) fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
         lock(&self.extra_envs).clone()
     }
 
     /// Queue the launch outcome a later [`CommandRunner::spawn_detached`] call
     /// returns (ADR-0040): `false` scripts a forced spawn failure. Mirrors
     /// [`Self::push`] for the awaited path.
-    pub fn push_spawn(&self, launched: bool) {
+    pub(crate) fn push_spawn(&self, launched: bool) {
         lock(&self.detached_scripted).push_back(launched);
     }
 
     /// The command lines a detached spawn was asked to launch, in order (verbatim)
     /// — separate from [`Self::seen`] so a test can prove the detached path was
     /// taken (ADR-0040).
-    pub fn detached_seen(&self) -> Vec<String> {
+    pub(crate) fn detached_seen(&self) -> Vec<String> {
         lock(&self.detached_seen).clone()
     }
 }
@@ -344,7 +344,7 @@ impl CommandRunner for MockCommands {
 /// A [`Worktrees`] double: succeeds (or fails) creation and records lifecycle.
 /// `Mutex`-backed so the mock is `Sync` for the `in_parallel` fan-out.
 #[derive(Default)]
-pub struct MockWorktrees {
+pub(crate) struct MockWorktrees {
     fail: bool,
     /// The backing store the created copy carries (ADR-0015 §5/§6) — empty by
     /// default (the pre-Slice-2 shape); set via [`MockWorktrees::with_backing_store`]
@@ -356,12 +356,12 @@ pub struct MockWorktrees {
 
 impl MockWorktrees {
     /// A double whose `create` always succeeds.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// A double whose `create` always fails.
-    pub fn failing() -> Self {
+    pub(crate) fn failing() -> Self {
         Self {
             fail: true,
             ..Self::default()
@@ -370,7 +370,7 @@ impl MockWorktrees {
 
     /// A double whose created copies carry `backing_store` (ADR-0015 §5/§6), so a
     /// test can prove `in_worktree` stamps it onto the body's context.
-    pub fn with_backing_store(backing_store: crate::worktree::BackingStore) -> Self {
+    pub(crate) fn with_backing_store(backing_store: crate::worktree::BackingStore) -> Self {
         Self {
             backing_store,
             ..Self::default()
@@ -378,12 +378,12 @@ impl MockWorktrees {
     }
 
     /// The base revisions `create` was asked for, in order.
-    pub fn created(&self) -> Vec<String> {
+    pub(crate) fn created(&self) -> Vec<String> {
         lock(&self.created).clone()
     }
 
     /// How many worktrees were torn down.
-    pub fn teardown_count(&self) -> usize {
+    pub(crate) fn teardown_count(&self) -> usize {
         lock(&self.torn_down).len()
     }
 }
@@ -412,7 +412,7 @@ impl Worktrees for MockWorktrees {
 
 /// One scripted reply from [`FakeClock::wait`].
 #[derive(Debug, Clone, Copy)]
-pub enum Tick {
+pub(crate) enum Tick {
     /// Return [`WaitOutcome::Elapsed`].
     Elapsed,
     /// Return [`WaitOutcome::Interrupted`].
@@ -439,7 +439,7 @@ pub enum Tick {
 /// behind that accumulated across the one-process test binary. A `ParkSwitch` makes
 /// each such worker *releasable* while keeping it "never drains under the graceful
 /// stop" (it still ignores the service stop token).
-pub struct ParkSwitch {
+pub(crate) struct ParkSwitch {
     cancelled: Mutex<bool>,
     woken: Condvar,
 }
@@ -447,7 +447,7 @@ pub struct ParkSwitch {
 impl ParkSwitch {
     /// A fresh, un-cancelled switch.
     #[allow(clippy::new_ret_no_self)] // shared by a test and its clock(s), so always Arc-wrapped
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: Mutex::new(false),
             woken: Condvar::new(),
@@ -455,7 +455,7 @@ impl ParkSwitch {
     }
 
     /// Release every worker parked on this switch: set the flag and wake all waiters.
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         let mut cancelled = lock(&self.cancelled);
         *cancelled = true;
         self.woken.notify_all();
@@ -476,7 +476,7 @@ impl ParkSwitch {
 
 /// A [`Clock`] that returns scripted [`Tick`]s. Exhausted scripts behave like
 /// [`Tick::UntilStop`] so a loop never busy-spins past its script.
-pub struct FakeClock {
+pub(crate) struct FakeClock {
     start: Instant,
     script: Mutex<VecDeque<Tick>>,
     /// Every duration handed to [`Clock::wait`], in call order — the seam a
@@ -496,7 +496,7 @@ impl FakeClock {
     /// [`Tick::Park`] parks on a private switch — harmless for the non-`Park` tests,
     /// which never reach that arm. Use [`FakeClock::parkable`] when a test needs to
     /// release its parked workers.
-    pub fn new(ticks: impl IntoIterator<Item = Tick>) -> Self {
+    pub(crate) fn new(ticks: impl IntoIterator<Item = Tick>) -> Self {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
@@ -508,7 +508,7 @@ impl FakeClock {
     /// A clock whose [`Tick::Park`] workers block on `switch`, so the test that
     /// armed them can release every one at teardown (no leaked threads). All of a
     /// test's parked workers can share one switch.
-    pub fn parkable(ticks: impl IntoIterator<Item = Tick>, switch: Arc<ParkSwitch>) -> Self {
+    pub(crate) fn parkable(ticks: impl IntoIterator<Item = Tick>, switch: Arc<ParkSwitch>) -> Self {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
@@ -519,7 +519,7 @@ impl FakeClock {
 
     /// The durations handed to [`Clock::wait`] so far, in call order (see the
     /// `waits` field).
-    pub fn waits(&self) -> Vec<Duration> {
+    pub(crate) fn waits(&self) -> Vec<Duration> {
         self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -569,7 +569,7 @@ impl Clock for FakeClock {
 /// so a test can prove the schedule's zone was threaded through.
 ///
 /// [`civil_now`]: WallClock::civil_now
-pub struct FakeWallClock {
+pub(crate) struct FakeWallClock {
     times: Mutex<VecDeque<CivilTime>>,
     last: Mutex<CivilTime>,
     seen_tz: Mutex<Vec<String>>,
@@ -578,7 +578,7 @@ pub struct FakeWallClock {
 impl FakeWallClock {
     /// A wall clock driven by `times`, returned one per `civil_now` call (the last
     /// repeating once the script is exhausted). `times` must be non-empty.
-    pub fn new(times: impl IntoIterator<Item = CivilTime>) -> Self {
+    pub(crate) fn new(times: impl IntoIterator<Item = CivilTime>) -> Self {
         let queue: VecDeque<CivilTime> = times.into_iter().collect();
         let last = *queue.back().unwrap_or(&CivilTime {
             year: 2026,
@@ -598,7 +598,7 @@ impl FakeWallClock {
 
     /// The zone names `civil_now` was asked for, in order — proof the schedule's
     /// `tz` was threaded through.
-    pub fn seen_zones(&self) -> Vec<String> {
+    pub(crate) fn seen_zones(&self) -> Vec<String> {
         lock(&self.seen_tz).clone()
     }
 }
@@ -646,7 +646,7 @@ enum WatchStep {
 /// `next_events` a fire-scoped *child* of the run stop (the `[t]` gate wake), so the
 /// arg can no longer be scraped for the run stop — flipping a child never cascades
 /// back up to its parent, so the real stop must be injected here.
-pub struct FakeFsWatch {
+pub(crate) struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
     run_stop: StopToken,
 }
@@ -654,18 +654,18 @@ pub struct FakeFsWatch {
 /// A builder for a [`FakeFsWatch`]'s scripted [`WatchStep`] sequence — reads in test
 /// order (`.events(..).quiet().interrupted()`), one step consumed per `next_events`.
 #[derive(Default)]
-pub struct WatchScript {
+pub(crate) struct WatchScript {
     steps: Vec<WatchStep>,
 }
 
 impl WatchScript {
     /// An empty script.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_events` returns this batch of events immediately.
-    pub fn events(mut self, events: Vec<PathEvent>) -> Self {
+    pub(crate) fn events(mut self, events: Vec<PathEvent>) -> Self {
         self.steps.push(WatchStep::Events(events));
         self
     }
@@ -673,21 +673,21 @@ impl WatchScript {
     /// The next (armed) `next_events` blocks until the debounce child is flipped,
     /// then returns `Interrupted` — i.e. the quiet window elapsed and the trigger
     /// fires.
-    pub fn quiet(mut self) -> Self {
+    pub(crate) fn quiet(mut self) -> Self {
         self.steps.push(WatchStep::Quiet);
         self
     }
 
     /// The next `next_events` returns `Interrupted` immediately (the real stop is
     /// flipped during an idle block).
-    pub fn interrupted(mut self) -> Self {
+    pub(crate) fn interrupted(mut self) -> Self {
         self.steps.push(WatchStep::Interrupted);
         self
     }
 
     /// The next (armed) `next_events` flips the real run stop, then returns
     /// `Interrupted` — a graceful shutdown arriving while a debounce window is open.
-    pub fn stop_then_interrupted(mut self) -> Self {
+    pub(crate) fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(WatchStep::StopThenInterrupted);
         self
     }
@@ -697,7 +697,7 @@ impl FakeFsWatch {
     /// A fake source replaying `script`, one step per `next_events` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip
     /// it). An exhausted script behaves like an idle block that ends on stop.
-    pub fn new(script: WatchScript, run_stop: StopToken) -> Self {
+    pub(crate) fn new(script: WatchScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
@@ -773,7 +773,7 @@ enum DeliveryStep {
 /// fire-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
 /// scraped for the run stop — flipping a child never cascades back up to its parent, so
 /// the real stop must be injected here.
-pub struct FakeWebhookSource {
+pub(crate) struct FakeWebhookSource {
     steps: Mutex<VecDeque<DeliveryStep>>,
     run_stop: StopToken,
 }
@@ -781,38 +781,38 @@ pub struct FakeWebhookSource {
 /// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
 /// test order (`.fired().interrupted()`), one step consumed per `next_delivery`.
 #[derive(Default)]
-pub struct DeliveryScript {
+pub(crate) struct DeliveryScript {
     steps: Vec<DeliveryStep>,
 }
 
 impl DeliveryScript {
     /// An empty script.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_delivery` returns `Fired` immediately (an authenticated request).
-    pub fn fired(mut self) -> Self {
+    pub(crate) fn fired(mut self) -> Self {
         self.steps.push(DeliveryStep::Fired);
         self
     }
 
     /// The next `next_delivery` returns `Interrupted` immediately (the source drains).
-    pub fn interrupted(mut self) -> Self {
+    pub(crate) fn interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::Interrupted);
         self
     }
 
     /// The next `next_delivery` blocks until the wake child is flipped, then returns
     /// `Interrupted` — the idle block a `[t]` force-fire wakes.
-    pub fn blocked(mut self) -> Self {
+    pub(crate) fn blocked(mut self) -> Self {
         self.steps.push(DeliveryStep::Blocked);
         self
     }
 
     /// The next `next_delivery` flips the real run stop, then returns `Interrupted` — a
     /// graceful shutdown arriving while the trigger is blocked on the source.
-    pub fn stop_then_interrupted(mut self) -> Self {
+    pub(crate) fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::StopThenInterrupted);
         self
     }
@@ -822,7 +822,7 @@ impl FakeWebhookSource {
     /// A fake source replaying `script`, one step per `next_delivery` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip it).
     /// An exhausted script behaves like an idle block that ends on stop.
-    pub fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
+    pub(crate) fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
@@ -858,14 +858,14 @@ impl WebhookSource for FakeWebhookSource {
 
 /// A [`SignalSource`] that hands out a fixed number of interrupts, then blocks
 /// forever (so a watcher's extra read parks rather than panicking).
-pub struct ScriptedSignals {
+pub(crate) struct ScriptedSignals {
     remaining: Mutex<usize>,
     idle: Condvar,
 }
 
 impl ScriptedSignals {
     /// A source that yields `count` interrupts, then blocks.
-    pub fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         Self {
             remaining: Mutex::new(count),
             idle: Condvar::new(),
@@ -889,24 +889,24 @@ impl SignalSource for ScriptedSignals {
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
 /// run tokens `kill_group`/`kill_group_now` were asked to cut short.
 #[derive(Default)]
-pub struct MockProcessGroups {
+pub(crate) struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
 }
 
 impl MockProcessGroups {
     /// A double that has not yet been asked to kill anything.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Whether `kill_all` was called at least once.
-    pub fn killed(&self) -> bool {
+    pub(crate) fn killed(&self) -> bool {
         self.kills.load(Ordering::SeqCst) > 0
     }
 
     /// The run tokens `kill_group` was called with, in order.
-    pub fn killed_groups(&self) -> Vec<String> {
+    pub(crate) fn killed_groups(&self) -> Vec<String> {
         self.killed_groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -938,14 +938,14 @@ impl ProcessGroups for MockProcessGroups {
 }
 
 /// A [`StepsRunner`] that counts fires and returns a fixed [`Signal`].
-pub struct CountingRunner {
+pub(crate) struct CountingRunner {
     runs: AtomicUsize,
     reply: Signal,
 }
 
 impl CountingRunner {
     /// A runner that returns [`Signal::Proceed`] on each fire.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             runs: AtomicUsize::new(0),
             reply: Signal::Proceed,
@@ -953,7 +953,7 @@ impl CountingRunner {
     }
 
     /// How many times [`StepsRunner::run_once`] was called.
-    pub fn runs(&self) -> usize {
+    pub(crate) fn runs(&self) -> usize {
         self.runs.load(Ordering::SeqCst)
     }
 }
@@ -985,7 +985,7 @@ impl StepsRunner for CountingRunner {
 /// It also lets a body be marked to **fault** (an `init` fault gates the drive,
 /// §5) by planting a sentinel step, and records the per-run sandbox stack so a
 /// test can confirm `init`/`cleanup` ran under the service sandbox (§7).
-pub struct RecordingRunner {
+pub(crate) struct RecordingRunner {
     /// The tag of each body run, in call order (e.g. `"init"`, `"fire"`, `"cleanup"`).
     seen: Arc<Mutex<Vec<String>>>,
     /// Tags whose run must return [`Signal::Fault`] (e.g. a faulting `init`).
@@ -1000,7 +1000,7 @@ pub struct RecordingRunner {
 
 impl RecordingRunner {
     /// A runner that records every body and never faults.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             seen: Arc::new(Mutex::new(Vec::new())),
             faulting: HashSet::new(),
@@ -1010,7 +1010,7 @@ impl RecordingRunner {
     }
 
     /// A runner where any body tagged `tag` faults when run.
-    pub fn faulting_on(tag: &str) -> Self {
+    pub(crate) fn faulting_on(tag: &str) -> Self {
         let mut faulting = HashSet::new();
         faulting.insert(tag.to_string());
         Self {
@@ -1022,7 +1022,7 @@ impl RecordingRunner {
     /// A runner where the **first** run of a body tagged `tag` faults and every later
     /// one proceeds — the operator's "the dependency was down, now it is fixed" shape,
     /// so a re-arm after an `init` crash can be observed *succeeding*.
-    pub fn faulting_once_on(tag: &str) -> Self {
+    pub(crate) fn faulting_once_on(tag: &str) -> Self {
         let this = Self::new();
         lock(&this.faulting_once).insert(tag.to_string());
         this
@@ -1030,19 +1030,19 @@ impl RecordingRunner {
 
     /// A handle to the ordered tag log (shared with the runner so a test reads it
     /// after the supervisor consumed the runner).
-    pub fn log(&self) -> Arc<Mutex<Vec<String>>> {
+    pub(crate) fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.seen)
     }
 
     /// A handle to the ordered per-run sandbox log.
-    pub fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
+    pub(crate) fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
         Arc::clone(&self.sandboxes)
     }
 
     /// Build a one-step body tagged `tag` (a `run_cmd` whose text is the tag): the
     /// runner reads the tag back from the body so a test can label each lifecycle
     /// block and later assert the order they ran in.
-    pub fn body(tag: &str) -> Vec<Step> {
+    pub(crate) fn body(tag: &str) -> Vec<Step> {
         vec![Step::RunCmd {
             cmd: tag.to_string(),
             timeout: None,
@@ -1090,18 +1090,18 @@ impl StepsRunner for RecordingRunner {
 /// `Mutex`-backed and shared via [`RecordingReporter::events`] so a test reads the
 /// log after the supervisor has consumed the service.
 #[derive(Default)]
-pub struct RecordingReporter {
+pub(crate) struct RecordingReporter {
     events: Arc<Mutex<Vec<String>>>,
 }
 
 impl RecordingReporter {
     /// A fresh recorder.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// A handle to the ordered event log, shared with the recorder.
-    pub fn events(&self) -> Arc<Mutex<Vec<String>>> {
+    pub(crate) fn events(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.events)
     }
 }
@@ -1171,7 +1171,7 @@ impl Reporter for RecordingReporter {
 
 /// Build a minimal [`Agent`] shell named `name` for interpreter tests: a generic
 /// test worker kind, the default deadline, and no vendor settings.
-pub fn agent(name: &str) -> Agent {
+pub(crate) fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_string(),
         namespace: String::new(),

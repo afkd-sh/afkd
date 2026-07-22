@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 /// cross-crate contract now — the interpreter binds a step's operands, the runner
 /// binds `work_dir` and the `env` baseline, and the sandbox composer binds a policy
 /// path — all through the one primitive below.
-pub const RUN_INJECTED_ENV: [&str; 3] =
+pub(crate) const RUN_INJECTED_ENV: [&str; 3] =
     ["AFKD_SCRATCH_DIR", "AFKD_INSTANCE", "AFKD_INSTANCE_COUNT"];
 
 /// The opening token of an `@{env:NAME}` reference as it survives the const pass.

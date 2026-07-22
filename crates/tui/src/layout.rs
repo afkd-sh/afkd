@@ -26,7 +26,7 @@ use crate::treeview::{Connector, Guide};
 /// different sets. `COLUMN_ORDER` is the render order; the shell decides which columns
 /// are visible at a given terminal width (`visible_columns`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Column {
+pub(crate) enum Column {
     /// The service name (plus its reconcile sigil): the lone flex sink (fills the
     /// leftover width; ADR-0070).
     Service,
@@ -137,7 +137,7 @@ impl Column {
     /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
     /// `afkd`, and the spelled `orphan` config-state word (footer/help/info) stay
     /// lowercase.
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Column::State => "State",
             Column::Service => "Service",
@@ -338,7 +338,7 @@ pub enum HeaderStatus {
 /// equal the widths the shell draws (the `tree_row_line` discipline — measure the very spans
 /// you draw).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeaderPlan {
+pub(crate) struct HeaderPlan {
     /// `afkd <version> · ` — the always-present identity prefix (plain).
     pub prefix: String,
     /// `top <client> · ` on skew, else `None` (dim `skew_style`).
@@ -357,7 +357,7 @@ pub struct HeaderPlan {
 
 /// The minimum gap between the two header clusters: they "collide" (triggering the next shed
 /// step) when the pad would drop below one space.
-pub const HEADER_MIN_GAP: usize = 1;
+pub(crate) const HEADER_MIN_GAP: usize = 1;
 
 /// Plan the split title bar at `width`: assemble both clusters, then shed whole telemetry
 /// segments — in order **tok → non-default target → cost → collapse `· M down`** — until the
@@ -365,7 +365,7 @@ pub const HEADER_MIN_GAP: usize = 1;
 /// (the irreducible identity + state + `N up` core, left to clip at the edge — "identity
 /// last"). The pad is `width − left − right`, so the shell's right cluster lands on the pane
 /// edge exactly and cannot overwrite the left.
-pub fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
+pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
     let prefix = format!("afkd {} · ", h.version);

@@ -117,7 +117,7 @@ impl Badge {
     /// (`Starting`/`Idle`/`Busy`/`Stopping`) count toward the header's `up N/total`
     /// tally, while the terminal / not-running states (`Stopped`/`Crashed`) do not. The
     /// single source of the alive ⟹ up split `layout.rs` reads.
-    pub fn is_alive(self) -> bool {
+    pub(crate) fn is_alive(self) -> bool {
         matches!(
             self,
             Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping
@@ -911,7 +911,7 @@ impl Filter {
     }
 
     /// Whether the filter is mid-typing (the shell routes keystrokes to it).
-    pub fn is_typing(&self) -> bool {
+    pub(crate) fn is_typing(&self) -> bool {
         matches!(self, Filter::Typing(_))
     }
 
@@ -996,7 +996,7 @@ pub enum ViewMode {
 impl ViewMode {
     /// The service being logged, if the run view is open (either pane focused) — the log
     /// pane renders regardless of focus, so this resolves for either [`Pane`].
-    pub fn log_service(&self) -> Option<&str> {
+    pub(crate) fn log_service(&self) -> Option<&str> {
         match self {
             ViewMode::Run { service, .. } => Some(service.as_str()),
             ViewMode::List | ViewMode::Info { .. } => None,
@@ -1005,7 +1005,7 @@ impl ViewMode {
 
     /// Whether the **log pane** is focused in the run view — the pane-focus predicate the
     /// `Log*` nav guards read (retargeted from the old standalone-view predicate, ADR-0071).
-    pub fn is_log(&self) -> bool {
+    pub(crate) fn is_log(&self) -> bool {
         matches!(
             self,
             ViewMode::Run {
@@ -1016,7 +1016,7 @@ impl ViewMode {
     }
 
     /// The service being detailed, if in the info view (ADR-0030).
-    pub fn info_service(&self) -> Option<&str> {
+    pub(crate) fn info_service(&self) -> Option<&str> {
         match self {
             ViewMode::Info { service } => Some(service.as_str()),
             ViewMode::List | ViewMode::Run { .. } => None,
@@ -1024,14 +1024,14 @@ impl ViewMode {
     }
 
     /// Whether the info view is active (ADR-0030).
-    pub fn is_info(&self) -> bool {
+    pub(crate) fn is_info(&self) -> bool {
         matches!(self, ViewMode::Info { .. })
     }
 
     /// The service whose run tree is shown, if the run view is open (either pane focused) —
     /// the tree pane renders regardless of focus, so this resolves for either [`Pane`]
     /// (intentionally diverging from [`is_tree`](Self::is_tree), which is focus-scoped).
-    pub fn tree_service(&self) -> Option<&str> {
+    pub(crate) fn tree_service(&self) -> Option<&str> {
         match self {
             ViewMode::Run { service, .. } => Some(service.as_str()),
             ViewMode::List | ViewMode::Info { .. } => None,
@@ -1040,7 +1040,7 @@ impl ViewMode {
 
     /// Whether the **tree pane** is focused in the run view — the pane-focus predicate the
     /// `Tree*` nav guards read (retargeted from the old standalone-view predicate, ADR-0071).
-    pub fn is_tree(&self) -> bool {
+    pub(crate) fn is_tree(&self) -> bool {
         matches!(
             self,
             ViewMode::Run {
@@ -1052,12 +1052,12 @@ impl ViewMode {
 
     /// Whether the combined run view is open, regardless of which [`Pane`] is focused
     /// (ADR-0071) — the draw dispatch reads this to route to the split renderer.
-    pub fn is_run(&self) -> bool {
+    pub(crate) fn is_run(&self) -> bool {
         matches!(self, ViewMode::Run { .. })
     }
 
     /// The focused [`Pane`] when the run view is open, else `None` (ADR-0071).
-    pub fn run_focus(&self) -> Option<Pane> {
+    pub(crate) fn run_focus(&self) -> Option<Pane> {
         match self {
             ViewMode::Run { focus, .. } => Some(*focus),
             ViewMode::List | ViewMode::Info { .. } => None,
@@ -1074,7 +1074,7 @@ impl ViewMode {
 /// derived from this against a line count + viewport height (see [`crate::logview`]),
 /// so it is unit-tested without a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LogScroll {
+pub(crate) enum LogScroll {
     /// Auto-scrolling to the bottom as new lines arrive (`f`/`G`, the fresh-log
     /// default). A scroll-up disengages it into [`Frozen`](LogScroll::Frozen).
     Following,
@@ -1097,7 +1097,7 @@ impl Default for LogScroll {
 
 impl LogScroll {
     /// Whether the view is following (tailing) the live bottom.
-    pub fn is_following(&self) -> bool {
+    pub(crate) fn is_following(&self) -> bool {
         matches!(self, LogScroll::Following)
     }
 
@@ -1112,7 +1112,7 @@ impl LogScroll {
     /// `viewport` height. While **following**, this pins to the bottom (`max_top`) so
     /// new lines stay in view; while **frozen** it is the stored offset clamped into
     /// range.
-    pub fn top_line(&self, lines: usize, viewport: usize) -> usize {
+    pub(crate) fn top_line(&self, lines: usize, viewport: usize) -> usize {
         let max = Self::max_top(lines, viewport);
         match self {
             LogScroll::Following => max,
@@ -1195,7 +1195,7 @@ impl LogScroll {
 /// resolution + clamp math live on the model (they read the flattened walk), so this
 /// carries only the discriminant plus the frozen offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TreeScroll {
+pub(crate) enum TreeScroll {
     /// Auto-scrolling to keep the live frontier in view as nodes open (`f`/`G`, the
     /// fresh-tree default). A manual cursor move disengages it into
     /// [`Frozen`](TreeScroll::Frozen).
@@ -1222,7 +1222,7 @@ impl Default for TreeScroll {
 
 impl TreeScroll {
     /// Whether the view is following (tracking) the live frontier.
-    pub fn is_following(&self) -> bool {
+    pub(crate) fn is_following(&self) -> bool {
         matches!(self, TreeScroll::Following)
     }
 }
@@ -1568,12 +1568,12 @@ impl UiState {
     }
 
     /// The log view's scroll/follow state (ADR-0027).
-    pub fn log_scroll(&self) -> &LogScroll {
+    pub(crate) fn log_scroll(&self) -> &LogScroll {
         &self.log_scroll
     }
 
     /// The run-tree view's scroll/follow state (ADR-0068).
-    pub fn tree_scroll(&self) -> &TreeScroll {
+    pub(crate) fn tree_scroll(&self) -> &TreeScroll {
         &self.tree_scroll
     }
 
@@ -1970,12 +1970,12 @@ impl DashboardModel {
     }
 
     /// Toggle the `?` help overlay (`?`): open it from any base view, or close it again.
-    pub fn toggle_help(&mut self) {
+    pub(crate) fn toggle_help(&mut self) {
         self.ui.help_open = !self.ui.help_open;
     }
 
     /// Close the `?` help overlay (`Esc`); a no-op when it is not open.
-    pub fn close_help(&mut self) {
+    pub(crate) fn close_help(&mut self) {
         self.ui.help_open = false;
     }
 
@@ -1990,7 +1990,7 @@ impl DashboardModel {
     /// Whether the overview renders flat (no group headers, fully-qualified names) rather
     /// than as the grouped tree — the [`FlatToggle`](UiIntent::FlatToggle) state. Read by the
     /// footer and the `?` legend so both name the verb the key would do *next*.
-    pub fn is_flat(&self) -> bool {
+    pub(crate) fn is_flat(&self) -> bool {
         self.ui.flat
     }
 
@@ -2038,7 +2038,7 @@ impl DashboardModel {
     /// `FireOk`/`FireFailed` fold clears `in_flight_since`, so the count falls without any
     /// new engine event. Idle/stopped/starting services (and an idle service merely
     /// *stopping* with no live fire) have no in-flight fire and are excluded.
-    pub fn in_flight_count(&self) -> usize {
+    pub(crate) fn in_flight_count(&self) -> usize {
         self.cards.iter().filter(|c| c.is_in_flight()).count()
     }
 
@@ -2346,7 +2346,7 @@ impl DashboardModel {
     /// against the rows as they are *right now* (`0` for an empty set). The single
     /// selection accessor external callers (layout/footer) route through; the resolution
     /// rule lives in [`resolve_selection`](Self::resolve_selection).
-    pub fn selected_index(&self) -> usize {
+    pub(crate) fn selected_index(&self) -> usize {
         self.resolve_selection(&self.visible_rows())
     }
 
@@ -2483,7 +2483,7 @@ impl DashboardModel {
     /// each frame so the pure scroll math (in [`apply_intent`](Self::apply_intent))
     /// clamps against the real height (ADR-0027). The model holds no terminal; this is
     /// the data hand-off, exactly as `now` is passed to the layout.
-    pub fn set_log_viewport(&mut self, height: usize) {
+    pub(crate) fn set_log_viewport(&mut self, height: usize) {
         self.ui.log_viewport = height;
     }
 
@@ -2492,7 +2492,7 @@ impl DashboardModel {
     /// so the physical-row eviction math in [`apply_log`](Self::apply_log) knows the
     /// render width (ADR-0042). The model holds no terminal; this is the data hand-off,
     /// exactly as the viewport height is.
-    pub fn set_log_content_width(&mut self, width: usize) {
+    pub(crate) fn set_log_content_width(&mut self, width: usize) {
         self.ui.log_content_width = width;
     }
 
@@ -2507,13 +2507,13 @@ impl DashboardModel {
     /// activity-peek renderer budgets each full-width line against the region the overpaint fills
     /// (the list twin of [`set_log_content_width`](Self::set_log_content_width)). The model holds
     /// no terminal; this is the data hand-off.
-    pub fn set_list_content_width(&mut self, width: usize) {
+    pub(crate) fn set_list_content_width(&mut self, width: usize) {
         self.ui.list_content_width = width;
     }
 
     /// The last list-view full content width the shell stamped (`0` before the first draw). The
     /// activity-peek layout reads this; exposed for the shell's frame geometry tests.
-    pub fn list_content_width(&self) -> usize {
+    pub(crate) fn list_content_width(&self) -> usize {
         self.ui.list_content_width
     }
 
@@ -2522,7 +2522,7 @@ impl DashboardModel {
     /// renderer measures a **running** node's ticking TOOK against a fresh `now` — the list
     /// twin of `draw_tree`'s `tree_now` hand-off. The model holds no clock; this is the data
     /// hand-off that keeps the pure core deterministic.
-    pub fn set_civil_now(&mut self, now: StampTime) {
+    pub(crate) fn set_civil_now(&mut self, now: StampTime) {
         self.ui.list_civil_now = Some(now);
     }
 
@@ -2547,19 +2547,19 @@ impl DashboardModel {
     }
 
     /// The focused [`Pane`] when the run view is open, else `None` (ADR-0071).
-    pub fn run_focus(&self) -> Option<Pane> {
+    pub(crate) fn run_focus(&self) -> Option<Pane> {
         self.ui.view.run_focus()
     }
 
     /// Whether the run view's focused pane is maximized/zoomed to full body height (ADR-0071
     /// slice B). The shell reads this to route the split geometry + footer + render to full-vs-
     /// half. Always `false` outside the run view (the flag is reset on every (re)enter).
-    pub fn run_maximized(&self) -> bool {
+    pub(crate) fn run_maximized(&self) -> bool {
         self.ui.view.is_run() && self.ui.run_maximized
     }
 
     /// The card whose log is currently shown, if in the log view (ADR-0027).
-    pub fn log_card(&self) -> Option<&CardModel> {
+    pub(crate) fn log_card(&self) -> Option<&CardModel> {
         let service = self.ui.view.log_service()?;
         self.cards.iter().find(|c| c.name == service)
     }
@@ -2571,7 +2571,7 @@ impl DashboardModel {
     }
 
     /// The card whose detail is currently shown, if in the info view (ADR-0030).
-    pub fn info_card(&self) -> Option<&CardModel> {
+    pub(crate) fn info_card(&self) -> Option<&CardModel> {
         let service = self.ui.view.info_service()?;
         self.cards.iter().find(|c| c.name == service)
     }
@@ -2584,7 +2584,7 @@ impl DashboardModel {
     }
 
     /// The card whose run tree is currently shown, if in the tree view (ADR-0068).
-    pub fn tree_card(&self) -> Option<&CardModel> {
+    pub(crate) fn tree_card(&self) -> Option<&CardModel> {
         let service = self.ui.view.tree_service()?;
         self.cards.iter().find(|c| c.name == service)
     }
@@ -2593,14 +2593,14 @@ impl DashboardModel {
     /// honouring the per-kind collapse default + user overrides + cursor. The cursor
     /// navigation (move/collapse/expand, re-settle) walks these — body rows are never
     /// selectable (decision 5). Empty outside the tree view / for an unknown service.
-    pub fn tree_node_rows(&self) -> Vec<TreeRow> {
+    pub(crate) fn tree_node_rows(&self) -> Vec<TreeRow> {
         self.tree_card().map_or_else(Vec::new, |card| {
             treeview::flatten(&card.trace, &self.ui.tree_overrides, self.ui.tree_cursor)
         })
     }
 
     /// Empty outside the tree view / for an unknown service.
-    pub fn tree_rows(&self) -> Vec<treeview::TreeVisibleRow> {
+    pub(crate) fn tree_rows(&self) -> Vec<treeview::TreeVisibleRow> {
         self.tree_card().map_or_else(Vec::new, |card| {
             treeview::with_bodies(
                 self.tree_node_rows(),
@@ -2617,7 +2617,7 @@ impl DashboardModel {
     /// current frontier row — so the growing edge stays in view with no keypress.
     ///
     /// [`reveal`]: crate::treeview::reveal
-    pub fn tree_scroll_top(&self) -> usize {
+    pub(crate) fn tree_scroll_top(&self) -> usize {
         match &self.ui.tree_scroll {
             TreeScroll::Frozen { top } => *top,
             TreeScroll::Following => {
@@ -2680,7 +2680,7 @@ impl DashboardModel {
     /// Stamp the run-tree view's viewport height (visible rows), called by the shell each
     /// frame so the cursor re-clamp math has the real height (ADR-0068) — the tree twin of
     /// [`set_log_viewport`](Self::set_log_viewport).
-    pub fn set_tree_viewport(&mut self, height: usize) {
+    pub(crate) fn set_tree_viewport(&mut self, height: usize) {
         self.ui.tree_viewport = height;
     }
 
@@ -3085,7 +3085,7 @@ impl DashboardModel {
     /// ([`log_view`](crate::logview::log_view)) and the scroll clamp
     /// ([`log_line_count`](Self::log_line_count)) read, so they can never count different
     /// physical-row spaces. Live off the cursor, so a cursor move re-scopes with no extra state.
-    pub fn log_scope_node(&self) -> Option<u64> {
+    pub(crate) fn log_scope_node(&self) -> Option<u64> {
         (self.ui.view.is_run() && self.ui.log_scoped)
             .then_some(self.ui.tree_cursor)
             .flatten()
@@ -3096,7 +3096,7 @@ impl DashboardModel {
     /// the peek render — or `None` when unscoped / the cursor node is gone from the trace. Feeds
     /// [`LogView::scope`](crate::logview::LogView), which the shell composes into the `Log ·
     /// <node>` pane title.
-    pub fn log_scope_label(&self) -> Option<String> {
+    pub(crate) fn log_scope_label(&self) -> Option<String> {
         let id = self.log_scope_node()?;
         let node = self.log_card()?.trace.get(id)?;
         Some(treeview::node_line(node))

@@ -1133,11 +1133,11 @@ mod gen {
 
     /// A service's `work_dir`. **Absolute**, which is what `validate` demands of the key
     /// once it is declared (`reject_relative_service_work_dir`).
-    pub const WORK_DIRS: [&str; 3] = ["/w0", "/w1", "/w2"];
+    pub(crate) const WORK_DIRS: [&str; 3] = ["/w0", "/w1", "/w2"];
 
     /// An agent's `timeout`. Typed as a `Duration` by the loader, so these are three
     /// distinct *values*, not three spellings of one.
-    pub const TIMEOUTS: [&str; 3] = ["1m", "2m", "3m"];
+    pub(crate) const TIMEOUTS: [&str; 3] = ["1m", "2m", "3m"];
 
     /// A trigger kind and the settings key that rides it — a `fswatch` never spells `every`.
     /// Both keys take a duration scalar, so [`TRIGGER_VALUES`] is shared between them.
@@ -1145,19 +1145,19 @@ mod gen {
     /// The loader validates neither: the core is vendor-blind (ADR-0006 §5), the per-kind
     /// key whitelists belong to the app's trigger factories, and this matrix builds no
     /// trigger. Should that ever change, `trigger_kind` breaks loudly in `load_src`.
-    pub const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("fswatch", "debounce")];
+    pub(crate) const TRIGGERS: [(&str, &str); 2] = [("interval", "every"), ("fswatch", "debounce")];
 
     /// A trigger setting's value: a duration its provider **declares**, so the reload
     /// compares it by value. `an_undeclared_key_that_looks_like_a_duration_still_drifts` is
     /// what keeps an *undeclared* look-alike drifting.
-    pub const TRIGGER_VALUES: [&str; 3] = ["1m", "5m", "10m"];
+    pub(crate) const TRIGGER_VALUES: [&str; 3] = ["1m", "5m", "10m"];
 
     /// Rewrite a compact duration (`1m`) as whole milliseconds (`60000ms`), or leave it as
     /// written. The renderer's spelling choice for every duration-typed value: an agent's
     /// `timeout` and a trigger's declared setting, under [`Style::duration_millis`] and (for
     /// the trigger) [`Mutation::TriggerSettingRespelled`]. Every [`TIMEOUTS`]/[`TRIGGER_VALUES`]
     /// entry differs textually between the two forms, so respelling is always a byte edit.
-    pub fn spell_duration(compact: &str, as_millis: bool) -> String {
+    pub(crate) fn spell_duration(compact: &str, as_millis: bool) -> String {
         if !as_millis {
             return compact.to_string();
         }
@@ -1178,17 +1178,17 @@ mod gen {
 
     /// An agent's `worker <kind>`: an opaque routing token the core stores and never
     /// interprets (ADR-0006 §5), so a second kind loads exactly as `claude` does.
-    pub const WORKER_KINDS: [&str; 2] = ["claude", "test-worker"];
+    pub(crate) const WORKER_KINDS: [&str; 2] = ["claude", "test-worker"];
 
     /// The skill pool, one wider than the longest list [`normalize`] leaves on an agent, so
     /// `skill_added` always has somewhere to go. Four, so the lists it leaves are two *or
     /// three* long: `skill_reordered`'s `swap(0, 1)` must be shown to be a reorder rather
     /// than a reverse. `props::arb_agent` draws up to pool-many indices, and `normalize`
     /// clamps.
-    pub const SKILLS: [&str; 4] = ["sk0", "sk1", "sk2", "sk3"];
+    pub(crate) const SKILLS: [&str; 4] = ["sk0", "sk1", "sk2", "sk3"];
 
     /// A body text no generated step ever spells, so appending it is always an edit.
-    pub const MARKER: &str = "mutation-marker";
+    pub(crate) const MARKER: &str = "mutation-marker";
 
     /// The terminal `run_cmd` [`normalize`] appends to every service body. No generated
     /// command can spell it (`props::word` is `[a-z]{1,5}`), so a body's last two steps
@@ -1198,7 +1198,7 @@ mod gen {
 
     /// A step that names at most one shared resource.
     #[derive(Debug, Clone)]
-    pub enum GenLeaf {
+    pub(crate) enum GenLeaf {
         /// `run_cmd "<text>[ @{Ck}]"` — the optional const reference is spliced in.
         Cmd {
             text: String,
@@ -1219,7 +1219,7 @@ mod gen {
     /// `Guarded` holds *both* `if` arms: an empty `else_body` renders as a bare `if`, so
     /// both `Step::If` shapes are generated.
     #[derive(Debug, Clone)]
-    pub enum GenStep {
+    pub(crate) enum GenStep {
         Leaf(GenLeaf),
         /// `in_sandbox sb<i> { … }` — the one wrapper that names a shared resource.
         Sandboxed(usize, Vec<GenStep>),
@@ -1238,7 +1238,7 @@ mod gen {
     impl GenStep {
         /// The config keyword this step renders as, or `None` for a leaf. Names the
         /// wrapper kinds the shape assertions count.
-        pub fn wrapper_kind(&self) -> Option<&'static str> {
+        pub(crate) fn wrapper_kind(&self) -> Option<&'static str> {
             match self {
                 GenStep::Leaf(_) => None,
                 GenStep::Sandboxed(_, _) => Some("in_sandbox"),
@@ -1265,13 +1265,13 @@ mod gen {
     }
 
     #[derive(Debug, Clone)]
-    pub struct GenSandbox {
+    pub(crate) struct GenSandbox {
         pub net: usize,
         pub const_ref: Option<usize>,
     }
 
     #[derive(Debug, Clone)]
-    pub struct GenAgent {
+    pub(crate) struct GenAgent {
         /// Index into [`WORKER_KINDS`].
         pub worker_kind: usize,
         /// Index into [`TIMEOUTS`].
@@ -1285,7 +1285,7 @@ mod gen {
     /// A service's `trigger <kind> { <key> <value> }`. The settings key rides the kind, so
     /// `trigger_kind` moves both and `trigger_setting` moves only the value.
     #[derive(Debug, Clone)]
-    pub struct GenTrigger {
+    pub(crate) struct GenTrigger {
         /// Index into [`TRIGGERS`] — the kind *and* its settings key.
         pub kind: usize,
         /// Index into [`TRIGGER_VALUES`].
@@ -1299,7 +1299,7 @@ mod gen {
     }
 
     #[derive(Debug, Clone)]
-    pub struct GenService {
+    pub(crate) struct GenService {
         /// Index into [`WORK_DIRS`].
         pub work_dir: usize,
         pub autostart: bool,
@@ -1316,7 +1316,7 @@ mod gen {
     }
 
     #[derive(Debug, Clone)]
-    pub struct GenConfig {
+    pub(crate) struct GenConfig {
         pub consts: Vec<String>,
         pub sandboxes: Vec<GenSandbox>,
         pub agents: Vec<GenAgent>,
@@ -1339,7 +1339,7 @@ mod gen {
     /// [`rotate`]: Style::rotate
     /// [`duration_millis`]: Style::duration_millis
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Style {
+    pub(crate) struct Style {
         /// Spaces per nesting level, `0..4`.
         pub indent: usize,
         /// Terminate a value-terminated statement with `;` as well as a newline.
@@ -1376,7 +1376,7 @@ mod gen {
 
     /// Where a rendered file carries its comments.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Comments {
+    pub(crate) enum Comments {
         None,
         /// One `# a note` line above every definition.
         Above,
@@ -1391,7 +1391,7 @@ mod gen {
 
     /// How a reference to `const C<k>` is spelled at its use sites.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ConstForm {
+    pub(crate) enum ConstForm {
         /// `@{Ck}`, interpolated into the surrounding string.
         Braced,
         /// A bare `@Ck` at the one site that can take it — an agent's `model`. A bare
@@ -1408,7 +1408,7 @@ mod gen {
     /// The order the definition groups are written in. **Across** kinds only: within a
     /// kind the order never moves, so `Config`'s per-kind vectors are identical either way.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Order {
+    pub(crate) enum Order {
         /// Every const, then every sandbox, agent, workflow, service.
         Source,
         /// Round-robin across the five groups, so a workflow sits between an agent and a
@@ -1418,7 +1418,7 @@ mod gen {
 
     /// Whether the definitions live in one file or are split across two `include`s.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Files {
+    pub(crate) enum Files {
         Single,
         /// Two contiguous chunks moved into `p1.conf`/`p2.conf`, each replaced in the root
         /// by an `include` at its own position.
@@ -1456,7 +1456,7 @@ mod gen {
     /// - [`render`] emits each workflow definition once and never inlines a call, and no
     ///   load-time walker follows `run_workflow` edges, so a cyclic config loads. Forward
     ///   and backward references both already parse (see the hand tests above).
-    pub fn normalize(cfg: &mut GenConfig) {
+    pub(crate) fn normalize(cfg: &mut GenConfig) {
         // Invariant 1. The strategy draws `2..4`; a hand-built graph with fewer is repaired.
         while cfg.sandboxes.len() < 2 {
             cfg.sandboxes.push(GenSandbox {
@@ -1741,7 +1741,7 @@ mod gen {
     }
 
     /// The root file of every render; `render`'s first entry, as [`super::load_files`] wants.
-    pub const ROOT_FILE: &str = "afkd.conf";
+    pub(crate) const ROOT_FILE: &str = "afkd.conf";
 
     /// Write `cfg` out in the given `style`, as a **file set** — `files[0]` is the root.
     ///
@@ -1750,7 +1750,7 @@ mod gen {
     /// renderings describe the same services reaching the same definitions, and eleven of
     /// the thirteen axes describe the very same [`Config`](afkd_config::Config) (the twelfth,
     /// [`Style::duration_millis`], one canonicalization away from it).
-    pub fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
+    pub(crate) fn render(cfg: &GenConfig, st: &Style) -> Vec<(String, String)> {
         split_files(definitions(cfg, st), st)
             .into_iter()
             .map(|(name, defs)| (name, decorate(&emit_file(&defs, st), st)))
@@ -1985,7 +1985,7 @@ mod gen {
     /// Everything a service reaches, walked over the **generated** edges — never over
     /// the loaded model, and never through the code under test.
     #[derive(Default)]
-    pub struct Reach {
+    pub(crate) struct Reach {
         pub agents: HashSet<usize>,
         pub workflows: HashSet<usize>,
         pub sandboxes: HashSet<usize>,
@@ -1996,7 +1996,7 @@ mod gen {
     /// `env` values are literals, `work_dir` is a path, trigger settings are opaque scalars,
     /// and an agent's `timeout`/`skills`/`worker_kind` hang off an agent already reached by
     /// its `run_agent` — so the walk below reads exactly what it always did.
-    pub fn reach_of(cfg: &GenConfig, si: usize) -> Reach {
+    pub(crate) fn reach_of(cfg: &GenConfig, si: usize) -> Reach {
         let mut r = Reach::default();
         if let Some(sb) = cfg.services[si].sandbox_key {
             add_sandbox(cfg, sb, &mut r);
@@ -2075,7 +2075,7 @@ mod gen {
     /// Every root-to-leaf chain of nested wrapper kinds, over both workflow and service
     /// bodies. `[["times", "in_env"]]` means one leaf sits inside an `in_env` inside a
     /// `times`; a leaf at the top level of a body contributes no chain.
-    pub fn chains(cfg: &GenConfig) -> Vec<Vec<&'static str>> {
+    pub(crate) fn chains(cfg: &GenConfig) -> Vec<Vec<&'static str>> {
         let mut out = Vec::new();
         let bodies = cfg
             .workflows
@@ -2137,7 +2137,7 @@ mod gen {
     }
 
     /// Some workflow calls itself, directly or through a chain of others.
-    pub fn has_workflow_cycle(cfg: &GenConfig) -> bool {
+    pub(crate) fn has_workflow_cycle(cfg: &GenConfig) -> bool {
         let edges = workflow_edges(cfg);
         (0..edges.len()).any(|start| {
             let mut stack: Vec<usize> = edges[start].iter().copied().collect();
@@ -2157,7 +2157,7 @@ mod gen {
     /// Two **distinct workflows**, both reachable from some service, both calling a third:
     /// `wf<i> → wf<k> ← wf<j>`. A self-call is not a caller, and a service is not a caller
     /// — a service-level fan-out is not what "diamond" means here.
-    pub fn has_workflow_diamond(cfg: &GenConfig) -> bool {
+    pub(crate) fn has_workflow_diamond(cfg: &GenConfig) -> bool {
         let edges = workflow_edges(cfg);
         let reached = reached_workflows(cfg);
         (0..edges.len()).any(|k| {
@@ -2172,29 +2172,29 @@ mod gen {
 
     /// The name of every [`Mutation`] op. One place, so [`OPS`], the `surface` coverage
     /// table and `props::arb_mutation`'s uniform draw cannot drift apart.
-    pub mod ops {
-        pub const SERVICE_BODY: &str = "service_body";
-        pub const AGENT_SETTING: &str = "agent_setting";
-        pub const WORKFLOW_BODY: &str = "workflow_body";
-        pub const SANDBOX_POLICY: &str = "sandbox_policy";
-        pub const CONST_VALUE: &str = "const_value";
-        pub const TRIGGER_KIND: &str = "trigger_kind";
-        pub const TRIGGER_SETTING: &str = "trigger_setting";
-        pub const TRIGGER_SETTING_RESPELLED: &str = "trigger_setting_respelled";
-        pub const WORK_DIR: &str = "work_dir";
-        pub const AUTOSTART: &str = "autostart";
-        pub const PERSIST_RUNS: &str = "persist_runs";
-        pub const ENV_VALUE: &str = "env_value";
-        pub const ENV_ADDED: &str = "env_added";
-        pub const ENV_REMOVED: &str = "env_removed";
-        pub const SANDBOX_KEY: &str = "sandbox_key";
-        pub const STEP_REORDERED: &str = "step_reordered";
-        pub const STEP_DELETED: &str = "step_deleted";
-        pub const AGENT_TIMEOUT: &str = "agent_timeout";
-        pub const AGENT_WORKER_KIND: &str = "agent_worker_kind";
-        pub const SKILL_ADDED: &str = "skill_added";
-        pub const SKILL_REMOVED: &str = "skill_removed";
-        pub const SKILL_REORDERED: &str = "skill_reordered";
+    pub(crate) mod ops {
+        pub(crate) const SERVICE_BODY: &str = "service_body";
+        pub(crate) const AGENT_SETTING: &str = "agent_setting";
+        pub(crate) const WORKFLOW_BODY: &str = "workflow_body";
+        pub(crate) const SANDBOX_POLICY: &str = "sandbox_policy";
+        pub(crate) const CONST_VALUE: &str = "const_value";
+        pub(crate) const TRIGGER_KIND: &str = "trigger_kind";
+        pub(crate) const TRIGGER_SETTING: &str = "trigger_setting";
+        pub(crate) const TRIGGER_SETTING_RESPELLED: &str = "trigger_setting_respelled";
+        pub(crate) const WORK_DIR: &str = "work_dir";
+        pub(crate) const AUTOSTART: &str = "autostart";
+        pub(crate) const PERSIST_RUNS: &str = "persist_runs";
+        pub(crate) const ENV_VALUE: &str = "env_value";
+        pub(crate) const ENV_ADDED: &str = "env_added";
+        pub(crate) const ENV_REMOVED: &str = "env_removed";
+        pub(crate) const SANDBOX_KEY: &str = "sandbox_key";
+        pub(crate) const STEP_REORDERED: &str = "step_reordered";
+        pub(crate) const STEP_DELETED: &str = "step_deleted";
+        pub(crate) const AGENT_TIMEOUT: &str = "agent_timeout";
+        pub(crate) const AGENT_WORKER_KIND: &str = "agent_worker_kind";
+        pub(crate) const SKILL_ADDED: &str = "skill_added";
+        pub(crate) const SKILL_REMOVED: &str = "skill_removed";
+        pub(crate) const SKILL_REORDERED: &str = "skill_reordered";
     }
 
     /// Every op, in [`Mutation::all_ops`] order.
@@ -2205,7 +2205,7 @@ mod gen {
     /// Widening the alphabet at a fixed case count dilutes the sample by exactly that much;
     /// the deep-fuzz CI job dials `PROPTEST_CASES` up without a source edit.
     /// `props::draws_per_op_matches_the_configured_case_count` keeps that number honest.
-    pub const OPS: [&str; 22] = [
+    pub(crate) const OPS: [&str; 22] = [
         ops::SERVICE_BODY,
         ops::AGENT_SETTING,
         ops::WORKFLOW_BODY,
@@ -2237,7 +2237,7 @@ mod gen {
     /// to introduce. Which model field each op moves — and which fields no op moves, with
     /// the reason — is the compile-time contract in [`super::surface`].
     #[derive(Debug, Clone)]
-    pub enum Mutation {
+    pub(crate) enum Mutation {
         // Whole-definition edits.
         ServiceBody(usize),
         AgentSetting(usize),
@@ -2283,7 +2283,7 @@ mod gen {
         /// The op's name, as [`OPS`] spells it. Exhaustive, with no `_` arm, so a new variant
         /// does not compile until it is named — and `props::every_mutation_op_is_drawn` then
         /// fails until it is also listed and drawn.
-        pub fn name(&self) -> &'static str {
+        pub(crate) fn name(&self) -> &'static str {
             match self {
                 Mutation::ServiceBody(_) => ops::SERVICE_BODY,
                 Mutation::AgentSetting(_) => ops::AGENT_SETTING,
@@ -2313,7 +2313,7 @@ mod gen {
         /// One instance of **every** op, all aimed at index `i` — the single source both
         /// `props::arb_mutation` and the census tests draw from, so no op can be forgotten
         /// by one and remembered by the other.
-        pub fn all_ops(i: usize) -> Vec<Mutation> {
+        pub(crate) fn all_ops(i: usize) -> Vec<Mutation> {
             vec![
                 Mutation::ServiceBody(i),
                 Mutation::AgentSetting(i),
@@ -2346,7 +2346,7 @@ mod gen {
         /// drawn alongside it, so every variant needs an arm against the collection it
         /// addresses — [`apply`](Self::apply) indexes that collection directly. The match has
         /// no `_` arm, so the compiler asks for one.
-        pub fn normalize(&mut self, cfg: &GenConfig) {
+        pub(crate) fn normalize(&mut self, cfg: &GenConfig) {
             let (services, agents) = (cfg.services.len(), cfg.agents.len());
             match self {
                 Mutation::ServiceBody(i)
@@ -2379,7 +2379,7 @@ mod gen {
         /// swapped pair) — on any graph [`normalize`] has seen, which is what its four
         /// invariants buy and what `props::every_mutation_op_actually_edits_the_config`
         /// proves, along with which of the edits are *semantic*.
-        pub fn apply(&self, cfg: &GenConfig) -> GenConfig {
+        pub(crate) fn apply(&self, cfg: &GenConfig) -> GenConfig {
             let mut out = cfg.clone();
             let marker = GenStep::Leaf(GenLeaf::Cmd {
                 text: MARKER.into(),
@@ -2485,7 +2485,7 @@ mod gen {
         /// A service's own block — its trigger, `work_dir`, `autostart`, `env`, `sandbox`
         /// key, and body — is reachable from nothing but the service itself, so
         /// every op aimed at one drifts exactly it.
-        pub fn expect(&self, cfg: &GenConfig) -> Vec<String> {
+        pub(crate) fn expect(&self, cfg: &GenConfig) -> Vec<String> {
             let hits = |pred: &dyn Fn(&Reach) -> bool| -> Vec<String> {
                 (0..cfg.services.len())
                     .filter(|&si| pred(&reach_of(cfg, si)))
@@ -2532,7 +2532,7 @@ mod gen {
         /// Exhaustive, with no `_` arm — like [`Mutation::name`] and [`Mutation::normalize`] —
         /// so a new op does not compile until its author has decided whether the field it moves
         /// is initial-state-only.
-        pub fn expect_stale(&self, cfg: &GenConfig) -> Vec<String> {
+        pub(crate) fn expect_stale(&self, cfg: &GenConfig) -> Vec<String> {
             match *self {
                 // `autostart` arms a service at boot; nothing reads it afterwards, so the
                 // definition differs (`changed`) while the running instance does not
@@ -2606,7 +2606,7 @@ mod alphabet {
     /// The config keywords `props::arb_step` can emit, as [`classify`] names them. Compared
     /// for **set equality** against a census of generated configs, so a variant weighted to
     /// zero and a variant emitted but unlisted both fail.
-    pub const EMITTED: [&str; 10] = [
+    pub(crate) const EMITTED: [&str; 10] = [
         "if",
         "in_env",
         "in_parallel",
@@ -2687,7 +2687,7 @@ mod alphabet {
     }
 
     /// Every keyword reachable in `cfg`'s workflow and service bodies, guards included.
-    pub fn census(cfg: &Config) -> BTreeSet<&'static str> {
+    pub(crate) fn census(cfg: &Config) -> BTreeSet<&'static str> {
         let mut out = BTreeSet::new();
         for wf in &cfg.workflows {
             census_steps(&wf.steps, &mut out);
@@ -2811,7 +2811,7 @@ mod surface {
     use super::gen::ops;
 
     /// How one model field is covered.
-    pub enum Cover {
+    pub(crate) enum Cover {
         /// The named [`Mutation`](super::gen::Mutation) ops perturb it.
         By(&'static [&'static str]),
         /// No op perturbs it, for the stated reason.
@@ -2830,7 +2830,7 @@ mod surface {
 
     const SPAN: &str = "a source span: `StripSpans` erases it before any comparison";
 
-    pub fn service(svc: &Service) -> Vec<Cover> {
+    pub(crate) fn service(svc: &Service) -> Vec<Cover> {
         let Service {
             name,
             line,
@@ -2886,7 +2886,7 @@ mod surface {
         out
     }
 
-    pub fn trigger(trig: &Trigger) -> Vec<Cover> {
+    pub(crate) fn trigger(trig: &Trigger) -> Vec<Cover> {
         let Trigger {
             kind,
             line,
@@ -2902,7 +2902,7 @@ mod surface {
         ]
     }
 
-    pub fn env_binding(binding: &EnvBinding) -> Vec<Cover> {
+    pub(crate) fn env_binding(binding: &EnvBinding) -> Vec<Cover> {
         let EnvBinding { name, value, line } = binding;
         vec![
             by(name, &[ops::ENV_ADDED, ops::ENV_REMOVED]),
@@ -2911,7 +2911,7 @@ mod surface {
         ]
     }
 
-    pub fn agent(ag: &Agent) -> Vec<Cover> {
+    pub(crate) fn agent(ag: &Agent) -> Vec<Cover> {
         let Agent {
             name,
             namespace,
@@ -2943,7 +2943,7 @@ mod surface {
         ]
     }
 
-    pub fn sandbox(sb: &Sandbox) -> Vec<Cover> {
+    pub(crate) fn sandbox(sb: &Sandbox) -> Vec<Cover> {
         let Sandbox {
             name,
             namespace,
@@ -2976,7 +2976,7 @@ mod surface {
         ]
     }
 
-    pub fn workflow(wf: &Workflow) -> Vec<Cover> {
+    pub(crate) fn workflow(wf: &Workflow) -> Vec<Cover> {
         let Workflow {
             name,
             namespace,
@@ -3001,7 +3001,7 @@ mod surface {
 
     /// Every field of every definition in `cfg`. An empty `env` contributes no
     /// [`EnvBinding`] covers, so the fixture that walks this must declare one.
-    pub fn of(cfg: &Config) -> Vec<Cover> {
+    pub(crate) fn of(cfg: &Config) -> Vec<Cover> {
         cfg.services
             .iter()
             .flat_map(service)
@@ -3045,7 +3045,7 @@ mod style_axes {
 
     /// The property an axis is asserted under, with the reason it belongs there.
     #[derive(Debug, Clone, Copy)]
-    pub enum Bucket {
+    pub(crate) enum Bucket {
         /// P1a: the axis preserves `semantically_eq`.
         Preserving(&'static str),
         /// P1b: the axis permutes a `Config` definition vector.
@@ -3064,7 +3064,7 @@ mod style_axes {
     }
 
     /// Every [`Style`] axis, named and assigned. Exhaustive: this is the gate.
-    pub fn of(st: &Style) -> Vec<(&'static str, Bucket)> {
+    pub(crate) fn of(st: &Style) -> Vec<(&'static str, Bucket)> {
         let Style {
             indent,
             semicolons,

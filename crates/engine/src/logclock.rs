@@ -83,7 +83,7 @@ impl StampTime {
     /// `yy` is the year mod 100, month and day each zero-padded to two digits, with
     /// no colons or spaces (distinct from [`format`](Self::format), which is for log
     /// stamps). Six ASCII digits.
-    pub fn date6(&self) -> String {
+    pub(crate) fn date6(&self) -> String {
         format!(
             "{:02}{:02}{:02}",
             self.year.rem_euclid(100),
@@ -95,13 +95,13 @@ impl StampTime {
     /// The filesystem-safe `hhmmss` time component of a run name (ADR-0050 §5): each
     /// of hour/minute/second zero-padded to two digits, no colons or spaces. Six
     /// ASCII digits.
-    pub fn time6(&self) -> String {
+    pub(crate) fn time6(&self) -> String {
         format!("{:02}{:02}{:02}", self.hour, self.minute, self.second)
     }
 
     /// The `mmm` millisecond component inserted after `hhmmss` under the run-name
     /// conflict rule (ADR-0050 §5): the millisecond padded to exactly three digits.
-    pub fn millis3(&self) -> String {
+    pub(crate) fn millis3(&self) -> String {
         format!("{:03}", self.millis % 1000)
     }
 }

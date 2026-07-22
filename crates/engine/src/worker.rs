@@ -156,7 +156,7 @@ impl WorkerTask {
     }
 
     /// Set the environment merged on top of the child's environment.
-    pub fn with_extra_env(mut self, extra_env: BTreeMap<String, String>) -> Self {
+    pub(crate) fn with_extra_env(mut self, extra_env: BTreeMap<String, String>) -> Self {
         self.extra_env = extra_env;
         self
     }
@@ -195,7 +195,7 @@ impl WorkerTask {
 
     /// Set the read-only carve-outs inside the read-write structural grant
     /// (ADR-0015 §6): subpaths of a granted dir to force read-only.
-    pub fn with_read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
+    pub(crate) fn with_read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = carveouts;
         self
     }

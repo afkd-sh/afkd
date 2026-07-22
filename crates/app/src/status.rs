@@ -179,7 +179,7 @@ impl StatusModel {
 /// A live status handle a headless run holds: the snapshot model plus the file it
 /// writes on each fold. Cheap to `update` — one `Mutex`, one atomic file write.
 #[derive(Debug)]
-pub struct StatusHandle {
+pub(crate) struct StatusHandle {
     path: PathBuf,
     model: Mutex<StatusModel>,
 }
@@ -187,7 +187,7 @@ pub struct StatusHandle {
 impl StatusHandle {
     /// Seed the snapshot for a run with `service_names` and write the initial file.
     /// `path` is `~/.afkd/status.json` (ADR-0059).
-    pub fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
+    pub(crate) fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
         let handle = Self {
             model: Mutex::new(StatusModel::new(
                 std::process::id(),
@@ -222,12 +222,12 @@ impl StatusHandle {
     // --- the folds, one per meaningful Reporter event -----------------------
 
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
-    pub fn armed(&self, service: &str) {
+    pub(crate) fn armed(&self, service: &str) {
         self.update(|m| m.service_mut(service).state = "idle".to_string());
     }
 
     /// A fire began: mark the service busy and clear any stale step breadcrumb.
-    pub fn fire_started(&self, service: &str) {
+    pub(crate) fn fire_started(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             s.state = "busy".to_string();
@@ -237,12 +237,12 @@ impl StatusHandle {
     }
 
     /// A breadcrumb-worthy step was entered inside the current fire.
-    pub fn step_entered(&self, service: &str, breadcrumb: &str) {
+    pub(crate) fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.update(|m| m.service_mut(service).breadcrumb = Some(breadcrumb.to_string()));
     }
 
     /// A fire finished successfully: count it, record the last fire, return to idle.
-    pub fn fire_ok(&self, service: &str, duration_ms: u64) {
+    pub(crate) fn fire_ok(&self, service: &str, duration_ms: u64) {
         self.update(|m| {
             let now = now_ms();
             let s = m.service_mut(service);
@@ -260,7 +260,7 @@ impl StatusHandle {
     }
 
     /// A fire faulted: count the failure, record the reason + last fire, return to idle.
-    pub fn fire_failed(&self, service: &str, reason: &str, duration_ms: u64) {
+    pub(crate) fn fire_failed(&self, service: &str, reason: &str, duration_ms: u64) {
         self.update(|m| {
             let now = now_ms();
             let s = m.service_mut(service);
@@ -279,7 +279,7 @@ impl StatusHandle {
     }
 
     /// An agent run finished: accumulate its confirmed turns/tokens/cost.
-    pub fn agent_finished(
+    pub(crate) fn agent_finished(
         &self,
         service: &str,
         turns: Option<u32>,
@@ -295,7 +295,7 @@ impl StatusHandle {
     }
 
     /// An afkd-side (non-fire) diagnostic — poll/claim/lifecycle error.
-    pub fn service_error(&self, service: &str, reason: &str) {
+    pub(crate) fn service_error(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             s.errors += 1;
@@ -304,7 +304,7 @@ impl StatusHandle {
     }
 
     /// The service exited involuntarily (its `init` faulted): mark it crashed.
-    pub fn crashed(&self, service: &str, reason: &str) {
+    pub(crate) fn crashed(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             s.state = "crashed".to_string();
@@ -313,14 +313,14 @@ impl StatusHandle {
     }
 
     /// A control pause/resume: mark the service stopped (paused) or idle (resumed).
-    pub fn paused(&self, service: &str, paused: bool) {
+    pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
             m.service_mut(service).state = if paused { "stopped" } else { "idle" }.to_string();
         });
     }
 
     /// A graceful-drain stop is transitioning this running service to stopping.
-    pub fn stopping(&self, service: &str) {
+    pub(crate) fn stopping(&self, service: &str) {
         self.update(|m| m.service_mut(service).state = "stopping".to_string());
     }
 
@@ -328,7 +328,7 @@ impl StatusHandle {
     /// — which outlives the process by design — reads as gone rather than lying frozen
     /// at its last live state. `update` refreshes `updated_ms`, so "last seen" lands at
     /// the exit instant. Called once by `run_headless` after the supervisor drains.
-    pub fn mark_exited(&self, reason: &str) {
+    pub(crate) fn mark_exited(&self, reason: &str) {
         self.update(|m| {
             m.exited_ms = Some(now_ms());
             m.exit_reason = Some(reason.to_string());
@@ -341,7 +341,7 @@ impl StatusHandle {
     /// so without this seed the service would only surface lazily on its first fire (a
     /// parked one never fires). A fresh insert is the right semantics: an added service
     /// names one not yet in the snapshot.
-    pub fn seed_service(&self, name: &str, autostart: bool) {
+    pub(crate) fn seed_service(&self, name: &str, autostart: bool) {
         self.update(|m| {
             m.services.insert(
                 name.to_string(),
@@ -356,7 +356,7 @@ impl StatusHandle {
     /// A reload dropped `name` (removed and not running): remove its entry so the
     /// snapshot's service set stays in step with the config. An *orphaned* service
     /// (removed but still running) keeps its live entry and is not passed here.
-    pub fn remove_service(&self, name: &str) {
+    pub(crate) fn remove_service(&self, name: &str) {
         self.update(|m| {
             m.services.remove(name);
         });

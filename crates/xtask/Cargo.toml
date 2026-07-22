@@ -7,6 +7,9 @@ repository.workspace = true
 description = "afkd build/dev automation (cargo-xtask). Not a production crate; depends on nothing in the workspace DAG."
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "xtask"
 path = "src/main.rs"

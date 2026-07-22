@@ -107,7 +107,7 @@ impl GitWorktrees {
     /// Set the adapter's narration channel in place — the `&mut self` form
     /// [`ServiceRunner::with_narration`](crate::service::ServiceRunner::with_narration)
     /// uses, which holds the adapter behind a field and so cannot consume + rebuild it.
-    pub fn set_narration(&mut self, narration: Option<CapturedOutput>) {
+    pub(crate) fn set_narration(&mut self, narration: Option<CapturedOutput>) {
         self.narration = narration;
     }
 
@@ -123,7 +123,7 @@ impl GitWorktrees {
     /// caller cannot hand the adapter a `::` name it could never turn into a branch.
     /// [`afkd_config::name_segment`] is idempotent, so an already-encoded segment is
     /// passed through untouched.
-    pub fn set_namespace(&mut self, namespace: Option<String>) {
+    pub(crate) fn set_namespace(&mut self, namespace: Option<String>) {
         self.namespace = namespace.map(|ns| afkd_config::name_segment(&ns));
     }
 

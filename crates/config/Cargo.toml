@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd configuration: model types and the lexer -> grammar -> resolve -> validate load pipeline."
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror.workspace = true
 unicode-width = "0.2"

@@ -24,18 +24,18 @@ const PLUGIN_MANIFEST: &str = "plugin.json";
 /// The plugin name afkd gives the staged skills plugin. Skills are addressed
 /// `<plugin>:<skill>` by the CLI; a headless `-p` worker auto-surfaces a skill by
 /// its `description`, so the name is cosmetic but must be a stable identifier.
-pub const PLUGIN_NAME: &str = "afkd-skills";
+pub(crate) const PLUGIN_NAME: &str = "afkd-skills";
 
 /// The path to a staged plugin's manifest file:
 /// `<plugin_dir>/.claude-plugin/plugin.json`.
-pub fn manifest_path(plugin_dir: &Path) -> PathBuf {
+pub(crate) fn manifest_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(PLUGIN_META_DIR).join(PLUGIN_MANIFEST)
 }
 
 /// The manifest JSON body for the staged skills plugin. Minimal by design: a
 /// `--plugin-dir` plugin needs only a `name` to load; the skills themselves are
 /// discovered from the flat `skills/` dir the engine staged into.
-pub fn manifest_contents() -> String {
+pub(crate) fn manifest_contents() -> String {
     format!("{{\n  \"name\": \"{PLUGIN_NAME}\"\n}}\n")
 }
 
@@ -45,7 +45,7 @@ pub fn manifest_contents() -> String {
 ///
 /// Best-effort by the same policy as skill staging (Revision "What does NOT
 /// change"): the caller logs and proceeds on failure rather than faulting the run.
-pub fn write_manifest(plugin_dir: &Path) -> io::Result<()> {
+pub(crate) fn write_manifest(plugin_dir: &Path) -> io::Result<()> {
     let path = manifest_path(plugin_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

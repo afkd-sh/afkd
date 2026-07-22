@@ -65,7 +65,7 @@ pub const WORKER_KIND: &str = "claude";
 /// `SKILL_STAGING_SUBDIR` / [`skill_staging_subdir`] are a data-only declaration (a
 /// `&'static str` the wiring reads at construction, the ADR-0014 pattern), NOT a
 /// run-time seam or downcast.
-pub const SKILL_STAGING_SUBDIR: &str = "claude-plugin";
+pub(crate) const SKILL_STAGING_SUBDIR: &str = "claude-plugin";
 
 /// The claude provider's skill-staging subdir declaration (ADR-0017 Revision §2):
 /// the relative path, beneath the run's scratch, where afkd stages this worker's

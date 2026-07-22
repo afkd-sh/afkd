@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd interactive dashboard: a pure view-model/layout core and a ratatui/crossterm terminal shell (ADR-0024, ADR-0025)."
 
+[lints]
+workspace = true
+
 [dependencies]
 afkd-engine.workspace = true
 afkd-config.workspace = true

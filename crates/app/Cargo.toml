@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd orchestration: config loading, the service plan, the run-mode entry, and the exit-intent outcome."
 
+[lints]
+workspace = true
+
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true

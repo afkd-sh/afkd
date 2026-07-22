@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 /// What the loopback saw on the wire for one request.
 #[derive(Clone, Debug)]
-pub struct Captured {
+pub(crate) struct Captured {
     /// The HTTP method (`GET`/`POST`/`PATCH`/`DELETE`).
     pub method: String,
     /// The request target (`path?query`).
@@ -42,7 +42,7 @@ pub struct Captured {
 
 impl Captured {
     /// The path with any `?query` stripped.
-    pub fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or("")
     }
 }
@@ -75,7 +75,7 @@ impl Router {
 }
 
 /// A running loopback forge. Dropping it stops the accept loop.
-pub struct Loopback {
+pub(crate) struct Loopback {
     base: String,
     port: u16,
     captured: Arc<Mutex<Vec<Captured>>>,
@@ -85,38 +85,38 @@ pub struct Loopback {
 
 /// Builds a [`Loopback`] with a scripted routing table before it starts serving.
 #[derive(Default)]
-pub struct LoopbackBuilder {
+pub(crate) struct LoopbackBuilder {
     router: Router,
 }
 
 impl LoopbackBuilder {
     /// Answer `GET path` (query-stripped, exact) with `200` and the JSON `body`.
-    pub fn get(self, path: &str, body: &str) -> Self {
+    pub(crate) fn get(self, path: &str, body: &str) -> Self {
         self.route("GET", path, 200, body)
     }
 
     /// Answer `POST path` with `200` and `body`.
-    pub fn post(self, path: &str, body: &str) -> Self {
+    pub(crate) fn post(self, path: &str, body: &str) -> Self {
         self.route("POST", path, 200, body)
     }
 
     /// Answer `PATCH path` with `200` and `body`.
-    pub fn patch(self, path: &str, body: &str) -> Self {
+    pub(crate) fn patch(self, path: &str, body: &str) -> Self {
         self.route("PATCH", path, 200, body)
     }
 
     /// Answer `PUT path` with `200` and `body`.
-    pub fn put(self, path: &str, body: &str) -> Self {
+    pub(crate) fn put(self, path: &str, body: &str) -> Self {
         self.route("PUT", path, 200, body)
     }
 
     /// Answer `DELETE path` with `200` and `body`.
-    pub fn delete(self, path: &str, body: &str) -> Self {
+    pub(crate) fn delete(self, path: &str, body: &str) -> Self {
         self.route("DELETE", path, 200, body)
     }
 
     /// Answer `method path` with an explicit `status` and `body` (for error paths).
-    pub fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
+    pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
             method: method.to_string(),
             path: path.to_string(),
@@ -127,13 +127,13 @@ impl LoopbackBuilder {
     }
 
     /// The body served for any request no route matched (defaults to `[]`).
-    pub fn default_body(mut self, body: &str) -> Self {
+    pub(crate) fn default_body(mut self, body: &str) -> Self {
         self.router.default_body = body.to_string();
         self
     }
 
     /// Bind `127.0.0.1:0` and start the accept loop.
-    pub fn start(mut self) -> Loopback {
+    pub(crate) fn start(mut self) -> Loopback {
         if self.router.default_body.is_empty() {
             self.router.default_body = "[]".to_string();
         }
@@ -244,17 +244,17 @@ fn handle_conn(
 
 impl Loopback {
     /// A fresh builder for a scripted loopback.
-    pub fn builder() -> LoopbackBuilder {
+    pub(crate) fn builder() -> LoopbackBuilder {
         LoopbackBuilder::default()
     }
 
     /// The base URL (`http://127.0.0.1:PORT`) to point a trigger's `base_url` at.
-    pub fn base_url(&self) -> &str {
+    pub(crate) fn base_url(&self) -> &str {
         &self.base
     }
 
     /// A snapshot of every request captured so far.
-    pub fn captured(&self) -> Vec<Captured> {
+    pub(crate) fn captured(&self) -> Vec<Captured> {
         self.captured
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -263,7 +263,7 @@ impl Loopback {
 
     /// Whether any captured request matches `method` and whose path contains
     /// `path_contains` — the assertion the forge e2e leans on.
-    pub fn saw(&self, method: &str, path_contains: &str) -> bool {
+    pub(crate) fn saw(&self, method: &str, path_contains: &str) -> bool {
         self.captured()
             .iter()
             .any(|c| c.method == method && c.path().contains(path_contains))
@@ -271,7 +271,7 @@ impl Loopback {
 
     /// Whether any captured request matches `method`, path, and whose body
     /// contains `body_contains` (e.g. a claim `PATCH` carrying the assignee).
-    pub fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
+    pub(crate) fn saw_body(&self, method: &str, path_contains: &str, body_contains: &str) -> bool {
         self.captured().iter().any(|c| {
             c.method == method && c.path().contains(path_contains) && c.body.contains(body_contains)
         })
@@ -280,7 +280,7 @@ impl Loopback {
     /// Whether any captured request matches `method` and path, and carries a
     /// header named `header_name` (case-insensitive) whose value contains
     /// `value_contains` — the assertion the OAuth-header download test leans on.
-    pub fn saw_header(
+    pub(crate) fn saw_header(
         &self,
         method: &str,
         path_contains: &str,
@@ -297,7 +297,7 @@ impl Loopback {
     }
 
     /// Poll until [`saw`](Self::saw) holds or `budget` elapses; returns whether it did.
-    pub fn wait_saw(&self, method: &str, path_contains: &str, budget: Duration) -> bool {
+    pub(crate) fn wait_saw(&self, method: &str, path_contains: &str, budget: Duration) -> bool {
         let deadline = Instant::now() + budget;
         loop {
             if self.saw(method, path_contains) {

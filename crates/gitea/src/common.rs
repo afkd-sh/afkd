@@ -32,7 +32,7 @@ pub const CLAIMED_LABEL: &str = "afkd/claimed";
 /// internal name, sibling of [`CLAIMED_LABEL`]: the trigger manages it itself so
 /// the awaiting state stays authoritative regardless of any user
 /// `on_needs_input` actions.
-pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
+pub(crate) const AWAITING_LABEL: &str = "afkd/awaiting-reply";
 
 /// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
 /// `ask` action) to request the run be parked pending human input. The workflow
@@ -48,7 +48,7 @@ pub const AWAITING_LABEL: &str = "afkd/awaiting-reply";
 /// per unit-attempt, so a marker can only ever speak for the attempt that wrote
 /// it — there is no stale marker to park the next issue, and no cleanup step to
 /// forget.
-pub const NEEDS_INPUT_FILE: &str = "needs-input";
+pub(crate) const NEEDS_INPUT_FILE: &str = "needs-input";
 
 /// The scratch sub-location holding the bare PR number (PR-review trigger).
 pub const PR_DIR: &str = "pr";
@@ -184,7 +184,11 @@ pub fn release_claim(client: &dyn GiteaClient, repo: &Repo, index: u64) {
 /// assignees. This releases the issue to a human **without closing it**, the
 /// mirror image of [`claim_issue`]. Best-effort in order: the first error is
 /// returned for the caller to log.
-pub fn park_issue(client: &dyn GiteaClient, repo: &Repo, index: u64) -> Result<(), GiteaError> {
+pub(crate) fn park_issue(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    index: u64,
+) -> Result<(), GiteaError> {
     client.add_label(repo, index, AWAITING_LABEL)?;
     if let Some(id) = client.label_id(repo, CLAIMED_LABEL)? {
         client.remove_label(repo, index, &id)?;
@@ -196,7 +200,7 @@ pub fn park_issue(client: &dyn GiteaClient, repo: &Repo, index: u64) -> Result<(
 /// The watermark: the newest `updated_at` among the bot's **own** comments, or
 /// `None` when the bot has said nothing yet (every human comment then counts as
 /// new). The comment-only analogue of the PR trigger's `pr_watermark`.
-pub fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTime> {
+pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTime> {
     comments
         .iter()
         .filter(|c| c.user.login == me)
@@ -210,7 +214,7 @@ pub fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTi
 /// regenerated brief can show the agent what it parked on rather than making it
 /// re-derive it. Mirrors the PR trigger's `pr_feedback_delta` over issue comments
 /// only (no reviews).
-pub fn new_human_comments(comments: &[IssueComment], me: &str) -> Vec<FeedbackItem> {
+pub(crate) fn new_human_comments(comments: &[IssueComment], me: &str) -> Vec<FeedbackItem> {
     let watermark = comment_watermark(comments, me);
     let mut items: Vec<&IssueComment> = comments
         .iter()

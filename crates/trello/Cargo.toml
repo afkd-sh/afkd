@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "afkd Trello board+trigger provider: the engine::Trigger that claims cards over the Trello REST API, with a mockable board seam keeping its claim/resume/lifecycle logic offline-testable. The only board vendor."
 
+[lints]
+workspace = true
+
 [dependencies]
 afkd-config.workspace = true
 afkd-engine.workspace = true

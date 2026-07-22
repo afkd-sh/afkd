@@ -40,7 +40,7 @@ use crate::model::{Pane, ViewMode};
 /// ("press `r` to adopt"), which names a pressable key like any other cell. Only the
 /// composition (the `/` joiner, the two-space movement gap) and the labels stay literal, so
 /// a rebind is reflected here and in the footer at once. An unbound action drops its row.
-pub fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
+pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
             // Flat view has no group headers, so the four group-fold rows would advertise

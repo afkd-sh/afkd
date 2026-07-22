@@ -458,7 +458,7 @@ impl Trigger for GitlabMrReviewTrigger {
 /// The watermark: the newest `updated_at` among the bot's **own** notes (matched by
 /// username). `None` when the bot has said nothing yet — every human note then
 /// counts as new feedback (first round).
-pub fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
+pub(crate) fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
     notes
         .iter()
         .filter(|n| n.author.username == me)
@@ -469,7 +469,7 @@ pub fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
 /// The human-feedback delta to deliver this run: others' notes with a timestamp
 /// strictly after the watermark (or all of them, first round), each carrying its
 /// author, **oldest-first** so a review thread reads chronologically.
-pub fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<FeedbackItem> {
+pub(crate) fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<FeedbackItem> {
     let watermark = mr_watermark(notes, me);
     let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
     let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
@@ -489,7 +489,7 @@ pub fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<FeedbackItem> {
 }
 
 /// Whether an MR carries human feedback newer than the bot's last word.
-pub fn mr_has_new_feedback(notes: &[Note], me: &str) -> bool {
+pub(crate) fn mr_has_new_feedback(notes: &[Note], me: &str) -> bool {
     !mr_feedback_delta(notes, me).is_empty()
 }
 

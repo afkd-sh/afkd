@@ -65,7 +65,7 @@ impl ShellCommandRunner {
     /// Set the runner's output sink in place (ADR-0027) — the `&mut self` form used by
     /// [`ServiceRunner::with_sink`](crate::service::ServiceRunner::with_sink), which
     /// holds the runner behind a field and so cannot consume + rebuild it.
-    pub fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
+    pub(crate) fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
         self.sink = sink;
     }
 
@@ -83,7 +83,7 @@ impl ShellCommandRunner {
     /// Set the child-output sink in place (ADR-0059) — the `&mut self` form used by
     /// [`ServiceRunner::with_output_sink`](crate::service::ServiceRunner::with_output_sink),
     /// mirroring [`set_sink`](Self::set_sink).
-    pub fn set_output_sink(&mut self, sink: Arc<dyn LogSink>) {
+    pub(crate) fn set_output_sink(&mut self, sink: Arc<dyn LogSink>) {
         self.output_sink = Some(sink);
     }
 

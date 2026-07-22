@@ -14,7 +14,7 @@ use crate::settings::ClaudeAgentConfig;
 /// miss — lives in [`crate::worker`]; `build_args` only emits the flags the decided
 /// mode names, staying a pure total function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionMode {
+pub(crate) enum SessionMode {
     /// Continue the conversation at `id` (`--resume <id>`), keeping the same id.
     Resume,
     /// Mint a new conversation at `id` (`--session-id <id>`), labelled `name`
@@ -26,7 +26,7 @@ pub enum SessionMode {
 /// (`crate::session`), and the human-readable `name` (the resolved session key) that
 /// labels a freshly-minted session. Built by the worker; consumed by [`build_args`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionArgs {
+pub(crate) struct SessionArgs {
     /// Resume an existing conversation or create a new one.
     pub mode: SessionMode,
     /// The session id — a valid uuid — passed to `--resume`/`--session-id`.
@@ -46,7 +46,7 @@ pub struct SessionArgs {
 /// unchanged pre-ADR-0067 vector). Its flags sit among the options, before the `--`
 /// terminator — a `Resume` emits `--resume <id>`, a `Create` emits
 /// `-n <name> --session-id <id>` (the `-n` label accompanies the *mint* only).
-pub fn build_args(
+pub(crate) fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
     add_dirs: &[std::path::PathBuf],

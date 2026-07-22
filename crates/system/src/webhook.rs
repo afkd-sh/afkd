@@ -178,7 +178,7 @@ impl WebhookRegistry {
 /// A registration handle bound to one id on the shared server — the [`WebhookSource`] a
 /// webhook trigger blocks on. Holds the receiving end of its id's doorbell channel and a
 /// clone of the shared registry (to lazily arm the server and to RAII-unregister on drop).
-pub struct WebhookRegistration {
+pub(crate) struct WebhookRegistration {
     id: String,
     /// The receiving end of this id's doorbell channel, behind a `Mutex` so the handle is
     /// `Sync` (the supervisor holds the trigger across a scoped thread).

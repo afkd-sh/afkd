@@ -65,8 +65,8 @@ mod vocab;
 mod warning;
 
 pub use canon::{canonicalize_durations, SettingsSchema};
-pub use duration::{parse_duration_spec, DurationSpec};
-pub use env::{has_run_injected_ref, late_bind_run_env, EnvLookup, ProcessEnv, RUN_INJECTED_ENV};
+pub use duration::DurationSpec;
+pub use env::{has_run_injected_ref, late_bind_run_env, EnvLookup, ProcessEnv};
 pub use error::{ConfigError, GuardLead};
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};

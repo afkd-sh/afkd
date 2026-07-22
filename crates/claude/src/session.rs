@@ -17,7 +17,7 @@ use uuid::Uuid;
 /// only has to be stable and afkd-private, so two different afkd features never
 /// collide in the v5 name space. Never change it — every existing session id is
 /// derived under it, so a new value would silently orphan every live conversation.
-pub const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a8f_25c4_e90b);
+pub(crate) const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a8f_25c4_e90b);
 
 /// Resolve a raw `session` key against the fire's claimed-unit `thread`.
 ///
@@ -27,7 +27,7 @@ pub const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a8f_25c4
 /// keyless-gate (ADR-0067) makes this unreachable in a valid config, so it is a
 /// defensive guard rather than a live path, but it must never synthesize a session
 /// id over an empty thread (which would collide every keyless fire onto one id).
-pub fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
     const THREAD: &str = "@{run:thread}";
     if !raw.contains(THREAD) {
         return Some(raw.to_string());
