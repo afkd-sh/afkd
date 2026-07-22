@@ -405,11 +405,13 @@ struct Inner {
     started_at: Instant,
     /// The next client id to hand out (monotonic; never reused).
     next_id: u64,
-    /// Whether the daemon has crossed its drain edge (`BroadcastReporter::draining`). The
-    /// single source of truth for the shutdown: it stamps the attach snapshot (so a client
-    /// attaching *after* the drain still seeds `Quitting`) and gates the mux (a control
-    /// command arriving mid-drain is refused, not forwarded into a loop that drops it).
-    quitting: bool,
+    /// When the daemon crossed its drain edge (`BroadcastReporter::draining`), `None`
+    /// before it does. The single source of truth for the shutdown — one value, not a flag
+    /// plus a stamp: its presence gates the mux (a control command arriving mid-drain is
+    /// refused, not forwarded into a loop that drops it) and its *age* stamps the attach
+    /// snapshot, so a client attaching after the drain seeds `Quitting` **and** reads the
+    /// drain's true age rather than the age of its own connection.
+    quitting_since: Option<Instant>,
     /// The dashboard fold state the attached clients share (ADR-0066 amendment): the last
     /// [`Frame::View`](proto::Frame::View) any client pushed, replayed on every attach
     /// snapshot so a reconnect restores its expanded groups and open peeks. **In-memory
@@ -518,7 +520,7 @@ impl SocketHost {
             started_at: boot,
             next_id: 0,
             view_state: None,
-            quitting: false,
+            quitting_since: None,
             runs_base,
             daemon_log,
         }));
@@ -1205,7 +1207,7 @@ impl Reporter for BroadcastReporter {
         // best-effort fan-out `emit` uses.
         let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Meta(Meta::Quitting))).into();
         let mut inner = lock(&self.shared);
-        inner.quitting = true;
+        inner.quitting_since = Some(Instant::now());
         inner
             .clients
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
@@ -1776,7 +1778,11 @@ fn handle_connection(
             .collect();
         // Seed the drain state too: a client attaching after the drain edge must read
         // `Quitting`, since the `Meta::Quitting` broadcast is transient and never replayed.
-        let quitting = inner.quitting;
+        // Crossed as an age off the *same* `now` as `busy_ms`/`uptime_ms` below, so the
+        // client can back-date the drain's start onto its own clock and show its true age.
+        let quitting_ms = inner
+            .quitting_since
+            .map(|at| now.saturating_duration_since(at).as_millis() as u64);
         // Cross the daemon's uptime as a duration on its own clock (same `now` and same
         // daemon `Instant` as `busy_ms` above — one clock, no cross-machine subtraction) so
         // the client can anchor the header `up` to the daemon it watches.
@@ -1792,7 +1798,7 @@ fn handle_connection(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot {
                 services,
-                quitting,
+                quitting_ms,
                 uptime_ms,
                 view
             }))
@@ -1879,7 +1885,7 @@ fn handle_connection(
                         // `Meta::Error` so the client flashes a reason instead of failing
                         // silently — the client's own gate is optimistic, so the daemon must
                         // not depend on a well-behaved one.
-                        _ if lock(&shared).quitting => {
+                        _ if lock(&shared).quitting_since.is_some() => {
                             let refusal: Arc<str> = format!(
                                 "{}\n",
                                 proto::to_line(&Frame::Meta(Meta::Error {
@@ -4295,17 +4301,33 @@ mod tests {
         let mut live = TestClient::connect(&path);
         live.attach();
 
+        // Before the edge the key is absent — presence *is* the drain, so a running daemon
+        // cannot serve a drain age at all.
+        let mut early = TestClient::connect(&path);
+        early.hello(PROTO_VERSION);
+        let _welcome: Handshake = early.read();
+        match early.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { quitting_ms, .. }) => {
+                assert_eq!(quitting_ms, None, "a running daemon serves no drain age");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
         observer.draining();
         // A live client is told at once.
         assert_eq!(live.read::<Frame>(), Frame::Meta(Meta::Quitting));
 
-        // A client attaching after the drain edge seeds `quitting` from the snapshot.
+        // A client attaching after the drain edge seeds the drain from the snapshot — as an
+        // *age* on the daemon's own clock, so it can back-date the drain's start onto its
+        // own and read the true age rather than the age of its connection. Bounded like the
+        // `uptime_ms` assertion above, so there is no sleep-dependent flake.
         let mut late = TestClient::connect(&path);
         late.hello(PROTO_VERSION);
         let _welcome: Handshake = late.read();
         match late.read::<Frame>() {
-            Frame::Meta(Meta::Snapshot { quitting, .. }) => {
-                assert!(quitting, "a post-drain snapshot carries quitting=true");
+            Frame::Meta(Meta::Snapshot { quitting_ms, .. }) => {
+                let ms = quitting_ms.expect("a post-drain snapshot carries the drain's age");
+                assert!(ms < 60_000, "a fresh drain's age is bounded; got {ms}");
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
@@ -4892,7 +4914,7 @@ mod tests {
             started_at: Instant::now(),
             next_id: 1,
             view_state: None,
-            quitting: false,
+            quitting_since: None,
             runs_base: None,
             daemon_log: None,
         }));
@@ -4946,7 +4968,7 @@ mod tests {
             started_at: Instant::now(),
             next_id: 1,
             view_state: None,
-            quitting: false,
+            quitting_since: None,
             runs_base: None,
             daemon_log: None,
         }));
@@ -5098,7 +5120,7 @@ mod tests {
             started_at: Instant::now(),
             next_id: 1,
             view_state: None,
-            quitting: false,
+            quitting_since: None,
             runs_base: None,
             daemon_log: None,
         }));

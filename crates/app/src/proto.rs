@@ -400,13 +400,19 @@ pub enum Meta {
     Snapshot {
         /// The attached daemon's services and their seed state.
         services: Vec<ServiceState>,
-        /// Whether the daemon is **draining** (a shutdown in flight) at attach time, so a
-        /// client attaching *after* the drain edge still seeds `Quitting` rather than
-        /// `Running` (the [`Quitting`](Meta::Quitting) broadcast is transient and never
-        /// replayed). `#[serde(default)]` for forward-compat: an older daemon omits it and
-        /// it decodes `false` — additive, no [`PROTO_VERSION`] bump.
-        #[serde(default)]
-        quitting: bool,
+        /// How long the daemon has been **draining** (a shutdown in flight) at attach time,
+        /// or `None` when it is not draining — presence *is* the drain, so the wire cannot
+        /// carry a "not quitting, but here is a drain age" pair. A client attaching *after*
+        /// the drain edge seeds `Quitting` rather than `Running` (the
+        /// [`Quitting`](Meta::Quitting) broadcast is transient and never replayed), **and**
+        /// back-dates the drain's start by this age so its header reads the drain's true age
+        /// rather than the age of its own connection. Like [`uptime_ms`](Meta::Snapshot::uptime_ms)
+        /// it is measured entirely on the daemon's own monotonic clock and applied by the
+        /// client to its own, so two machines' wall clocks are never subtracted.
+        /// `#[serde(default)]`: a daemon that omits it decodes `None` — additive, no
+        /// [`PROTO_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quitting_ms: Option<u64>,
         /// The attached daemon's uptime, measured **entirely on the daemon's own monotonic
         /// clock** (`daemon_now − daemon_start`, both the daemon's `Instant`) — never a
         /// wall-clock timestamp. The client applies this duration to its *own* monotonic
@@ -1154,16 +1160,31 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_defaults_quitting_false_on_an_older_daemon() {
-        // The attach snapshot's `quitting` flag is `#[serde(default)]`: a bare snapshot
-        // from a daemon that predates it (no `quitting` key) still decodes, defaulting to
-        // `false` — the additive forward-compat rule, missing-field direction.
-        let line = r#"{"type":"meta","meta":"snapshot","services":[]}"#;
+    fn snapshot_carries_the_drain_age_and_defaults_it_absent() {
+        // The drain crosses as an **age**, not a flag: `Some(ms)` is the drain (the client
+        // back-dates its `Quitting` stamp by it), and the key is omitted entirely when the
+        // daemon is not draining — so no `quitting=false` + nonzero-age pair can exist on
+        // the wire. A bare snapshot from a daemon that omits it decodes `None` (the
+        // `#[serde(default)]` missing-field direction).
+        let draining = Frame::Meta(Meta::Snapshot {
+            services: Vec::new(),
+            quitting_ms: Some(11_045),
+            uptime_ms: 43_620_000,
+            view: None,
+        });
+        let line = to_line(&draining);
         assert_eq!(
-            from_line::<Frame>(line).unwrap(),
+            line,
+            r#"{"type":"meta","meta":"snapshot","services":[],"quitting_ms":11045,"uptime_ms":43620000}"#
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), draining);
+
+        let bare = r#"{"type":"meta","meta":"snapshot","services":[]}"#;
+        assert_eq!(
+            from_line::<Frame>(bare).unwrap(),
             Frame::Meta(Meta::Snapshot {
                 services: Vec::new(),
-                quitting: false,
+                quitting_ms: None,
                 uptime_ms: 0,
                 view: None,
             })
@@ -1423,7 +1444,7 @@ mod tests {
                     poisoned: false,
                 },
             ],
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
         });
@@ -1555,13 +1576,13 @@ mod tests {
                 turns: 3,
                 poisoned: false,
             }],
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"quitting":false,"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1623,7 +1644,7 @@ mod tests {
                 turns: 0,
                 poisoned: false,
             }],
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 0,
             view: None,
         });
@@ -1662,7 +1683,7 @@ mod tests {
                 turns: 0,
                 poisoned: false,
             }],
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 0,
             view: None,
         });
@@ -1674,7 +1695,7 @@ mod tests {
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
         // The older-daemon decode direction: a snapshot line with no `last_activity_ms` key
         // decodes to `None`, so the client falls back to the local mtime backfill.
-        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"quitting":false,"uptime_ms":0}"#;
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
         else {
             panic!("expected a snapshot frame");
@@ -1707,7 +1728,7 @@ mod tests {
                 turns: 0,
                 poisoned: false,
             }],
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 0,
             view: None,
         });
@@ -1719,7 +1740,7 @@ mod tests {
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
         // The older-daemon decode direction: a snapshot line with no `state_ms` key decodes to
         // `None`, so the client falls back to the attach instant — today's behaviour.
-        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping"}],"quitting":false,"uptime_ms":0}"#;
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping"}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(older).unwrap()
         else {
             panic!("expected a snapshot frame");
@@ -1728,7 +1749,7 @@ mod tests {
         // …and the older-*client* direction: a newer daemon's line carrying `state_ms` decodes
         // cleanly on a client whose struct lacks it — the crate does not `deny_unknown_fields`,
         // so an unknown key is ignored rather than faulting the frame (§3, both skew ways).
-        let newer = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping","state_ms":6780000,"unknown_future_field":7}],"quitting":false,"uptime_ms":0}"#;
+        let newer = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"stopping","state_ms":6780000,"unknown_future_field":7}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { services, .. }) = from_line::<Frame>(newer).unwrap()
         else {
             panic!("expected a snapshot frame");
@@ -1768,7 +1789,7 @@ mod tests {
         // (b) …and so does the snapshot's replay of it.
         let snapshot = Frame::Meta(Meta::Snapshot {
             services: Vec::new(),
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 0,
             view: Some(view.clone()),
         });
@@ -1777,7 +1798,7 @@ mod tests {
 
         // (c) The older-daemon decode direction: a snapshot with no `view` key decodes to
         // `None`, which leaves the client at its fully-collapsed default.
-        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"quitting":false,"uptime_ms":0}"#;
+        let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { view, .. }) = from_line::<Frame>(older).unwrap() else {
             panic!("expected a snapshot frame");
         };
@@ -1861,7 +1882,7 @@ mod tests {
                     turns: 0,
                     poisoned: false,
                 }],
-                quitting: false,
+                quitting_ms: None,
                 uptime_ms: 0,
                 view: None,
             })

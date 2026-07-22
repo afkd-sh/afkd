@@ -160,13 +160,28 @@ impl Badge {
 /// [`Quitting`](RunState::Quitting) via [`begin_quitting`](DashboardModel::begin_quitting).
 /// There is no "never started" state: a daemon that refused its build is not running to
 /// attach to.
+///
+/// Each state carries the anchor the header's elapsed is measured from, so the state word
+/// and the number beside it can never disagree: `Running` measures
+/// [`up_since`](DashboardModel::up_since), `Quitting` measures its own
+/// [`since`](RunState::Quitting::since). The header has one duration slot, so an operator
+/// watching a drain loses the daemon's uptime from it — accepted: the drain age is the
+/// number that moves and the one being waited on, and `afkd status` still reports uptime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     /// The supervisor is live; services are armed and firing.
     Running,
     /// `q` was pressed: the graceful drain is in flight (ADR-0026). The dashboard keeps
     /// rendering the drain until the supervisor finishes.
-    Quitting,
+    Quitting {
+        /// When the drain began — the anchor the header's `Quitting <elapsed>` measures
+        /// from. Held *inside* the state rather than in a sibling `Option<Instant>` so a
+        /// drain with no start is unrepresentable and the render path needs no fallback.
+        /// Under `afkd top` this is back-dated to the *daemon's* drain edge (the snapshot
+        /// carries its age as a duration), so a late-attaching client reads the drain's
+        /// true age, not the age of its own connection.
+        since: Instant,
+    },
 }
 
 /// The outcome of a **completed** fire (ADR-0034): the compact word the info view's
@@ -1879,7 +1894,7 @@ impl DashboardModel {
     /// graceful drain is in flight. Derived from [`run_state`](Self::run_state); the
     /// shell/app read this rather than the enum directly.
     pub fn is_quitting(&self) -> bool {
-        self.run_state == RunState::Quitting
+        matches!(self.run_state, RunState::Quitting { .. })
     }
 
     /// Enter **quitting** mode (`q`, ADR-0026): the graceful drain has begun. Pure UI
@@ -1895,8 +1910,17 @@ impl DashboardModel {
     /// screen. It drives **no** drain itself: the app
     /// raises the first interrupt onto the existing supervisor shutdown machine in
     /// parallel. Idempotent (a second `q` is a no-op).
-    pub fn begin_quitting(&mut self) {
-        self.run_state = RunState::Quitting;
+    ///
+    /// `at` stamps the drain's start — the anchor the header's `Quitting <elapsed>` counts
+    /// from. **First write wins**: a second call keeps the original stamp, so a live
+    /// `Meta::Quitting` broadcast landing after a snapshot already seeded the drain does
+    /// not reset its age to zero.
+    pub fn begin_quitting(&mut self, at: Instant) {
+        let since = match self.run_state {
+            RunState::Quitting { since } => since,
+            RunState::Running => at,
+        };
+        self.run_state = RunState::Quitting { since };
         // Drop back to the list so the quitting frame (drain progress) is visible.
         self.ui.view = ViewMode::List;
         // Clear any active filter typing so `is_filter_typing()` is false while quitting.
@@ -3809,7 +3833,7 @@ impl DashboardModel {
                 // fold the dashboard into `Quitting`. The app raises the drain interrupt
                 // on the same path `q` uses, so the drain plays out identically.
                 // Idempotent via `begin_quitting`'s own idempotence.
-                self.begin_quitting();
+                self.begin_quitting(at);
             }
             // --- optimistic transitional group (ADR-0026): app-synthesized, folded
             // here so the in-flight start/stop transition stays in the one reducer. ---
@@ -6172,7 +6196,7 @@ mod tests {
         let mut m = five();
         m.request_confirm(ConfirmVerb::Force, vec!["deploy_stage".into()]);
         assert!(m.is_confirming());
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(
             !m.is_confirming(),
             "begin_quitting clears the confirm modal"
@@ -6275,7 +6299,7 @@ mod tests {
         );
         assert_eq!(card(&m, "svc").badge, Badge::Busy);
         // The engine drains it (a `q`): the transcription lands a real `Stopping`.
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         m.apply(
             ServiceEvent::Draining {
                 service: "svc".into(),
@@ -9760,12 +9784,19 @@ mod tests {
             Instant::now(),
         );
         assert!(!m.is_quitting());
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(m.is_quitting());
-        assert_eq!(m.run_state, RunState::Quitting);
-        // Idempotent.
-        m.begin_quitting();
+        assert_eq!(m.run_state, RunState::Quitting { since: m.started });
+        // Idempotent — and **first write wins** on the stamp: a second call (a live
+        // `Meta::Quitting` landing after a snapshot already seeded the drain) must not
+        // rewind the drain's age to zero.
+        m.begin_quitting(m.started + Duration::from_secs(90));
         assert!(m.is_quitting());
+        assert_eq!(
+            m.run_state,
+            RunState::Quitting { since: m.started },
+            "a second begin_quitting keeps the original drain stamp"
+        );
         // The fold is unchanged: deploy_stage is still busy under the overlay.
         assert_eq!(card(&m, "deploy_stage").badge, Badge::Busy);
         // Every stored badge is one the normal fold can actually set — the quit frame only
@@ -9794,7 +9825,7 @@ mod tests {
             },
             Instant::now(),
         );
-        assert_eq!(m.run_state, RunState::Quitting);
+        assert!(matches!(m.run_state, RunState::Quitting { .. }));
         assert!(m.is_quitting());
 
         // A second QuitRequested is idempotent (via begin_quitting's idempotence).
@@ -9804,7 +9835,7 @@ mod tests {
             },
             Instant::now(),
         );
-        assert_eq!(m.run_state, RunState::Quitting);
+        assert!(matches!(m.run_state, RunState::Quitting { .. }));
         assert!(m.is_quitting());
     }
 
@@ -9815,7 +9846,7 @@ mod tests {
         let mut m = five();
         m.apply_intent(UiIntent::TreeOpen); // open a service's run view
         assert!(m.is_run_view());
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(!m.is_run_view(), "quitting returns to the list view");
         assert!(m.is_quitting());
     }
@@ -9831,7 +9862,7 @@ mod tests {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         assert!(m.is_filter_typing(), "typing a filter before quitting");
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(m.is_quitting());
         // The filter is cleared, so the shell no longer swallows keys into it.
         assert!(
@@ -10284,7 +10315,7 @@ mod tests {
         // Quitting clears an open help overlay.
         m.apply_intent(UiIntent::HelpToggle);
         assert!(m.is_help_open());
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(!m.is_help_open(), "quitting drops the help overlay");
     }
 
@@ -10380,7 +10411,7 @@ mod tests {
         let mut m = five();
         m.apply_intent(UiIntent::InfoToggle);
         assert!(m.is_info_view());
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert!(!m.is_info_view(), "quitting returns to the list view");
         assert!(m.is_quitting());
     }

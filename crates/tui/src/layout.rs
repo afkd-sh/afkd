@@ -270,7 +270,7 @@ pub enum RowKind {
 
 /// The typed data behind the `afkd top` title bar (ADR-0025 header), split into two
 /// clusters the shell right-flushes: **identity/health** on the left
-/// (`afkd <version> · [top <client> · ]<dot> <state> <uptime> · <N up> [· <M down>]`) and
+/// (`afkd <version> · [top <client> · ]<dot> <state> <elapsed> · <N up> [· <M down>]`) and
 /// **telemetry** on the right (`<tok> tok · $<cost> [· <target>]`). Held as data — not a
 /// preformatted string — so [`plan_header`] can measure the drawn spans, shed whole segments
 /// on a narrow pane, and land the right cluster on the pane edge exactly.
@@ -289,9 +289,13 @@ pub struct HeaderView {
     /// `unicode_width` the shell draws so the pad math sees the real width. The shell tints
     /// it via `header_accent_style`.
     pub dot: char,
-    /// The capitalized run-state word (`Running`/`Quitting`, ADR-0032), glued to
-    /// the uptime so `● Running 9h 7m` reads "running for 9h 7m".
-    pub uptime: String,
+    /// The state word's **own** elapsed, glued to it so `● Running 9h 7m` reads "running
+    /// for 9h 7m" and `■ Quitting 3s` reads "quitting for 3s". Each state names the anchor
+    /// it is measured from — `Running` the daemon's `up_since`, `Quitting` the drain's
+    /// start ([`RunState::Quitting::since`](crate::model::RunState::Quitting::since)) — so
+    /// the word and the number can never disagree. Both come out of the one `match` in
+    /// [`list_view`], through the shared [`format_elapsed`].
+    pub elapsed: String,
     /// The run-state word (see [`dot`](Self::dot)).
     pub state_word: &'static str,
     /// The alive/total health, or the drain count while quitting.
@@ -317,7 +321,7 @@ pub enum HeaderStatus {
         /// All configured services — the `/total` denominator (and `total − alive` = `down`).
         total: usize,
     },
-    /// Quitting: `Quitting <uptime>` with an optional ` (<n> busy)` suffix riding the label,
+    /// Quitting: `Quitting <elapsed>` with an optional ` (<n> busy)` suffix riding the label,
     /// suppressed at `n == 0` (mirroring the `M down`-nonzero rule) — no health tally, no `·`.
     Draining(usize),
 }
@@ -336,7 +340,7 @@ pub struct HeaderPlan {
     pub skew: Option<String>,
     /// The state dot glyph (accent-tinted).
     pub dot: char,
-    /// ` <state> <uptime> · <N up> [· <M down>]` — leading space; plain while running,
+    /// ` <state> <elapsed> · <N up> [· <M down>]` — leading space; plain while running,
     /// accent-tinted end to end while quitting (the drain segment reads as one run).
     pub left_rest: String,
     /// The spaces between the two clusters (≥ [`HEADER_MIN_GAP`] when both fit; the clusters
@@ -389,7 +393,7 @@ pub fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     unreachable!("the shed loop returns at level 4")
 }
 
-/// The left cluster's rest (after the accent dot): ` <state> <uptime> · <health>`, a leading
+/// The left cluster's rest (after the accent dot): ` <state> <elapsed> · <health>`, a leading
 /// space so the dot span reads `<dot> <state>`. `collapsed` folds a `Counts` tally into
 /// `<alive>/<total> up` (the last shed step); a `Draining` status ignores it.
 fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
@@ -403,7 +407,7 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
                 format!("{alive} up")
             }
         }
-        // The drain count rides the `Quitting <uptime>` label as a compact suffix (no ` · `
+        // The drain count rides the `Quitting <elapsed>` label as a compact suffix (no ` · `
         // health cluster), suppressed at zero like the `M down` slot.
         HeaderStatus::Draining(n) => {
             let suffix = if n > 0 {
@@ -411,10 +415,10 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
             } else {
                 String::new()
             };
-            return format!(" {} {}{suffix}", h.state_word, h.uptime);
+            return format!(" {} {}{suffix}", h.state_word, h.elapsed);
         }
     };
-    format!(" {} {} · {health}", h.state_word, h.uptime)
+    format!(" {} {} · {health}", h.state_word, h.elapsed)
 }
 
 /// The right telemetry cluster at a shed `level` (`0` = all present): the segments
@@ -442,7 +446,7 @@ fn header_right(h: &HeaderView, level: usize) -> String {
 /// the body to fill the terminal height (ADR-0025).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListView {
-    /// The typed global header (identity/state/uptime/up-down + telemetry). The shell turns
+    /// The typed global header (identity/state/elapsed/up-down + telemetry). The shell turns
     /// it into the pinned title row via [`plan_header`], which sheds whole telemetry segments
     /// and right-flushes the pane. Version + skew live inside it (they are header-only).
     pub header: HeaderView,
@@ -469,7 +473,7 @@ pub struct ListView {
     pub footer: Vec<Hint>,
 }
 
-/// Lay the dashboard out into a neutral [`ListView`]: a typed header (identity/state/uptime
+/// Lay the dashboard out into a neutral [`ListView`]: a typed header (identity/state/elapsed
 /// and up-down health left, tok·cost·target telemetry right — see [`HeaderView`]), one
 /// [`Row`] per service, then the footer hint. The shell renders this as a full-height
 /// `ratatui` `Table`, planning the split title bar via [`plan_header`].
@@ -483,34 +487,39 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     // from the caller: a footer built against a quitting model must never advertise a key
     // `top_command` would refuse, and `keys` is the seam that drops those hints.
     let keys = keys.quitting(model.is_quitting());
-    let uptime = now.saturating_duration_since(model.up_since);
-    // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
-    // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
-    // `●` is the same width-1 idle glyph the rows show; the quit dot is `Badge::Stopping`'s own
-    // glyph, asked for rather than copied — a drain is a drain, so the header and the list
-    // badge cannot drift apart (the shell sources the hue from that badge too). The run-state word
-    // is a named status *value*, so it is **capitalized** (`Running`/`Quitting`) —
-    // ADR-0032, the same rule as [`Badge::label`]. Uptime glues to the state word (`Running 9h
-    // 7m`) and reuses the shared two-unit [`format_elapsed`] — no per-second jitter at the
-    // hour+ scale the header is about, and no fourth divergent duration formatter.
-    let uptime_text = format_elapsed(uptime);
     let total = model.cards.len();
     // "up" count: services in a live state (not `Stopped`/`Crashed`), reusing the single
     // alive/terminal split in [`Badge::is_alive`]. Counted over ALL cards (not the `/`
     // filter's `visible_cards`), matching the `total` denominator; a folded state count,
     // so it does not flicker per tick.
     let alive = model.cards.iter().filter(|c| c.badge.is_alive()).count();
-    // The run state drives the dot glyph + word (data) and the health slot: running
-    // carries the alive/total tally (the shell renders `N up · M down`, `M` only when nonzero);
-    // quitting carries the in-flight drain count in the same slot. The accent *style* stays a
-    // shell concern (its own `run_state` param), keeping data and style separate.
-    let (dot, state_word, status) = match model.run_state {
-        RunState::Quitting => (
+    // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
+    // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
+    // `●` is the same width-1 idle glyph the rows show; the quit dot is `Badge::Stopping`'s own
+    // glyph, asked for rather than copied — a drain is a drain, so the header and the list
+    // badge cannot drift apart (the shell sources the hue from that badge too). The run-state word
+    // is a named status *value*, so it is **capitalized** (`Running`/`Quitting`) —
+    // ADR-0032, the same rule as [`Badge::label`]. The accent *style* stays a shell concern
+    // (its own `run_state` param), keeping data and style separate.
+    //
+    // The **elapsed** comes out of this same match, from the anchor the state carries: running
+    // measures `up_since`, quitting measures the drain's own start. Both reuse the shared
+    // two-unit [`format_elapsed`] — no fourth divergent duration formatter. Running is
+    // jitter-free at the hour+ scale it lives at; the drain deliberately starts at `0s` and
+    // ticks per second, because it is a clock the operator sits and watches.
+    let (dot, state_word, status, elapsed) = match model.run_state {
+        RunState::Quitting { since } => (
             Badge::Stopping.glyph(),
             "Quitting",
             HeaderStatus::Draining(model.in_flight_count()),
+            format_elapsed(now.saturating_duration_since(since)),
         ),
-        RunState::Running => ('●', "Running", HeaderStatus::Counts { alive, total }),
+        RunState::Running => (
+            '●',
+            "Running",
+            HeaderStatus::Counts { alive, total },
+            format_elapsed(now.saturating_duration_since(model.up_since)),
+        ),
     };
     let header = HeaderView {
         version: model.version.clone(),
@@ -519,7 +528,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         top_version: (model.version != model.client_version).then(|| model.client_version.clone()),
         dot,
         state_word,
-        uptime: uptime_text,
+        elapsed,
         status,
         // The session usage counter: total tokens + cost across all services, folded from each
         // `AgentFinished`. The right telemetry cluster — always present, so a session with no
@@ -1354,13 +1363,17 @@ pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -
 /// The composite (≥ 60s) shape lives in [`format_two_units`], shared with the run tree's
 /// `TOOK` column so the two never diverge; this formatter only picks the tier and keeps its
 /// own sub-minute `{secs}s` band. Shared (`pub(crate)`) with the info view's `total run time`
-/// row (ADR-0030), the header uptime (`● Running 9h 7m`), and — since ADR-0070's §3 amendment —
-/// the FUTURE-side `Next` countdown ([`next_cell`]) and the info view's `Next run` row, which
-/// gave up their own coarse single-unit formatter to read this one. (The log view's own
-/// `format_elapsed` is a *different*, clock-form formatter and stays separate.) Note the
-/// seconds band (`< 60s`) and minutes band (`60s–3600s`) still show seconds, so header uptime
-/// is jitter-free only at the hour+ scale — accepted (no worse than the retired `up 9:07:13`
-/// clock, strictly better where the header lives), and likewise accepted for the countdown.
+/// row (ADR-0030), the header elapsed (`● Running 9h 7m` / `■ Quitting 3s`), and — since
+/// ADR-0070's §3 amendment — the FUTURE-side `Next` countdown ([`next_cell`]) and the info
+/// view's `Next run` row, which gave up their own coarse single-unit formatter to read this
+/// one. (The log view's own `format_elapsed` is a *different*, clock-form formatter and stays
+/// separate.) Note the seconds band (`< 60s`) and minutes band (`60s–3600s`) still show
+/// seconds, so the header's *uptime* is jitter-free only at the hour+ scale — accepted (no
+/// worse than the retired `up 9:07:13` clock, strictly better where the header lives), and
+/// likewise accepted for the countdown. The header's *drain* elapsed starts at zero and
+/// therefore lives in those bands: it **wants** the per-second motion, because a drain is a
+/// clock the operator sits and watches, and `Quitting 0s` is the truth about a drain that
+/// just began.
 ///
 /// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test too, so the
 /// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
@@ -1408,7 +1421,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// the `(esc)` clear affordance.
 ///
 /// **Quitting owns no branch here.** A drain is reported once, by the header
-/// (`Quitting <uptime> (n busy)`), and a wedged service can hold one for an hour — so the
+/// (`Quitting <elapsed> (n busy)`), and a wedged service can hold one for an hour — so the
 /// footer keeps its normal contextual legend rather than spending the whole line
 /// duplicating the header. What it drops is exactly the hints the input side refuses
 /// (`keys::REFUSED_WHILE_QUITTING`: start/stop/force-stop/trigger/restart/reload), and it
@@ -1913,7 +1926,7 @@ mod tests {
         let h = &v.header;
         assert_eq!(h.dot, '●');
         assert_eq!(h.state_word, "Running");
-        assert_eq!(h.uptime, "1m 15s");
+        assert_eq!(h.elapsed, "1m 15s");
         assert_eq!(h.status, HeaderStatus::Counts { alive: 2, total: 2 });
         assert_eq!(
             plan_header(h, 200).left_rest,
@@ -2058,16 +2071,58 @@ mod tests {
         // header lives. (The honest sub-hour scope is pinned separately below.)
         let m = model();
         let days = m.started + Duration::from_secs(3 * 86_400 + 4 * 3600 + 12 * 60);
-        assert_eq!(view(&m, days).header.uptime, "3d 4h");
+        assert_eq!(view(&m, days).header.elapsed, "3d 4h");
 
         // Hours band boundary: seconds are dropped at ≥ 1h, so `9h 7m 30s` and one second
         // later both render `9h 7m` — the no-per-second-jitter guarantee.
         let hrs = m.started + Duration::from_secs(9 * 3600 + 7 * 60 + 30);
-        assert_eq!(view(&m, hrs).header.uptime, "9h 7m");
+        assert_eq!(view(&m, hrs).header.elapsed, "9h 7m");
         assert_eq!(
-            view(&m, hrs + Duration::from_secs(1)).header.uptime,
+            view(&m, hrs + Duration::from_secs(1)).header.elapsed,
             "9h 7m",
             "no per-second jitter at the hour+ scale",
+        );
+    }
+
+    #[test]
+    fn quitting_measures_the_drain_not_the_daemons_uptime() {
+        // Only the word and the dot moved. One model, both states, one `now`: the number
+        // MUST change when the state does.
+        let mut m = model();
+        let t0 = m.started;
+        m.set_up_since(t0 - Duration::from_secs(12 * 3600 + 7 * 60));
+
+        let running = view(&m, t0).header;
+        assert_eq!(running.state_word, "Running");
+        assert_eq!(running.elapsed, "12h 7m", "Running still measures up_since");
+
+        m.begin_quitting(t0);
+        // The drain is seconds old, so it reads seconds — including the honest `0s` at the
+        // edge, which the header used to dodge by showing the uptime instead.
+        for (after, expected) in [
+            (0, "0s"),
+            (3, "3s"),
+            (45, "45s"),
+            (90, "1m 30s"),
+            (3 * 3600 + 10 * 60, "3h 10m"),
+        ] {
+            let h = view(&m, t0 + Duration::from_secs(after)).header;
+            assert_eq!(h.state_word, "Quitting");
+            assert_eq!(h.elapsed, expected, "{after}s into the drain");
+        }
+        // …and the daemon's uptime is nowhere on the drained header, at any of those ages.
+        for after in [0, 3, 45, 90] {
+            let drawn = header_text(&view(&m, t0 + Duration::from_secs(after)));
+            assert!(
+                !drawn.contains("12h"),
+                "the uptime leaked into the drain header: {drawn:?}"
+            );
+        }
+        // `up_since` is untouched by the drain — the two anchors stay independent.
+        assert_eq!(
+            m.up_since,
+            t0 - Duration::from_secs(12 * 3600 + 7 * 60),
+            "quitting does not disturb the uptime anchor"
         );
     }
 
@@ -2079,7 +2134,7 @@ mod tests {
         // retired `up 5:30` clock, and the redesign's jitter fix is scoped to hours+.
         let m = model();
         let sub_hour = m.started + Duration::from_secs(5 * 60 + 30);
-        assert_eq!(view(&m, sub_hour).header.uptime, "5m 30s");
+        assert_eq!(view(&m, sub_hour).header.elapsed, "5m 30s");
     }
 
     /// A realistic/adversarial header fixture for the [`plan_header`] tests: M-scale tokens, a
@@ -2090,7 +2145,7 @@ mod tests {
             top_version: None,
             dot: '●',
             state_word: "Running",
-            uptime: "9h 7m".into(),
+            elapsed: "9h 7m".into(),
             status: HeaderStatus::Counts {
                 alive: 11,
                 total: 13,
@@ -5270,7 +5325,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         let v = view(&m, m.started);
         assert!(
             service_rows(&v).iter().all(|r| !stale_of(r)),
@@ -5289,7 +5344,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         let v = view(&m, m.started);
         assert!(
             service_rows(&v).iter().all(|r| !orphan_of(r)),
@@ -6087,7 +6142,7 @@ mod tests {
         // flash raised on the way into one still owns the line.
         let mut m = model();
         m.flash("a flash", m.started);
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert_eq!(
             view(&m, m.started).footer_text(),
             "a flash",
@@ -6195,7 +6250,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         // The engine drains every running service: `service_stopping` flips each card to a
         // real `Stopping` (folded from `ServiceEvent::Draining`), exactly as `drain_or_force`
         // now emits at the token-flip.
@@ -6315,7 +6370,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         let v = view(&m, m.started);
         assert_eq!(v.header.dot, '■');
         assert_eq!(v.header.state_word, "Quitting");
@@ -6359,7 +6414,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         // The engine drains it: a real `Stopping` lands in the model.
         m.apply(
             ServiceEvent::Draining {
@@ -6411,7 +6466,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         // The engine drains every running service: each card takes a real `Stopping`.
         for svc in ["deploy_stage", "nightly_docs", "weekly_report"] {
             m.apply(
@@ -6480,7 +6535,7 @@ mod tests {
             },
             m.started,
         );
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         m
     }
 
@@ -6527,7 +6582,7 @@ mod tests {
         // parens, no `·` health cluster, no leftover `in-flight` jargon. Mirrors the
         // `M down`-only-when-nonzero suppression on the running health slot.
         let mut m = model();
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         let v = view(&m, m.started);
         assert_eq!(v.header.status, HeaderStatus::Draining(0));
         assert!(
@@ -6552,7 +6607,7 @@ mod tests {
         let mut m = model();
         // The boot selection is the first service row, row 1, under the `afkd.conf` header.
         assert_eq!(view(&m, m.started).selected, Some(1));
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert_eq!(
             view(&m, m.started).selected,
             Some(m.selected_index()),
@@ -6575,7 +6630,7 @@ mod tests {
         // redraws the frozen board for the whole restart. The bar no longer flips on
         // connectedness at all — it is there on both legs.
         let mut m = model();
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert_eq!(
             view(&m, m.started).selected,
             Some(m.selected_index()),
@@ -6667,7 +6722,7 @@ mod tests {
         // is still advertised — and the refused control verbs are the only thing it loses.
         // The drain prose itself is gone: the header is the sole place it is reported.
         let mut m = draining();
-        m.begin_quitting();
+        m.begin_quitting(m.started);
 
         // Cursor on a service row (the `Idle` one, which would otherwise advertise
         // stop/trigger/restart).
@@ -6748,7 +6803,7 @@ mod tests {
         let survives = |cell: &str| !cell.split('/').any(|g| refused.iter().any(|r| r == g));
 
         let mut m = draining();
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         // Every cursor position the drain footer can describe, plus the filter branches.
         let rows = view(&m, m.started).rows.len();
         for row in 0..rows {
@@ -6845,7 +6900,7 @@ mod tests {
 
         // Quitting changes none of that: with a live flash the flash still owns the footer,
         // and once it expires the contextual legend returns rather than a drain banner.
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         assert_eq!(view(&m, m.started).footer_text(), "a flash");
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
         assert!(

@@ -877,17 +877,17 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
     match run_state {
         // Plain under `NO_COLOR` on both arms: `badge_style` already degrades to a bare
         // `Style::default()` for `Stopping`, matching the running arm's contract.
-        RunState::Quitting => badge_style(Badge::Stopping, color),
+        RunState::Quitting { .. } => badge_style(Badge::Stopping, color),
         RunState::Running if color => Style::default().fg(Color::Green),
         RunState::Running => Style::default(),
     }
 }
 
 /// How far that accent reaches past the dot, into the header's left rest
-/// (` <state> <uptime> …`). A **total** match, because "which states paint their whole
+/// (` <state> <elapsed> …`). A **total** match, because "which states paint their whole
 /// segment" is a decision every future [`RunState`] has to answer:
 ///
-/// - `Quitting` tints the whole segment — glyph, word, uptime and the ` (<n> busy)` drain
+/// - `Quitting` tints the whole segment — glyph, word, elapsed and the ` (<n> busy)` drain
 ///   suffix read as one coloured run, the way the `Stopping` badge colours its whole cell.
 /// - `Running` stays deliberately calm: a green dot with plain text. Painting a healthy
 ///   header green every tick would be noise, so the accent stops at the glyph.
@@ -896,7 +896,7 @@ fn header_accent_style(run_state: RunState, color: bool) -> Style {
 /// the row the shell paints.
 fn header_rest_style(run_state: RunState, color: bool) -> Style {
     match run_state {
-        RunState::Quitting => header_accent_style(run_state, color),
+        RunState::Quitting { .. } => header_accent_style(run_state, color),
         RunState::Running => Style::default(),
     }
 }
@@ -3905,23 +3905,26 @@ mod tests {
         // The drain accent is DERIVED from the `Stopping` badge on both the colour and the
         // `NO_COLOR` path, so a badge re-hue moves the header with it (no literal here to
         // agree with a literal there).
+        let draining = RunState::Quitting {
+            since: Instant::now(),
+        };
         for color in [true, false] {
             assert_eq!(
-                header_accent_style(RunState::Quitting, color),
+                header_accent_style(draining, color),
                 badge_style(Badge::Stopping, color),
                 "the quitting accent is the Stopping badge's style (color = {color})"
             );
         }
         assert_eq!(
-            header_accent_style(RunState::Quitting, false),
+            header_accent_style(draining, false),
             Style::default(),
             "…which is plain under NO_COLOR, like the running arm"
         );
         // The rest span is where the extent decision lives: quitting paints the whole
         // segment, running deliberately stops at the dot.
         assert_eq!(
-            header_rest_style(RunState::Quitting, true),
-            header_accent_style(RunState::Quitting, true)
+            header_rest_style(draining, true),
+            header_accent_style(draining, true)
         );
         assert_eq!(header_rest_style(RunState::Running, true), Style::default());
         assert_eq!(
@@ -3933,8 +3936,12 @@ mod tests {
     /// A realistic quitting board for the header drain-look tests: a unicode-named service is
     /// mid-fire and already `Stopping` — so the header carries a full ` (1 busy)` drain suffix
     /// **and** the list carries a `■ Stopping` badge to read that header against — beside a
-    /// long hyphenated armed one and a paused one. Returned with a 3h+ `now` so the
-    /// label is a two-unit `Quitting 3h 10m (1 busy)` rather than a degenerate `0s`.
+    /// long hyphenated armed one and a paused one. The drain is stamped at `m.started` and
+    /// returned with a `now` 3h10m later, so `Quitting 3h 10m (1 busy)` is the drain's real
+    /// age — a wedged shutdown, the state that actually holds a header this long. The wide
+    /// value is deliberate: it gives the span/pad assertions a long segment to measure. The
+    /// short end (`Quitting 0s`, where the pad is widest) is pinned by
+    /// [`a_fresh_drains_header_is_drawn_exactly_as_measured`] off this same fixture.
     fn quitting_board() -> (crate::model::DashboardModel, Instant) {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
@@ -3968,7 +3975,7 @@ mod tests {
             m.apply(event, m.started);
         }
         m.select_initial();
-        m.begin_quitting();
+        m.begin_quitting(m.started);
         let now = m.started + Duration::from_secs(3 * 3600 + 10 * 60);
         (m, now)
     }
@@ -4142,6 +4149,48 @@ mod tests {
                 + UnicodeWidthStr::width(p.right.as_str()),
             w as usize,
             "the measured spans fill the pane exactly"
+        );
+    }
+
+    #[test]
+    fn a_fresh_drains_header_is_drawn_exactly_as_measured() {
+        // The drain elapsed now starts at `0s`, the **shortest** segment this header can
+        // produce — so the pad is at its widest. Rendered at the drain's own stamp, the row
+        // reads `■ Quitting 0s (1 busy)` and still reassembles byte-for-byte from the spans
+        // `plan_header` measured, filling the pane exactly (the same drawn-vs-measured tie
+        // `no_color_quitting_header_keeps_the_glyph_and_the_widths` makes at the long end).
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let (w, h) = (120u16, 12u16);
+        let (m, _wedged) = quitting_board();
+        let now = m.started; // the drain's own stamp: age zero
+        let view = crate::layout::list_view(&m, now, stock());
+        let list = render_list_buf_at(&m, now, w, h, false);
+        let row0 = row_text(list.backend().buffer(), 0, w);
+        assert!(
+            row0.contains("■ Quitting 0s (1 busy)"),
+            "a drain that just began reads `0s`: {row0:?}"
+        );
+
+        let p = plan_header(&view.header, w as usize);
+        let drawn = format!(
+            "{}{}{}{}{}{}",
+            p.prefix,
+            p.skew.clone().unwrap_or_default(),
+            p.dot,
+            p.left_rest,
+            " ".repeat(p.pad),
+            p.right,
+        );
+        assert_eq!(drawn, row0, "the drawn row is the planned row");
+        assert_eq!(
+            UnicodeWidthStr::width(p.prefix.as_str())
+                + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
+                + UnicodeWidthChar::width(p.dot).unwrap_or(0)
+                + UnicodeWidthStr::width(p.left_rest.as_str())
+                + p.pad
+                + UnicodeWidthStr::width(p.right.as_str()),
+            w as usize,
+            "the measured spans fill the pane exactly at the short end too"
         );
     }
 
@@ -11946,7 +11995,7 @@ mod tests {
         );
         m.select_initial(); // row 0 — the wide-unicode service
         if quitting {
-            m.begin_quitting();
+            m.begin_quitting(m.started);
         }
         for svc in names {
             m.apply(

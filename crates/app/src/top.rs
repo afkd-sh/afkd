@@ -231,9 +231,10 @@ struct Attached {
     reader: BufReader<ClientStream>,
     write_half: ClientStream,
     services: Vec<ServiceState>,
-    /// Whether the daemon was already draining at attach time (the snapshot `quitting`
-    /// flag). Seeds the model into `Quitting` so a re-attach mid-drain still reads it.
-    quitting: bool,
+    /// How long the daemon had been draining at attach time (the snapshot's `quitting_ms`),
+    /// `None` when it was not. Seeds the model into `Quitting` so a re-attach mid-drain
+    /// still reads it, back-dated by this age so the header shows the drain's true age.
+    quitting_ms: Option<u64>,
     /// The daemon's version, carried off the `Welcome` handshake so the dashboard header
     /// names the daemon it watches rather than the client build. Re-read on every attach,
     /// so a self-updated daemon's new version replaces the old on re-seed.
@@ -353,14 +354,15 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
 #[derive(Debug)]
 struct Seed {
     services: Vec<ServiceState>,
-    quitting: bool,
+    quitting_ms: Option<u64>,
     uptime_ms: u64,
     view: Option<proto::ViewState>,
 }
 
 /// Classify the seed-snapshot frame, pure and testable. A `Snapshot` yields its service
-/// vector, its `quitting` flag (so a client attaching after the daemon's drain edge
-/// seeds `Quitting`, not `Running`), the daemon uptime, and the fold state the daemon is
+/// vector, its drain age (so a client attaching after the daemon's drain edge seeds
+/// `Quitting`, not `Running`, and measures from the true edge), the daemon uptime, and
+/// the fold state the daemon is
 /// holding for its clients (ADR-0066 amendment; `None` from a daemon holding none, or an
 /// older one that omits the field); any other frame is **fatal** (a protocol breach); a
 /// read fault is **retryable** (the daemon dropped mid-attach).
@@ -368,12 +370,12 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
     match reply {
         Ok(Frame::Meta(Meta::Snapshot {
             services,
-            quitting,
+            quitting_ms,
             uptime_ms,
             view,
         })) => Ok(Seed {
             services,
-            quitting,
+            quitting_ms,
             uptime_ms,
             view,
         }),
@@ -438,7 +440,7 @@ fn attach(target: &Target) -> Result<Attached, AttachError> {
         reader,
         write_half,
         services: seed.services,
-        quitting: seed.quitting,
+        quitting_ms: seed.quitting_ms,
         daemon,
         daemon_uptime_ms: seed.uptime_ms,
         view: seed.view,
@@ -565,7 +567,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         &first.services,
         &first.daemon,
         &target,
-        first.quitting,
+        first.quitting_ms,
         first.daemon_uptime_ms,
         first.view.as_ref(),
     );
@@ -696,7 +698,7 @@ fn run_session(
                         &attached.services,
                         &attached.daemon,
                         target,
-                        attached.quitting,
+                        attached.quitting_ms,
                         attached.daemon_uptime_ms,
                         attached.view.as_ref(),
                     );
@@ -1150,7 +1152,7 @@ where
         // The daemon crossed its drain edge: enter `Quitting` live (a client already
         // attached at the edge). A late attacher instead seeds it from the snapshot flag.
         Frame::Meta(Meta::Quitting) => {
-            model.begin_quitting();
+            model.begin_quitting(Instant::now());
             Repaint::Now
         }
         // `View` and `Command` are inbound-only (the client pushes them, the daemon never
@@ -1548,11 +1550,13 @@ fn dispatch_top_control(
 /// `daemon`'s wire version so it names the daemon it watches. Called on the initial attach
 /// and every re-attach, so a self-updated daemon's new version re-seeds cleanly.
 ///
-/// When `quitting` (the daemon was already draining at attach), the fresh model is moved
-/// straight into `Quitting` via [`begin_quitting`](DashboardModel::begin_quitting) — the
-/// post-seed setter that survives a re-attach mid-drain (the `Meta::Quitting` broadcast is
-/// transient, so a late client learns of the drain only from the snapshot). Its
-/// view/filter/help resets are no-ops on a just-built model, so only `run_state` moves.
+/// When `quitting_ms` is `Some` (the daemon was already draining at attach), the fresh model
+/// is moved straight into `Quitting` via [`begin_quitting`](DashboardModel::begin_quitting) —
+/// the post-seed setter that survives a re-attach mid-drain (the `Meta::Quitting` broadcast is
+/// transient, so a late client learns of the drain only from the snapshot) — with the drain's
+/// start back-dated by that age, the same trick `daemon_uptime_ms` gets, so the header reads
+/// the drain's true age and not the age of this connection. Its view/filter/help resets are
+/// no-ops on a just-built model, so only `run_state` moves.
 ///
 /// When `view` is `Some` (the daemon is holding a client's fold state, ADR-0066 amendment),
 /// the fresh model's expanded groups and open peeks are restored from it post-seed, so a
@@ -1563,7 +1567,7 @@ fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
     target: &Target,
-    quitting: bool,
+    quitting_ms: Option<u64>,
     daemon_uptime_ms: u64,
     view: Option<&proto::ViewState>,
 ) -> DashboardModel {
@@ -1679,9 +1683,16 @@ fn seed_from_snapshot(
     // client build rendering it — re-read on every re-attach (a self-updated daemon).
     model.set_version(daemon);
     // A daemon already draining at attach seeds `Quitting` — the re-attach path the
-    // transient `Meta::Quitting` broadcast cannot reach.
-    if quitting {
-        model.begin_quitting();
+    // transient `Meta::Quitting` broadcast cannot reach. The drain's start is reconstructed
+    // on the client's own monotonic clock exactly as `up_since` is two statements above, so
+    // the header counts the drain's true age instead of restarting at `0s` per connection
+    // (`checked_sub` guards the same near-boot corner: a client younger than the drain age
+    // falls back to `now`).
+    if let Some(quitting_ms) = quitting_ms {
+        model.begin_quitting(
+            now.checked_sub(Duration::from_millis(quitting_ms))
+                .unwrap_or(now),
+        );
     }
     // Restore the fold the daemon was holding (ADR-0066 amendment). After `begin_quitting`,
     // which resets the *view mode* but never the fold sets — so a re-attach mid-drain keeps
@@ -3094,11 +3105,11 @@ mod tests {
         let order: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
         let target = Target::Uds("/tmp/sock".into());
 
-        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, false, 0, None);
+        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, None, 0, None);
 
         let (added, before): (Vec<ServiceState>, Vec<ServiceState>) =
             all.iter().cloned().partition(|s| s.group == "lunchbox");
-        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, false, 0, None);
+        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, None, 0, None);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
@@ -3142,7 +3153,7 @@ mod tests {
         };
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 0,
             view: Some(view.clone()),
         })))
@@ -3157,7 +3168,7 @@ mod tests {
             &seed.services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             seed.view.as_ref(),
         );
@@ -3181,7 +3192,7 @@ mod tests {
             &seed.services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3337,7 +3348,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/x.sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3397,7 +3408,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3483,7 +3494,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/s".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3566,7 +3577,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/s".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3623,11 +3634,11 @@ mod tests {
             addr: "198.51.100.4:7777".into(),
             password: Some("pw".into()),
         };
-        let model = seed_from_snapshot(&services, "9.9.9", &tcp, false, 0, None);
+        let model = seed_from_snapshot(&services, "9.9.9", &tcp, None, 0, None);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
 
         let uds = Target::Uds("/tmp/sock".into());
-        let model = seed_from_snapshot(&services, "9.9.9", &uds, false, 0, None);
+        let model = seed_from_snapshot(&services, "9.9.9", &uds, None, 0, None);
         assert_eq!(model.target, None);
     }
 
@@ -3687,7 +3698,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/s".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3784,7 +3795,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3852,7 +3863,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -3864,7 +3875,11 @@ mod tests {
     }
 
     #[test]
-    fn seed_from_snapshot_with_quitting_enters_quitting() {
+    fn seed_from_snapshot_carries_the_drains_true_age_not_the_connections() {
+        // The drain's *age* rides along, so the header counts the daemon's drain, not this
+        // connection: a client attaching to a 12h-old daemon that has been draining for 3h
+        // must read `Quitting 3h …`, never `12h …` and never `0s`. Two very different
+        // anchors on one model, which is exactly the pair the bug collapsed into one.
         let services = vec![ServiceState {
             name: "web".into(),
             state: "stopped".into(),
@@ -3886,17 +3901,71 @@ mod tests {
             turns: 0,
             poisoned: false,
         }];
+        const UPTIME: Duration = Duration::from_secs(12 * 3600);
+        const DRAIN: Duration = Duration::from_secs(3 * 3600);
+
+        let before = Instant::now();
         let model = seed_from_snapshot(
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            true,
-            0,
+            Some(DRAIN.as_millis() as u64),
+            UPTIME.as_millis() as u64,
             None,
         );
+        let after = Instant::now();
         assert!(
             model.is_quitting(),
-            "a snapshot with quitting=true seeds the model into Quitting"
+            "a snapshot carrying a drain age seeds the model into Quitting"
+        );
+
+        // The drain stamp is back-dated onto the client's own monotonic clock, so it lands
+        // in the window the seed ran in minus the wire age — bounded on both sides rather
+        // than compared to a wall clock, so there is no scheduling flake.
+        let afkd_tui::RunState::Quitting { since } = model.run_state else {
+            panic!("expected Quitting, got {:?}", model.run_state);
+        };
+        assert!(
+            since >= before - DRAIN && since <= after - DRAIN,
+            "the drain start is back-dated by the wire age, not stamped at attach"
+        );
+        // …and it is provably independent of the uptime anchor, which is still ~12h back.
+        assert!(
+            model.up_since >= before - UPTIME && model.up_since <= after - UPTIME,
+            "the uptime anchor still measures the daemon's boot"
+        );
+
+        // Rendered, five seconds into this client's life: the header reads the drain's age,
+        // and the daemon's 12h uptime appears nowhere on it.
+        let keymap = afkd_config::Keymap::default();
+        let view = afkd_tui::list_view(
+            &model,
+            since + Duration::from_secs(5),
+            afkd_tui::Keys::from(&keymap),
+        );
+        assert_eq!(view.header.elapsed, "5s");
+        assert_eq!(view.header.state_word, "Quitting");
+        assert!(
+            !format!("{:?}", view.header).contains("12h"),
+            "the daemon uptime must not leak into the drain's elapsed: {:?}",
+            view.header
+        );
+
+        // No drain age ⇒ the model stays Running, measuring the same 12h uptime.
+        let running = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            UPTIME.as_millis() as u64,
+            None,
+        );
+        assert!(!running.is_quitting());
+        assert_eq!(
+            afkd_tui::list_view(&running, Instant::now(), afkd_tui::Keys::from(&keymap))
+                .header
+                .elapsed,
+            "12h"
         );
     }
 
@@ -3940,7 +4009,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             3_600_000,
             None,
         );
@@ -3958,12 +4027,12 @@ mod tests {
         // uptime, emphatically not back to ~0 (the reported reset-on-reconnect bug).
         let services = vec![uptime_seed_service()];
         let target = Target::Uds("/tmp/sock".into());
-        let mut model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_600_000, None);
+        let mut model = seed_from_snapshot(&services, "9.9.9", &target, None, 3_600_000, None);
         assert!(
             header_up(&model) >= Duration::from_secs(3600),
             "the initial attach reads the daemon's 1h uptime"
         );
-        model = seed_from_snapshot(&services, "9.9.9", &target, false, 3_720_000, None);
+        model = seed_from_snapshot(&services, "9.9.9", &target, None, 3_720_000, None);
         let up = header_up(&model);
         assert!(
             up >= Duration::from_secs(3720),
@@ -3984,7 +4053,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -4010,7 +4079,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             1_800_000,
             None,
         );
@@ -4061,7 +4130,7 @@ mod tests {
             &services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -4094,10 +4163,10 @@ mod tests {
         // to 0 (the reported reset-on-reconnect bug) and NOT summed to 600 (no double-count).
         let target = Target::Uds("/tmp/sock".into());
         let first = vec![usage_seed_service("web", 100, 0.10, 1)];
-        let model = seed_from_snapshot(&first, "9.9.9", &target, false, 0, None);
+        let model = seed_from_snapshot(&first, "9.9.9", &target, None, 0, None);
         assert_eq!(model.total_tokens(), 100, "the initial attach reads 100");
         let second = vec![usage_seed_service("web", 500, 0.50, 5)];
-        let model = seed_from_snapshot(&second, "9.9.9", &target, false, 0, None);
+        let model = seed_from_snapshot(&second, "9.9.9", &target, None, 0, None);
         assert_eq!(
             model.total_tokens(),
             500,
@@ -4207,7 +4276,7 @@ mod tests {
         // global Reload, and including a card that would otherwise be eligible (a `Stopped`
         // card `can_start()`) — resolves to an empty `Vec`, so nothing reaches the wire.
         let mut model = model_with(vec![card("a", Badge::Stopped)]);
-        model.begin_quitting();
+        model.begin_quitting(Instant::now());
         assert!(model.is_quitting());
         for control in [
             Control::StartSelected,
@@ -5053,7 +5122,7 @@ mod tests {
             &[svc],
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -5081,7 +5150,7 @@ mod tests {
             &[svc],
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
-            false,
+            None,
             0,
             None,
         );
@@ -5372,15 +5441,15 @@ mod tests {
         }];
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
-            quitting: false,
+            quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
         })))
         .expect("a snapshot yields its services");
         assert_eq!(seed.services, services);
-        assert!(
-            !seed.quitting,
-            "a non-draining snapshot classifies quitting=false"
+        assert_eq!(
+            seed.quitting_ms, None,
+            "a non-draining snapshot classifies no drain age"
         );
         assert_eq!(
             seed.uptime_ms, 3_600_000,
@@ -5391,17 +5460,18 @@ mod tests {
             "a daemon holding no fold state seeds none — the board boots collapsed"
         );
 
-        // A draining snapshot carries the quitting flag through the classifier.
+        // A draining snapshot carries the drain's age through the classifier.
         let draining = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
-            quitting: true,
+            quitting_ms: Some(11_045),
             uptime_ms: 0,
             view: None,
         })))
         .expect("a snapshot yields its services");
-        assert!(
-            draining.quitting,
-            "a draining snapshot classifies quitting=true"
+        assert_eq!(
+            draining.quitting_ms,
+            Some(11_045),
+            "a draining snapshot classifies the drain's age"
         );
 
         // A non-snapshot frame is a protocol breach (fatal).

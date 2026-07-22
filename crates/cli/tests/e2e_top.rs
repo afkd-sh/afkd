@@ -5534,6 +5534,121 @@ fn top_reattach_mid_drain_still_reads_quitting() {
     );
 }
 
+///
+/// Driven adversarially: the daemon is deliberately let run until its header uptime is a
+/// two-digit seconds value *before* the SIGTERM, so a drain that reports the uptime is
+/// unmistakable from one that reports its own age. Then a **second** client attaches
+/// mid-drain — the late-attach path, which has no local stamp — and must read the drain's
+/// true age rather than the age of its own connection.
+#[test]
+fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
+    let dir = dir_with_config(
+        r#"
+        service stäubchen-north {
+          # Bare, un-namespaced ⇒ top-level, so the drained service is on the grid the
+          # moment either client attaches.
+          trigger interval { every 100ms }
+          run {
+            run_cmd "touch drain.sentinel"
+            run_cmd "sleep 300"
+          }
+        }
+        "#,
+    );
+
+    /// The header's state elapsed, read off the drawn row: the token after the state word.
+    fn elapsed_after(screen: &str, word: &str) -> Option<String> {
+        let head = screen.lines().next()?;
+        let rest = head.split_once(&format!("{word} "))?.1;
+        Some(rest.split_whitespace().next()?.to_string())
+    }
+    /// A `<n>s` elapsed as seconds; `None` for any coarser shape (`1m 2s`, `12h 7m`).
+    fn secs(elapsed: &str) -> Option<u64> {
+        elapsed.strip_suffix('s')?.parse().ok()
+    }
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for(&dir.path().join("drain.sentinel"), BUDGET),
+        "the blocking fire never started"
+    );
+
+    // Let the daemon age first, watching its uptime on a real client, so the drain's age and
+    // the uptime are far enough apart to tell apart. Driven by what rendered — the wait is
+    // the uptime reaching 4s, never a fixed sleep.
+    let watcher = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        watcher.wait_until(BUDGET, |s| elapsed_after(s, "Running")
+            .as_deref()
+            .and_then(secs)
+            .is_some_and(|n| n >= 4)),
+        "the daemon's uptime never reached 4s; last screen:\n{}",
+        watcher.screen()
+    );
+    let uptime_at_drain = elapsed_after(&watcher.screen(), "Running")
+        .and_then(|e| secs(&e))
+        .expect("a seconds-scale uptime");
+
+    // The drain edge. The attached client's number must RESET to the drain's own age — the
+    // regression is precisely that it did not move when the word did.
+    signal_child(&daemon, libc::SIGTERM);
+    assert!(
+        watcher.wait_until(BUDGET, |s| elapsed_after(s, "Quitting")
+            .as_deref()
+            .and_then(secs)
+            .is_some_and(|n| n < uptime_at_drain)),
+        "the drain header never counted the drain (uptime at the edge was \
+         {uptime_at_drain}s); last screen:\n{}",
+        watcher.screen()
+    );
+    // …and it ticks: a drain is a clock the operator sits and watches.
+    let first = elapsed_after(&watcher.screen(), "Quitting")
+        .and_then(|e| secs(&e))
+        .expect("a seconds-scale drain age");
+    assert!(
+        watcher.wait_until(BUDGET, |s| elapsed_after(s, "Quitting")
+            .as_deref()
+            .and_then(secs)
+            .is_some_and(|n| n > first)),
+        "the drain age never advanced past {first}s; last screen:\n{}",
+        watcher.screen()
+    );
+
+    // The late attach: a client with no local stamp for an edge that happened before it
+    // connected. It must read the drain's age off the wire, not `0s`.
+    let late = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        late.wait_until(BUDGET, |s| s.contains("■ Quitting")),
+        "the late client never rendered the drain; last screen:\n{}",
+        late.screen()
+    );
+    let late_age = elapsed_after(&late.screen(), "Quitting")
+        .and_then(|e| secs(&e))
+        .expect("a seconds-scale drain age on the late client");
+    assert!(
+        late_age >= first,
+        "the late client restarted the drain clock at its own attach ({late_age}s < {first}s)"
+    );
+    assert!(
+        late_age < uptime_at_drain + 60,
+        "the late client is showing the daemon's uptime, not the drain ({late_age}s)"
+    );
+
+    drop(late);
+    drop(watcher);
+    // Force the wedged fire down so the daemon exits (forced → 130).
+    signal_child(&daemon, libc::SIGTERM);
+    assert_eq!(
+        wait_or_kill(daemon, BUDGET).status.code(),
+        Some(130),
+        "a second interrupt forces the drain and the daemon exits 130"
+    );
+}
+
 /// The whole run — `■`, `Quitting`, the uptime, the inter-word spaces and the `(1 busy)`
 /// suffix — carries one hue, and that hue is the very one the `■ Stopping` badge paints on the
 /// service row below it (both sourced from `Badge::Stopping`, so neither can drift alone). The
