@@ -2342,17 +2342,6 @@ impl DashboardModel {
         }
     }
 
-    /// How many **rows** are visible in the tree — group headers plus each expanded
-    /// group's members (ADR-0066). The domain
-    /// [`selected_index`](Self::selected_index) resolves into, so a group row is
-    /// selectable just like a service row. **No production reader**: production resolves
-    /// the selection through [`visible_rows`](Self::visible_rows) (`.nth`/`.len`), so only
-    /// this module's tests read the count. A change decides whether the selection
-    /// path reads it or it is ripped out.
-    pub fn visible_count(&self) -> usize {
-        self.visible_rows().len()
-    }
-
     /// The selected row index over the **visible** set: the cursor's [`RowKey`] resolved
     /// against the rows as they are *right now* (`0` for an empty set). The single
     /// selection accessor external callers (layout/footer) route through; the resolution
@@ -7666,22 +7655,20 @@ mod tests {
     }
 
     #[test]
-    fn peek_rows_keep_the_clamp_equals_render_row_identity() {
-        // Peek rows are just more `VisibleRow`s in the one flatten, so the selection
-        // domain (`visible_count`) still equals the rendered row count with peeks present.
+    fn peek_rows_extend_the_selection_row_domain() {
+        // Peek rows are just more `VisibleRow`s in the one flatten, so opening a peek
+        // grows the selection domain (`visible_rows()`) by exactly the peek's rows.
         let mut m = grouped();
         topen(&mut m, "s1", 1, None, "a");
         topen(&mut m, "s1", 2, Some(1), "b"); // one fire: root + its child, so the peek is 2 rows
-        let base = m.visible_count();
-        assert_eq!(base, m.visible_rows().len());
+        let base = m.visible_rows().len();
         m.apply_intent(UiIntent::SelectFirst);
         m.apply_intent(UiIntent::SelectDown); // s1
         m.apply_intent(UiIntent::ToggleCollapse); // peek s1 → +2 rows
-        assert_eq!(m.visible_count(), base + 2);
         assert_eq!(
-            m.visible_count(),
             m.visible_rows().len(),
-            "the count identity holds with peek rows present"
+            base + 2,
+            "the peek's two rows join the one flatten"
         );
     }
 
@@ -9095,7 +9082,7 @@ mod tests {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         m.apply_intent(UiIntent::FilterConfirm);
-        assert_eq!(m.visible_count(), 0, "nothing matches the needle");
+        assert!(m.visible_rows().is_empty(), "nothing matches the needle");
         m.apply_intent(UiIntent::SelectDown);
         m.apply_intent(UiIntent::SelectUp);
         m.apply_intent(UiIntent::SelectLast);
@@ -9182,7 +9169,7 @@ mod tests {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         // Nothing matches → no service rows and no group header either, so zero rows.
-        assert_eq!(m.visible_count(), 0);
+        assert!(m.visible_rows().is_empty());
         m.apply_intent(UiIntent::FilterClear);
         m.apply_intent(UiIntent::FilterBegin);
         assert_eq!(m.visible_cards().count(), 5);
@@ -9195,21 +9182,19 @@ mod tests {
     }
 
     #[test]
-    fn visible_count_counts_rows_group_headers_included() {
-        // `visible_count()` is the selection domain — the flattened tree rows, not the
+    fn visible_rows_count_group_headers_as_rows() {
+        // `visible_rows()` is the selection domain — the flattened tree rows, not the
         // service count (ADR-0066). The `five()` seed stamps one `afkd.conf` group, so it
         // renders one leading header: five services + one header = six rows.
         let mut m = five();
-        assert_eq!(m.visible_count(), m.visible_rows().len());
-        assert_eq!(m.visible_count(), m.visible_cards().count() + 1);
-        assert_eq!(m.visible_count(), 6);
+        assert_eq!(m.visible_rows().len(), m.visible_cards().count() + 1);
+        assert_eq!(m.visible_rows().len(), 6);
         m.apply_intent(UiIntent::FilterBegin);
         for c in "doc".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         // Two matches under the header → three rows.
-        assert_eq!(m.visible_count(), m.visible_rows().len());
-        assert_eq!(m.visible_count(), 3);
+        assert_eq!(m.visible_rows().len(), 3);
     }
 
     /// Drive a needle into `m` by beginning a filter and pushing each char (the shell's
@@ -9358,7 +9343,6 @@ mod tests {
         // every row, header included.
         let mut m = grouped();
         type_needle(&mut m, "zzz");
-        assert_eq!(m.visible_count(), 0);
         assert!(m.visible_rows().is_empty());
     }
 
@@ -9371,7 +9355,7 @@ mod tests {
         m.apply_intent(UiIntent::SelectLast); // s3 (workers.conf), the last row
         assert_eq!(m.selected_card().unwrap().name, "s3");
         type_needle(&mut m, "web"); // 3 rows: web.conf header, s1, s2
-        assert!(m.selected_index() < m.visible_count());
+        assert!(m.selected_index() < m.visible_rows().len());
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
             Some("s2".to_string()),
@@ -10342,7 +10326,7 @@ mod tests {
         for c in "zzz".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
-        assert_eq!(m.visible_count(), 0);
+        assert!(m.visible_rows().is_empty());
         m.apply_intent(UiIntent::InfoToggle);
         assert!(
             !m.is_info_view(),
