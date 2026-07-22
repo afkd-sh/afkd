@@ -6260,3 +6260,110 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
 
     detach_and_drain(tui, daemon);
 }
+
+/// **Observed end to end**: the list cursor is a row **identity**, not a row
+/// index, so a peek block changing height *above* it cannot walk it onto another service.
+/// The bug is only observable against a moving snapshot — a static fixture renders one frame
+/// and proves nothing — so this drives two real services: `grp::alpha` fires every 200 ms
+/// (its open peek cycles as `pulse`'s nodes open and each new run replaces the branch) and
+/// `grp::beta` sits inert on `interval 1h`. `pulse` takes a **branch on alternate runs** (a
+/// counter file drives an `if`), so the peek block genuinely changes height run to run rather
+/// than only during the sub-frame a run is in flight. The cursor is parked on **beta**, below
+/// alpha's open peek, and every sampled frame must still name `grp::beta` in the footer and
+/// paint the selection bar on beta's row. Kept honest against a frozen screen by also
+/// collecting alpha's peek-block height per sample and requiring **at least two distinct
+/// heights** over the window — never a change between adjacent samples, which would flake
+/// whenever two samples straddle the same 200 ms tick.
+#[test]
+fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
+    let dir = dir_with_config(
+        r#"
+        workflow pulse {
+          run_cmd "c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count"
+          run_cmd "echo tick-one"
+          if run_cmd "test $(( $(cat tick.count) % 2 )) -eq 0" { run_cmd "echo tick-even" }
+        }
+        service grp::alpha {
+          trigger interval { every 200ms }
+          run { run_workflow pulse }
+        }
+        service grp::beta {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
+        "both service rows never rendered; last screen:\n{}",
+        tui.screen()
+    );
+    // `j` off the group header onto alpha, `Space` opens its peek, `j` again onto beta —
+    // which is now below a peek block whose height moves on its own.
+    tui.send(b"j");
+    tui.send(b" ");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("tick-")),
+        "alpha's open peek never rendered a fired node; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("▸ ") && s.contains("grp::beta")),
+        "the footer never named the newly-selected beta; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The rows between alpha's row and beta's row *are* alpha's peek block; its height is
+    // what moves beta's row under the resting cursor.
+    fn peek_height(screen: &str) -> Option<usize> {
+        let lines: Vec<&str> = screen.lines().collect();
+        let alpha = lines.iter().position(|l| l.contains("alpha"))?;
+        let beta = lines.iter().position(|l| l.contains("beta"))?;
+        (beta > alpha).then(|| beta - alpha - 1)
+    }
+
+    let mut heights = std::collections::BTreeSet::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut samples = 0;
+    while std::time::Instant::now() < deadline {
+        let screen = tui.screen();
+        // The footer's selected-service prefix must name beta on EVERY frame — the whole
+        // point of the card is that no operator key was pressed between them.
+        assert!(
+            screen.contains("grp::beta"),
+            "the footer stopped naming grp::beta after {samples} samples; screen:\n{screen}"
+        );
+        assert!(
+            !screen.contains("grp::alpha"),
+            "the cursor wandered onto alpha after {samples} samples; screen:\n{screen}"
+        );
+        // …and the selection bar must sit on beta's row, not on a peek line or on alpha.
+        let bar = tui.selection_bar_rows();
+        assert!(
+            bar.iter().any(|r| r.contains("beta")),
+            "the selection bar left beta's row after {samples} samples: {bar:?}; screen:\n{screen}"
+        );
+        if let Some(h) = peek_height(&screen) {
+            heights.insert(h);
+        }
+        samples += 1;
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert!(samples > 10, "only {samples} frames sampled");
+    assert!(
+        heights.len() >= 2,
+        "alpha's peek block never changed height over the window ({heights:?}) — the screen \
+         was frozen, so this proved nothing"
+    );
+
+    detach_and_drain(tui, daemon);
+}

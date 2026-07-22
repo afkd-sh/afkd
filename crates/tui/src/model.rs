@@ -1305,14 +1305,66 @@ fn is_selectable(row: &VisibleRow) -> bool {
     matches!(row, VisibleRow::Group { .. } | VisibleRow::Service { .. })
 }
 
+/// The **identity** of a selectable list row (ADR-0025) — what the list cursor holds
+/// instead of an index, so a row-count change *above* it (a heartbeat peek refresh, a
+/// reload, a filter's force-expand) cannot move it onto another service. `Group` carries
+/// the group's **full path** (`a::b`, the spelling [`UiState::expanded`] keys on);
+/// `Service` carries the card's **qualified** name (globally unique — leaf names are not).
+/// An activity peek ([`VisibleRow::Peek`]) has no identity: it is not selectable
+/// ([`is_selectable`]), so [`row_key`] returns `None` for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowKey {
+    /// A group header, keyed by its full path.
+    Group(String),
+    /// A service row, keyed by its qualified name.
+    Service(String),
+}
+
+/// The list cursor: the [`RowKey`] it sits on, plus the row index that key last resolved
+/// to. `None`/`0` is the boot state (before [`DashboardModel::select_initial`] runs) and
+/// the empty-set state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Selection {
+    /// The row identity the cursor sits on; `None` only for an empty row set.
+    key: Option<RowKey>,
+    /// Where `key` last resolved to. Refreshed only when the cursor is *deliberately*
+    /// moved (a navigation key, boot, `h`/`l`), so after an ambient row shift it names
+    /// where the row **was** — which is fine, because it is consulted only by the
+    /// resolver's positional last resort, reached when the keyed row is gone anyway.
+    row: usize,
+}
+
+/// One step of list-cursor navigation — the four [`UiIntent`] select arms in the domain
+/// [`DashboardModel::move_selection`] works in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectStep {
+    /// One row up (`k`/`↑`), clamped at the top; no wrap.
+    Up,
+    /// One row down (`j`/`↓`), clamped at the bottom; no wrap.
+    Down,
+    /// The first visible row (`g`), and the boot placement.
+    First,
+    /// The last visible row (`G`).
+    Last,
+}
+
+/// The [`RowKey`] of a flattened row, or `None` for a non-selectable activity peek — the
+/// row→identity half of [`is_selectable`].
+fn row_key(row: &VisibleRow) -> Option<RowKey> {
+    match row {
+        VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_string())),
+        VisibleRow::Service { card, .. } => Some(RowKey::Service(card.name.clone())),
+        VisibleRow::Peek { .. } => None,
+    }
+}
+
 /// The index of the nearest **selectable** row to `from` in `rows`, searching the preferred
 /// direction first (`prefer_down`), then the other, and finally returning `from` itself when no
 /// selectable row exists (an all-peek list is impossible — a peek always follows a service — so
-/// this fallback is only reached by an empty/degenerate input). The index-domain expression of
-/// the run-tree body-row skip: the list cursor is an index over [`visible_rows`], not a node id,
-/// so a non-selectable row must be stepped over explicitly rather than carrying no id.
-///
-/// [`visible_rows`]: DashboardModel::visible_rows
+/// this fallback is only reached by an empty/degenerate input). The index-domain fallback the
+/// cursor lands on when its [`RowKey`] has vanished from the row set entirely
+/// ([`resolve_selection`](DashboardModel::resolve_selection)'s last resort), and the settle a
+/// raw navigation step takes so `j`/`k` jump **over** a peek block.
 fn nearest_selectable(rows: &[VisibleRow], from: usize, prefer_down: bool) -> usize {
     if is_selectable(&rows[from]) {
         return from;
@@ -1332,14 +1384,15 @@ fn body_capable(kind: afkd_engine::trace::NodeKind) -> bool {
 }
 
 /// The **pure** local UI state the model owns: the selected visible row and the
-/// [`Filter`]. Selection is an index over the **currently visible (filtered)** rows —
-/// the shell renumbers and clamps through these, never holding the state itself
-/// (ADR-0025: selection/filter live in the pure core).
+/// [`Filter`]. Selection is a row **identity** ([`RowKey`]), resolved to an index over the
+/// **currently visible (filtered)** rows on every read — the shell renders through that
+/// resolution, never holding the state itself (ADR-0025: selection/filter live in the pure
+/// core).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiState {
-    /// The selected row, indexed over the **visible** (filtered) set. Clamped to the
-    /// visible count on every query; defaults to the first row.
-    selected: usize,
+    /// The list cursor: the row identity it sits on, never an index. Resolved through
+    /// [`DashboardModel::resolve_selection`] on every query.
+    selected: Selection,
     /// The filter state (the single source of truth for filtering).
     filter: Filter,
     /// Which view is shown — the list (default) or a service's log (ADR-0027).
@@ -1488,12 +1541,6 @@ pub struct UiState {
 }
 
 impl UiState {
-    /// The raw selected index (over the visible set), **before** clamping. Use
-    /// [`clamped_selected`](UiState::clamped_selected) for a render-safe value.
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
-
     /// The filter state (the single source of truth for filtering).
     pub fn filter(&self) -> &Filter {
         &self.filter
@@ -1514,50 +1561,20 @@ impl UiState {
         &self.tree_scroll
     }
 
-    /// The selected index clamped to a visible set of `visible` rows: the last row
-    /// when the set shrank past the selection, `0` for an empty set. Internal to the
-    /// select ops; external callers route through
-    /// [`DashboardModel::selected_index`](DashboardModel::selected_index).
-    fn clamped_selected(&self, visible: usize) -> usize {
-        if visible == 0 {
-            0
-        } else {
-            self.selected.min(visible - 1)
-        }
+    /// Stamp the cursor onto an already-resolved row: its identity plus the index it
+    /// resolved to. The caller has hold of the rows and has bounded `row`, so this is a
+    /// plain store — every *deliberate* cursor move (a navigation key, boot, `h`/`l`)
+    /// ends here. See [`DashboardModel::move_selection`].
+    fn select_key(&mut self, key: RowKey, row: usize) {
+        self.selected = Selection {
+            key: Some(key),
+            row,
+        };
     }
 
-    /// Move the selection up one row (clamped at the top; no wrap).
-    fn select_up(&mut self, visible: usize) {
-        let cur = self.clamped_selected(visible);
-        self.selected = cur.saturating_sub(1);
-    }
-
-    /// Move the selection down one row (clamped at the bottom; no wrap).
-    fn select_down(&mut self, visible: usize) {
-        if visible == 0 {
-            self.selected = 0;
-            return;
-        }
-        let cur = self.clamped_selected(visible);
-        self.selected = (cur + 1).min(visible - 1);
-    }
-
-    /// Jump to the first visible row (`g`).
-    fn select_first(&mut self) {
-        self.selected = 0;
-    }
-
-    /// Jump to the last visible row (`G`); the empty set stays at `0`.
-    fn select_last(&mut self, visible: usize) {
-        self.selected = visible.saturating_sub(1);
-    }
-
-    /// Set the selection to an already-resolved visible-row index (used by the group
-    /// collapse/expand navigation, which resolves a group header's row before setting it
-    /// here); the caller has already bounded `idx`, so this is a plain store (mirroring
-    /// [`select_first`](Self::select_first)).
-    fn select_to(&mut self, idx: usize) {
-        self.selected = idx;
+    /// Drop the cursor's identity (an empty row set): the resolver then reports `0`.
+    fn clear_selection(&mut self) {
+        self.selected = Selection::default();
     }
 
     /// Whether `name` is currently collapsed in the tree view (ADR-0066). A group absent
@@ -1808,12 +1825,26 @@ impl DashboardModel {
     /// leading row is a top-level un-namespaced service boots on that service instead —
     /// still an actionable row. Called from [`seed`](Self::seed), which is also the
     /// reconnect reseed path, so a re-attach boots the same way. `g`/[`SelectFirst`]
-    /// (UiIntent::SelectFirst) also targets row 0.
+    /// (UiIntent::SelectFirst) also targets row 0 — this *is* that step, so boot stamps the
+    /// leading row's identity and a later reload that inserts a service above it keeps the
+    /// cursor on the row it booted on, without the operator ever pressing a key.
     ///
     /// `pub(crate)` so a test that stamps groups onto a bare seed (which happens *after*
     /// [`seed`](Self::seed) has already run this) can re-boot the selection.
     pub(crate) fn select_initial(&mut self) {
-        self.ui.selected = 0;
+        self.move_selection(SelectStep::First);
+    }
+
+    /// Place the cursor on a visible row **by index** — the test fixtures' way of saying "the
+    /// operator is sitting here", stamping that row's identity exactly as a navigation key
+    /// would. A no-op for an out-of-range or non-selectable index.
+    #[cfg(test)]
+    pub(crate) fn select_index(&mut self, idx: usize) {
+        let rows = self.visible_rows();
+        let Some(key) = rows.get(idx).and_then(row_key) else {
+            return;
+        };
+        self.ui.select_key(key, idx);
     }
 
     /// Set the wall-clock anchor — [`started_tod`](Self::started_tod), seconds since
@@ -2016,8 +2047,9 @@ impl DashboardModel {
     /// no headers, so a group-name match surfaces its members alone — a display toggle must
     /// not make a matched card vanish). The `OR` yields each card at
     /// most once, so a group whose name *and* member match still lists the member once.
-    /// With no filter, every card is visible. This is the set selection indexes over and
-    /// the layout renumbers `1..N` (ADR-0025 filter).
+    /// With no filter, every card is visible. This is the set the selection resolves against
+    /// (and the aliveness gate its fallback cascade consults); the layout renumbers `1..N`
+    /// (ADR-0025 filter).
     pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
         let needle = self.ui.filter().needle().map(str::to_lowercase);
         self.cards.iter().filter(move |c| match &needle {
@@ -2050,8 +2082,8 @@ impl DashboardModel {
     /// filter restores the user's true collapse state. An empty needle (`/` just pressed)
     /// does not force-expand: the collapse state stands.
     ///
-    /// This is the sequence selection indexes over ([`selected_index`], [`selected_card`],
-    /// the `apply_intent` clamping) and the sequence the layout renders: every visible
+    /// This is the sequence the selection resolves into ([`selected_index`],
+    /// [`selected_card`]) and the sequence the layout renders: every visible
     /// service exactly once, in config order, contiguous under its group's header.
     /// Recomputed per call, matching [`visible_cards`]'s recompute pattern (N
     /// is small; the `Vec` is negligible).
@@ -2295,28 +2327,102 @@ impl DashboardModel {
     }
 
     /// How many **rows** are visible in the tree — group headers plus each expanded
-    /// group's members (ADR-0066). This is the selection domain: `apply_intent` clamps
-    /// against it and [`selected_index`](Self::selected_index) bounds against it, so a
-    /// group row is selectable just like a service row.
+    /// group's members (ADR-0066). The domain
+    /// [`selected_index`](Self::selected_index) resolves into, so a group row is
+    /// selectable just like a service row.
     pub fn visible_count(&self) -> usize {
         self.visible_rows().len()
     }
 
-    /// The selected row index over the **visible** set, clamped to the visible count
-    /// (the last row when the set shrank past the selection, `0` for an empty set).
-    /// The single selection accessor external callers (layout/footer) route through;
-    /// clamping during select ops stays internal to [`apply_intent`].
+    /// The selected row index over the **visible** set: the cursor's [`RowKey`] resolved
+    /// against the rows as they are *right now* (`0` for an empty set). The single
+    /// selection accessor external callers (layout/footer) route through; the resolution
+    /// rule lives in [`resolve_selection`](Self::resolve_selection).
     pub fn selected_index(&self) -> usize {
-        let rows = self.visible_rows();
+        self.resolve_selection(&self.visible_rows())
+    }
+
+    /// Resolve the cursor's [`RowKey`] to an index over `rows` — the one seam every read of
+    /// the selection goes through, recomputed per call so **no** row-count change above the
+    /// cursor can move it. The result is always in bounds and always
+    /// [`is_selectable`] (never a peek row).
+    ///
+    /// The key names a path to walk: `Service(name)` walks that card's `group`,
+    /// `Group(path)` walks `path` itself. The cascade, in order:
+    ///
+    /// 1. **The row itself.** A `VisibleRow::Service` carrying that qualified name. (A
+    ///    still-visible header needs no leg of its own: step 2's first prefix *is* the full
+    ///    path.)
+    /// 2. **The nearest visible ancestor header** — the path's prefixes longest-first
+    ///    (`a::b::c`, `a::b`, `a`), first one on screen wins. This is the *hidden* case: a
+    ///    member folded away by `H`/`h`, or a nested header folded under its parent, lands on
+    ///    the header it disappeared into.
+    /// 3. **The subtree's first visible service.** No header on the path survives at all —
+    ///    flat view, where headers cease to exist — so land on the group's first member, the
+    ///    row that sat directly beneath the header in grouped view.
+    /// 4. **Positional last resort**: [`nearest_selectable`] from the key's *last known* row
+    ///    (clamped), preferring upward. The row is genuinely **gone** — filtered out by `/`,
+    ///    or its service dropped by a reload — so there is no identity left to follow and the
+    ///    cursor holds its place in the list.
+    ///
+    /// Steps 2–3 are gated on the key still being **alive** in [`visible_cards`](Self::visible_cards)
+    /// (a card of that name; for a group, any card in that subtree). That gate is the whole
+    /// difference between *hidden* and *gone*: without it a `/` needle that filters the
+    /// selected service out would jump the cursor onto its still-rendered group header, when a
+    /// filtered-out row should behave as removed, not folded.
+    ///
+    /// Because the resolve is lazy and the key is re-stamped only where the cursor is
+    /// *deliberately* moved, a fold is **reversible**: `H` resolves a member's key to its
+    /// header (step 2) and the following `L` resolves it straight back to the member (step 1);
+    /// `f` there and back likewise. The single-key twins are deliberately not reversible —
+    /// `h`/`l` re-stamp, because they are documented as cursor *moves* onto the header, where
+    /// `H`/`L`/`f` merely reshape the rows under a resting cursor.
+    fn resolve_selection(&self, rows: &[VisibleRow<'_>]) -> usize {
         if rows.is_empty() {
             return 0;
         }
-        let sel = self.ui.selected.min(rows.len() - 1);
-        // Snap onto the nearest **selectable** row (peek rows are non-selectable): inert for an
-        // all-selectable list (returns the clamped index unchanged), but a safety net when a
-        // heartbeat peek-refresh shifts rows under a resting cursor. Prefer upward — a peek
-        // "belongs" to the service above it.
-        nearest_selectable(&rows, sel, false)
+        let last = rows.len() - 1;
+        let positional = || nearest_selectable(rows, self.ui.selected.row.min(last), false);
+        let Some(key) = self.ui.selected.key.as_ref() else {
+            return positional();
+        };
+        // 1. the row itself — the overwhelmingly common case, so it is tried before the
+        // card lookup the ancestor walk needs.
+        if let RowKey::Service(name) = key {
+            if let Some(idx) = rows.iter().position(
+                |row| matches!(row, VisibleRow::Service { card, .. } if card.name == *name),
+            ) {
+                return idx;
+            }
+        }
+        // The path to walk, gated on the key's referent still existing at all. An alive
+        // `Service` key with an **empty** path is a bare (un-namespaced) card whose row is
+        // gone from the *rows* while surviving the filter — there is no header to climb to,
+        // so it falls through to the positional resort with the dead keys.
+        let path = match key {
+            RowKey::Service(name) => match self.visible_cards().find(|c| c.name == *name) {
+                Some(card) if !card.group.is_empty() => card.group.clone(),
+                _ => return positional(),
+            },
+            RowKey::Group(path) if self.visible_cards().any(|c| in_subtree(&c.group, path)) => {
+                path.clone()
+            }
+            RowKey::Group(_) => return positional(),
+        };
+        // 2. the nearest visible ancestor header, then 3. the subtree's first member.
+        std::iter::successors(Some(path.as_str()), |p| {
+            p.rsplit_once(SEP).map(|(head, _)| head)
+        })
+        .find_map(|p| {
+            rows.iter()
+                .position(|row| matches!(row, VisibleRow::Group { name, .. } if *name == p))
+        })
+        .or_else(|| {
+            rows.iter().position(
+                |row| matches!(row, VisibleRow::Service { card, .. } if in_subtree(&card.group, &path)),
+            )
+        })
+        .unwrap_or_else(positional)
     }
 
     /// Whether the user is mid-typing a filter (the shell routes keystrokes to it
@@ -2329,9 +2435,12 @@ impl DashboardModel {
     /// The selected card, if the selected row is a **service** (ADR-0066). Returns `None`
     /// when the selection sits on a group header — which is the sharp edge the tree view
     /// depends on: it keeps every operator key ([`crate::top`]) and the `l`/`i` views a
-    /// clean no-op on a group, rather than silently acting on a neighbouring card. Indexes
-    /// the flattened [`visible_rows`](Self::visible_rows), so a collapsed group above the
-    /// selection can never shift it onto the wrong card.
+    /// clean no-op on a group, rather than silently acting on a neighbouring card. The
+    /// selection is a row **identity** resolved against the live
+    /// [`visible_rows`](Self::visible_rows), so **no** row-count change above it — a group
+    /// collapsing, a heartbeat peek refresh growing, a reload inserting a service — can shift
+    /// it onto the wrong card; only its own row vanishing re-points it, by the cascade
+    /// [`resolve_selection`](Self::resolve_selection) documents.
     pub fn selected_card(&self) -> Option<&CardModel> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Service { card, .. }) => Some(card),
@@ -2582,35 +2691,22 @@ impl DashboardModel {
             .map_or(0, |c| crate::logview::physical_rows(&c.log, width, scope))
     }
 
-    /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state,
-    /// clamped against the **current** visible count. No `crossterm` types reach
+    /// Apply a pure [`UiIntent`] (a key translated by the shell) to the UI state, resolved
+    /// against the **current** visible rows. No `crossterm` types reach
     /// here, so the transitions are unit-tested without a terminal.
     pub fn apply_intent(&mut self, intent: UiIntent) {
-        let visible = self.visible_count();
         // Log-view scroll math clamps against the live line count + the stamped
         // viewport; resolved once here so the borrow of `self.ui` below is clean.
         let lines = self.log_line_count();
         let viewport = self.ui.log_viewport;
         match intent {
-            // Each list selection step takes its raw index move, then settles onto the nearest
+            // Each list selection step takes its raw index move, settles onto the nearest
             // selectable row (biased in the travel direction) so the cursor jumps over any
-            // activity-peek rows to the next service/group.
-            UiIntent::SelectUp => {
-                self.ui.select_up(visible);
-                self.settle_selection(false);
-            }
-            UiIntent::SelectDown => {
-                self.ui.select_down(visible);
-                self.settle_selection(true);
-            }
-            UiIntent::SelectFirst => {
-                self.ui.select_first();
-                self.settle_selection(true);
-            }
-            UiIntent::SelectLast => {
-                self.ui.select_last(visible);
-                self.settle_selection(false);
-            }
+            // activity-peek rows to the next service/group, and re-stamps that row's identity.
+            UiIntent::SelectUp => self.move_selection(SelectStep::Up),
+            UiIntent::SelectDown => self.move_selection(SelectStep::Down),
+            UiIntent::SelectFirst => self.move_selection(SelectStep::First),
+            UiIntent::SelectLast => self.move_selection(SelectStep::Last),
             UiIntent::FilterBegin => self.ui.filter.begin(),
             UiIntent::FilterPush(c) => self.ui.filter.push(c),
             UiIntent::FilterPop => self.ui.filter.pop(),
@@ -2792,21 +2888,37 @@ impl DashboardModel {
         }
     }
 
-    /// Snap the selection onto the nearest selectable row after a raw index step, so `j`/`k`
-    /// (and the page/first/last jumps) step **over** the non-selectable activity-peek rows to
-    /// the next service/group. `prefer_down` biases the search in the travel direction (a
-    /// downward move that lands in a peek block continues down to the next service), falling
-    /// back the other way at an edge (a `G` onto a peeked last service snaps back up to it).
-    /// Inert for an all-selectable list — the raw index is already selectable, so this is a
-    /// no-op there.
-    fn settle_selection(&mut self, prefer_down: bool) {
+    /// Move the list cursor one [`SelectStep`] and **re-stamp** the identity of the row it
+    /// lands on. The index arithmetic runs against the rows as they are now — the current
+    /// position is the cursor's key resolved fresh
+    /// ([`resolve_selection`](Self::resolve_selection)) — then snaps onto the nearest
+    /// selectable row, biased in the travel direction, so `j`/`k` (and `g`/`G`) step **over**
+    /// the non-selectable activity-peek rows to the next service/group; at an edge the snap
+    /// falls back the other way (a `G` onto a peeked last service snaps back up to it). An
+    /// empty row set clears the cursor.
+    fn move_selection(&mut self, step: SelectStep) {
         let rows = self.visible_rows();
         if rows.is_empty() {
-            self.ui.selected = 0;
+            self.ui.clear_selection();
             return;
         }
-        let sel = self.ui.selected.min(rows.len() - 1);
-        self.ui.selected = nearest_selectable(&rows, sel, prefer_down);
+        let last = rows.len() - 1;
+        let cur = self.resolve_selection(&rows);
+        let (raw, prefer_down) = match step {
+            SelectStep::Up => (cur.saturating_sub(1), false),
+            SelectStep::Down => ((cur + 1).min(last), true),
+            SelectStep::First => (0, true),
+            SelectStep::Last => (last, false),
+        };
+        let idx = nearest_selectable(&rows, raw, prefer_down);
+        // Own the key before writing `self.ui`, so the `visible_rows()` borrow ends first —
+        // the shape `toggle_selected_collapse` uses.
+        match row_key(&rows[idx]) {
+            Some(key) => self.ui.select_key(key, idx),
+            // Unreachable: `nearest_selectable` only returns a non-selectable row for a
+            // degenerate all-peek set, which cannot be built (a peek always follows a service).
+            None => self.ui.clear_selection(),
+        }
     }
 
     /// Resolve the collapse/expand target for the directional keys (`h`/`l`/`←`/`→`,
@@ -2837,7 +2949,7 @@ impl DashboardModel {
     /// the leaf→parent resolution; idempotent when the group is already collapsed.
     fn collapse_selected_group(&mut self) {
         if let Some((name, row)) = self.selected_group_target() {
-            self.ui.select_to(row);
+            self.ui.select_key(RowKey::Group(name.clone()), row);
             self.ui.set_collapsed(name, true);
         }
     }
@@ -2848,19 +2960,16 @@ impl DashboardModel {
     /// a leaf).
     fn expand_selected_group(&mut self) {
         if let Some((name, row)) = self.selected_group_target() {
-            self.ui.select_to(row);
+            self.ui.select_key(RowKey::Group(name.clone()), row);
             self.ui.set_collapsed(name, false);
         }
     }
 
-    /// Expand **every** group (`L`, ADR-0066): insert each group path into the `expanded` set,
-    /// then re-settle the cursor. Anchors on the selected row first so the selection follows
-    /// its shifted index when groups above open. Sources its paths from
-    /// [`expanded_rows`](Self::expanded_rows), **not** the visible set: a descendant header
-    /// currently hidden under a collapsed ancestor must be expanded too, or `L` leaves the
-    /// tree half-open (ADR-0073).
+    /// Expand **every** group (`L`, ADR-0066): insert each group path into the `expanded` set.
+    /// Sources its paths from [`expanded_rows`](Self::expanded_rows), **not** the visible set:
+    /// a descendant header currently hidden under a collapsed ancestor must be expanded too,
+    /// or `L` leaves the tree half-open (ADR-0073).
     fn expand_all_groups(&mut self) {
-        let anchor = self.selection_anchor();
         let names: Vec<String> = self
             .expanded_rows()
             .into_iter()
@@ -2872,93 +2981,25 @@ impl DashboardModel {
         for name in names {
             self.ui.set_collapsed(name, false);
         }
-        self.settle_on_anchor(anchor);
     }
 
     /// Collapse **every** group (`H`, ADR-0066): clear the `expanded` set (empty ⇒ all
-    /// collapsed), then re-settle the cursor onto the nearest visible row. A member row
-    /// hidden by the fold falls back to its group header.
+    /// collapsed). A member row hidden by the fold *renders* on its group header — its
+    /// identity resolves there by the ancestor walk — without the cursor forgetting the
+    /// member, so a following `L` puts it back where it was.
     fn collapse_all_groups(&mut self) {
-        let anchor = self.selection_anchor();
         self.ui.collapse_all_groups();
-        self.settle_on_anchor(anchor);
     }
 
     /// Flip the overview between the grouped tree and the flat list (`f`). The collapse set is
     /// untouched in both directions — flat view ignores it, grouped view finds it exactly as it
-    /// was left — so a round trip restores the previous view whole. The cursor rides the
-    /// [`selection_anchor`](Self::selection_anchor) across the flip: a selected service keeps
-    /// the selection, a selected header (no flat counterpart) lands on its first member.
+    /// was left — so a round trip restores the previous view whole. The cursor rides its row
+    /// **identity** across the flip with nothing to save: a selected service keeps the
+    /// selection, and a selected header (which has no flat counterpart) resolves onto its first
+    /// member in flat view and back onto the header on the way home
+    /// ([`resolve_selection`](Self::resolve_selection) steps 3 and 2).
     fn toggle_flat(&mut self) {
-        let anchor = self.selection_anchor();
         self.ui.flat = !self.ui.flat;
-        self.settle_on_anchor(anchor);
-    }
-
-    /// The stable identity of the selected row before a row-set upheaval — a bulk group fold,
-    /// the flat toggle, or a reorder — as `(group, service)`: a group header ⇒
-    /// `(Some(name), None)`; a bare (un-namespaced) service ⇒ `(None, Some(name))`; a grouped
-    /// service ⇒ `(Some(group), Some(name))`; an empty set ⇒ `(None, None)`. The group is read
-    /// off the **card**, not the row's depth: in flat view every service renders at depth 0,
-    /// and a depth test would throw its namespace away (in grouped view the two agree — only
-    /// an un-namespaced card lands at the root). Owned strings so the `visible_rows()` borrow
-    /// ends before the caller mutates `self.ui`. See
-    /// [`settle_on_anchor`](Self::settle_on_anchor).
-    fn selection_anchor(&self) -> (Option<String>, Option<String>) {
-        match self.visible_rows().into_iter().nth(self.selected_index()) {
-            Some(VisibleRow::Group { name, .. }) => (Some(name.to_string()), None),
-            Some(VisibleRow::Service { card, .. }) => {
-                let group = (!card.group.is_empty()).then(|| card.group.clone());
-                (group, Some(card.name.clone()))
-            }
-            // `selected_index` never rests on a peek row; an empty set anchors on nothing.
-            None | Some(VisibleRow::Peek { .. }) => (None, None),
-        }
-    }
-
-    /// Re-settle the selection onto a [`selection_anchor`](Self::selection_anchor) taken before
-    /// the row set changed: re-find the anchored row in the new
-    /// [`visible_rows`](Self::visible_rows). A still-visible service keeps the selection (at
-    /// its shifted index — the `L` case, and the flat toggle's common case); an anchored
-    /// service now hidden under a collapsed group falls back to the nearest **visible ancestor
-    /// header**, walking the anchored path's prefixes longest-first (`a::b::c`, `a::b`, `a` —
-    /// the `H` case, where only the root header survives, and flat→grouped onto a folded
-    /// group); an anchored *header* with no header row to return to falls back to the first
-    /// visible service in its subtree (grouped→flat, where headers cease to exist and the
-    /// cursor lands on the group's first member — the row that sat directly beneath it);
-    /// otherwise the clamped `selected` stands. Owns only a `usize` across the borrow.
-    fn settle_on_anchor(&mut self, (group, service): (Option<String>, Option<String>)) {
-        let rows = self.visible_rows();
-        let target = service
-            .as_deref()
-            .and_then(|s| {
-                rows.iter().position(
-                    |row| matches!(row, VisibleRow::Service { card, .. } if card.name == s),
-                )
-            })
-            .or_else(|| {
-                let g = group.as_deref()?;
-                // The anchored path, then each of its ancestors — the first one still on
-                // screen wins, so a fold that hid `a::b::c` settles on `a::b`, else on `a`.
-                std::iter::successors(Some(g), |p| p.rsplit_once(SEP).map(|(head, _)| head))
-                    .find_map(|p| {
-                        rows.iter().position(
-                            |row| matches!(row, VisibleRow::Group { name, .. } if *name == p),
-                        )
-                    })
-            })
-            .or_else(|| {
-                // No header anywhere on the anchored path: flat view, where the anchored
-                // header itself is gone. Land on the group's first member — the row that sat
-                // directly beneath the header in grouped view.
-                let g = group.as_deref()?;
-                rows.iter().position(
-                    |row| matches!(row, VisibleRow::Service { card, .. } if in_subtree(&card.group, g)),
-                )
-            });
-        if let Some(idx) = target {
-            self.ui.select_to(idx);
-        }
     }
 
     /// Open the combined **run view** for the **selected** service (`o`, ADR-0071): enter
@@ -3381,8 +3422,8 @@ impl DashboardModel {
     /// Idempotent, so the caller runs it on **every** applied reload rather than only on one
     /// that added something: a list already diverged by an earlier reload is repaired too.
     /// An empty `order` (a no-change/failed reload, or an older daemon that states none)
-    /// leaves the list alone. The selection is anchored on the *service* (or group header)
-    /// it rests on and re-pointed afterwards, so a reorder moves the cursor with its row
+    /// leaves the list alone. The selection needs no bookkeeping here: it is the row's
+    /// *identity*, resolved fresh on every read, so a reorder moves the cursor with its row
     /// rather than leaving it on whatever slid into that index.
     ///
     /// This is a direct model method rather than a [`ServiceEvent`] because it is a batch
@@ -3392,10 +3433,8 @@ impl DashboardModel {
         if order.is_empty() {
             return;
         }
-        let anchor = self.selection_anchor();
         self.cards
             .sort_by_key(|card| config_order_rank(order, &card.name));
-        self.settle_on_anchor(anchor);
     }
 
     /// Fold one captured [`LogLine`] into its service's scrollback ring (ADR-0027).
@@ -3863,8 +3902,9 @@ impl DashboardModel {
             }
             ServiceEvent::Dropped { service } => {
                 // Removed and not running: pull the card entirely (ADR-0028). Selection
-                // is an index re-clamped lazily on read (mirrors group-collapse hiding
-                // rows), so the drop touches no selection bookkeeping. An absent service
+                // is a row identity resolved lazily on read, so the drop touches no
+                // selection bookkeeping: a cursor on another service stays on it, and a
+                // cursor on *this* one falls back positionally. An absent service
                 // is a natural no-op (retain removes nothing), mirroring the
                 // `Orphaned`/`Changed` absent-card tolerance.
                 self.cards.retain(|c| c.name != service);
@@ -6442,7 +6482,7 @@ mod tests {
         // member). Production boot lands on the row-0 header instead — proven by
         // `boot_selection_lands_on_the_first_group_header`, not here.
         m.ui.set_collapsed("afkd.conf".to_string(), false);
-        m.ui.selected = 1;
+        m.select_index(1);
         m
     }
 
@@ -6805,7 +6845,7 @@ mod tests {
                 |r| matches!(r, VisibleRow::Service { card, .. } if card.name.ends_with("夜間")),
             )
             .expect("the depth-3 leaf is visible");
-        m.ui.select_to(leaf);
+        m.select_index(leaf);
         m.apply_intent(UiIntent::GroupCollapseAll);
         assert!(
             matches!(
@@ -6898,7 +6938,7 @@ mod tests {
                 .iter()
                 .position(|r| matches!(r, VisibleRow::Group { name: "afkd", .. }))
                 .expect("the root header is always visible");
-            m.ui.select_to(idx);
+            m.select_index(idx);
             let targets: Vec<&str> = m
                 .selected_targets()
                 .iter()
@@ -6928,7 +6968,7 @@ mod tests {
                 )
             })
             .unwrap();
-        m.ui.select_to(idx);
+        m.select_index(idx);
         assert_eq!(
             m.selected_targets()
                 .iter()
@@ -6956,7 +6996,7 @@ mod tests {
                                           // (groups default collapsed — ADR-0066).
         m.ui.set_collapsed("A".to_string(), false);
         // Select the top-level row (header A row 0, member a row 1, loose row 2).
-        m.ui.select_to(2);
+        m.select_index(2);
         assert!(matches!(
             m.visible_rows()[2],
             VisibleRow::Service { depth: 0, .. }
@@ -7166,6 +7206,45 @@ mod tests {
             .collect()
     }
 
+    /// Open `service`'s activity peek without needing the cursor on it — the fold a `Space`
+    /// (or a restored [`ViewState`]) leaves — and refresh the snapshot, so its block renders.
+    fn open_peek(m: &mut DashboardModel, service: &str) {
+        m.ui.toggle_peek(service.to_string());
+        m.refresh_peek();
+    }
+
+    /// Grow `service`'s peek block from the one-row [`PEEK_EMPTY`] placeholder to a full
+    /// active branch, opening the peek first if it is closed: a workflow container over four
+    /// leaves labelled the way a real `afkd` fire labels them — wide CJK, emoji, a long
+    /// Cyrillic step, and one **unlabelled** leaf — so the flatten is exercised against the
+    /// spellings that break width math rather than a one-line `foo`.
+    fn grow_peek(m: &mut DashboardModel, service: &str) {
+        use afkd_engine::trace::NodeKind;
+        if !m.ui.is_peeked(service) {
+            m.ui.toggle_peek(service.to_string());
+        }
+        topen_kind(m, service, 1, None, NodeKind::Workflow, "reports 📈 début");
+        topen(m, service, 2, Some(1), "夜間バックアップ を 実行");
+        topen(m, service, 3, Some(1), "сверка расписаний — шаг 2");
+        topen(
+            m,
+            service,
+            4,
+            Some(1),
+            "curl -sS https://example.invalid/very/long/path",
+        );
+        topen(m, service, 5, Some(1), "");
+        m.refresh_peek();
+    }
+
+    /// Shrink `service`'s peek back to the one-row placeholder by clearing the run it was
+    /// showing — the empty half of the empty→N→empty cycle a heartbeat refresh walks when a
+    /// service's run is replaced by a shorter one. The peek stays **open**.
+    fn shrink_peek(m: &mut DashboardModel, service: &str) {
+        m.card_mut(service).expect("a seeded service").trace = TraceTree::default();
+        m.refresh_peek();
+    }
+
     #[test]
     fn peek_shows_last_n_activity_lines_not_raw_stdout() {
         // The ancestor row is always shown; the 5-cap is the leaf level only.
@@ -7268,6 +7347,159 @@ mod tests {
         assert!(matches!(
             rows[m.selected_index()],
             VisibleRow::Service { .. } | VisibleRow::Group { .. }
+        ));
+    }
+
+    #[test]
+    fn a_peek_growing_above_the_cursor_leaves_it_on_its_service() {
+        // The row index must move every time (a peek that changed no row count would prove
+        // nothing); the *service* under the cursor must not.
+        let mut m = grouped(); // [G web, s1, s2, G workers, s3]
+        m.select_index(2);
+        assert_eq!(m.selected_card().unwrap().name, "s2");
+
+        // The cursor's row after each edge, asserted as one sequence at the end so a peek
+        // that failed to change the row count cannot pass this test silently.
+        let mut rows = vec![m.selected_index()];
+        let still_on_s2 = |m: &DashboardModel, rows: &mut Vec<usize>, edge: &str| {
+            rows.push(m.selected_index());
+            assert_eq!(
+                m.selected_card().map(|c| c.name.as_str()),
+                Some("s2"),
+                "the cursor left its service on the {edge} edge: {:?}",
+                row_labels(m)
+            );
+            assert!(
+                matches!(
+                    m.visible_rows()[m.selected_index()],
+                    VisibleRow::Service { .. }
+                ),
+                "…and landed on a non-service row"
+            );
+        };
+
+        // empty: the peek opens on a service that has never run — one placeholder row.
+        open_peek(&mut m, "s1");
+        assert_eq!(peek_texts(&m), [PEEK_EMPTY], "the placeholder row alone");
+        still_on_s2(&m, &mut rows, "open");
+        // N: a real run folds in — the workflow container plus its four wide/unicode leaves.
+        grow_peek(&mut m, "s1");
+        assert_eq!(
+            peek_texts(&m).len(),
+            5,
+            "the full active branch: {:?}",
+            peek_texts(&m)
+        );
+        still_on_s2(&m, &mut rows, "grow");
+        // empty again: the run it was showing is gone, back to the placeholder.
+        shrink_peek(&mut m, "s1");
+        assert_eq!(peek_texts(&m), [PEEK_EMPTY]);
+        still_on_s2(&m, &mut rows, "shrink");
+
+        assert_eq!(
+            rows,
+            [2, 3, 7, 3],
+            "the cursor's row index moved on every peek edge"
+        );
+    }
+
+    #[test]
+    fn opening_and_closing_a_peek_above_the_cursor_leaves_it_on_its_service() {
+        // The same guarantee across the *toggle* edges, driven the way another client (or a
+        // re-attach) drives them: the peek set is replaced wholesale by a restored
+        // `ViewState`, never by a key on the selected row — `ToggleCollapse` can only peek the
+        // row the cursor is on, which is exactly the row this test must not touch.
+        let mut m = grouped();
+        grow_peek(&mut m, "s1"); // a real run to show, then close the peek again
+        m.ui.toggle_peek("s1".to_string());
+        m.refresh_peek();
+        m.select_index(2);
+        assert_eq!(m.selected_card().unwrap().name, "s2");
+        let closed = m.selected_index();
+
+        let expanded: Vec<String> = m.view_state().expanded;
+        m.restore_view_state(&ViewState {
+            expanded: expanded.clone(),
+            peeked: vec!["s1".to_string()],
+        });
+        m.refresh_peek();
+        assert!(
+            m.selected_index() > closed,
+            "the opened peek shifted the rows"
+        );
+        assert_eq!(
+            m.selected_card().unwrap().name,
+            "s2",
+            "the cursor stayed on its service across the open edge"
+        );
+
+        m.restore_view_state(&ViewState {
+            expanded,
+            peeked: Vec::new(),
+        });
+        m.refresh_peek();
+        assert_eq!(
+            m.selected_index(),
+            closed,
+            "the closed peek gave the rows back"
+        );
+        assert_eq!(
+            m.selected_card().unwrap().name,
+            "s2",
+            "…and the cursor stayed on its service across the close edge"
+        );
+    }
+
+    #[test]
+    fn a_peek_growing_above_a_selected_group_header_leaves_it_there() {
+        // The header leg of the same guarantee: a cursor parked on the `workers.conf` header
+        // (where the group operator keys fan out to its members) must not slide when `s1`'s
+        // peek grows two rows above it — and `j`/`k` must still step off the header exactly as
+        // they did before.
+        let mut m = grouped();
+        let workers = row_labels(&m)
+            .iter()
+            .position(|l| l == "[workers.conf]")
+            .expect("the workers header renders");
+        m.select_index(workers);
+        assert!(m.selected_card().is_none(), "a header selects no card");
+
+        grow_peek(&mut m, "s1");
+        assert_eq!(
+            m.selected_index(),
+            workers + 5,
+            "the header's row moved by the five peek rows"
+        );
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group {
+                    name: "workers.conf",
+                    ..
+                }
+            ),
+            "…and the cursor is still on that header: {:?}",
+            row_labels(&m)
+        );
+        assert_eq!(
+            m.selected_targets()
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["s3"],
+            "a group op still fans out to the header's members"
+        );
+
+        // Nav off the header is unchanged: down to its member, back up to the header.
+        m.apply_intent(UiIntent::SelectDown);
+        assert_eq!(m.selected_card().unwrap().name, "s3");
+        m.apply_intent(UiIntent::SelectUp);
+        assert!(matches!(
+            m.visible_rows()[m.selected_index()],
+            VisibleRow::Group {
+                name: "workers.conf",
+                ..
+            }
         ));
     }
 
@@ -7587,6 +7819,110 @@ mod tests {
     }
 
     #[test]
+    fn a_vanished_selection_falls_back_by_the_documented_cascade() {
+        // The other half of the identity story: what happens when the cursor's row is gone.
+        // One test per leg of `resolve_selection`'s documented cascade, each asserting the
+        // landing is in bounds, selectable (never a peek row), and the step the doc names.
+        let selectable = |m: &DashboardModel| {
+            let rows = m.visible_rows();
+            assert!(m.selected_index() < rows.len(), "the landing is in bounds");
+            assert!(
+                is_selectable(&rows[m.selected_index()]),
+                "the landing is selectable, not a peek row: {:?}",
+                shape(&rows)[m.selected_index()]
+            );
+        };
+
+        // (a) Step 4, positional — a `/` needle filters the selected service out. A
+        // filtered-out row is *gone*, not folded, so the cursor holds its place rather than
+        // climbing to its (still-rendered) group header. Driven with a peek block open above
+        // the cursor, so the stored row hint is stale when the needle lands.
+        let mut m = grouped();
+        grow_peek(&mut m, "s1");
+        m.select_index(m.visible_rows().len() - 1); // s3, under workers.conf
+        assert_eq!(m.selected_card().unwrap().name, "s3");
+        type_needle(&mut m, "web"); // s3 vanishes; web.conf + s1 + its peek + s2 remain
+        selectable(&m);
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            Some("s2".to_string()),
+            "the positional snap lands on a visible card: {:?}",
+            shape(&m.visible_rows())
+        );
+
+        // (b) Step 2, the ancestor walk from a *service* key — `H` hides the cursor's member
+        // under its group header, and the cursor renders there without forgetting the member.
+        let mut m = grouped();
+        m.select_index(1); // s1
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        selectable(&m);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group {
+                    name: "web.conf",
+                    ..
+                }
+            ),
+            "a hidden member resolves onto its visible ancestor header"
+        );
+
+        // (c) Step 2, the ancestor walk from a *group* key — the leg a service-only walk
+        // would drop: the cursor is on the **nested** `ops::db` header, `H` hides it under
+        // `ops`, and it must land on `ops` rather than snapping positionally.
+        let mut m = nested();
+        expand_every_group(&mut m);
+        select_row(&mut m, "group ops::db d");
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        selectable(&m);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group { name: "ops", .. }
+            ),
+            "a hidden nested header resolves onto its visible ancestor: {:?}",
+            shape(&m.visible_rows())[m.selected_index()]
+        );
+
+        // (d) Step 4 again, via a removal — a reload drops the selected service.
+        let mut m = grouped();
+        m.select_index(2); // s2
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "s2".to_string(),
+            },
+            Instant::now(),
+        );
+        selectable(&m);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group {
+                    name: "workers.conf",
+                    ..
+                }
+            ),
+            "the dropped card's cursor holds its place — the row that slid into it: {:?}",
+            shape(&m.visible_rows())
+        );
+        // …and the stronger half: a drop *above* the cursor leaves it on its own service.
+        let mut m = grouped();
+        m.select_index(2); // s2
+        m.apply(
+            ServiceEvent::Dropped {
+                service: "s1".to_string(),
+            },
+            Instant::now(),
+        );
+        selectable(&m);
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            Some("s2".to_string()),
+            "a drop above the cursor does not move it off its service"
+        );
+    }
+
+    #[test]
     fn bulk_fold_touches_only_the_group_set_not_per_service_state() {
         // `L`/`H` write only the group `expanded` set — never the per-service
         // run-tree overrides a future service-activity peek would use. Guards against a bulk
@@ -7602,14 +7938,26 @@ mod tests {
 
     #[test]
     fn collapsed_group_never_mis_resolves_the_selected_card() {
-        // With a group collapsed, for EVERY selection index
-        // `selected_card()` is either `None` (a group row) or exactly the card at that
-        // visible row — never a neighbour shifted by the hidden members.
+        // With a group collapsed, for EVERY starting row
+        // `selected_card()` is either `None` (a group row) or exactly the card that row
+        // carried — never a neighbour shifted by hidden rows. Driven against the mechanism
+        // that can actually shift them now: after the cursor is placed, a peek block **grows
+        // on the first service**, pushing every row below it down.
         let mut m = grouped();
-        m.apply_intent(UiIntent::SelectFirst);
-        m.apply_intent(UiIntent::ToggleCollapse); // collapse web.conf
-                                                  // Snapshot the expected per-row card (owned, ending the borrow of `m`) so the loop
-                                                  // can drive the raw selection.
+        m.select_index(3); // the trailing `workers.conf` header
+        m.apply_intent(UiIntent::ToggleCollapse); // collapse it, hiding `s3`
+        assert_eq!(
+            shape(&m.visible_rows()),
+            [
+                "G web.conf d0 (2) last",
+                "S s1 d1",
+                "S s2 d1 last",
+                "G workers.conf d0 (1) collapsed last"
+            ],
+            "the fixture is a header, its two members, then a collapsed group"
+        );
+        // Snapshot the expected per-row card (owned, ending the borrow of `m`) so the loop
+        // can place the cursor on each row in turn.
         let expected: Vec<Option<String>> = m
             .visible_rows()
             .iter()
@@ -7619,11 +7967,19 @@ mod tests {
             })
             .collect();
         for (i, want) in expected.iter().enumerate() {
-            m.ui.selected = i;
+            let mut m = m.clone();
+            m.select_index(i);
+            let before = m.selected_index();
+            grow_peek(&mut m, "s1");
+            assert_eq!(
+                i <= 1,
+                m.selected_index() == before,
+                "only the rows at/above the grown peek keep their index (row {i})"
+            );
             assert_eq!(
                 m.selected_card().map(|c| c.name.clone()),
                 *want,
-                "row {i} must resolve to its own card (or none for a group)",
+                "row {i} must still resolve to its own card (or none for a group)",
             );
         }
     }
@@ -8111,6 +8467,69 @@ mod tests {
     }
 
     #[test]
+    fn a_fold_round_trip_returns_the_cursor_to_its_row() {
+        // The behaviour the identity storage buys, and the single-vs-bulk asymmetry it makes
+        // deliberate: `H`/`L` and `f`/`f` merely reshape the rows under a resting cursor, so
+        // they never re-stamp it and the round trip is lossless. `h`/`l` are documented cursor
+        // *moves* onto the header, so they do re-stamp — and stay there.
+        let mut m = ambiguous_leaves();
+        m.apply_intent(UiIntent::GroupExpandAll);
+
+        // `H` then `L`: the member is hidden onto its header, then comes back to itself.
+        select_row(&mut m, "service ops::db::backup::夜間 d");
+        m.apply_intent(UiIntent::GroupCollapseAll);
+        assert!(
+            m.selected_card().is_none(),
+            "H parked the cursor on a header"
+        );
+        m.apply_intent(UiIntent::GroupExpandAll);
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            Some("ops::db::backup::夜間".to_string()),
+            "L returned the cursor to the member H folded away"
+        );
+
+        // `f` then `f` from a selected **header**: flat view has no headers, so the cursor
+        // shows on the group's first member; coming home it is the header again.
+        select_row(&mut m, "group lunchbox d");
+        m.apply_intent(UiIntent::FlatToggle);
+        assert_eq!(
+            m.selected_card().map(|c| c.name.clone()),
+            Some("lunchbox::refine".to_string()),
+            "flat view lands the header on its first member"
+        );
+        m.apply_intent(UiIntent::FlatToggle);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group {
+                    name: "lunchbox",
+                    ..
+                }
+            ),
+            "…and grouped view gives the header back: {:?}",
+            fold_shape(&m)[m.selected_index()]
+        );
+
+        // `h` is the contrast: it *moves* the cursor onto the parent header and re-stamps, so
+        // a following `l` leaves it there rather than diving back to the member.
+        select_row(&mut m, "service lunchbox::refine d");
+        m.apply_intent(UiIntent::GroupCollapse);
+        m.apply_intent(UiIntent::GroupExpand);
+        assert!(
+            matches!(
+                m.visible_rows()[m.selected_index()],
+                VisibleRow::Group {
+                    name: "lunchbox",
+                    ..
+                }
+            ),
+            "h/l park the cursor on the header: {:?}",
+            fold_shape(&m)[m.selected_index()]
+        );
+    }
+
+    #[test]
     fn returning_to_grouped_falls_back_to_a_visible_ancestor_header() {
         // Case 3: flat view shows services their collapsed groups hide, so coming back the
         // anchored service may have no row. It settles on the nearest **visible ancestor
@@ -8334,15 +8753,16 @@ mod tests {
 
     #[test]
     fn a_reload_reorder_keeps_the_selection_on_its_service() {
-        // The cursor follows the *service* across the reorder, not the index —
-        // `printouts` is row 3 before the added group lands and row 7 after it.
+        // The cursor follows the *service* across the reorder, not the index — `printouts` is
+        // row 3 before the added group lands and row 7 after it.
         let mut m = pre_reload_dashboard();
         add_lunchbox(&mut m);
+        grow_peek(&mut m, "afkd::selfdev");
         let printouts = row_labels(&m)
             .iter()
             .position(|l| l == "printouts")
             .expect("printouts renders");
-        m.ui.select_to(printouts);
+        m.select_index(printouts);
 
         let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_string()).collect();
         m.apply_config_order(&order);
@@ -8352,7 +8772,11 @@ mod tests {
             Some("printouts"),
             "the selection stayed on its service across the reorder",
         );
-        assert_eq!(m.selected_index(), 7, "…at its shifted row index");
+        assert_eq!(
+            m.selected_index(),
+            12,
+            "…at its row shifted by both the reorder and the five open peek rows"
+        );
     }
 
     #[test]
@@ -8457,7 +8881,7 @@ mod tests {
         m.cards.truncate(2);
         assert_eq!(m.selected_index(), 2);
         assert_eq!(m.selected_card().unwrap().name, "nightly_docs");
-        // The raw index is preserved, so re-growing restores the deeper selection.
+        // The row identity is preserved, so re-growing puts the cursor back on its service.
         let restored = five();
         m.cards = restored.cards;
         assert_eq!(m.selected_card().unwrap().name, "rebuild_docs");
@@ -8563,7 +8987,7 @@ mod tests {
     fn selection_ops_clamp_to_zero_on_an_empty_visible_set() {
         // A filter matching nothing leaves zero visible rows; every select op must clamp to
         // `0` without panicking or indexing out of range (the empty-set boundary arms of
-        // `clamped_selected` and `select_down`).
+        // `move_selection` and `resolve_selection`).
         let mut m = five();
         m.apply_intent(UiIntent::FilterBegin);
         for c in "zzz".chars() {
@@ -8580,18 +9004,6 @@ mod tests {
             "selection clamps to 0 on an empty set"
         );
         assert!(m.selected_card().is_none(), "no card is selectable");
-    }
-
-    #[test]
-    fn selected_exposes_the_raw_unclamped_index() {
-        // The raw `selected()` accessor tracks the moves directly (the render-safe read is
-        // `selected_index`, which clamps to the visible set). Boot selects the first service
-        // row (row 1, after the leading `afkd.conf` header, ADR-0066), so two downs land
-        // on row 3.
-        let mut m = five();
-        m.apply_intent(UiIntent::SelectDown);
-        m.apply_intent(UiIntent::SelectDown);
-        assert_eq!(m.ui.selected(), 3);
     }
 
     #[test]
