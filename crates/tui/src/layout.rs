@@ -825,9 +825,9 @@ pub(crate) fn service_row(
     let stale = !model.is_quitting() && card.stale;
     Row {
         // The reconcile marker rides the composed string, glued right of the status icon (🪦
-        // orphan / 🕸️ stale, or a reserved width-2 blank when neither) — beside the diamond, not
-        // masking it, so `🔷🪦`/`🔸🕸️` both read. The always-reserved slot keeps the name column
-        // flush across orphan/stale/normal rows ([`reconcile_marker`]).
+        // orphan / 🕸️ stale) — beside the diamond, not masking it, so `🔷🪦`/`🔸🕸️` both read.
+        // An unmarked row emits nothing there ([`reconcile_marker`]), so it reads icon + one
+        // space + name: only the rare marked row pays the marker's width.
         service: format!(
             "{connector}{}{} {}",
             card_icon(card),
@@ -1047,10 +1047,11 @@ pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 /// config plot got buried (removed from config) but the process still walks. Rendered
 /// immediately right of the status diamond on a list service row, at full glyph weight (emoji
 /// self-present, so it reads identically under color and `NO_COLOR`) — where the retired trailing
-/// DIM `!` sigil was near-invisible. Same 2-cell emoji width class as the four diamonds and the
-/// reserved blank, so orphan, stale, and normal rows all land the name at the same column (an
-/// alignment invariant the row-render tests assert). If it tofus in a terminal font, the width-2
-/// fallback is 💀 (U+1F480) — no alignment rework needed.
+/// DIM `!` sigil was near-invisible. Nothing is reserved for it on an unmarked row, so a marked
+/// row's name sits its own width right of its unmarked neighbours — deliberate: markers are rare,
+/// and the row that has one should stand out. If it tofus in a terminal font, the width-2 fallback
+/// is 💀 (U+1F480) — same width class as [`STALE_MARKER`], which is the invariant that still has
+/// consequences (🪦 and 🕸️ rows agreeing with each other) and the one a guard test pins.
 pub(crate) const ORPHAN_MARKER: &str = "🪦";
 
 /// The **stale** reconcile marker (ADR-0028) — 🕸️ (U+1F578 + VS16), the cobweb: the definition
@@ -1060,24 +1061,9 @@ pub(crate) const ORPHAN_MARKER: &str = "🪦";
 /// signals intact. Width-2 fallback if it tofus: 🕯️ (U+1F56F + VS16).
 pub(crate) const STALE_MARKER: &str = "🕸️";
 
-/// The reserved blank slot that stands in for an absent reconcile marker on a normal service row
-/// — two spaces, the measured width of [`ORPHAN_MARKER`]/[`STALE_MARKER`] under `unicode-width`,
-/// so every service row's marker column is the same width and the name stays flush.
-const NO_MARKER: &str = "  ";
-
-/// The display width every reconcile marker (and its reserved blank) measures — the whole
-/// alignment invariant this feature rides: [`ORPHAN_MARKER`], [`STALE_MARKER`], and [`NO_MARKER`]
-/// are all this many cells, so orphan, stale, and normal rows land their name at the same column.
-/// The peek gutter ([`peek_gutter`]) does **not** reserve it — its `▏` body bar hangs off the
-/// parent icon's last cell, not the name, so the peek content sits this many cells left of the
-/// name (the accepted trade for a tree guide that descends from the node). Production glues the
-/// markers as `&str` (no numeric width needed), so this const is now the guard/peek tests' anchor
-/// for that invariant — a guard test pins the three glyphs to this width.
-#[cfg(test)]
-const RECONCILE_MARKER_WIDTH: usize = 2;
-
 /// The reconcile marker for a service row (ADR-0028): [`ORPHAN_MARKER`] when `orphan`,
-/// [`STALE_MARKER`] when `stale`, else the reserved blank ([`NO_MARKER`]). Orphan wins the tie —
+/// [`STALE_MARKER`] when `stale`, else **nothing** — an unmarked row reserves no marker column,
+/// it just gets the caller's own separating space between icon and name. Orphan wins the tie —
 /// the two are mutually exclusive (removed vs. present), and this precedence mirrors the row's
 /// `if orphan … else if stale …` flag read. Returns a `&'static str` (allocation-free); the
 /// caller glues it between the status icon and the name. **Pure**.
@@ -1087,7 +1073,7 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     } else if stale {
         STALE_MARKER
     } else {
-        NO_MARKER
+        ""
     }
 }
 
@@ -1258,11 +1244,13 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
 /// but the peek must descend from the *indented* icon). After the guides it reserves the parent's icon
 /// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
 /// its `▏` lands the icon's last cell) — then the body bar, so the bar sits at
-/// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. The
-/// **accepted trade** (ADR-0028's reconcile-marker slot sits between the icon and the name, so
-/// bar-under-icon and content-under-name cannot both hold): the peek content then lands in the
-/// icon/marker region, `RECONCILE_MARKER_WIDTH` cells left of the name — the vertical tree guide
-/// descending from the node wins. Measured, not a blind `+N`, so a 1-cell custom icon reserves
+/// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. With
+/// connector width `c` and icon width `i` the bar spans `[c + i − 1, c + i]` and an unmarked
+/// service row's name starts at `c + i + 1` (icon, one space, name — no reconcile-marker slot is
+/// reserved), so the peek content just right of the bar lands **exactly under the name** while the
+/// bar still descends from the icon: both hold, no compromise. Under an orphan/stale parent the
+/// marker widens that row's prefix, so its name shifts right by the marker's width and its peek
+/// content sits that far left of it. Measured, not a blind `+N`, so a 1-cell custom icon reserves
 /// nothing and its bar lands right under the icon; `saturating_sub` guards the (prod-unreachable)
 /// zero-width icon. Built from the same tree glyph consts the service connectors use.
 fn peek_gutter(guides: &[Guide], icon_width: usize) -> String {
@@ -2184,12 +2172,11 @@ mod tests {
         // then the two connector-indented services.
         assert_eq!(v.rows.len(), 3);
         let sr = service_rows(&v);
-        // Every service row reserves the width-2 reconcile-marker slot right of the icon (a
-        // two-space blank when neither orphan nor stale), so the icon is followed by
-        // `{blank}{space}` before the name.
-        assert_eq!(sr[0].service, "├─ 🔹   deploy_stage");
+        // An unmarked service row reserves nothing for the reconcile marker, so the icon is
+        // followed by a single space before the name.
+        assert_eq!(sr[0].service, "├─ 🔹 deploy_stage");
         assert_eq!(sr[0].trigger, "manual");
-        assert_eq!(sr[1].service, "└─ 🔹   nightly_docs");
+        assert_eq!(sr[1].service, "└─ 🔹 nightly_docs");
         assert_eq!(sr[1].trigger, "interval·1h");
     }
 
@@ -2442,14 +2429,14 @@ mod tests {
                 ..
             }
         ));
-        // Members reserve the width-2 reconcile-marker slot right of the 🔹 (a two-space blank).
-        assert_eq!(v.rows[1].service, "├─ 🔹   s1");
-        assert_eq!(v.rows[2].service, "└─ 🔹   s2");
+        // Unmarked members put one space between the 🔹 and the name — no marker slot.
+        assert_eq!(v.rows[1].service, "├─ 🔹 s1");
+        assert_eq!(v.rows[2].service, "└─ 🔹 s2");
 
         // workers.conf header + its lone member (parenthesized singular `(1)`).
         assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf (1)");
         assert!(v.rows[3].trigger.is_empty());
-        assert_eq!(v.rows[4].service, "└─ 🔹   s3");
+        assert_eq!(v.rows[4].service, "└─ 🔹 s3");
     }
 
     #[test]
@@ -2458,8 +2445,7 @@ mod tests {
         // exactly cancelled by the group's icon, so member and group names share a column and
         // the tree reads flat. The service icon pushes the member name past the group name.
         // Group cell `⊟ 📜 web.conf (2)`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
-        // Member cell `├─ 🔹   s1`: connector `├─ ` (3) + 🔹 (2) + reserved marker slot (2) +
-        // space (1) ⇒ name at col 8.
+        // Member cell `├─ 🔹 s1`: connector `├─ ` (3) + 🔹 (2) + space (1) ⇒ name at col 6.
         use unicode_width::UnicodeWidthStr;
         let m = grouped();
         let v = view(&m, m.started);
@@ -2472,7 +2458,7 @@ mod tests {
         let group_name_col = name_col(&v.rows[0].service, "web.conf");
         let member_name_col = name_col(&v.rows[1].service, "s1");
         assert_eq!(group_name_col, 5, "group name lands at col 5");
-        assert_eq!(member_name_col, 8, "member name lands at col 8");
+        assert_eq!(member_name_col, 6, "member name lands at col 6");
         assert!(
             member_name_col > group_name_col,
             "the member name sits right of its group's name (the tree indents)",
@@ -2681,28 +2667,26 @@ mod tests {
                 .expect("cell ends with the name");
             assert_eq!(
                 UnicodeWidthStr::width(prefix),
-                8,
-                "a {want} member name still lands at col 8 — all four diamonds measure 2 cells",
+                6,
+                "a {want} member name still lands at col 6 — all four diamonds measure 2 cells",
             );
         }
     }
 
     #[test]
-    fn reconcile_markers_and_blank_measure_the_reserved_width() {
-        // The alignment invariant this feature rides: 🪦, 🕸️, and the reserved blank all measure
-        // exactly `RECONCILE_MARKER_WIDTH`, so orphan/stale/normal rows land the name at the same
-        // column and the peek gutter reserves the right amount. A future glyph swap that changed
-        // width (e.g. a bare `🕸` without VS16, or the 💀/🕯️ fallbacks) fails here loudly, before
-        // it silently skews the Service column.
+    fn reconcile_markers_measure_the_same_width() {
+        // Nothing reserves a marker column any more (an unmarked row emits nothing), so the
+        // invariant that still has consequences is the two *real* markers agreeing with each
+        // other: an orphan row and a stale row must shift their name by the same amount. A future
+        // glyph swap that changed width (e.g. a bare `🕸` without VS16, or the 💀/🕯️ fallbacks
+        // one-sidedly) fails here loudly, before the two marked rows silently disagree.
         use unicode_width::UnicodeWidthStr;
-        for marker in [ORPHAN_MARKER, STALE_MARKER, NO_MARKER] {
-            assert_eq!(
-                UnicodeWidthStr::width(marker),
-                RECONCILE_MARKER_WIDTH,
-                "reconcile marker {marker:?} measures the reserved width",
-            );
-        }
-        // `reconcile_marker` selects the glyph (orphan wins the tie), else the blank.
+        assert_eq!(
+            UnicodeWidthStr::width(ORPHAN_MARKER),
+            UnicodeWidthStr::width(STALE_MARKER),
+            "{ORPHAN_MARKER:?} and {STALE_MARKER:?} shift their row's name equally",
+        );
+        // `reconcile_marker` selects the glyph (orphan wins the tie), else emits nothing.
         assert_eq!(reconcile_marker(true, false), ORPHAN_MARKER);
         assert_eq!(reconcile_marker(false, true), STALE_MARKER);
         assert_eq!(
@@ -2710,7 +2694,11 @@ mod tests {
             ORPHAN_MARKER,
             "orphan wins the tie"
         );
-        assert_eq!(reconcile_marker(false, false), NO_MARKER);
+        assert_eq!(
+            reconcile_marker(false, false),
+            "",
+            "an unmarked row reserves no marker column",
+        );
     }
 
     #[test]
@@ -2883,10 +2871,10 @@ mod tests {
         park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         let v = view(&m, m.started);
         let top = v.rows.last().expect("a last row");
-        // The indent, the icon, then the reserved width-2 marker slot before the name.
+        // The indent, the icon, then a single space before the name.
         assert_eq!(
             top.service,
-            format!("{TREE_TOP_LEVEL_INDENT}🔹   日本語ジョブ")
+            format!("{TREE_TOP_LEVEL_INDENT}🔹 日本語ジョブ")
         );
         assert!(matches!(top.kind, RowKind::Service { .. }));
         // No connector was borrowed to make the indent — a top-level row is not a member.
@@ -2960,16 +2948,16 @@ mod tests {
             [
                 "⊟ 📦 afkd (3)",
                 "├─ ⊟ 📦 selfdev (2)",
-                "│  ├─ 🔹   builder",
-                "│  └─ 🔹   critic",
-                "└─ 🔹   top",
-                "  🔹   loose",
+                "│  ├─ 🔹 builder",
+                "│  └─ 🔹 critic",
+                "└─ 🔹 top",
+                "  🔹 loose",
                 "⊟ 📦 ops (1)",
                 "└─ ⊟ 📦 db (1)",
                 "   └─ ⊟ 📦 backup (1)",
-                "      └─ 🔹   夜間",
+                "      └─ 🔹 夜間",
                 "⊟ 📦 selfdev (1)",
-                "└─ 🔹   standalone",
+                "└─ 🔹 standalone",
             ]
         );
     }
@@ -3233,7 +3221,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(v.rows[1].service, "└─ 🔹   s1");
+        assert_eq!(v.rows[1].service, "└─ 🔹 s1");
     }
 
     #[test]
@@ -4681,7 +4669,7 @@ mod tests {
         assert_eq!(v.rows.len(), 2);
         let sr = service_rows(&v);
         assert_eq!(sr.len(), 1);
-        assert_eq!(sr[0].service, "└─ 🔹   nightly_docs");
+        assert_eq!(sr[0].service, "└─ 🔹 nightly_docs");
         // The boot selection (deploy_stage) is filtered out; the clamp pins it onto the one
         // remaining service row (row 1, under the header).
         assert_eq!(v.selected, Some(1));
@@ -6582,9 +6570,9 @@ mod tests {
     fn peek_row_is_indented_one_level_under_its_service() {
         // The peek's Service cell leads with the gutter
         // that reserves the service's 2-cell icon width **minus one**, so its `▏` bar descends
-        // from the icon's last cell — `RECONCILE_MARKER_WIDTH` cells left of the service's name
-        // column above it (a top-level service, so no group guide precedes it). The peek content
-        // (after the `▏ ` bar) then sits in the icon/marker region, not under the name.
+        // from the icon's last cell (a top-level service, so no group guide precedes it). With no
+        // reconcile-marker slot reserved, the gutter ends exactly at the service's name column —
+        // the peek content (after the `▏ ` bar) lands under the name *and* the bar under the icon.
         use unicode_width::UnicodeWidthStr;
         let m = peeked_service("bcx");
         let v = list_view_stock(&m, Instant::now());
@@ -6599,9 +6587,9 @@ mod tests {
             .find(|r| matches!(r.kind, RowKind::Peek { .. }))
             .unwrap();
         // The name column is everything the service prefix reserves before its name — here
-        // `indent(2) + icon(2) + marker(2) + space(1)`: a top-level row, so the top-level indent
-        // stands in for a connector. The identity below holds only because the peek gutter
-        // carries that same indent.
+        // `indent(2) + icon(2) + space(1)`: a top-level row, so the top-level indent stands in for
+        // a connector. The identity below holds only because the peek gutter carries that same
+        // indent.
         let name_col = UnicodeWidthStr::width(svc.service.as_str())
             - UnicodeWidthStr::width(svc.name.as_str());
         let gutter = peek_gutter(&[], 2);
@@ -6610,13 +6598,33 @@ mod tests {
             "the peek leads with the icon-reserving gutter: {:?}",
             peek.service
         );
-        // The gutter (up to and including the `▏ ` bar's trailing space) is the reconcile-marker
-        // slot short of the name column — the bar hangs off the icon, not the name.
+        // The gutter (up to and including the `▏ ` bar's trailing space) ends exactly at the name
+        // column: the bar hangs off the icon and the content still starts under the name.
         assert_eq!(
             UnicodeWidthStr::width(gutter.as_str()),
-            name_col - RECONCILE_MARKER_WIDTH,
-            "the peek bar descends from the icon, marker-width left of the name column: {:?}",
+            name_col,
+            "the peek content starts under the service name: {:?}",
             peek.service
+        );
+
+        // The one row that pays: mark the same service orphan and its name shifts right by the
+        // marker's width, so its peek content sits that far left of it (the documented, deliberate
+        // ragged case). Derived from the glyph, never a literal.
+        let mut marked = m;
+        marked.cards[0].orphan = true;
+        let v = list_view_stock(&marked, Instant::now());
+        let svc = v
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Service { orphan: true, .. }))
+            .expect("the orphan service row");
+        let marked_name_col = UnicodeWidthStr::width(svc.service.as_str())
+            - UnicodeWidthStr::width(svc.name.as_str());
+        assert_eq!(
+            UnicodeWidthStr::width(gutter.as_str()),
+            marked_name_col - UnicodeWidthStr::width(ORPHAN_MARKER),
+            "under a marked parent the peek content sits marker-width left of the name: {:?}",
+            svc.service
         );
     }
 

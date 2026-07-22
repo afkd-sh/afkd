@@ -2931,9 +2931,9 @@ fn top_bare_service_renders_at_the_top_level() {
         .find(|l| l.contains("nightly"))
         .expect("a nightly row");
     assert!(
-        // The icon, then the reserved width-2 reconcile-marker slot (a blank here — no
-        // orphan/stale), then the name.
-        nightly_line.trim_start().starts_with("🔹   nightly"),
+        // The icon, then a single space, then the name — an unmarked row (no orphan/stale)
+        // reserves nothing for the reconcile marker.
+        nightly_line.trim_start().starts_with("🔹 nightly"),
         "the top-level `nightly` row lost its icon+name shape; line: {nightly_line:?}"
     );
     // The ungrouped service's diamond and the group header's folder icon

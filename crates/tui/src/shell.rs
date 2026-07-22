@@ -463,8 +463,9 @@ const SERVICE_COL_MIN: u16 = 8;
 /// The content width of one row's `Service` cell — the cells [`row_cell`] draws in the
 /// `Service` column, so [`service_col_width`] sizes the column to exactly what renders.
 /// **Mirrors `row_cell`'s `Service` arm** (the one drift surface): a `Service` row carries its
-/// composed `service` string raw — the reconcile marker (or its reserved width-2 blank) is baked
-/// in by [`layout::service_row`], so measuring `row.service` already accounts for it; a `Group`
+/// composed `service` string raw — the reconcile marker, emitted by [`layout::service_row`] only
+/// on an orphan/stale row, is baked into it, so measuring `row.service` already accounts for
+/// whatever that row carries (nothing extra when unmarked); a `Group`
 /// header and an **empty** `Peek` likewise carry `row.service` raw; a **real** `Peek` empties
 /// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
 /// trace text must **not** inflate the column — it counts as zero. **Pure**.
@@ -2224,10 +2225,11 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
         },
         // A service cell carries its composed `service` string — tree-connector, status icon,
-        // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, or a reserved width-2 blank),
-        // then the name — all built in [`layout::service_row`]. The marker sits right of the
-        // status diamond, not masking it, and carries its own emoji presentation, so it reads at
-        // full weight under `NO_COLOR`. The leading tree connector is peeled onto its own span
+        // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, and nothing at all on an unmarked
+        // row, which reads icon + one space + name), then the name — all built in
+        // [`layout::service_row`]. The marker sits glued right of the status diamond, not masking
+        // it, and carries its own emoji presentation, so it reads at full weight under `NO_COLOR`.
+        // The leading tree connector is peeled onto its own span
         // ([`service_prefix_spans`]) so the structural guide stays full-weight while the content
         // recedes under a state tint. A group cell carries its icon-prefixed name raw (no marker).
         Column::Service => match row.kind {
@@ -4393,10 +4395,10 @@ mod tests {
         // A `├─`/`└─`-prefixed service string yields two spans — the guide at the
         // shared `connector_style` (never varying with the row's badge, so the column keeps one
         // weight) and the content raw (no fg, so it inherits the line's state tint). Exercised
-        // with a realistic composed string (connector + wide default icon + reconcile-marker
-        // blank + name), not a placeholder, for both connectors and both color values.
+        // with a realistic composed string (connector + wide default icon + separator + name),
+        // not a placeholder, for both connectors and both color values.
         for connector in [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST] {
-            let service = format!("{connector}🔹   harbour_grooming");
+            let service = format!("{connector}🔹 harbour_grooming");
             for color in [false, true] {
                 let spans = service_prefix_spans(&service, color);
                 assert_eq!(spans.len(), 2, "connector row splits into guide + content");
@@ -4438,9 +4440,9 @@ mod tests {
 
         // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
         // today's single-string cell; an emoji icon never opens a false split.
-        let flat = service_prefix_spans("🔹   harbour_dev", true);
+        let flat = service_prefix_spans("🔹 harbour_dev", true);
         assert_eq!(flat.len(), 1, "a connector-less row stays one span");
-        assert_eq!(flat[0].content, "🔹   harbour_dev");
+        assert_eq!(flat[0].content, "🔹 harbour_dev");
         assert_eq!(
             flat[0].style.fg, None,
             "no tint on a connector-less content span"
@@ -8099,9 +8101,9 @@ mod tests {
         m.set_list_content_width(list_content_width(w));
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
-        // The member row paints the 2-cell 🔹 diamond, then the reconcile-marker slot, then the
-        // name; the peek's body bar (`▏ `) hangs off the icon's last cell. Scan for the diamond
-        // and the bar in the real buffer.
+        // The member row paints the 2-cell 🔹 diamond, a space, then the name; the peek's body
+        // bar (`▏ `) hangs off the icon's last cell. Scan for the diamond and the bar in the real
+        // buffer.
         let name_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains("nightly"))
             .expect("the member row renders");
@@ -8112,9 +8114,8 @@ mod tests {
         let icon_x =
             first_glyph_col(buf, name_y, w, crate::layout::DEFAULT_ICON).expect("the 🔹 renders");
         // The body bar sits under the icon's **last** cell (`icon_x + 1` for a 2-cell diamond),
-        // which is `name_x − 4` — the reconcile-marker slot (2) plus the icon's second cell (1)
-        // plus the separator space (1) all sit to the bar's right, so the content no longer aligns
-        // under the name (the accepted trade).
+        // which is `name_x − 2` — only the icon's second cell and the separator space sit to the
+        // bar's right, so the content just past the 2-cell `▏ ` bar lands exactly on the name.
         let bar_x = first_glyph_col(buf, peek_y, w, "▏").expect("the body bar renders");
         assert_eq!(
             bar_x,
@@ -8124,9 +8125,9 @@ mod tests {
             row_text(buf, peek_y, w)
         );
         assert_eq!(
-            bar_x,
-            name_x - 4,
-            "the bar sits marker+icon+space left of the name (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
+            bar_x + crate::layout::TREE_BODY_BAR.width() as u16,
+            name_x,
+            "the peek content starts under the name (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
             row_text(buf, peek_y, w)
         );
@@ -10074,8 +10075,8 @@ mod tests {
         };
 
         // A realistic mix: an orphan, a stale, and a normal service (default 🔹 icon each, all
-        // parked idle) — proving the marker rides right of the diamond and the reserved blank
-        // keeps every name column-aligned.
+        // parked idle) — proving the marker rides right of the diamond, and that only the marked
+        // rows pay its width in the name column.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -10096,8 +10097,8 @@ mod tests {
 
         let term = render_list_buf(&m, w, h, false);
         // Each marker sits immediately right of the diamond — a width-2 icon at column
-        // `c` puts the marker at `c + 2`. The normal row carries the reserved blank there, not a
-        // marker.
+        // `c` puts the marker at `c + 2`. The normal row carries nothing there — just the
+        // separator space before its name.
         let orphan_y = name_start(&term, w, h, "afkd_selfdev")
             .expect("orphan rendered")
             .1;
@@ -10121,7 +10122,7 @@ mod tests {
         assert_eq!(
             col_in_row(&term, w, normal_y, ORPHAN_MARKER),
             None,
-            "the normal row carries no marker (reserved blank slot)"
+            "the normal row carries no marker"
         );
         assert_eq!(col_in_row(&term, w, normal_y, STALE_MARKER), None);
 
@@ -10143,15 +10144,19 @@ mod tests {
             );
         }
 
-        // The reserved blank makes all three names start at the same column, so
-        // the orphan/stale markers never shove their names out of the flush Service column.
+        // Nothing is reserved for an absent marker,
+        // so the two *marked* names sit exactly the marker's width right of the normal one — and
+        // agree with each other, which re-proves 🪦 and 🕸️ measure the same. Derived from the
+        // glyphs, never a literal column.
+        use unicode_width::UnicodeWidthStr;
         let orphan_x = name_start(&term, w, h, "afkd_selfdev").unwrap().0;
         let stale_x = name_start(&term, w, h, "lunchbox_dev").unwrap().0;
         let normal_x = name_start(&term, w, h, "afkd_selfupdate").unwrap().0;
+        let shift = u16::try_from(UnicodeWidthStr::width(ORPHAN_MARKER)).unwrap();
         assert_eq!(
             (orphan_x, stale_x),
-            (normal_x, normal_x),
-            "orphan/stale/normal names all start at the same column (reserved marker slot)"
+            (normal_x + shift, normal_x + shift),
+            "the marked names sit one marker-width right of the unmarked one"
         );
     }
 
