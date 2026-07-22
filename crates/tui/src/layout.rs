@@ -1402,9 +1402,9 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// 1. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
 ///    — so the user sees what they are typing and that a filter is on.
 /// 2. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
-///    summary, a parse/refusal error, the pinned startup refusal). It sits at the
+///    summary, a parse/refusal error). It sits at the
 ///    contextual level — it replaces the contextual footer but loses to the live
-///    filter-typing prompt. A timed flash auto-expires, at which point the
+///    filter-typing prompt. A flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
 /// 3. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
 ///    selected service (`▸ icon name · glyph state elapsed · ` plus the keybinding hints,

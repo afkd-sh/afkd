@@ -1664,26 +1664,23 @@ pub struct ViewState {
     pub flat: bool,
 }
 
-/// How long a timed [`Flash`] stays visible before it auto-expires (R1). A single
-/// tunable constant, mirroring [`SAMPLE_CADENCE`](crate::shell)'s role in the shell: a
-/// ~3–4 s band is long enough to read a one-line reload summary, short enough that it
-/// gets out of the way. Pinned flashes ([`pin_flash`](DashboardModel::pin_flash)) ignore
-/// it entirely.
+/// How long a [`Flash`] stays visible before it auto-expires (R1). A single tunable
+/// constant, mirroring [`SAMPLE_CADENCE`](crate::shell)'s role in the shell: a ~3–4 s band
+/// is long enough to read a one-line reload summary, short enough that it gets out of the
+/// way.
 pub(crate) const FLASH_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// A transient one-line message surfaced in the footer (a reload summary, a parse
-/// failure, the no-supervisor startup refusal). Feature-agnostic: the flash names
-/// nothing reload-specific, it is merely the channel those callers post to.
+/// failure). Feature-agnostic: the flash names nothing reload-specific, it is merely the
+/// channel those callers post to.
 ///
-/// `posted_at == Some(t)` is a **timed** flash posted at `t` — it auto-expires once
-/// [`FLASH_TIMEOUT`] has elapsed. `posted_at == None` is a **pinned** flash that never
-/// expires (the startup refusal, which leaves the run stopped with nothing else to say).
+/// A flash auto-expires once [`FLASH_TIMEOUT`] has elapsed since `posted_at`.
 #[derive(Debug, Clone)]
 pub struct Flash {
     /// The line to show.
     pub message: String,
-    /// When it was posted, or `None` for a pinned (never-expiring) flash.
-    pub posted_at: Option<Instant>,
+    /// When it was posted.
+    pub posted_at: Instant,
 }
 
 /// Which verb a raised [`PendingConfirm`] would carry out on `y`. The confirm modal is a
@@ -1782,10 +1779,10 @@ pub struct DashboardModel {
     /// the control hints the drain refuses). Pure UI state; the actual drain is
     /// the existing supervisor shutdown machine, not anything this flag drives.
     pub run_state: RunState,
-    /// The current transient footer message, if any — a reload summary, a parse/refusal
-    /// error, or the pinned startup refusal. `None` when there is nothing to surface.
-    /// Posting overwrites; a timed flash auto-expires (see [`Flash`]), so the footer
-    /// reverts to its contextual line on its own.
+    /// The current transient footer message, if any — a reload summary or a parse/refusal
+    /// error. `None` when there is nothing to surface. Posting overwrites; a flash
+    /// auto-expires (see [`Flash`]), so the footer reverts to its contextual line on its
+    /// own.
     pub flash: Option<Flash>,
     /// The pure local UI state (selection + filter). Survives event folds; the shell
     /// drives it via [`apply_intent`](DashboardModel::apply_intent).
@@ -3957,41 +3954,24 @@ impl DashboardModel {
         card.in_flight_since = None;
     }
 
-    /// Post a **timed** transient flash, stamped at `now`. Posting always overwrites, so a
-    /// new message replaces the old one and resets its expiry window (A5). Clock-free: the
+    /// Post a transient flash, stamped at `now`. Posting always overwrites, so a new
+    /// message replaces the old one and resets its expiry window (A5). Clock-free: the
     /// instant arrives as data.
     pub fn flash(&mut self, message: impl Into<String>, now: Instant) {
         self.flash = Some(Flash {
             message: message.into(),
-            posted_at: Some(now),
+            posted_at: now,
         });
     }
 
-    /// Post a **pinned** flash that never auto-expires. **No production reader**: the
-    /// no-supervisor startup refusal (R5) that used to post one is gone, so the sole caller
-    /// is this module's test — though the never-expiring branch it produces is still live in
-    /// [`flash_message`](Self::flash_message). A change decides whether a terminal
-    /// condition pins a flash again or both halves are ripped out.
-    pub fn pin_flash(&mut self, message: impl Into<String>) {
-        self.flash = Some(Flash {
-            message: message.into(),
-            posted_at: None,
-        });
-    }
-
-    /// The live flash message as of `now`, or `None` if there is none or a timed one has
-    /// expired. The pure expiry decision (A2): a pinned flash is always live; a timed one
-    /// is live while `now` is within [`FLASH_TIMEOUT`] of its post. Read-only — an expired
-    /// flash simply stops being reported, it is not mutated on read.
+    /// The live flash message as of `now`, or `None` if there is none or it has expired.
+    /// The pure expiry decision (A2): a flash is live while `now` is within
+    /// [`FLASH_TIMEOUT`] of its post. Read-only — an expired flash simply stops being
+    /// reported, it is not mutated on read.
     pub fn flash_message(&self, now: Instant) -> Option<&str> {
         let flash = self.flash.as_ref()?;
-        match flash.posted_at {
-            None => Some(&flash.message),
-            Some(posted_at) if now.saturating_duration_since(posted_at) < FLASH_TIMEOUT => {
-                Some(&flash.message)
-            }
-            Some(_) => None,
-        }
+        (now.saturating_duration_since(flash.posted_at) < FLASH_TIMEOUT)
+            .then_some(flash.message.as_str())
     }
 }
 
@@ -10834,18 +10814,8 @@ mod tests {
             Some("Config reloaded: no changes")
         );
         assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT), None);
-    }
-
-    #[test]
-    fn pin_flash_never_expires() {
-        let mut m = model();
-        m.pin_flash("no supervisor configured");
-        let t0 = Instant::now();
-        assert_eq!(m.flash_message(t0), Some("no supervisor configured"));
-        // Arbitrarily far ahead a pinned flash is still live (R5).
-        assert_eq!(
-            m.flash_message(t0 + FLASH_TIMEOUT * 1000),
-            Some("no supervisor configured")
-        );
+        // Once expired it never resurrects, however far ahead the read is: there is no
+        // never-expiring flash left for a stale post to be mistaken for.
+        assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT * 1000), None);
     }
 }
