@@ -228,11 +228,13 @@ ADRs for the confinement, worktree, and control-flow steps this relies on.
 - **[Glossary](docs/glossary.md)** — one canonical word per concept (service,
   trigger, fire, run, step, worker, claim, seam, daemon, client, …) and the
   deliberate overloads to not confuse them with.
-- **[`examples/gallery/`](examples/gallery/)** — 26 focused, single-feature
-  configs (`01`–`26`), one per trigger and construct, plus `shared-agents.conf`.
+- **[`examples/gallery/`](examples/gallery/)** — 27 focused, single-feature
+  configs (`01`–`27`), one per trigger and construct, plus `shared-agents.conf`.
 - **[`examples/afkd.conf`](examples/afkd.conf)** /
   **[`examples/agents.conf`](examples/agents.conf)** — fuller,
   separately-validated reference configs.
+- **[`examples/keys.conf`](examples/keys.conf)** — every `afkd top` action at its
+  stock binding, as a copy-paste `keys` block.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story, one
   record at a time.
 
@@ -271,25 +273,52 @@ prints that transcript to your terminal as before.
 
 ### TUI keybindings
 
+In the service list, plus the keys that work everywhere:
+
 | Key         | Action                                             |
 |-------------|----------------------------------------------------|
-| `j` / `k`   | Move the selection                                 |
+| `j` / `k` (or `↓` / `↑`) | Move the selection                    |
 | `g` / `G`   | Jump to the first / last service                   |
-| `Ctrl-U` / `Ctrl-D` | Scroll half a page in the log view (the list & run tree use `g` / `G`) |
-| `1`–`9`     | Jump to a service by number                        |
 | `Enter` / `Space` | On a group: collapse / expand it. On a service: peek its recent activity |
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
 | `l` / `→`   | Expand the group                                   |
 | `H` / `L`   | Collapse all / expand all groups                   |
+| `f`         | Toggle the flat, fully-qualified list (no group headers) |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
 | `r`         | Restart the selected service                       |
-| `o`         | Open the selected run's tree (`o` on a node drills into its log, `Esc` back) |
-| `i`         | Open the info / detail view                        |
+| `o`         | Open the selected service's split run view         |
+| `i`         | Open the info / detail view (`i` / `Esc` back)     |
 | `Ctrl-R`    | Cold-reload the config to adopt changes            |
 | `?`         | Toggle the help overlay                            |
 | `q`         | Quit (detach; the daemon keeps running)            |
+
+While a confirm modal is up it owns the keyboard: `y` accepts, `n` or `Esc`
+dismisses.
+
+In the split run view (`o` from the list, `o` / `Esc` back). The frame keys work
+whichever pane has focus; the rest act on the focused one:
+
+| Key         | Action                                             |
+|-------------|----------------------------------------------------|
+| `Tab`       | Switch focus between the tree and log panes        |
+| `z`         | Maximize the focused pane to full height (`z` again re-splits) |
+| `s`         | Scope the log to the tree cursor's node (`s` again shows the whole service log) |
+| `j` / `k` (or `↓` / `↑`) | Move the tree cursor · scroll the log a line |
+| `Enter` / `Space` | Tree: collapse / expand the node             |
+| `h` / `←` · `l` / `→` | Tree: collapse / expand the node         |
+| `H` / `L`   | Tree: collapse / expand the whole tree             |
+| `g`         | Tree: jump to the first node · Log: jump to the top |
+| `G`         | Tree: jump to the frontier and follow · Log: jump to the bottom and follow |
+| `f`         | Toggle follow mode in the focused pane             |
+| `Ctrl-U` / `Ctrl-D` | Log: scroll half a page                    |
+| `PageUp` / `PageDown` | Log: scroll a page                       |
+
+Every one of these is rebindable — see the
+[`keys` block](docs/configuration.md#keybindings-the-keys-block) in the config
+reference, and [`examples/keys.conf`](examples/keys.conf) for the whole table at
+its stock defaults.
 
 Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
 under the cursor, mirroring how `g` / `G` jump to the first / last service.
@@ -322,18 +351,24 @@ node has them) right-flushes on a fixed right column, aligned with the `o` tree 
 peek reads as a compact slice of it. The result glyph is always shown, and a running node's
 duration ticks on the heartbeat. A service with no captured activity yet (e.g. just after attach) shows a
 single dim-italic `empty` placeholder instead. It is the ambient glance: for the full
-picture, `o` opens the run tree and its `o` drills into the log's whole scrollback.
+picture, `o` opens the split run view.
 
-The per-service run-tree view is the **default** run view (`o` to enter from the list,
-`Esc` to leave). It **follows the live frontier**: as a run opens nodes it auto-scrolls
-to keep the deepest active node in view. `f` toggles follow, `G` jumps to the frontier
-and follows, any manual move (`j` / `k` / `g`) disengages, and a `●` / `○` in the footer
-shows the state — the same discipline as the log view's follow mode. When the tree is
-taller than the pane a 1-column `░` track / `█` thumb scrollbar rides the right edge —
-proportional to what is on screen, tracking the scroll offset (and the frontier under
-follow), hidden when the whole tree fits — the same gutter the log view carries. The flat
-log is a **drill-down** from the tree: `o` on a node opens that node's raw output (an empty
-tree's `o` opens the whole-service log), and `o` / `Esc` in the log pops back to the tree.
+The per-service run view is **one** split screen (`o` to enter from the list, `o` / `Esc`
+to leave): the selected service's own list row pinned as a header, the collapsible run
+**tree** in the top half, the flat **log** in the bottom half, and a single footer. Both
+panes are live at once; exactly one has **focus**, and `Tab` flips it — the footer swaps to
+that pane's legend. `z` maximizes the focused pane to the full body height and `z` again
+returns to the even split; `s` scopes the log to the tree cursor's node (its title reads
+`Log · <node>` instead of `Log · all`) and tracks the cursor as it moves, until `s`
+un-scopes.
+
+Each pane **follows the live frontier**: as a run opens nodes the tree auto-scrolls to keep
+the deepest active node in view, and the log tails. `f` toggles follow in the focused pane,
+`G` jumps to the frontier (tree) or the tail (log) and follows, any manual move
+(`j` / `k` / `g`) disengages, and a `●` / `○` in the footer shows the state. When a pane's
+content is taller than the pane a 1-column `░` track / `█` thumb scrollbar rides its right
+edge — proportional to what is on screen, tracking the scroll offset (and the frontier
+under follow), hidden when everything fits.
 
 ---
 

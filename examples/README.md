@@ -1,6 +1,6 @@
 # afkd example configs
 
-Two kinds of example live here:
+Three kinds of example live here:
 
 - **Full tour** — the two top-level files show everything at once, the way a real
   setup looks:
@@ -13,6 +13,11 @@ Two kinds of example live here:
 - **Gallery** — [`gallery/`](gallery/) holds small, single-concept files. Each one
   demonstrates exactly one idea end to end and is self-contained, so you can read
   or copy-paste it in isolation. Every file passes `afkd validate`.
+
+- **Reference** — [`keys.conf`](keys.conf) is the `afkd top` keymap with every
+  action written out at its stock binding, one per line. It is not a lesson but a
+  lookup table: copy the two lines you want to change into your own config. It
+  declares no service, so it validates on its own.
 
 ## Gallery index
 

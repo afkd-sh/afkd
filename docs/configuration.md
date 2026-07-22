@@ -376,9 +376,10 @@ service rebuild_docs {
 
 ## Triggers
 
-There are nine trigger kinds. `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
-and `none` are **core** triggers; `trello`, `gitea`, and `gitea_pr_review` are
-**provider** triggers. Exactly one trigger per service.
+There are fourteen trigger kinds. `interval`, `daily`, `hourly`, `monthly`,
+`fswatch`, `webhook`, and `none` are **core** triggers; `trello`, `gitea`,
+`gitea_pr_review`, `gitlab`, `gitlab_mr_review`, `github`, and `github_pr_review`
+are **provider** triggers. Exactly one trigger per service.
 
 The grammar is vendor-blind: it accepts any `trigger <kind>` word and hands the
 block's body on as a generic settings tree. The wiring layer (the provider
@@ -1347,6 +1348,114 @@ for the full issue → PR workflow.
 
 ---
 
+## Keybindings: the `keys` block
+
+A top-level `keys { … }` block rebinds the `afkd top` TUI's keys. It is always a
+**patch** on the stock defaults: it lists only what it changes, and an action it
+does not mention keeps its built-in chord. Any file may carry one — the root
+config, an `include`d fragment, or the same file twice — and they merge in load
+order, last definition per action wins. So a real config's `keys` block is
+usually two lines:
+
+```conf
+keys {
+  global   { quit "Q" }          # `q` no longer quits by accident
+  overview { service_stop d }    # stop is `d`, not `x`
+}
+```
+
+Bindings are grouped by **scope** — the view a key is live in. Naming a scope
+the parser does not know is an error.
+
+| Scope          | Live in                                                       |
+|----------------|---------------------------------------------------------------|
+| `global`       | every view                                                    |
+| `overview`     | the service list                                              |
+| `output`       | the split output view's frame, whichever pane has focus       |
+| `output.tree`  | the output view's tree pane, while it has focus               |
+| `output.log`   | the output view's log pane, while it has focus                |
+| `info`         | the service info view                                         |
+| `confirm`      | the yes/no modal                                              |
+
+`output.tree` and `output.log` are written as `tree { … }` / `log { … }`
+sub-blocks inside `output { … }`; no other scope has sub-blocks.
+
+Each scope binds a closed set of actions, and an action outside its scope's set
+is an error. The full table, with the stock chord each action ships with:
+
+| Scope | Action | Stock keys | Does |
+|-------|--------|------------|------|
+| `global` | `quit` | `q ctrl-c` | detach from the daemon and quit `afkd top` |
+| `global` | `reload` | `ctrl-r` | cold-reload the config in place |
+| `global` | `help` | `"?"` | toggle the help overlay |
+| `overview` | `service_start` | `s` | arm the stopped service at the cursor |
+| `overview` | `service_stop` | `x` | stop it (a second stop force-stops a wedged one) |
+| `overview` | `service_fire` | `t` | force one run now |
+| `overview` | `service_restart` | `r` | stop, then re-arm |
+| `overview` | `service_peek` | `enter space` | on a group, collapse/expand it; on a service, peek its recent activity |
+| `overview` | `show_output` | `o` | open the split output view |
+| `overview` | `show_info` | `i` | open the service info view |
+| `overview` | `group_collapse` | `h left` | collapse the group at the cursor |
+| `overview` | `group_expand` | `l right` | expand it |
+| `overview` | `group_collapse_all` | `H` | collapse every group |
+| `overview` | `group_expand_all` | `L` | expand every group |
+| `overview` | `flat` | `f` | toggle between the grouped and flat (no group headers) list |
+| `overview` | `up` / `down` | `k up` / `j down` | move the cursor |
+| `overview` | `first` / `last` | `g` / `G` | jump to the first / last row |
+| `overview` | `filter` | `"/"` | start filtering the list |
+| `overview` | `filter_clear` | `esc` | clear the filter |
+| `output` | `focus_next` | `tab` | switch focus between the tree and log panes |
+| `output` | `zoom` | `z` | maximize the focused pane |
+| `output` | `scope` | `s` | scope the log to the tree cursor's node |
+| `output` | `back` | `o esc` | return to the overview |
+| `output.tree` | `up` / `down` | `k up` / `j down` | move the tree cursor |
+| `output.tree` | `toggle` | `enter space` | collapse/expand the node |
+| `output.tree` | `collapse` / `expand` | `h left` / `l right` | collapse / expand it |
+| `output.tree` | `first` | `g` | jump to the first node |
+| `output.tree` | `follow` | `f` | toggle follow mode |
+| `output.tree` | `follow_frontier` | `G` | jump to the frontier and follow |
+| `output.tree` | `expand_all` / `collapse_all` | `L` / `H` | expand / collapse the whole tree |
+| `output.log` | `up` / `down` | `k up` / `j down` | scroll a line |
+| `output.log` | `half_up` / `half_down` | `ctrl-u` / `ctrl-d` | scroll a half page |
+| `output.log` | `page_up` / `page_down` | `pageup` / `pagedown` | scroll a page |
+| `output.log` | `top` | `g` | jump to the top |
+| `output.log` | `bottom` | `G` | jump to the bottom and follow |
+| `output.log` | `follow` | `f` | toggle follow mode |
+| `info` | `back` | `i esc` | return to the overview |
+| `confirm` | `accept` | `y` | confirm the action |
+| `confirm` | `cancel` | `n esc` | dismiss the modal |
+
+The value grammar reuses the list grammar of `tools "Bash" "Edit"` — one atom
+per alternative, and **either** key fires the action:
+
+- A bare printable char is itself (`quit Q`); quote it when it is a glyph the
+  DSL would otherwise read as syntax (`help "?"`, `filter "/"`).
+- A named key is a bare word, from the closed set `up down left right enter
+  space esc tab pageup pagedown backspace`.
+- `ctrl-` is the **only** modifier prefix (`half_up ctrl-u`). There is no
+  `shift-`: `H` and `L` are plain uppercase chars.
+- Single-step only — one key or one chord per atom. A quoted sequence like
+  `"g g"` is rejected.
+- An action written with **no** key at all (`overview { service_restart }`)
+  leaves it unbound; the footer and the `?` overlay then show it as unbound
+  rather than inventing a glyph.
+
+Validation is static, so `afkd validate` catches all of it:
+
+- Two actions bound to one key in one scope, in one block, is an **error**. The
+  grain is the dispatch context, so an `output` frame key collides with both
+  `tree` and `log`, while `tree` and `log` never collide with each other (focus
+  is exclusive) — which is why the stock defaults can bind `k` under both.
+- A later block stealing a key an earlier one bound to a *different* action is a
+  **warning** (`KeySteal`); the later binding wins.
+- An unknown scope, an unknown action for its scope, an unknown key token, or a
+  multi-key sequence is an **error**.
+
+[`examples/keys.conf`](../examples/keys.conf) is the copy-paste reference: every
+action at its stock binding, one per line, with a comment saying what it does.
+
+---
+
 ## Daemon and client: `bind` and `top`
 
 Two top-level blocks configure the `afkd top` dashboard's daemon/client split
@@ -1389,7 +1498,9 @@ A local `afkd top` attaches over the per-home socket and needs neither block.
 
 - [`examples/afkd.conf`](../examples/afkd.conf) — a full multi-service config.
 - [`examples/agents.conf`](../examples/agents.conf) — named agents and worker knobs.
-- [`examples/gallery/`](../examples/gallery/) — sixteen focused, single-feature
-  configs, plus the `shared-agents.conf` include fragment.
+- [`examples/keys.conf`](../examples/keys.conf) — every TUI action at its stock
+  binding, as a copy-paste `keys` block.
+- [`examples/gallery/`](../examples/gallery/) — twenty-seven focused,
+  single-feature configs, plus the `shared-agents.conf` include fragment.
 - [Architecture Decision Records](adr/README.md) — the design rationale behind
   each construct.
