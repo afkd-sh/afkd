@@ -572,15 +572,23 @@ impl ServiceRunner {
         })
     }
 
-    /// Delete a `persist_runs false` service's run dir at fire end — the symmetric bookend
+    /// Delete a `persist_runs false` service's run dir at run end — the symmetric bookend
     /// to the `create_dir_all` in [`Self::context_for`]. A no-op unless all three hold:
     /// the service opted out (`!persist_runs`), this is the keyless
     /// [`ScratchPolicy::PerRunSubdir`] path (so `run_dir` is the `<stamp>/` subdir the
-    /// runner itself minted — never the vendor's `CallerPrepared` dir), and the fire
-    /// **succeeded** ([`Signal::Proceed`]/[`Signal::Break`]). A **faulted** fire is kept so
-    /// a failure stays debuggable. Best-effort like the create it mirrors: a delete error
-    /// is swallowed, leaving at worst today's kept dir. Only `run_dir` (the per-run
-    /// `<stamp>/`) is removed, never the `runs/<service>/` root.
+    /// runner itself minted — never the vendor's `CallerPrepared` dir), and the run
+    /// **succeeded** ([`Signal::Proceed`]/[`Signal::Break`]). A **faulted** run is kept so
+    /// a failure stays debuggable. Applies to every body the runner executes — an
+    /// `on_trigger` fire and an `init`/`cleanup` lifecycle body alike. Best-effort like
+    /// the create it mirrors: a delete error is swallowed, leaving at worst today's kept
+    /// dir.
+    ///
+    /// The teardown is two steps: the per-run `<stamp>/` goes with `remove_dir_all`, then
+    /// the `runs/<service>/` root above it goes with `remove_dir` — a strict `rmdir` that
+    /// **refuses a non-empty directory**, which is the whole guard. A retained faulted
+    /// sibling, or a concurrent fire that has already minted its own `<stamp>/`, leaves
+    /// the root non-empty, so the removal simply fails and is swallowed; no lock and no
+    /// TOCTOU window. `remove_dir_all` here would delete exactly those dirs.
     fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path) {
         if self.persist_runs
             || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. })
@@ -589,6 +597,9 @@ impl ServiceRunner {
             return;
         }
         let _ = std::fs::remove_dir_all(run_dir);
+        if let Some(service_root) = run_dir.parent() {
+            let _ = std::fs::remove_dir(service_root);
+        }
     }
 }
 
@@ -704,30 +715,41 @@ impl StepsRunner for ServiceRunner {
             Ok(ctx) => ctx,
             Err(msg) => return Signal::Fault(msg),
         };
-        // Open this run's `run.log` inside its scratch dir and point the per-service tee
-        // at it for the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on
-        // the way out so an early return / panic still closes the handle. Only the keyless
-        // `PerRunSubdir` path opens here — the `CallerPrepared` vendor triggers own the
-        // open/close at their own dir-mint seam.
-        let _run_log = self.install_run_log(&ctx);
-        let _trace = self.install_trace(&ctx);
-        // Register this fire's run token so a Force during an `init`/`cleanup` wedge can
-        // resolve and SIGKILL its child group (ADR-0026), the same as an `on_trigger` fire;
-        // the guard deregisters on the way out, but a wedge never drops it.
-        let _active_run = self.install_active_run(&ctx);
-        Interpreter::new(
-            &*self.worker,
-            &self.commands,
-            &self.fs,
-            &self.worktrees,
-            &self.workflows,
-            &self.agents,
-            self.process_groups.as_ref(),
-            &self.clock,
-            &self.sandboxes,
-            &self.skill_prep,
-        )
-        .run(body, &ctx)
+        // The dir this run minted, captured before the guard block so `reap_run_dir` can
+        // delete it once the body ends — `persist_runs false` covers an `init`/`cleanup`
+        // exactly as it covers a fire.
+        let run_dir = ctx.scratch_dir.clone();
+        // Interpret inside an inner scope so the `run.log`/`trace.jsonl`/active-run guards
+        // drop — closing those files — BEFORE any `persist_runs false` reap removes the
+        // dir out from under them.
+        let outcome = {
+            // Open this run's `run.log` inside its scratch dir and point the per-service tee
+            // at it for the body's extent (ADR-0050 §3/§4); the RAII guard clears the tee on
+            // the way out so an early return / panic still closes the handle. Only the keyless
+            // `PerRunSubdir` path opens here — the `CallerPrepared` vendor triggers own the
+            // open/close at their own dir-mint seam.
+            let _run_log = self.install_run_log(&ctx);
+            let _trace = self.install_trace(&ctx);
+            // Register this fire's run token so a Force during an `init`/`cleanup` wedge can
+            // resolve and SIGKILL its child group (ADR-0026), the same as an `on_trigger` fire;
+            // the guard deregisters on the way out, but a wedge never drops it.
+            let _active_run = self.install_active_run(&ctx);
+            Interpreter::new(
+                &*self.worker,
+                &self.commands,
+                &self.fs,
+                &self.worktrees,
+                &self.workflows,
+                &self.agents,
+                self.process_groups.as_ref(),
+                &self.clock,
+                &self.sandboxes,
+                &self.skill_prep,
+            )
+            .run(body, &ctx)
+        };
+        self.reap_run_dir(&outcome, &run_dir);
+        outcome
     }
 }
 
@@ -860,7 +882,7 @@ mod tests {
     }
 
     /// `persist_runs false` + a **successful** fire deletes that fire's run dir at
-    /// teardown; only the per-run `<stamp>/` subdir goes — the `scratch/` root remains.
+    /// teardown — and, the root now being empty, the `runs/<service>/` root above it too.
     #[test]
     fn persist_runs_false_reaps_a_successful_run_dir() {
         let dir = TempDir::new().unwrap();
@@ -871,8 +893,8 @@ mod tests {
             "a successful opted-out fire's run dir is deleted",
         );
         assert!(
-            dir.path().join("scratch").exists(),
-            "only the per-run subdir is reaped, never the runs root",
+            !dir.path().join("scratch").exists(),
+            "the now-empty service root goes with the last run dir",
         );
     }
 
@@ -970,6 +992,201 @@ mod tests {
         assert!(
             !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
             "the run dir is reaped after the fire-boundary events, not before",
+        );
+    }
+
+    // ---- the same seam on the lifecycle path (`init`/`cleanup` via `run_body`) ----
+
+    /// An `init`-shaped body: narrate the boot into the run's own scratch, then start the
+    /// supervisor — the shape that leaks a start dir.
+    fn init_body() -> Vec<Step> {
+        vec![
+            run_cmd(
+                r#"printf '[BG] supervise.sh >> data/supervise.log\n' >> "$AFKD_SCRATCH_DIR/boot.log""#,
+            ),
+            run_cmd("true"),
+        ]
+    }
+
+    /// A `cleanup`-shaped body: the `pkill -TERM -f …` a daemon stop runs, over a pattern
+    /// nothing matches (so the `|| true` carries it, as a real stop's does). The leading
+    /// character class is the usual self-match dodge — without it the pattern matches the
+    /// shell running `pkill` and the body signals itself.
+    fn cleanup_body() -> Vec<Step> {
+        vec![run_cmd(
+            "pkill -TERM -f '[a]fkd-test-no-such-supervise.sh' || true",
+        )]
+    }
+
+    /// `persist_runs false` reaps a **successful lifecycle** body's run dir —
+    /// `init` and `cleanup` alike, since the seam is body-agnostic — and the now-empty
+    /// service root goes with it.
+    #[test]
+    fn persist_runs_false_reaps_a_successful_lifecycle_run_dir() {
+        for (label, body) in [("init", init_body()), ("cleanup", cleanup_body())] {
+            let dir = TempDir::new().unwrap();
+            let runner = reaping_runner(&dir, Vec::new()).with_persist_runs(false);
+            assert_eq!(runner.run_body(&base_in(&dir), &body), Signal::Proceed);
+            assert!(
+                !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+                "{label}: a successful opted-out lifecycle run dir is deleted",
+            );
+            assert!(
+                !dir.path().join("scratch").exists(),
+                "{label}: the emptied service root goes with it",
+            );
+        }
+    }
+
+    /// The default (unset ⇒ `persist_runs true`) and the explicit opt-in both keep a
+    /// lifecycle run dir, exactly as they keep a fire's.
+    #[test]
+    fn persist_runs_default_and_explicit_true_keep_a_lifecycle_run_dir() {
+        for explicit in [None, Some(true)] {
+            let dir = TempDir::new().unwrap();
+            let mut runner = reaping_runner(&dir, Vec::new());
+            if let Some(p) = explicit {
+                runner = runner.with_persist_runs(p);
+            }
+            assert_eq!(
+                runner.run_body(&base_in(&dir), &init_body()),
+                Signal::Proceed
+            );
+            assert!(
+                dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+                "persist_runs {explicit:?}: a successful lifecycle run dir is kept",
+            );
+        }
+    }
+
+    /// A **faulted** lifecycle body keeps its run dir under `persist_runs false` —
+    /// with `run.log` and `trace.jsonl` complete and readable, which is what proves the
+    /// guards closed on the way out (a half-written transcript would show here). A
+    /// service that will not start is diagnosed from exactly these two files.
+    #[test]
+    fn persist_runs_false_keeps_a_faulted_lifecycle_run_dir_with_its_transcripts() {
+        use afkd_engine::log::{stdio_sink, RunFileTee};
+
+        let dir = TempDir::new().unwrap();
+        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
+        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = reaping_runner(&dir, Vec::new())
+            .with_persist_runs(false)
+            .with_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[probe] "[..]),
+                node: None,
+            }))
+            .with_run_log(Some(Arc::clone(&tee)))
+            .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "probe",
+            fixed_clock(),
+        );
+        let base = base_in(&dir).with_trace(handle);
+        // An `init` that narrates, then fails to start — the case worth keeping.
+        let body = vec![
+            run_cmd(r#"printf 'starting supervise.sh\n'"#),
+            run_cmd("false"),
+        ];
+        assert!(
+            matches!(runner.run_body(&base, &body), Signal::Fault(_)),
+            "the nonzero run_cmd faults the lifecycle body",
+        );
+
+        let run_dir = dir.path().join(format!("scratch/{FIXED_NAME}"));
+        assert!(
+            run_dir.is_dir(),
+            "a faulted opted-out lifecycle run dir is kept for debugging",
+        );
+        let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
+        assert!(
+            log.contains("starting supervise.sh"),
+            "`run.log` holds the body's narration in full: {log:?}",
+        );
+        let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).unwrap();
+        for line in trace.lines() {
+            assert!(
+                line.starts_with('{') && line.ends_with('}'),
+                "every trace.jsonl line is a complete JSON object: {line:?}",
+            );
+        }
+        assert!(
+            trace.contains("\"kind\":\"cmd\""),
+            "the faulted body's nodes reached trace.jsonl: {trace}",
+        );
+    }
+
+    /// The service root survives while it still holds a **retained faulted** dir. One
+    /// runner, one root, two runs: a faulted `init` (kept), then a successful `cleanup`
+    /// (reaped). The root removal therefore runs against a NON-empty root — the only test
+    /// that does — so it pins `remove_dir`'s refusal as the actual guard: widen it to
+    /// `remove_dir_all` and the retained faulted dir disappears here.
+    #[test]
+    fn a_retained_faulted_dir_keeps_the_service_root_alive_through_a_later_reap() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, Vec::new()).with_persist_runs(false);
+        let base = base_in(&dir);
+
+        assert!(
+            matches!(
+                runner.run_body(&base, &[run_cmd("false")]),
+                Signal::Fault(_)
+            ),
+            "the first lifecycle body faults and keeps its dir",
+        );
+        assert_eq!(runner.run_body(&base, &cleanup_body()), Signal::Proceed);
+
+        // The second mint hit the first's name and fell back to `-<ms>` (§5's same-second
+        // conflict rule), so the two runs land on known, distinct paths. Reading the root
+        // whole — rather than probing one path — pins that the faulted dir is ALL that is
+        // left: the root survives, and the successful run's `-<ms>` dir does not.
+        let root = dir.path().join("scratch");
+        let mut left: Vec<String> = std::fs::read_dir(&root)
+            .expect("a non-empty service root refuses removal, keeping the faulted dir reachable")
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![FIXED_NAME.to_string()],
+            "only the retained faulted dir is left; the later reap took its own dir and \
+             left the non-empty root alone",
+        );
+        assert!(
+            !root.join(FIXED_NAME_MS).exists(),
+            "the successful run's dir is still reaped",
+        );
+    }
+
+    /// The reported leak — a `persist_runs false` service bounced through
+    /// `cleanup` → fire → `init` — leaves `runs/` with no entry for the service at all,
+    /// while `runs/` itself stays. This is the order `run_service_lifecycle` drives.
+    #[test]
+    fn a_persist_runs_false_start_stop_cycle_leaves_no_service_dir() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
+        let base = base_in(&dir);
+
+        assert_eq!(runner.run_body(&base, &init_body()), Signal::Proceed);
+        assert_eq!(runner.run_once(&base), Signal::Proceed);
+        assert_eq!(runner.run_body(&base, &cleanup_body()), Signal::Proceed);
+
+        assert!(
+            !dir.path().join("scratch").exists(),
+            "the bounce leaves no service dir behind",
+        );
+        assert!(
+            dir.path().is_dir(),
+            "only `runs/<service>/` is removed — the `runs/` root above it stays",
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "and it holds no entry for the service",
         );
     }
 

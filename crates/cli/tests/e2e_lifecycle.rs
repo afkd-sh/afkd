@@ -552,3 +552,55 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
         "the timed-out step faulted, so the rest of the body was skipped",
     );
 }
+
+/// The reported leak, driven through the real binary: a `persist_runs false` service
+/// bounced start → fire → stop used to leave two run dirs behind — the `init` body's and
+/// the `cleanup` body's — because the opt-out governed trigger fires only. After the
+/// graceful drain, the opted-out service has **no entry at all** under `.afkd/runs/`,
+/// while the `persist_runs true` control service beside it keeps its whole run tree, so
+/// this pins the widened rule and the untouched default in one supervised run.
+#[test]
+fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
+    let dir = dir_with_config(
+        r#"
+        service probe {
+          persist_runs false
+          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "echo probed"
+              run_cmd "touch done.marker"
+            }
+          }
+          cleanup { run_cmd "pkill -TERM -f '[a]fkd-no-such-supervise.sh' || true" }
+        }
+
+        service keeper {
+          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
+          trigger none
+          run { run_cmd "true" }
+          cleanup { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    let runs = dir.path().join(".afkd").join("runs");
+    assert!(
+        !runs.join("probe").exists(),
+        "the opted-out service's whole run tree is gone after the bounce; \
+         `.afkd/runs/` holds {:?}",
+        std::fs::read_dir(&runs)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+    // The default is untouched: the control service's `init` dir (and its `run.log`) is
+    // still there, so the reap is the opt-out's doing and not a blanket teardown.
+    assert!(
+        !run_logs(dir.path(), "keeper").is_empty(),
+        "a persist_runs-true service still keeps its lifecycle run dirs",
+    );
+}

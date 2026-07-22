@@ -495,10 +495,14 @@ is a load error, because a relative path has no well-defined anchor.
 `autostart false` boots the service `Stopped`: it exists, its trigger is un-armed,
 and it waits for the `s` key.
 
-`persist_runs false` deletes a **successful** fire's `runs/<service>/<stamp>/` dir at
-fire end, but **keeps a faulted one** for debugging. The dir is still created and
-`$AFKD_SCRATCH_DIR` is writable during the fire; only the successful run is reaped, so
-a high-frequency probe stops flooding the runs tree. Default `true` keeps every run.
+`persist_runs false` deletes a **successful** run's `runs/<service>/<stamp>/` dir at
+run end, but **keeps a faulted one** for debugging. It covers every body the runner
+executes — `init` and `cleanup` as well as an `on_trigger` fire — so a daemon bounce
+leaves nothing behind. The dir is still created and `$AFKD_SCRATCH_DIR` is writable
+during the run; only the successful run is reaped, so a high-frequency probe stops
+flooding the runs tree. Once the last run dir is gone the now-empty `runs/<service>/`
+root is removed too, so a service that never fails has no entry under `runs/` at all
+(a retained faulted dir keeps the root alive). Default `true` keeps every run.
 
 `instances N` materializes N independent copies named `name (1)` … `name (N)`, each
 with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
