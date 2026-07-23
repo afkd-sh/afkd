@@ -55,10 +55,11 @@ pub const PR_REVIEW_TRIGGER_KIND: &str = "gitea_pr_review";
 mod kind_tests {
     use super::*;
 
+    /// The two tokens are the config-facing wire words (ADR-0006 §3): a service's
+    /// `trigger <kind>` line spells one of them, so each is pinned to its literal.
     #[test]
     fn the_two_kind_tokens_are_distinct_and_stable() {
         assert_eq!(ISSUE_TRIGGER_KIND, "gitea");
         assert_eq!(PR_REVIEW_TRIGGER_KIND, "gitea_pr_review");
-        assert_ne!(ISSUE_TRIGGER_KIND, PR_REVIEW_TRIGGER_KIND);
     }
 }

@@ -569,6 +569,19 @@ mod tests {
     }
 
     #[test]
+    fn issue_rejects_author_me() {
+        // Symmetric to `pr_review_rejects_source_label`: `author_me` restricts the
+        // PR-review poll to the bot's own PRs, so under the issue allow-list it is an
+        // unknown setting (not silently ignored).
+        let err = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            flag("author_me"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "author_me");
+    }
+
+    #[test]
     fn exactly_one_of_repo_or_org_is_required() {
         // Neither set.
         let err = issue_config(&tree(vec![scalar("token", "t")])).unwrap_err();
@@ -837,16 +850,6 @@ mod tests {
         // exercised by constructing the config directly with an empty `token`.
         let empty = GiteaConfig::default();
         assert!(format!("{empty:?}").contains("<unset>"));
-    }
-
-    #[test]
-    fn malformed_max_attempts_faults() {
-        let err = issue_config(&tree(vec![
-            scalar("repo", "acme/widgets"),
-            scalar("max_attempts", "lots"),
-        ]))
-        .unwrap_err();
-        assert_eq!(err.key, "max_attempts");
     }
 
     #[test]

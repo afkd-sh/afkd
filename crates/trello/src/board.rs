@@ -1050,16 +1050,6 @@ mod mock {
     }
 
     #[test]
-    fn failure_injection_is_scoped_to_a_stage() {
-        let board = MockBoard::new();
-        board.add_list("src");
-        board.fail("list cards");
-        assert!(board.list_cards("src").is_err());
-        board.clear_failure();
-        assert!(board.list_cards("src").is_ok());
-    }
-
-    #[test]
     fn list_cards_on_an_unknown_list_is_empty() {
         let board = MockBoard::new();
         assert!(board.list_cards("nope").unwrap().is_empty());
@@ -1209,10 +1199,15 @@ mod mock {
         );
     }
 
+    /// The fixture contract ~120 sibling tests lean on: `fail(stage)` fails **that**
+    /// stage — every one of them, each error tagged with its own name — and nothing
+    /// else, and `clear_failure()` puts the board back. Walking the whole stage table
+    /// is what keeps a newly-guarded board call from being silently un-injectable.
     #[test]
-    fn failure_injection_covers_every_stage() {
+    fn failure_injection_fails_only_the_named_stage_and_clears() {
         for stage in [
             "resolve list",
+            "list cards",
             "read comments",
             "read card created",
             "post comment",
@@ -1229,9 +1224,11 @@ mod mock {
             let board = MockBoard::new();
             board.add_list("src");
             board.add_card("src", "c1", "one", "");
-            board.fail(stage);
-            let err = match stage {
+            // The one call each stage guards, as a closure so the same call is made
+            // twice: once with the failure armed, once after it is cleared.
+            let call = || match stage {
                 "resolve list" => board.resolve_list("b", "src").err(),
+                "list cards" => board.list_cards("src").err(),
                 "read comments" => board.card_comments("c1").err(),
                 "read card created" => board.card_created_at("c1").err(),
                 "post comment" => board.post_comment("c1", "x").err(),
@@ -1246,7 +1243,25 @@ mod mock {
                 "resolve member" => board.resolve_member("b", &MemberRef::SelfMember).err(),
                 _ => unreachable!(),
             };
-            assert_eq!(err.expect("stage fails").stage(), stage);
+
+            board.fail(stage);
+            let Some(err) = call() else {
+                panic!("`{stage}` should fail while its injection is armed");
+            };
+            assert_eq!(err.stage(), stage, "the error is tagged with its own stage");
+
+            // Scoped: a *different* board call still succeeds while the injection is armed.
+            if stage == "complete card" {
+                assert!(board.archive_card("c1").is_ok(), "`{stage}` leaked");
+            } else {
+                assert!(board.complete_card("c1").is_ok(), "`{stage}` leaked");
+            }
+
+            board.clear_failure();
+            assert!(
+                call().is_none(),
+                "`{stage}` succeeds again once the failure is cleared"
+            );
         }
     }
 }

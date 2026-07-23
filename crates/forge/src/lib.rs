@@ -194,6 +194,64 @@ mod tests {
         assert_eq!(panic_message(&42i32), "non-string panic payload");
     }
 
+    /// A [`LogClock`](afkd_engine::logclock::LogClock) frozen at one instant — two mints
+    /// against it are a same-second pair, which is exactly the conflict `unit_run_name`'s
+    /// `exists` closure has to see.
+    struct FrozenClock;
+    impl afkd_engine::logclock::LogClock for FrozenClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            afkd_engine::logclock::StampTime {
+                year: 2026,
+                month: 7,
+                day: 22,
+                hour: 14,
+                minute: 18,
+                second: 2,
+                millis: 407,
+            }
+        }
+    }
+
+    /// The vendor seam over the pure `run_name` grammar (ADR-0050 §5): `unit_run_name`
+    /// mints the unit name off the clock **and** hands `run_name` a real filesystem
+    /// `exists` predicate rooted at `scratch_root`. The grammar itself is pinned in
+    /// `engine::runname`; what is only provable here is that the predicate stats the
+    /// scratch root, so a second attempt in the same second cannot collide with the
+    /// first attempt's directory.
+    #[test]
+    fn unit_run_name_mints_the_unit_grammar_and_steps_past_a_same_second_collision() {
+        let scratch = tempfile::TempDir::new().unwrap();
+        let clock = FrozenClock;
+
+        let first = unit_run_name(&clock, scratch.path(), "issue", "42".into(), 1);
+        assert_eq!(first, "260722-141802-issue-42-1");
+
+        // The trigger mints the dir it just named; a retry at the *same* instant must not
+        // be handed that name back.
+        std::fs::create_dir_all(scratch.path().join(&first)).unwrap();
+        let second = unit_run_name(&clock, scratch.path(), "issue", "42".into(), 1);
+        assert_eq!(
+            second, "260722-141802-407-issue-42-1",
+            "a same-second collision inserts the millisecond before the kind suffix"
+        );
+        assert!(
+            !scratch.path().join(&second).exists(),
+            "the stepped-past name is unused"
+        );
+
+        // A different id/attempt is a different natural name, so it never sees the
+        // conflict rule — the predicate is keyed on the whole candidate, not the second.
+        assert_eq!(
+            unit_run_name(&clock, scratch.path(), "issue", "42".into(), 2),
+            "260722-141802-issue-42-2"
+        );
+        // An id the vendor hands through verbatim (a Trello short link) keeps its case.
+        assert_eq!(
+            unit_run_name(&clock, scratch.path(), "card", "FF2iciHV".into(), 1),
+            "260722-141802-card-FF2iciHV-1"
+        );
+    }
+
     fn item(author: &str, body: &str) -> FeedbackItem {
         FeedbackItem {
             author: author.to_string(),

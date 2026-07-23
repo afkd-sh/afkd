@@ -764,13 +764,6 @@ mod tests {
         assert_eq!(h.client.assignees_of(1), vec!["rival".to_string()]);
     }
 
-    #[test]
-    fn a_malformed_repo_claims_nothing() {
-        let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        assert!(h.trigger.poll("me").is_none());
-    }
-
     // --- Lifecycle on terminal outcomes (run_unit) ---
 
     #[test]

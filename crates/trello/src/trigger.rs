@@ -4135,24 +4135,6 @@ mod tests {
     }
 
     #[test]
-    fn comment_action_line_names_the_card_not_the_body() {
-        // The friendly log line names the card, never the (possibly long/multi-line)
-        // comment body.
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-1".into(),
-            title: "Fix the thing".into(),
-            description: String::new(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-        let line = action_line(&comment_action("a long\nmulti-line body"), &card);
-        assert_eq!(line, "[trello] commenting on card \"Fix the thing\"");
-    }
-
-    #[test]
     fn failed_terminal_action_leaves_the_lease_to_age_out() {
         let h = Harness::new(cfg(1, vec![], vec![move_to("Review")], vec![]), "me");
         seed_source_card(&h.board, "card1");
@@ -4777,258 +4759,205 @@ mod tests {
 
     // --- Successful lifecycle actions narrate themselves to the service log -----
 
+    /// The card the narration tests render. Its title carries the very delimiter
+    /// `action_line` wraps a title in (`"`), plus wide CJK, an emoji and an em-dash —
+    /// the shapes a naive formatter mangles — rather than a `T` placeholder.
+    const NARRATED_TITLE: &str = "Fix \"the\" café — 修复 🚨 déjà vu";
+
+    fn narrated_card(title: &str) -> Card {
+        Card {
+            id: "card1".into(),
+            short_link: "sl-card1".into(),
+            title: title.into(),
+            description: "B".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+            labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
+        }
+    }
+
+    /// Each [`LifecycleAction`] variant's narration key. This `match` is the
+    /// exhaustiveness guard: a new variant stops compiling here until it is named, and
+    /// the table below must then carry a row for it — a contract a family of
+    /// one-test-per-variant cases cannot enforce.
+    fn narration_key(action: &LifecycleAction) -> &'static str {
+        match action {
+            LifecycleAction::MarkComplete => "mark_complete",
+            LifecycleAction::Archive => "archive",
+            LifecycleAction::MoveTo { .. } => "move_to",
+            LifecycleAction::AddLabel { .. } => "add_label",
+            LifecycleAction::RemoveLabel { .. } => "remove_label",
+            LifecycleAction::AddMember(_) => "add_member",
+            LifecycleAction::RemoveMember(_) => "remove_member",
+            LifecycleAction::Comment(_) => "comment",
+        }
+    }
+
+    /// Every narratable action paired with the exact line it must produce for a card
+    /// titled `title`: both `MoveTo` placements, both `MemberRef` spellings, and a
+    /// deliberately long multi-line comment body.
+    fn narration_table(title: &str) -> Vec<(LifecycleAction, String)> {
+        vec![
+            (
+                LifecycleAction::MarkComplete,
+                format!("{ACTION_TAG} marking card \"{title}\" complete"),
+            ),
+            (
+                LifecycleAction::Archive,
+                format!("{ACTION_TAG} archiving card \"{title}\""),
+            ),
+            (
+                move_to_at("In Progress", ListPosition::Top),
+                format!("{ACTION_TAG} moving card \"{title}\" to list \"In Progress\" (at top)"),
+            ),
+            (
+                move_to_at("Review", ListPosition::Bottom),
+                format!("{ACTION_TAG} moving card \"{title}\" to list \"Review\" (at bottom)"),
+            ),
+            (
+                add_label("Problem"),
+                format!("{ACTION_TAG} adding label \"Problem\" to card \"{title}\""),
+            ),
+            (
+                remove_label("Redo"),
+                format!("{ACTION_TAG} removing label \"Redo\" from card \"{title}\""),
+            ),
+            (
+                LifecycleAction::AddMember(MemberRef::SelfMember),
+                format!("{ACTION_TAG} adding member \"self\" to card \"{title}\""),
+            ),
+            (
+                add_member_named("marisa"),
+                format!("{ACTION_TAG} adding member \"marisa\" to card \"{title}\""),
+            ),
+            (
+                remove_member_named("marisa"),
+                format!("{ACTION_TAG} removing member \"marisa\" from card \"{title}\""),
+            ),
+            (
+                comment_action(
+                    "done in 5.00s — $1.50\n\nthe rest of this body is long, multi-line, and\n\
+                     has no business in a service log line",
+                ),
+                format!("{ACTION_TAG} commenting on card \"{title}\""),
+            ),
+        ]
+    }
+
     #[test]
-    fn move_to_logs_friendly_line_with_title_list_and_placement() {
-        // A successful move logs one line per action through the capturing sink
-        // (the interactive-scrollback stand-in), naming the card title, the
-        // configured list name, and the effective placement (top *and* bottom).
-        // The lines carry no error signal.
+    fn action_line_names_the_card_and_its_operand_for_every_action() {
+        // The pure render, one row per action: the `[trello]` tag, the card's *title*
+        // (never its id), and the action's **configured** operand — a move's list name
+        // and effective placement, and `self` for `MemberRef::SelfMember` rather than
+        // the board id it resolves to.
+        let card = narrated_card(NARRATED_TITLE);
+        let table = narration_table(NARRATED_TITLE);
+        for (action, expected) in &table {
+            assert_eq!(&action_line(action, &card), expected);
+        }
+
+        // Exhaustive by construction: every variant `narration_key` knows has a row.
+        let mut covered: Vec<&str> = table.iter().map(|(a, _)| narration_key(a)).collect();
+        covered.sort_unstable();
+        covered.dedup();
+        assert_eq!(
+            covered,
+            [
+                "add_label",
+                "add_member",
+                "archive",
+                "comment",
+                "mark_complete",
+                "move_to",
+                "remove_label",
+                "remove_member",
+            ]
+        );
+
+        // The comment row above is the proof that a body is *never* echoed: a long
+        // multi-line body still leaves one short line naming only the card.
+        let commented = &table[table.len() - 1].1;
+        assert!(!commented.contains('\n'), "{commented}");
+
+        // A card the board handed back with an empty title still renders a well-formed
+        // line — an empty quoted pair, not a truncated or operand-less line.
+        assert_eq!(
+            action_line(&LifecycleAction::Archive, &narrated_card("")),
+            format!("{ACTION_TAG} archiving card \"\"")
+        );
+    }
+
+    #[test]
+    fn applying_every_action_narrates_one_tagged_line_each_and_raises_no_error() {
+        // The wiring, in one `apply_actions` over **every** variant: each dispatch arm
+        // reaches the board, each action narrates exactly one line, and the narrated
+        // lines *equal* `action_line`'s own output — a parity assertion against the pure
+        // renderer, so a cosmetic re-wording cannot red this while a mis-wired arm still
+        // does. A success is informational: no `service_error` is raised.
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
+        h.board.add_list("Up for Grabs");
         h.board.add_list("In Progress");
         h.board.add_list("Review");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
+        h.board
+            .add_card("Up for Grabs", "card1", NARRATED_TITLE, "B");
+        h.board.seed_card_label("card1", "Redo");
+        let card = narrated_card(NARRATED_TITLE);
+        let actions: Vec<LifecycleAction> = narration_table(NARRATED_TITLE)
+            .into_iter()
+            .map(|(action, _)| action)
+            .collect();
 
-        assert!(h.trigger.apply_actions(
-            &[
-                move_to_at("In Progress", ListPosition::Top),
-                move_to_at("Review", ListPosition::Bottom),
-            ],
-            &card,
-            &RunFacts::none(),
-        ));
+        assert!(h.trigger.apply_actions(&actions, &card, &RunFacts::none()));
 
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 2);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("Fix the bug"));
-        assert!(outs[0].contains("In Progress"));
-        assert!(outs[0].contains("top"));
-        assert!(outs[1].starts_with(ACTION_TAG));
-        assert!(outs[1].contains("Fix the bug"));
-        assert!(outs[1].contains("Review"));
-        assert!(outs[1].contains("bottom"));
-        // A success is informational: no `service_error` is raised.
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn mark_complete_logs_friendly_line() {
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Ship it".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h.trigger.apply_actions(
-            &[LifecycleAction::MarkComplete],
-            &card,
-            &RunFacts::none()
-        ));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("Ship it"));
-        assert!(outs[0].contains("complete"));
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn archive_logs_friendly_line() {
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Old card".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h
-            .trigger
-            .apply_actions(&[LifecycleAction::Archive], &card, &RunFacts::none()));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("Old card"));
-        assert!(outs[0].contains("archiv"));
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn add_label_logs_friendly_line() {
-        // A successful add_label narrates one tagged line naming the label and the
-        // card title, on Stdout, with no error signal.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h
-            .trigger
-            .apply_actions(&[add_label("Problem")], &card, &RunFacts::none()));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("Problem"));
-        assert!(outs[0].contains("Fix the bug"));
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn remove_label_logs_friendly_line() {
-        // A successful remove_label narrates one tagged line naming the label and
-        // the card title, on Stdout, with no error signal — the mirror of
-        // `add_label_logs_friendly_line`.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h
-            .trigger
-            .apply_actions(&[remove_label("Problem")], &card, &RunFacts::none()));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("removing label"));
-        assert!(outs[0].contains("Problem"));
-        assert!(outs[0].contains("Fix the bug"));
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn add_member_logs_friendly_line() {
-        // A successful add_member narrates one tagged line naming the member and the
-        // card title, on Stdout, with no error signal.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h
-            .trigger
-            .apply_actions(&[add_member_named("marisa")], &card, &RunFacts::none()));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("marisa"));
-        assert!(outs[0].contains("Fix the bug"));
-        assert!(h.events().is_empty());
-    }
-
-    #[test]
-    fn add_member_self_logs_the_configured_operand() {
-        // The line names the operand as configured — `self` — never the board id it
-        // resolves to, nor the username behind it.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h.trigger.apply_actions(
-            &[LifecycleAction::AddMember(MemberRef::SelfMember)],
-            &card,
-            &RunFacts::none()
-        ));
-
-        let outs = stdout_lines(&h);
         assert_eq!(
-            outs,
-            vec![format!(
-                "{ACTION_TAG} adding member \"self\" to card \"Fix the bug\""
-            )]
+            stdout_lines(&h),
+            actions
+                .iter()
+                .map(|a| action_line(a, &card))
+                .collect::<Vec<_>>(),
+            "one narrated line per action, each the pure renderer's own output"
         );
-        assert!(!outs[0].contains("BID"), "board id leaked: {}", outs[0]);
-        assert!(h.events().is_empty());
-    }
+        assert!(h.events().is_empty(), "a success raises no service_error");
 
-    #[test]
-    fn remove_member_logs_friendly_line() {
-        // A successful remove_member narrates one tagged line naming the member and
-        // the card title, on Stdout with no error signal, and the board records the
-        // detach against the configured operand — proving both the dispatch arm and
-        // the log line.
-        let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "Fix the bug".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        assert!(h.trigger.apply_actions(
-            &[remove_member_named("marisa")],
-            &card,
-            &RunFacts::none()
+        // Every arm reached the board — the log line alone would not prove it.
+        let recorded = h.board.actions();
+        let saw = |pred: fn(&Action) -> bool| recorded.iter().any(pred);
+        assert!(saw(|a| matches!(a, Action::Complete(c) if c == "card1")));
+        assert!(saw(|a| matches!(a, Action::Archive(c) if c == "card1")));
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|a| matches!(a, Action::Move { .. }))
+                .count(),
+            2,
+            "both moves reached the board"
+        );
+        assert!(saw(
+            |a| matches!(a, Action::AddLabel { label, .. } if label == "Problem")
         ));
-
-        let outs = stdout_lines(&h);
-        assert_eq!(outs.len(), 1);
-        assert!(outs[0].starts_with(ACTION_TAG));
-        assert!(outs[0].contains("removing"));
-        assert!(outs[0].contains("marisa"));
-        assert!(outs[0].contains("Fix the bug"));
-        assert!(h.events().is_empty());
-        assert!(h.board.actions().iter().any(|a| matches!(
+        assert!(saw(
+            |a| matches!(a, Action::RemoveLabel { label, .. } if label == "Redo")
+        ));
+        assert!(saw(
+            |a| matches!(a, Action::AddMember { member, .. } if *member == MemberRef::SelfMember)
+        ));
+        assert!(saw(|a| matches!(
             a,
-            Action::RemoveMember { card, member }
-                if card == "card1" && *member == MemberRef::Username("marisa".into())
+            Action::AddMember { member, .. } if matches!(member, MemberRef::Username(u) if u == "marisa")
         )));
+        assert!(saw(|a| matches!(
+            a,
+            Action::RemoveMember { member, .. } if matches!(member, MemberRef::Username(u) if u == "marisa")
+        )));
+        // `post_comment` records no `Action`; the posted body is its observable.
+        assert!(
+            h.board
+                .comments_on("card1")
+                .iter()
+                .any(|c| c.text.contains("no business in a service log line")),
+            "the comment arm posted the body verbatim"
+        );
     }
 
     #[test]

@@ -235,6 +235,25 @@ fn a_lost_claim_race_releases_and_runs_nothing() {
 }
 
 #[test]
+fn an_already_claimed_issue_is_not_reclaimed() {
+    // The eligibility gate over the wire: an issue another afkd already holds carries
+    // `afkd/claimed`, so the poll skips it — no assignee POST, no fire.
+    let claimed = r#"[{"number":1,"title":"Fix","body":"","state":"open","labels":[{"name":"afkd/ready"},{"name":"afkd/claimed"}],"assignees":[{"login":"someone"}]}]"#;
+    let forge = forge_with(claimed);
+    let config = cfg(&forge, vec![], vec![], vec![], 1);
+    let runner = ScriptRunner::proceeding();
+    let rec = RecordingReporter::new();
+
+    drive(&forge, &config, &runner, &rec);
+
+    assert!(runner.seen().is_empty(), "a claimed issue is skipped");
+    assert!(
+        !forge.saw("POST", "/issues/1/assignees"),
+        "never re-claimed"
+    );
+}
+
+#[test]
 fn a_poll_forge_error_is_surfaced_as_a_service_error_not_a_crash() {
     let forge = Forge::builder()
         .get("/api/v3/user", r#"{"login":"bot"}"#)

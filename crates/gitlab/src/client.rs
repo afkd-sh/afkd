@@ -1879,6 +1879,38 @@ mod http_tests {
         );
     }
 
+    /// A reply that promises more body bytes (`Content-Length`) than it sends, then closes
+    /// the socket: reading it to a string hits a premature EOF. Drives the `body` decode
+    /// arm the ordinary `ok_json` shape (an exact length) never reaches.
+    fn truncated_body() -> String {
+        // Declare 64 body bytes but send only one, then the stub thread drops the stream
+        // (EOF). `into_string()` reads to the promised length, sees the socket close early,
+        // and returns an `io::Error` — mapped to `GitlabError::Decode`.
+        "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nContent-Type: application/json\r\n\r\n{"
+            .to_string()
+    }
+
+    #[test]
+    fn a_truncated_body_maps_to_a_decode_error() {
+        // `body` reads the response text BEFORE any parse, so the premature EOF surfaces as
+        // `Decode` tagged with the request's stage — not a `Status`/`Transport`. The gitea
+        // and github siblings pin the same arm; GitLab's `body` had no test for it.
+        let stub = Stub::serve(truncated_body());
+        let client = stub.client("t");
+        let err = client.current_user().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GitlabError::Decode {
+                    stage: "current user",
+                    ..
+                }
+            ),
+            "a truncated body must map to a staged Decode error, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
     #[test]
     fn non_success_status_maps_to_status_error_tagged_with_stage() {
         let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";

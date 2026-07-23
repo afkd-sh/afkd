@@ -289,6 +289,36 @@ mod tests {
     }
 
     #[test]
+    fn apply_actions_stops_at_the_first_failure() {
+        // A lifecycle moment's actions run in order; the first failure aborts the
+        // rest and is returned, so a half-applied moment is surfaced (not silently
+        // finished). Here the label add fails, so the following Close never runs.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.fail("add label");
+        let err = apply_actions(
+            &c,
+            &repo(),
+            7,
+            &[
+                LifecycleAction::LabelAdd("afkd/claimed".into()),
+                LifecycleAction::Close,
+            ],
+            "me",
+            &RunFacts::none(),
+        )
+        .expect_err("the failing label add aborts the moment");
+        assert_eq!(err.stage(), "add label");
+        // The Close after the failed action never ran (no state change recorded).
+        assert!(
+            !c.actions()
+                .iter()
+                .any(|a| matches!(a, crate::client::Action::State { .. })),
+            "actions after the first failure are not applied"
+        );
+    }
+
+    #[test]
     fn do_action_comment_substitutes_run_facts() {
         // A `@{run:…}` comment posts the rendered facts at run end (ADR-0064), the
         // fire's own run directory name among them.

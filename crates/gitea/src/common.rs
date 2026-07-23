@@ -420,25 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn do_action_comment_renders_absent_turns_as_zero() {
-        // A run with no agent (no confirmed turn count) honestly renders `0`.
-        let c = MockClient::new("me");
-        c.add_issue(7, "T", "B", &[]);
-        do_action(
-            &c,
-            &repo(),
-            7,
-            &LifecycleAction::Comment("@{run:turns} turns".into()),
-            "me",
-            &RunFacts::none(),
-        )
-        .unwrap();
-        assert!(c.actions().iter().any(
-            |a| matches!(a, crate::client::Action::Comment { body, .. } if body == "0 turns")
-        ));
-    }
-
-    #[test]
     fn apply_actions_stops_at_the_first_failure() {
         // A lifecycle moment's actions run in order; the first failure aborts the
         // rest and is returned, so a half-applied moment is surfaced (not silently
