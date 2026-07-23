@@ -326,6 +326,28 @@ const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 /// const: trivially retunable, and the whole scheme is reversible by design.
 const SELECTION_BG: Color = Color::Indexed(24);
 
+/// The recede [`render_popup`] lays over the **whole frame** before it paints a popup, so a
+/// modal reads as modal: the dashboard behind it drops a weight step and the popup — painted
+/// after, over a `Clear`ed rect — is the only thing left at full weight.
+///
+/// It is the `DIM` half of [`recede_style`], and deliberately **not** `recede_style` itself.
+/// That helper is *per-cell and selection-aware*: its `DarkGray` fg is exactly the leg it
+/// disables on the selection bar, where `DarkGray` sinks into [`SELECTION_BG`] and reads as a
+/// bold+dim muddle. A whole-frame `set_style` is one rect and one style — it cannot pick a leg
+/// per cell, so reusing the helper would apply that very leg to the bar, and would flatten the
+/// status hues (Green/Red/DarkGray) the operator is reading *while* answering a confirm
+/// ("stop **which** services?" is answered by the board behind). So the backdrop takes the
+/// shared `DIM` and none of the fg — the same recede notion at frame granularity, not a
+/// second one. If it ever reads too weak, `.fg(Color::DarkGray)` here is the one knob.
+///
+/// **Not gated on `color`.** `DIM` is an SGR attribute, not a colour, and `NO_COLOR` is where
+/// the popup has the *fewest* other cues — gating it off there removes the only recede channel
+/// available (the same reasoning [`recede_style`] records: wherever the fg is dropped, the
+/// `DIM` still carries the signal). A terminal that ignores `DIM` degrades to today's render,
+/// which is acceptable because the recede is reinforcement, not load-bearing: the popup keeps
+/// its border, its `Clear`ed interior, and its captured keys.
+const BACKDROP_RECEDE: Style = Style::new().add_modifier(Modifier::DIM);
+
 /// The two body lines of the disconnected overlay (ADR-0060), drawn as a centered popup
 /// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
 /// pins the render clock), so the overlay is the one moving-looking element the operator
@@ -1975,13 +1997,20 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Draw a centered overlay popup: `Clear` the cells under it, then a bordered `Block`
-/// titled `title` wrapping `lines`. The box is sized to its content (clamped to the
-/// frame) with a laid-out gutter — two blank columns each side and one blank row inside
-/// the top and bottom border — so the body reads as a dialog, not text crammed in a box.
+/// Draw a centered overlay popup: recede the backdrop, `Clear` the cells under the popup,
+/// then a bordered `Block` titled `title` wrapping `lines`. The box is sized to its content
+/// (clamped to the frame) with a laid-out gutter — two blank columns each side and one blank
+/// row inside the top and bottom border — so the body reads as a dialog, not text crammed in
+/// a box.
 /// The title bolds under color; the body inherits the default style so it reads clearly
 /// over the cleared region. Shared by the disconnected notice, the confirm modals and the
 /// `?` help overlay so all of them center, pad, and frame identically.
+///
+/// **The backdrop recede is owned here too**, at the one choke point every popup funnels
+/// through: [`BACKDROP_RECEDE`] is laid over the whole frame *before* the `Clear`, so the
+/// dashboard behind a modal reads as receded and captured while the popup itself — painted
+/// after — stays at full weight. See that const for why it is `DIM` alone and ungated by
+/// `color`.
 ///
 /// **The gutter is owned here** (`docs/tui-style.md` §8): a call site must never open or
 /// close its body with a blank line to pad it, because the two stack into a double gutter —
@@ -2002,7 +2031,8 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, c
     let width = (content_w as u16).saturating_add(6);
     // +2 for the borders, +2 for the one blank row inside each border (`Padding` T/B = 1).
     let height = (lines.len() as u16).saturating_add(4);
-    let area = centered_rect(width, height, frame.area());
+    let full = frame.area();
+    let area = centered_rect(width, height, full);
     let title_style = if color {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -2012,6 +2042,11 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, c
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1))
         .title(Span::styled(format!(" {title} "), title_style));
+    // Order is the whole trick. `set_style` **patches** every cell already in the buffer (fg/bg
+    // untouched, `DIM` unioned into the modifier), so the base view painted before this call
+    // recedes; `Clear` then **resets** every cell of `area` — modifier included — so the popup's
+    // own cells are painted after the dim and land byte-identical to an undimmed render.
+    frame.buffer_mut().set_style(full, BACKDROP_RECEDE);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -8507,6 +8542,299 @@ mod tests {
                 "{word} plural: {two}"
             );
         }
+    }
+
+    // ---- the backdrop recedes while a popup is up ---------------------------------
+
+    /// The adversarial board the backdrop-recede tests dim: an **expanded** group carrying
+    /// the wide-CJK `監視サービス`, the long `groom_backlog_and_reconcile_trello` and the
+    /// combining-mark `café_wörker`, plus a plain top-level `reindex` — over a **mix** of
+    /// badges, so the backdrop holds real status hues, cells that are **already** `DIM` (the
+    /// `Stopped` de-emphasis rides [`recede_style`]) and a [`SELECTION_BG`] selection bar.
+    /// The already-dim cells are what make the `|= DIM` union assertion non-trivial, and the
+    /// bar is the one cell class where flattening the fg to `DarkGray` would have been wrong.
+    fn recede_fixture() -> DashboardModel {
+        use crate::model::CardModel;
+        let card = |name: &str, group: &str, badge: Badge| {
+            let mut c = CardModel::seed(name, "trello", false);
+            c.group = group.to_string();
+            c.badge = badge;
+            c
+        };
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                card("watch::監視サービス", "watch", Badge::Busy),
+                card(
+                    "watch::groom_backlog_and_reconcile_trello",
+                    "watch",
+                    Badge::Stopped,
+                ),
+                card("watch::café_wörker", "watch", Badge::Crashed),
+                card("reindex", "", Badge::Idle),
+            ],
+        );
+        // Groups collapse by default (ADR-0066), so expand: the point of the fixture is a
+        // painted tree behind the popup, not one header row.
+        m.apply_intent(UiIntent::GroupExpandAll);
+        // Park the cursor on a member row so the selection bar is somewhere the popup does
+        // not cover.
+        m.select_index(1);
+        m
+    }
+
+    /// The popup's rect in a buffer that also holds a **painted** backdrop. `┌` fixes the
+    /// top-left (nothing else on the board paints one — the group tree draws `├ └ │ ─` only);
+    /// the first `┐` to its right on that row fixes the right edge; the first `└` in that
+    /// same column on a later row fixes the bottom, since every row strictly between carries
+    /// the popup's own `│`, so the first hit is necessarily its corner.
+    ///
+    /// Deliberately **not** a refactor of [`popup_probe`]: that one runs over an empty
+    /// backdrop and asserts `└` is globally unique, which is false over a painted list (a
+    /// group's last member draws `└─`). Sharing would mean weakening a real guard for a card
+    /// that is not about it.
+    fn popup_rect(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> Rect {
+        let corners: Vec<(u16, u16)> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|&(x, y)| glyph(buf, x, y) == "┌")
+            .collect();
+        assert_eq!(
+            corners.len(),
+            1,
+            "exactly one popup top-left corner: {corners:?}"
+        );
+        let (left, top) = corners[0];
+        let right = (left + 1..w)
+            .find(|&x| glyph(buf, x, top) == "┐")
+            .expect("the popup's top-right corner is inside the buffer");
+        let bottom = (top + 1..h)
+            .find(|&y| glyph(buf, left, y) == "└")
+            .expect("the popup's bottom-left corner is inside the buffer");
+        Rect::new(left, top, right - left + 1, bottom - top + 1)
+    }
+
+    #[test]
+    fn a_popup_recedes_the_backdrop_and_stays_bright_itself() {
+        use ratatui::backend::TestBackend;
+        // Tall enough for the tallest overlay (the help legend, 21 content rows + 4 chrome)
+        // to center, wide enough for the long name to render unclipped.
+        let (w, h) = (100u16, 30u16);
+
+        // The three popups, each opened the way the app opens it. `color` is swept too, so the
+        // "the dim is not gated on colour" decision is asserted rather than only documented.
+        let cases: Vec<(&str, DashboardModel)> = {
+            let mut disconnected = recede_fixture();
+            disconnected.mark_disconnected();
+            let mut force = recede_fixture();
+            force.request_confirm(
+                ConfirmVerb::Force,
+                vec!["watch::監視サービス".into(), "watch::café_wörker".into()],
+            );
+            let mut help = recede_fixture();
+            help.apply_intent(UiIntent::HelpToggle);
+            vec![
+                ("disconnected", disconnected),
+                ("force", force),
+                ("help", help),
+            ]
+        };
+
+        for (what, m) in &cases {
+            for color in [true, false] {
+                let case = format!("{what}/color={color}");
+
+                // One `list_view` value, rendered twice: draw A is the base alone, draw B is
+                // the same base with the overlay over it. Identical inputs, so every
+                // difference outside the popup is the recede and nothing else.
+                let view = list_view(m, m.started, stock());
+                // The **frame** buffer, not the backend's: the backend only ever receives the
+                // render diff, which elides a wide glyph's continuation cell (the right half
+                // of every `監視` cell). The recede either reached those cells or it did not,
+                // and the frame buffer is where that is visible.
+                let draw = |base: bool, overlay: bool| {
+                    let mut state = TableState::default();
+                    state.select(view.selected);
+                    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    t.draw(|frame| {
+                        if base {
+                            render_list(frame, &view, &mut state, m.run_state, color);
+                        }
+                        if overlay {
+                            render_overlays(frame, m, color, stock());
+                        }
+                    })
+                    .unwrap()
+                    .buffer
+                    .clone()
+                };
+                let (abuf, bbuf) = (draw(true, false), draw(true, true));
+                let cbuf = draw(false, true);
+                let (abuf, bbuf, cbuf) = (&abuf, &bbuf, &cbuf);
+
+                let rect = popup_rect(bbuf, w, h);
+                assert_eq!(
+                    rect,
+                    popup_rect(cbuf, w, h),
+                    "{case}: the popup centers identically with and without a backdrop"
+                );
+                let inside = |x: u16, y: u16| {
+                    (rect.x..rect.right()).contains(&x) && (rect.y..rect.bottom()).contains(&y)
+                };
+
+                // Fixture health, read off the *undimmed* draw: the board behind the popup
+                // really is loud, already-dim in places, hued, and carrying a selection bar.
+                // Without these the differential below could pass over a blank screen.
+                let (mut loud, mut already_dim, mut hued, mut on_bar) = (0, 0, 0, 0);
+                for y in 0..h {
+                    for x in (0..w).filter(|&x| !inside(x, y)) {
+                        let cell = abuf.cell((x, y)).expect("an in-grid cell");
+                        let dim = cell.modifier.contains(Modifier::DIM);
+                        if !cell.symbol().trim().is_empty() && !dim {
+                            loud += 1;
+                        }
+                        already_dim += usize::from(dim);
+                        hued += usize::from(cell.fg != Color::Reset);
+                        on_bar += usize::from(cell.bg == SELECTION_BG);
+                    }
+                }
+                assert!(
+                    loud > 0,
+                    "{case}: the backdrop has full-weight content to recede"
+                );
+                assert!(
+                    already_dim > 0,
+                    "{case}: the backdrop already carries DIM cells, so the union is exercised"
+                );
+                if color {
+                    assert!(hued > 0, "{case}: the backdrop carries status hues");
+                    assert!(on_bar > 0, "{case}: the selection bar is behind the popup");
+                }
+
+                for y in 0..h {
+                    for x in 0..w {
+                        let at = format!("{case}: cell ({x},{y})");
+                        let (ac, bc) = (
+                            abuf.cell((x, y)).expect("an in-grid cell"),
+                            bbuf.cell((x, y)).expect("an in-grid cell"),
+                        );
+                        if inside(x, y) {
+                            // The popup renders exactly as it does on a bare frame —
+                            // asserted against the real render, not a hand-written string.
+                            let cc = cbuf.cell((x, y)).expect("an in-grid cell");
+                            assert_eq!(
+                                (bc.symbol(), bc.fg, bc.bg, bc.modifier),
+                                (cc.symbol(), cc.fg, cc.bg, cc.modifier),
+                                "{at} is inside the popup and must render as it does bare",
+                            );
+                            // No popup body span sets
+                            // `DIM` today. A future popup that legitimately wants a dim span
+                            // relaxes *this* line; the parity assertion above is the durable
+                            // half.
+                            assert!(
+                                !bc.modifier.contains(Modifier::DIM),
+                                "{at} is inside the popup and must not carry the recede",
+                            );
+                        } else {
+                            // The recede is `DIM` unioned in, and
+                            // *nothing else moved*. A `DarkGray` flatten fails on `fg`; a
+                            // `Clear`-before-`set_style` ordering bug fails on `symbol`.
+                            assert_eq!(bc.symbol(), ac.symbol(), "{at}: symbol moved");
+                            assert_eq!(bc.fg, ac.fg, "{at}: fg moved");
+                            assert_eq!(bc.bg, ac.bg, "{at}: bg moved");
+                            assert_eq!(
+                                bc.modifier,
+                                ac.modifier | Modifier::DIM,
+                                "{at}: the backdrop recede is DIM unioned in, nothing more",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dismissing_a_popup_restores_the_backdrop_next_paint() {
+        use ratatui::backend::TestBackend;
+        let (w, h) = (100u16, 30u16);
+        // One persistent terminal and one persistent `TableState`, mirroring the drive loop's
+        // cross-frame render state — the setup a residue bug needs to show itself.
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut state = TableState::default();
+        let paint =
+            |m: &DashboardModel, terminal: &mut Terminal<TestBackend>, state: &mut TableState| {
+                let view = list_view(m, m.started, stock());
+                state.select(view.selected);
+                terminal
+                    .draw(|frame| {
+                        render_list(frame, &view, state, m.run_state, true);
+                        render_overlays(frame, m, true, stock());
+                    })
+                    .unwrap();
+            };
+
+        let mut m = recede_fixture();
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(
+            m.is_help_open(),
+            "frame 1 is drawn with the help overlay up"
+        );
+        paint(&m, &mut terminal, &mut state);
+
+        m.apply_intent(UiIntent::HelpToggle);
+        assert!(!m.is_help_open(), "frame 2 is drawn with it dismissed");
+        paint(&m, &mut terminal, &mut state);
+        let after = terminal.backend().buffer().clone();
+
+        // The same model painted on a terminal that never had a popup up. Compared over the
+        // **backend** buffer, which is the one carrying state across frames — the frame
+        // buffer is reset before every draw, so residue can only show itself here.
+        let mut fresh = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut fresh_state = TableState::default();
+        paint(&m, &mut fresh, &mut fresh_state);
+        let fresh_buf = fresh.backend().buffer();
+
+        for y in 0..h {
+            // ratatui never re-emits the covered half of a double-width glyph (`監視サービス`
+            // here), so in the backend model that cell keeps whatever last stood there — a
+            // real terminal overwrites it when the wide glyph is drawn. Pre-existing and
+            // invisible; skipped rather than asserted on.
+            let mut skip = 0u16;
+            for x in 0..w {
+                let cell = fresh_buf.cell((x, y)).expect("an in-grid cell");
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                skip = cell.symbol().width().saturating_sub(1) as u16;
+                assert_eq!(
+                    after.cell((x, y)),
+                    Some(cell),
+                    "cell ({x},{y}): dismissing a popup restores the backdrop residue-free",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backdrop_recede_is_the_dim_half_of_the_house_recede() {
+        // Pure. The backdrop takes the shared `DIM` of `recede_style` and *none* of its fg, so
+        // the board's status hues and its selection bar survive a modal — and so a future edit
+        // that gives the backdrop its own weight vocabulary fails here rather than silently
+        // forking the codebase's one "this recedes" notion in two.
+        assert_eq!(BACKDROP_RECEDE.add_modifier, Modifier::DIM);
+        assert_eq!(BACKDROP_RECEDE.sub_modifier, Modifier::empty());
+        assert_eq!(
+            (BACKDROP_RECEDE.fg, BACKDROP_RECEDE.bg),
+            (None, None),
+            "a whole-frame recede sets no colour of its own"
+        );
+        assert_eq!(
+            BACKDROP_RECEDE.add_modifier,
+            recede_style(true, false, false).add_modifier,
+            "it is literally the house recede's DIM, at frame granularity"
+        );
     }
 
     /// Render the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh

@@ -160,6 +160,16 @@ over >1 member, one shared body). They read as one designed system:
   blank row inside the top and bottom border. A call site never opens or closes
   its body with a `Line::from("")` to pad it: the two stack into a double gutter
   (the bug this rule was written for). A body starts and ends on content.
+- **Backdrop recede — owned by `render_popup` alone** (`shell.rs`). While a popup
+  is up, `BACKDROP_RECEDE` is laid over the whole frame *before* the popup's
+  `Clear`, so the dashboard behind it drops a weight step and the popup — painted
+  after — is the only thing at full weight. That is what makes a modal read as
+  modal and signals that input is captured. It is the `DIM` half of `recede_style`
+  (§5) and **not** the helper itself: a whole-frame `set_style` cannot pick a leg
+  per cell, so its `DarkGray` fg would land on the selection bar (the one place
+  `recede_style` refuses it) and would flatten the status hues the operator reads
+  *while* answering a confirm. Ungated by `color` — `DIM` is an attribute, not a
+  colour, and `NO_COLOR` is where the popup has fewest other cues.
 - **Indent.** A **listed item** — a confirm target, and the `… and N more` tail
   standing for the ones past the cap — carries `DIALOG_ITEM_INDENT` (`shell.rs`),
   applied by `dialog_item_line`, never a literal at the call site. Everything else
@@ -194,8 +204,13 @@ over >1 member, one shared body). They read as one designed system:
 popup surfaces, over an adversarial long/wide-CJK/combining-mark fixture — a call
 site that re-pads either end fails), `dialog_list_items_share_one_indent`,
 `dialog_titles_are_sentence_case` (via `legend::assert_sentence_case_titles`, the
-Sentence-case sibling of the Title-case label guard), and
-`confirm_accept_labels_are_the_bare_verb`.
+Sentence-case sibling of the Title-case label guard),
+`confirm_accept_labels_are_the_bare_verb`,
+`a_popup_recedes_the_backdrop_and_stays_bright_itself` (all three popups × both
+`color` legs, differential at the buffer: the backdrop gains `DIM` and *nothing
+else*, the popup renders cell-for-cell as it does on a bare frame),
+`dismissing_a_popup_restores_the_backdrop_next_paint`, and
+`backdrop_recede_is_the_dim_half_of_the_house_recede`.
 
 ---
 
