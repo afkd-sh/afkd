@@ -852,12 +852,14 @@ pub(crate) fn service_row(
     // surface). Orphan and stale are mutually exclusive (removed vs. present).
     let orphan = !model.is_quitting() && card.orphan;
     let stale = !model.is_quitting() && card.stale;
-    // The reconcile marker rides the composed string, glued right of the status icon (🪦
-    // orphan / 🕸️ stale) — beside the diamond, not masking it, so `🔷🪦`/`🔸🕸️` both read.
-    // An unmarked row emits nothing there ([`reconcile_marker`]), so it reads icon + one
-    // space + name: only the rare marked row pays the marker's width.
+    // The reconcile marker rides the composed string between the icon's separating space and
+    // the name (🪦 orphan / 🕸️ stale) — the icon keeps a column of its own, and the marker
+    // reads as its own fact hard against the service it qualifies, so `🔷 🪦`/`🔸 🕸️` are two
+    // signals rather than one decorated glyph. An unmarked row emits nothing there
+    // ([`reconcile_marker`]), so its cell is byte-identical to icon + one space + name: only
+    // the rare marked row pays the marker's width.
     let prefix = format!(
-        "{connector}{}{} ",
+        "{connector}{} {}",
         card_icon(card),
         reconcile_marker(orphan, stale)
     );
@@ -1104,28 +1106,32 @@ pub(crate) const STOPPED_ICON: &str = "\u{25AA}\u{FE0F}";
 
 /// The **orphan** reconcile marker (ADR-0028) — 🪦 (U+1FAA6), the tombstone: the service's
 /// config plot got buried (removed from config) but the process still walks. Rendered
-/// immediately right of the status diamond on a list service row, at full glyph weight (emoji
-/// self-present, so it reads identically under color and `NO_COLOR`) — where the retired trailing
-/// DIM `!` sigil was near-invisible. Nothing is reserved for it on an unmarked row, so a marked
-/// row's name sits its own width right of its unmarked neighbours — deliberate: markers are rare,
-/// and the row that has one should stand out. If it tofus in a terminal font, the width-2 fallback
-/// is 💀 (U+1F480) — same width class as [`STALE_MARKER`], which is the invariant that still has
-/// consequences (🪦 and 🕸️ rows agreeing with each other) and the one a guard test pins.
+/// immediately left of the name on a list service row — the row's one separating space sits
+/// between it and the status diamond, which keeps a column of its own — at full glyph weight
+/// (emoji self-present, so it reads identically under color and `NO_COLOR`), where the retired
+/// trailing DIM `!` sigil was near-invisible. Nothing is reserved for it on an unmarked row, so a
+/// marked row's name sits its own width right of its unmarked neighbours — deliberate: markers
+/// are rare, and the row that has one should stand out. If it tofus in a terminal font, the
+/// width-2 fallback is 💀 (U+1F480) — same width class as [`STALE_MARKER`], which is the
+/// invariant that still has consequences (🪦 and 🕸️ rows agreeing with each other) and the one a
+/// guard test pins.
 pub(crate) const ORPHAN_MARKER: &str = "🪦";
 
 /// The **stale** reconcile marker (ADR-0028) — 🕸️ (U+1F578 + VS16), the cobweb: the definition
 /// drifted across a reload, the old recipe is still running, and it is gathering dust waiting for
 /// your `r` to adopt. Placed and weighted exactly like [`ORPHAN_MARKER`] (2-cell width, no style),
-/// beside the diamond, not replacing it — so a stale service that crashed reads `🔸🕸️`, both
-/// signals intact. Width-2 fallback if it tofus: 🕯️ (U+1F56F + VS16).
+/// one space right of the diamond and hard against the name, not replacing the diamond — so a
+/// stale service that crashed reads `🔸 🕸️name`, both signals intact and separately legible.
+/// Width-2 fallback if it tofus: 🕯️ (U+1F56F + VS16).
 pub(crate) const STALE_MARKER: &str = "🕸️";
 
 /// The reconcile marker for a service row (ADR-0028): [`ORPHAN_MARKER`] when `orphan`,
 /// [`STALE_MARKER`] when `stale`, else **nothing** — an unmarked row reserves no marker column,
-/// it just gets the caller's own separating space between icon and name. Orphan wins the tie —
-/// the two are mutually exclusive (removed vs. present), and this precedence mirrors the row's
-/// `if orphan … else if stale …` flag read. Returns a `&'static str` (allocation-free); the
-/// caller glues it between the status icon and the name. **Pure**.
+/// so its cell reads icon + the caller's own separating space + name, byte-identical to a
+/// marker-free composition. Orphan wins the tie — the two are mutually exclusive (removed vs.
+/// present), and this precedence mirrors the row's `if orphan … else if stale …` flag read.
+/// Returns a `&'static str` (allocation-free); the caller places it after that space, hard
+/// against the name. **Pure**.
 pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     if orphan {
         ORPHAN_MARKER
@@ -2441,7 +2447,7 @@ mod tests {
             assert_eq!(
                 row.service,
                 format!(
-                    "{TREE_TOP_LEVEL_INDENT}{DEFAULT_ICON}{} {name}",
+                    "{TREE_TOP_LEVEL_INDENT}{DEFAULT_ICON} {}{name}",
                     reconcile_marker(false, false)
                 ),
                 "a bare service renders its whole name unchanged"
@@ -3193,6 +3199,104 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_row_puts_the_separator_left_of_the_marker() {
+        // The row's one separating space sits *left* of the reconcile marker, so the
+        // icon keeps a column of its own and the marker rides hard against the name it
+        // qualifies — `🔹 🪦名前` reads as two facts, not one decorated glyph. An unmarked row's
+        // cell stays byte-identical to a marker-free `icon + space + name`. Adversarial members
+        // under one namespace: a wide-CJK leaf (orphan), a long leaf (stale), and an unmarked
+        // control whose qualified name repeats the namespace as a substring.
+        let now = Instant::now();
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            now,
+            vec![
+                CardModel::seed("afkd::宽字符服务_夜间构建", "interval·6h", true),
+                CardModel::seed(
+                    "afkd::a_very_long_leaf_name_that_outruns_the_service_column",
+                    "fswatch",
+                    false,
+                ),
+                CardModel::seed("afkd::afkd_selfdev", "trello", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "afkd".to_string();
+        }
+        park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
+        m.cards[0].orphan = true;
+        m.cards[1].stale = true;
+        m.select_initial(); // row 0 — the `afkd` group header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+
+        let v = view(&m, now);
+        let sr = service_rows(&v);
+        assert_eq!(sr.len(), 3, "all three members are visible");
+        for (row, connector) in
+            sr.iter()
+                .zip([TREE_CONNECTOR_MID, TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST])
+        {
+            let card = m
+                .cards
+                .iter()
+                .find(|c| c.name == row.name)
+                .expect("every row has its card");
+            let marker = reconcile_marker(card.orphan, card.stale);
+            assert_eq!(
+                row.service,
+                format!(
+                    "{connector}{} {marker}{}",
+                    card_icon(card),
+                    displayed_name(card, NameStyle::Leaf)
+                ),
+                "the separator sits left of the marker: {:?}",
+                row.service
+            );
+            // The same shape read off the composed bytes rather than rebuilt from the helpers:
+            // whatever precedes the name is the marker, and whatever precedes *that* ends in the
+            // single separating space. On the unmarked row the marker is empty, so the two
+            // clauses collapse to "the name is preceded by exactly one space".
+            let prefix = &row.service[..row.name_range.start];
+            assert!(
+                prefix.ends_with(marker),
+                "the marker abuts the name: {prefix:?}"
+            );
+            let icon_side = &prefix[..prefix.len() - marker.len()];
+            assert!(
+                icon_side.ends_with(' ') && !icon_side.ends_with("  "),
+                "exactly one space separates the icon from the marker: {icon_side:?}"
+            );
+        }
+        // A marker-free composition, byte for byte.
+        assert_eq!(
+            sr[2].service,
+            format!("{TREE_CONNECTOR_LAST}{DEFAULT_ICON} afkd_selfdev")
+        );
+
+        // The same shared seam with an empty connector
+        // and the *qualified* name, for both markers. (That the header equals the list row is
+        // pinned by `split_header_row_equals_the_list_row_for_the_same_service`.)
+        for card in &m.cards[..2] {
+            let header = service_row(&m, card, "", NameStyle::Qualified, now);
+            assert_eq!(
+                header.service,
+                format!(
+                    "{} {}{}",
+                    card_icon(card),
+                    reconcile_marker(card.orphan, card.stale),
+                    card.name
+                ),
+                "the pinned header carries the same shape"
+            );
+            assert_eq!(
+                &header.service[header.name_range.clone()],
+                card.name,
+                "the header's name range still addresses the qualified name"
+            );
+        }
+    }
+
+    #[test]
     fn badge_elapsed_reads_each_badges_own_clock() {
         // The badge elapsed rides three states, each off its own clock (the layout gate):
         // a live `▶ Busy` fire shows the *run* age (`in_flight_since`), a transitional
@@ -3536,8 +3640,8 @@ mod tests {
         // one invariant — it addresses *exactly* the displayed name inside the composed cell —
         // has to hold on every row kind, in both views. Driven over the nested fixture (a
         // three-level wide-CJK leaf, a bare top-level row, nested group headers) with the
-        // deepest card marked an **orphan**, so its cell carries the 🪦 marker between the icon
-        // and the name — the composed prefix a search-based range would trip over. Slicing with
+        // deepest card marked an **orphan**, so its cell carries the 🪦 marker immediately
+        // before the name — the composed prefix a search-based range would trip over. Slicing with
         // `[..]` is itself the char-boundary proof: a mid-codepoint range panics here.
         let mut m = nested_open();
         m.cards

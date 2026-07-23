@@ -2134,7 +2134,7 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 /// occupies, handed down by the layout that composed the cell.
 ///
 /// The range is what makes this honest. Splitting the whole cell on `::` at paint time would be
-/// cheaper, but the body is `{icon}{marker} {name}` with a **user-supplied** icon, so a `::`
+/// cheaper, but the body is `{icon} {marker}{name}` with a **user-supplied** icon, so a `::`
 /// inside an icon would be dimmed as if it were structure — the same "re-deriving structure
 /// from rendered text is fragile" objection [`Row::name`](crate::layout::Row::name) already
 /// records for the footer. So the layout says where the name is and this only styles inside it.
@@ -2321,8 +2321,9 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
         // A service cell carries its composed `service` string — tree-connector, status icon,
         // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, and nothing at all on an unmarked
         // row, which reads icon + one space + name), then the name — all built in
-        // [`layout::service_row`]. The marker sits glued right of the status diamond, not masking
-        // it, and carries its own emoji presentation, so it reads at full weight under `NO_COLOR`.
+        // [`layout::service_row`]. The marker sits between the icon's separating space and the
+        // name, not masking the diamond, and carries its own emoji presentation, so it reads at
+        // full weight under `NO_COLOR`.
         // The leading tree connector is peeled onto its own span
         // ([`service_prefix_spans`]) so the structural guide stays full-weight while the content
         // recedes under a state tint. A group cell carries its icon-prefixed name raw (no marker).
@@ -6851,7 +6852,7 @@ mod tests {
             kind,
         };
         let orphan = row(
-            "🔹🪦 lunchbox_report",
+            "🔹 🪦lunchbox_report",
             "lunchbox_report",
             RowKind::Service {
                 badge: crate::model::Badge::Idle,
@@ -6876,7 +6877,7 @@ mod tests {
             },
         );
         // The real peek's long trace is excluded (its Service cell is emptied): the widest
-        // counted content is the orphan row — its composed string `🔹🪦 lunchbox_report`, marker
+        // counted content is the orphan row — its composed string `🔹 🪦lunchbox_report`, marker
         // already baked in, so no `+1` sigil addend (the width helper just measures the string).
         let widest = orphan.service.width() as u16;
         assert_eq!(service_cell_content_width(&real_peek), 0);
@@ -10628,7 +10629,7 @@ mod tests {
 
     /// The column of the first cell in row `y` whose glyph is `g` (`None` if absent). A
     /// double-width emoji occupies one cell for its glyph and a padded space in the next, so a
-    /// marker sitting *beside* a width-2 icon lands at `icon_col + 2`.
+    /// column derived from a neighbouring glyph has to add that glyph's *measured* width.
     fn col_in_row(
         t: &Terminal<ratatui::backend::TestBackend>,
         w: u16,
@@ -10640,7 +10641,7 @@ mod tests {
     }
 
     #[test]
-    fn render_row_emits_reconcile_markers_beside_icon_not_word_tags() {
+    fn render_row_emits_reconcile_markers_beside_name_not_word_tags() {
         use crate::layout::{DEFAULT_ICON, ORPHAN_MARKER, STALE_MARKER};
         use crate::model::{Badge, CardModel, DashboardModel};
         // Wide enough that the (dense) selected-service footer stays on a single row — the
@@ -10655,8 +10656,8 @@ mod tests {
         };
 
         // A realistic mix: an orphan, a stale, and a normal service (default 🔹 icon each, all
-        // parked idle) — proving the marker rides right of the diamond, and that only the marked
-        // rows pay its width in the name column.
+        // parked idle) — proving the marker rides hard against the name, one separator right of
+        // the diamond, and that only the marked rows pay its width in the name column.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -10676,9 +10677,10 @@ mod tests {
         }
 
         let term = render_list_buf(&m, w, h, false);
-        // Each marker sits immediately right of the diamond — a width-2 icon at column
-        // `c` puts the marker at `c + 2`. The normal row carries nothing there — just the
-        // separator space before its name.
+        // Each marker sits immediately left of the name — the icon at column `c` owns its
+        // measured width, then the separating space, so the marker lands at `c + width(icon) + 1`
+        // (3 for the width-2 diamond, derived rather than typed). The normal row carries nothing
+        // there — its name starts at the column a marker would have occupied.
         let orphan_y = name_start(&term, w, h, "afkd_selfdev")
             .expect("orphan rendered")
             .1;
@@ -10689,15 +10691,17 @@ mod tests {
             .expect("normal rendered")
             .1;
         let icon = |y| col_in_row(&term, w, y, DEFAULT_ICON).expect("diamond rendered");
+        let icon_offset =
+            u16::try_from(unicode_width::UnicodeWidthStr::width(DEFAULT_ICON)).unwrap() + 1;
         assert_eq!(
             col_in_row(&term, w, orphan_y, ORPHAN_MARKER),
-            Some(icon(orphan_y) + 2),
-            "orphan 🪦 sits one glyph-slot right of its 🔹"
+            Some(icon(orphan_y) + icon_offset),
+            "orphan 🪦 sits one glyph-slot and a separator right of its 🔹"
         );
         assert_eq!(
             col_in_row(&term, w, stale_y, STALE_MARKER),
-            Some(icon(stale_y) + 2),
-            "stale 🕸️ sits one glyph-slot right of its 🔹"
+            Some(icon(stale_y) + icon_offset),
+            "stale 🕸️ sits one glyph-slot and a separator right of its 🔹"
         );
         assert_eq!(
             col_in_row(&term, w, normal_y, ORPHAN_MARKER),
@@ -10747,8 +10751,9 @@ mod tests {
         let (w, h) = (120u16, 24u16);
 
         // An orphan that is *also* executing keeps its grown 🔷
-        // diamond and shows 🪦 beside it (`🔷🪦`); a stale service that *crashed* keeps its 🔸 and
-        // shows 🕸️ (`🔸🕸️`). The marker rides beside the diamond, never masking the run-state.
+        // diamond and shows 🪦 a separator right of it (`🔷 🪦`); a stale service that *crashed*
+        // keeps its 🔸 and shows 🕸️ (`🔸 🕸️`). The marker rides against the name, never masking
+        // the run-state.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -10763,6 +10768,13 @@ mod tests {
         m.cards[1].stale = true;
         m.cards[1].badge = Badge::Crashed; // trouble, parked → 🔸
 
+        // Each marker's column, derived from the icon it follows: that icon's measured width
+        // plus the row's one separating space. Colour-independent, so hoisted out of the loop.
+        let exec_offset =
+            u16::try_from(unicode_width::UnicodeWidthStr::width(EXEC_ICON)).unwrap() + 1;
+        let warn_offset =
+            u16::try_from(unicode_width::UnicodeWidthStr::width(WARN_ICON)).unwrap() + 1;
+
         // The emoji marker carries its own presentation,
         // so it renders identically either way (the whole point of dropping the DIM sigil).
         for color in [true, false] {
@@ -10773,16 +10785,17 @@ mod tests {
             let crash_y = name_start(&term, w, h, "lunchbox_ship")
                 .expect("stale rendered")
                 .1;
-            // The run-state diamond is intact (never masked) and the marker sits right of it.
+            // The run-state diamond is intact (never masked) and the marker sits its width plus
+            // the separating space right of it.
             assert_eq!(
                 col_in_row(&term, w, exec_y, ORPHAN_MARKER),
-                col_in_row(&term, w, exec_y, EXEC_ICON).map(|c| c + 2),
-                "orphan+executing shows 🔷 then 🪦 (color={color})"
+                col_in_row(&term, w, exec_y, EXEC_ICON).map(|c| c + exec_offset),
+                "orphan+executing shows 🔷 then a space then 🪦 (color={color})"
             );
             assert_eq!(
                 col_in_row(&term, w, crash_y, STALE_MARKER),
-                col_in_row(&term, w, crash_y, WARN_ICON).map(|c| c + 2),
-                "stale+crashed shows 🔸 then 🕸️ (color={color})"
+                col_in_row(&term, w, crash_y, WARN_ICON).map(|c| c + warn_offset),
+                "stale+crashed shows 🔸 then a space then 🕸️ (color={color})"
             );
         }
     }
