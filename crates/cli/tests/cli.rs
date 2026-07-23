@@ -1004,7 +1004,8 @@ fn doctor_skill_declared_python3_present_on_path_is_ready() {
     // (beside the worker's own `claude` requirement) is probed, and with BOTH stubbed
     // on a controlled PATH every probe resolves+runs ⇒ the host is ready, exit 0.
     // Stubbing `claude` too isolates the skill-declared `python3` as the sole
-    // differentiator from the absent case below.
+    // differentiator from the absent case below. The third check is the skill's own
+    // resolution row (ADR-0017 §5) — `tg` is planted under the home's skills root.
     let home = home_with_skill_declared_python3();
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
@@ -1015,7 +1016,7 @@ fn doctor_skill_declared_python3_present_on_path_is_ready() {
         // `doctor` shows no `✓ valid` config verdict — host readiness only.
         .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("python3"))
-        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+        .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
 }
 
 #[test]
@@ -1085,7 +1086,8 @@ fn doctor_resolves_a_bundled_skill_from_the_embed() {
     // a config with NO override planted is resolved by `doctor` straight from the
     // embed, and its declared `python3` probed — proving the embed participates in the
     // host-requirement pass end-to-end. With both `claude` and `python3` stubbed the
-    // host is ready (exit 0).
+    // host is ready (exit 0) — the third check being `trello`'s own resolution row,
+    // ready off the embed (ADR-0017 §5).
     let home = home_declaring_trello_skill();
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
@@ -1096,7 +1098,7 @@ fn doctor_resolves_a_bundled_skill_from_the_embed() {
         // `doctor` shows no `✓ valid` config verdict — host readiness only.
         .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("python3"))
-        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+        .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
 }
 
 #[test]
@@ -1105,7 +1107,8 @@ fn doctor_override_shadows_the_bundled_skill() {
     // requiring `git` shadows the bundled `trello` (which requires `python3`), so
     // `doctor` probes `git`, NOT `python3`. A PATH holding `claude` + `git` (no
     // `python3`) is therefore ready (exit 0); were the embed resolved instead, the
-    // missing `python3` would fail it.
+    // missing `python3` would fail it. The third check is `trello`'s own resolution
+    // row, which names the overriding path it resolved to (ADR-0017 §5).
     let home = home_declaring_trello_skill();
     plant_skill(&home, "trello", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
@@ -1118,7 +1121,165 @@ fn doctor_override_shadows_the_bundled_skill() {
         .stdout(predicate::str::contains(": valid").not())
         .stdout(predicate::str::contains("git"))
         .stdout(predicate::str::contains("python3").not())
-        .stdout(predicate::str::contains("✓ ready — 2 of 2 checks passed"));
+        .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
+}
+
+/// A controlled home whose config declares `skills <name>` on a claude agent, rooted
+/// at the home so a skill planted with [`plant_skill`] resolves from
+/// `<home>/.afkd/skills/<name>/`. The unresolvable-skill sibling of
+/// [`home_declaring_trello_skill`], parameterized on the name so the same fixture
+/// drives the typo and its correct spelling.
+fn home_declaring_skill(name: &str) -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"
+            agent bot {{ worker claude {{ skills {name} }} }}
+            service discuss {{
+              work_dir "{root}"
+              trigger interval {{ }}
+              run {{ run_agent bot {{ prompt "x" }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write default config");
+    home
+}
+
+#[test]
+fn validate_warns_on_an_unbundled_skill_name() {
+    // ADR-0017 §5 through the WHOLE binary, over the live typo: `skills
+    // trello/commenting` is a namespaced near-miss of the bundled `trello` that
+    // resolves nowhere and is silently dropped at run time. `validate` still exits 0
+    // and says `valid` — a hard error would reject a config that is correct on a host
+    // whose skills root holds the name — but the `⚠` card names BOTH the skill and the
+    // agent it was declared on, and its `→` tail says what a namespaced name means.
+    cmd_with_home(&home_declaring_skill("trello/commenting"))
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains("⚠ "))
+        .stderr(predicate::str::contains(
+            "skill `trello/commenting` in agent `bot` is not a bundled skill",
+        ))
+        .stderr(predicate::str::contains(
+            "a namespaced name is a path under a skills root",
+        ));
+}
+
+#[test]
+fn validate_is_silent_for_a_bundled_skill_name() {
+    // The clean half of the same fixture: the correctly-spelled `skills trello` is
+    // carried by the embed, so the static pass says nothing at all — a config that
+    // raises no warning is byte-for-byte unchanged by this check.
+    cmd_with_home(&home_declaring_skill("trello"))
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains("⚠").not());
+}
+
+#[test]
+fn doctor_fails_an_unresolvable_skill() {
+    // The `doctor` half of the pair, end-to-end: the same typo is a HARD failure here
+    // — statting the machine is precisely doctor's job — rendered as its own named
+    // `✗ skill  trello/commenting` row whose reason names every tier it looked in, and
+    // gating exit 3. `claude` is stubbed so the skill row is the sole failure.
+    let home = home_declaring_skill("trello/commenting");
+    let bin = bin_dir_with_stubs(&["claude"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("✗ skill"))
+        .stdout(predicate::str::contains("trello/commenting"))
+        .stdout(predicate::str::contains(
+            "no SKILL.md in any skills root and not a bundled skill",
+        ))
+        .stdout(predicate::str::contains("the bundled skills"))
+        .stdout(predicate::str::contains(
+            "✗ not ready — 1 of 2 checks passed (1 failed: skill/trello/commenting)",
+        ));
+}
+
+#[test]
+fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
+    // `validate` warns (it may not stat, so it cannot know better) while `doctor`,
+    // which may, passes it — so an operator whose skills live in `~/.afkd/skills` is
+    // nudged, never blocked.
+    let home = home_declaring_skill("team/helper");
+    plant_skill(&home, "team/helper", "git");
+    let bin = bin_dir_with_stubs(&["claude", "git"]);
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains(
+            "skill `team/helper` in agent `bot` is not a bundled skill",
+        ));
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("✓ skill"))
+        .stdout(predicate::str::contains("team/helper"))
+        .stdout(predicate::str::contains("found at"))
+        .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
+}
+
+#[test]
+fn validate_and_doctor_catch_a_call_site_skills_override() {
+    // A typo in a call-site `worker { skills … }` override is a separate list from the
+    // definition's and carries its own typo — caught on both surfaces. The `validate`
+    // wording says the name came from an override (its line is the enclosing `service`
+    // header, since no step carries one), and `doctor` fails the typo's row while the
+    // definition's bundled `trello` stays ready.
+    let home = TempDir::new().expect("tempdir");
+    let conf = home.path().join(".afkd").join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk .afkd");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"
+            agent bot {{ worker claude {{ skills trello }} }}
+            service discuss {{
+              work_dir "{root}"
+              trigger interval {{ }}
+              run {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write default config");
+    cmd_with_home(&home)
+        .arg("validate")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid"))
+        .stderr(predicate::str::contains(
+            "skill `trello/commenting` in a `run_agent bot` override is not a bundled skill",
+        ));
+    let bin = bin_dir_with_stubs(&["claude", "python3"]);
+    cmd_with_home(&home)
+        .env("PATH", bin.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("✗ skill"))
+        .stdout(predicate::str::contains(
+            "(1 failed: skill/trello/commenting)",
+        ));
 }
 
 #[test]

@@ -86,4 +86,6 @@ pub use triggers::{
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
 pub use vocab::dsl_keywords;
-pub use warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};
+pub use warning::{
+    ConfigWarning, ReservedNamespace, SkillOrigin, WideningAxis, WideningFs, WideningNetwork,
+};

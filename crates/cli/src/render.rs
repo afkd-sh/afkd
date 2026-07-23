@@ -9,6 +9,7 @@ use afkd_app::{
     ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
+use unicode_width::UnicodeWidthStr;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -519,8 +520,9 @@ fn write_findings_card(
 /// Write the warnings-only `✓` path's notices to a color-aware sink, colouring each
 /// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
 /// in the established stderr order, the widening lines, empty-workflow nudges,
-/// unknown-model lines, monthly-overshoot lines, weak-webhook-id lines, and
-/// map-env-shadow lines. On a piped/non-TTY sink this is the byte-for-byte plain block
+/// unknown-model lines, monthly-overshoot lines, weak-webhook-id lines,
+/// map-env-shadow lines, key steals, open binds, unnamed-scratch sandboxes, and
+/// unbundled skills. On a piped/non-TTY sink this is the byte-for-byte plain block
 /// those helpers return (AC D), the same way [`write_findings_card`] degrades.
 fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
     for line in widening_lines(warnings) {
@@ -548,6 +550,9 @@ fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -
         write_severity_line(out, &line)?;
     }
     for line in sandbox_omits_scratch_lines(warnings) {
+        write_severity_line(out, &line)?;
+    }
+    for line in unbundled_skill_lines(warnings) {
         write_severity_line(out, &line)?;
     }
     Ok(())
@@ -768,15 +773,37 @@ pub(crate) fn sandbox_omits_scratch_lines(warnings: &[ConfigWarning]) -> Vec<Str
         .collect()
 }
 
-/// The worker-build warnings (today [`ConfigWarning::UnknownModel`]) as plain
-/// per-line `{w}` strings — the run/doctor stderr emit, matching the app's own plain
-/// `eprintln!` warning idiom (no glyph, no aligned card). Filtered to worker warnings
-/// so the config-layer warnings those two surfaces already emit through their
-/// `load()`/`doctor()` calls are not double-printed.
+/// Render each unbundled-`skills` note ([`ConfigWarning::UnbundledSkill`], ADR-0017
+/// §5) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
+/// name that resolves nowhere is said out loud instead of being silently dropped at
+/// run time. Non-fatal by design: the static pass cannot prove a name is absent (a
+/// skills root on the target host may supply it), which is `doctor`'s call to make.
+/// Mirrors [`sandbox_omits_scratch_lines`].
+pub(crate) fn unbundled_skill_lines(warnings: &[ConfigWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|w| matches!(w, ConfigWarning::UnbundledSkill { .. }))
+        .map(|w| format!("  ⚠ {w}"))
+        .collect()
+}
+
+/// The **wiring-seam** warnings — an unrecognized worker `model`
+/// ([`ConfigWarning::UnknownModel`]) and an unbundled `skills` name
+/// ([`ConfigWarning::UnbundledSkill`]) — as plain per-line `{w}` strings: the
+/// run/doctor stderr emit, matching the app's own plain `eprintln!` warning idiom (no
+/// glyph, no aligned card). Filtered to those two so the config-layer warnings the
+/// run path already emits through its `load()` call are not double-printed; neither is
+/// produced by `load()`, so without this filter entry the bare `afkd` run would stay
+/// silent about a skill it is about to drop.
 pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
-        .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
+        .filter(|w| {
+            matches!(
+                w,
+                ConfigWarning::UnknownModel { .. } | ConfigWarning::UnbundledSkill { .. }
+            )
+        })
         .map(|w| w.to_string())
         .collect()
 }
@@ -849,18 +876,14 @@ fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Resul
 /// with `→`. An executable finding carries no target, so its detail follows the
 /// label column directly — no spurious empty target column that would misalign it.
 /// The aligned "detail strip" is therefore the `→`/detail alignment **across the
-/// sandbox rows**; widths are measured with `.chars().count()` so the multi-byte
-/// glyphs never skew the columns.
+/// sandbox rows**; widths are measured in **terminal columns** ([`pad_to`]), so
+/// neither the multi-byte glyphs nor a wide (CJK) target skews the columns.
 pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
-    let label_w = findings
-        .iter()
-        .map(|f| f.label.chars().count())
-        .max()
-        .unwrap_or(0);
+    let label_w = findings.iter().map(|f| f.label.width()).max().unwrap_or(0);
     let target_w = findings
         .iter()
         .filter_map(|f| f.target.as_deref())
-        .map(|t| t.chars().count())
+        .map(UnicodeWidthStr::width)
         .max()
         .unwrap_or(0);
     findings
@@ -869,18 +892,27 @@ pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
             let glyph = if f.outcome.is_ready() { '✓' } else { '✗' };
             match &f.target {
                 Some(target) => format!(
-                    "{glyph} {label:<label_w$}  {target:<target_w$}  → {reason}",
-                    label = f.label,
-                    reason = f.reason,
+                    "{glyph} {}  {}  → {}",
+                    pad_to(&f.label, label_w),
+                    pad_to(target, target_w),
+                    f.reason,
                 ),
-                None => format!(
-                    "{glyph} {label:<label_w$}  {reason}",
-                    label = f.label,
-                    reason = f.reason,
-                ),
+                None => format!("{glyph} {}  {}", pad_to(&f.label, label_w), f.reason),
             }
         })
         .collect()
+}
+
+/// `text` right-padded with spaces to `width` **terminal columns** — the
+/// column-correct `{:<w$}`, which pads by `char` count and so under-pads any string
+/// holding a double-width character. A skill name is an arbitrary relative path and
+/// may well be CJK (`team/校閲`), so a doctor row would otherwise ragged its `→`
+/// column the moment one appears. Never truncates: over-wide text simply pushes its
+/// row's tail right, exactly as `{:<w$}` does.
+fn pad_to(text: &str, width: usize) -> String {
+    let mut padded = text.to_string();
+    padded.extend(std::iter::repeat_n(' ', width.saturating_sub(text.width())));
+    padded
 }
 
 /// The readiness summary line (ADR-0014 §8/§12), the second of the two trailing
@@ -1174,6 +1206,17 @@ mod tests {
         }
     }
 
+    /// A skill finding, labelled `skill` and naming the declared skill as the target
+    /// (ADR-0017 §5) — the same label/target shape a sandbox finding carries.
+    fn skill(name: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
+        ProbeFinding {
+            label: "skill".to_string(),
+            target: Some(name.to_string()),
+            outcome,
+            reason: reason.to_string(),
+        }
+    }
+
     /// The byte offset of the (multi-byte) glyph on a rendered row — the fixed
     /// left column both `✓` and `✗` occupy. `find` on either finds the first, and a
     /// row carries exactly one, so this is the glyph's column.
@@ -1270,6 +1313,60 @@ mod tests {
             );
             assert_eq!(glyph_offset(row), 0, "glyph sits at column 0: {row:?}");
         }
+    }
+
+    #[test]
+    fn readiness_rows_names_a_skill_row_like_a_sandbox_row() {
+        // A `skill` finding is a named row in exactly the sandbox row's three-column
+        // shape — `✗ skill  <name>  → <reason>` — so an unresolvable skill is as
+        // legible as an unconfinable policy. Driven over a set that actually exercises
+        // the padding: a short name, the long live typo, and a wide (CJK) name, mixed
+        // with a sandbox row so both targets share one column.
+        let rows = readiness_rows(&[
+            skill(
+                "trello",
+                ProbeOutcome::Ready,
+                "provided by the bundled skills",
+            ),
+            skill(
+                "trello/commenting",
+                ProbeOutcome::NotReady,
+                "no SKILL.md in any skills root and not a bundled skill \
+                 (looked in /repo/.afkd/skills/trello/commenting/SKILL.md, the bundled skills)",
+            ),
+            skill("校閲/査読", ProbeOutcome::NotReady, "resolves nowhere"),
+            sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),
+        ]);
+        assert!(rows[0].starts_with("✓ skill  "), "{}", rows[0]);
+        assert!(rows[1].starts_with("✗ skill  "), "{}", rows[1]);
+        for row in &rows {
+            assert_eq!(glyph_offset(row), 0, "glyph sits at column 0: {row:?}");
+            assert!(
+                row.contains("  → "),
+                "named rows lead their detail: {row:?}"
+            );
+        }
+        // The target column is shared with the sandbox row and padded in TERMINAL
+        // COLUMNS — a CJK name is two chars but four columns wide, so a char-counting
+        // pad would ragged this row's `→` against the others on a real terminal.
+        let arrows: Vec<usize> = rows
+            .iter()
+            .map(|r| r.split('→').next().expect("arrow").width())
+            .collect();
+        assert!(
+            arrows.windows(2).all(|w| w[0] == w[1]),
+            "one shared detail column across skill and sandbox rows: {rows:?}"
+        );
+        // Its readiness-line identity is `skill/<name>`, the sandbox row's form.
+        let line = readiness_line(&[skill(
+            "trello/commenting",
+            ProbeOutcome::NotReady,
+            "resolves nowhere",
+        )]);
+        assert!(
+            line.contains("skill/trello/commenting"),
+            "the failing check is named in the summary: {line}"
+        );
     }
 
     #[test]
@@ -1863,6 +1960,137 @@ mod tests {
         );
         // A slice with no unnamed-scratch sandbox contributes nothing.
         assert!(sandbox_omits_scratch_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    #[test]
+    fn unbundled_skill_lines_renders_the_variant() {
+        // ADR-0017 §5: an unresolvable `skills` name renders as one self-contained
+        // `  ⚠ …` line whose text is the variant's own `Display` (location, body,
+        // `→ fix`), prefixed with the glyph. Driven over the live typo — a namespaced
+        // near-miss of the bundled `trello` — so the `→` tail's namespace explanation
+        // is on the rendered line, not just in a unit test of the wording.
+        let typo = ConfigWarning::UnbundledSkill {
+            agent: "afkd::discuss".to_string(),
+            skill: "trello/commenting".to_string(),
+            origin: afkd_app::afkd_config::SkillOrigin::Definition,
+            line: 31,
+            file: std::path::PathBuf::from("/home/u/.afkd/selfdev.conf"),
+        };
+        assert_eq!(
+            unbundled_skill_lines(&[typo]),
+            vec![
+                "  ⚠ /home/u/.afkd/selfdev.conf:31  skill `trello/commenting` in agent \
+                 `afkd::discuss` is not a bundled skill  → a namespaced name is a path under \
+                 a skills root — `<root>/trello/commenting/SKILL.md` must exist; it is not \
+                 part of the skill `trello`"
+                    .to_string()
+            ]
+        );
+        // A slice with no unbundled skill contributes nothing.
+        assert!(unbundled_skill_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    /// One fixture per [`ConfigWarning`] variant, in declaration order — the corpus the
+    /// `✓`-path drift guard folds. Adding a variant without an arm in
+    /// [`write_warning_notices`] makes `every_warning_variant_renders_on_the_valid_path`
+    /// red, which is the failure mode a per-kind test cannot see (each of those passes
+    /// while the union silently drops the new variant).
+    fn one_warning_per_variant() -> Vec<ConfigWarning> {
+        vec![
+            widen("widen.conf", 1),
+            ConfigWarning::EmptyWorkflow {
+                name: "nightly".to_string(),
+                line: 2,
+                file: std::path::PathBuf::from("empty.conf"),
+            },
+            ConfigWarning::UnknownModel {
+                agent: "coder".to_string(),
+                model: "fable".to_string(),
+                line: 3,
+                suggestion: Some("claude-fable-5".to_string()),
+                file: std::path::PathBuf::from("model.conf"),
+            },
+            ConfigWarning::MonthlyDayOvershoot {
+                service: "billing".to_string(),
+                days: vec![31],
+                line: 4,
+                file: std::path::PathBuf::from("monthly.conf"),
+            },
+            ConfigWarning::MonthlyOrdinalOvershoot {
+                service: "billing".to_string(),
+                tokens: vec!["fifth-mon".to_string()],
+                line: 5,
+                file: std::path::PathBuf::from("monthly.conf"),
+            },
+            ConfigWarning::WeakWebhookId {
+                service: "hook".to_string(),
+                id_len: 6,
+                line: 6,
+                file: std::path::PathBuf::from("hook.conf"),
+            },
+            ConfigWarning::MapNamedReserved {
+                namespace: afkd_app::afkd_config::ReservedNamespace::Env,
+                line: 7,
+                file: std::path::PathBuf::from("map.conf"),
+            },
+            ConfigWarning::KeySteal {
+                key: "x".to_string(),
+                loser: "service_stop".to_string(),
+                winner: "service_fire".to_string(),
+                scope: "overview".to_string(),
+                line: 8,
+                file: std::path::PathBuf::from("keys.conf"),
+            },
+            ConfigWarning::UnauthenticatedBind {
+                line: 9,
+                file: std::path::PathBuf::from("bind.conf"),
+            },
+            ConfigWarning::SandboxOmitsScratch {
+                sandbox: "repo-only".to_string(),
+                line: 10,
+                file: std::path::PathBuf::from("sandbox.conf"),
+            },
+            ConfigWarning::UnbundledSkill {
+                agent: "bot".to_string(),
+                skill: "trello/commenting".to_string(),
+                origin: afkd_app::afkd_config::SkillOrigin::Definition,
+                line: 11,
+                file: std::path::PathBuf::from("skill.conf"),
+            },
+        ]
+    }
+
+    #[test]
+    fn every_warning_variant_renders_on_the_valid_path() {
+        // The drift guard the per-kind tests cannot be: a warning variant with no arm in
+        // `write_warning_notices` renders NOWHERE on the `✓ valid` path — the config is
+        // reported clean and the nudge is silently swallowed. Feeding one fixture per
+        // variant through the real writer and counting the emitted lines catches that
+        // the moment a variant is added without wiring its renderer.
+        let warnings = one_warning_per_variant();
+        let mut buf = NoColor::new(Vec::new());
+        write_warning_notices(&mut buf, &warnings).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            warnings.len(),
+            "one `⚠` line per variant — an unrendered variant is a silent swallow: {text}"
+        );
+        for line in &lines {
+            assert!(
+                line.starts_with("  ⚠ "),
+                "each notice carries the glyph: {line}"
+            );
+        }
+        // Every fixture's own `Display` wording reaches the output verbatim (the
+        // renderer only prefixes the glyph — it never re-phrases).
+        for warning in &warnings {
+            assert!(
+                lines.iter().any(|l| *l == format!("  ⚠ {warning}")),
+                "variant rendered nowhere: {warning}"
+            );
+        }
     }
 
     #[test]

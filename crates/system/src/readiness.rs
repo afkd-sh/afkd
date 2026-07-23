@@ -157,7 +157,9 @@ fn probe_one(
     // The target disambiguates a sandbox row (its policy name); an executable row's
     // `label` already is its identity, so it carries no target.
     let target = match req {
-        HostRequirement::Confinable { name, .. } => Some(name.clone()),
+        HostRequirement::Confinable { name, .. } | HostRequirement::Skill { name, .. } => {
+            Some(name.clone())
+        }
         HostRequirement::Executable { .. } => None,
     };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
@@ -166,6 +168,11 @@ fn probe_one(
             probe_args,
         } => probe_executable(program, probe_args, process_groups),
         HostRequirement::Confinable { stack, .. } => probe_confinable(stack, confiner),
+        HostRequirement::Skill {
+            candidates,
+            bundled,
+            ..
+        } => probe_skill(candidates, *bundled),
     }));
     match caught {
         Ok((outcome, reason)) => ProbeFinding {
@@ -186,11 +193,13 @@ fn probe_one(
 }
 
 /// A short label for a requirement's finding row (ADR-0014 §8): the program name
-/// for an executable probe, `sandbox` for the confinement probe.
+/// for an executable probe, `sandbox` for the confinement probe, `skill` for the
+/// skill-resolution probe (whose name is its target, not its label).
 fn label_of(req: &HostRequirement) -> String {
     match req {
         HostRequirement::Executable { program, .. } => program.clone(),
         HostRequirement::Confinable { .. } => "sandbox".to_string(),
+        HostRequirement::Skill { .. } => "skill".to_string(),
     }
 }
 
@@ -287,6 +296,38 @@ fn probe_confinable(
             "no confinement backend on this host".to_string(),
         ),
     }
+}
+
+/// Probe a skill requirement: stat each candidate manifest **in order**, then fall
+/// through to the declared bundled fact (ADR-0017 §5, ADR-0062 amendment) — the same
+/// project → user → embed precedence the run resolves with. A stat only: no spawn,
+/// no timeout ladder, and no knowledge of the embed or the manifest's name (the
+/// declarer handed both over as data).
+///
+/// - a candidate manifest exists ⇒ **ready**, naming the path it resolved to;
+/// - else the embed carries it ⇒ **ready**, provided by the bundled skills;
+/// - else ⇒ **not-ready** (a determinate "resolves nowhere"), naming **every** tier
+///   that was looked in, so the reader knows where to put the skill — or that the
+///   name is simply a typo.
+fn probe_skill(candidates: &[PathBuf], bundled: bool) -> (ProbeOutcome, String) {
+    if let Some(hit) = candidates.iter().find(|c| c.exists()) {
+        return (ProbeOutcome::Ready, format!("found at {}", hit.display()));
+    }
+    if bundled {
+        return (
+            ProbeOutcome::Ready,
+            "provided by the bundled skills".to_string(),
+        );
+    }
+    let mut tiers: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
+    tiers.push("the bundled skills".to_string());
+    (
+        ProbeOutcome::NotReady,
+        format!(
+            "no SKILL.md in any skills root and not a bundled skill (looked in {})",
+            tiers.join(", ")
+        ),
+    )
 }
 
 /// Turn a benign `--version` probe's stdout into the reason shown on a ready row:
@@ -436,6 +477,102 @@ mod tests {
             name: name.to_string(),
             stack,
         }
+    }
+
+    fn skill(name: &str, candidates: &[PathBuf], bundled: bool) -> HostRequirement {
+        HostRequirement::Skill {
+            name: name.to_string(),
+            candidates: candidates.to_vec(),
+            bundled,
+        }
+    }
+
+    /// Plant a real `<root>/<name>/SKILL.md` under `dir` and return its path — the
+    /// probe stats the actual filesystem, so its fixtures are real files.
+    fn plant_skill(dir: &std::path::Path, name: &str) -> PathBuf {
+        let manifest = dir.join(name).join("SKILL.md");
+        std::fs::create_dir_all(manifest.parent().expect("parent")).expect("skill dir");
+        std::fs::write(&manifest, "---\nname: planted\n---\n").expect("write SKILL.md");
+        manifest
+    }
+
+    #[test]
+    fn a_skill_in_a_physical_root_is_ready_at_the_first_hit() {
+        // Precedence: the candidates are walked IN ORDER and the first existing
+        // manifest resolves, so a project root shadows a user one — the same
+        // project → user precedence the run resolves with. Driven over a namespaced
+        // name, planted in BOTH roots so the order is what decides.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project = tmp.path().join("project");
+        let user = tmp.path().join("user");
+        let hit = plant_skill(&project, "trello/commenting");
+        let shadowed = plant_skill(&user, "trello/commenting");
+        let report = probe_host(
+            &[skill("trello/commenting", &[hit.clone(), shadowed], false)],
+            None,
+            &ChildProcessGroups::new(),
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert_eq!(report.findings[0].label, "skill");
+        assert_eq!(
+            report.findings[0].target.as_deref(),
+            Some("trello/commenting"),
+            "the row names the skill so several checks are told apart",
+        );
+        assert_eq!(
+            report.findings[0].reason,
+            format!("found at {}", hit.display())
+        );
+        assert!(report.is_ready());
+    }
+
+    #[test]
+    fn a_skill_only_the_embed_carries_is_ready() {
+        // Every physical root misses but the declarer answered `bundled: true` (the
+        // compiled-in embed is the lowest-precedence virtual root) ⇒ ready, without
+        // this crate ever learning what the embed is.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let report = probe_host(
+            &[skill(
+                "trello",
+                &[tmp.path().join(".afkd/skills/trello/SKILL.md")],
+                true,
+            )],
+            None,
+            &ChildProcessGroups::new(),
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
+        assert_eq!(report.findings[0].reason, "provided by the bundled skills");
+    }
+
+    #[test]
+    fn a_skill_that_resolves_nowhere_is_not_ready_and_names_every_tier() {
+        // The live case: a namespaced near-miss (`trello/commenting`) present in no
+        // root and not bundled. A determinate no — and the reason names ALL THREE
+        // tiers that were looked in, so the reader knows where to put the skill
+        // rather than writing the same typo again.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project = tmp
+            .path()
+            .join("repo/.afkd/skills/trello/commenting/SKILL.md");
+        let user = tmp
+            .path()
+            .join("home/.afkd/skills/trello/commenting/SKILL.md");
+        let report = probe_host(
+            &[skill(
+                "trello/commenting",
+                &[project.clone(), user.clone()],
+                false,
+            )],
+            None,
+            &ChildProcessGroups::new(),
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert!(!report.is_ready());
+        let reason = &report.findings[0].reason;
+        assert!(reason.contains(&project.display().to_string()), "{reason}");
+        assert!(reason.contains(&user.display().to_string()), "{reason}");
+        assert!(reason.contains("the bundled skills"), "{reason}");
     }
 
     #[test]

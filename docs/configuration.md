@@ -1364,6 +1364,39 @@ agent helper {
 }
 ```
 
+**Where a name is looked up.** Each name is a **relative path**, resolved in
+order against three tiers — first hit wins:
+
+| # | Tier | Looked for |
+|---|------|------------|
+| 1 | the service's own project root | `<work_dir>/.afkd/skills/<name>/SKILL.md` |
+| 2 | your afkd home | `~/.afkd/skills/<name>/SKILL.md` |
+| 3 | the skills bundled into the binary | a bundled skill named exactly `<name>` |
+
+So a project or home copy always **shadows** a bundled skill of the same name.
+
+**A namespaced name is a path, not a sub-skill.** `trello/commenting` does *not*
+mean "the `commenting` part of the bundled `trello`" — there is no such thing. It
+is the path `trello/commenting`, and it resolves only if some skills root actually
+holds `<root>/trello/commenting/SKILL.md`. (Once resolved, it is *staged* under
+the flattened segment `trello-commenting`, because a plugin discovers skills only
+as direct children — but that is internal, and the config spelling never changes.)
+
+**A name that resolves nowhere is dropped silently at run time** — nothing is
+staged and the agent simply runs without the helper. Both checking surfaces catch
+it before that:
+
+- `afkd validate` **warns**. It is config-only and never touches the filesystem,
+  so it can prove a name *is* bundled but not that it is *absent* — a skills root
+  on the machine that will run the config may well supply it. A name outside the
+  bundled set therefore earns a nudge naming the skill and the agent, not an error.
+- `afkd doctor` **fails** it. Checking the config against *this* machine is its
+  job, so it stats all three tiers and reports `✗ skill  <name>` (exit 3) when
+  every one of them misses, naming each place it looked.
+
+A skill you keep in `~/.afkd/skills` is thus warned about by `validate` and passed
+by `doctor` — that pair is intended.
+
 **Provider write-back skill.** One bundled `gitea` skill lets an agent push
 results back to Gitea, exposing several actions: it opens a pull request for the
 branch the run just committed (linking `Closes #N` back to the originating

@@ -223,10 +223,8 @@ impl SkillPrep {
     /// embed is consulted last, so it is the lowest-precedence virtual root and an
     /// override always shadows a bundled skill (ADR-0062 amendment).
     fn resolve_one(&self, name: &str, fs: &dyn FileSystem) -> Option<ResolvedSkill> {
-        let rel = Path::new(name);
-        for root in &self.roots {
-            let dir = root.join(rel);
-            if fs.exists(&dir.join(SKILL_MANIFEST)) {
+        for dir in self.candidate_dirs(name) {
+            if fs.exists(&Self::manifest_in(&dir)) {
                 return Some(ResolvedSkill {
                     name: name.to_string(),
                     source: SkillSource::Root(dir),
@@ -235,13 +233,42 @@ impl SkillPrep {
         }
         // Every physical root missed: fall through to the compiled-in embed, if one is
         // attached. This is what makes bundled skills the lowest-precedence root.
-        if self.bundled.as_ref().is_some_and(|b| b.contains(name)) {
+        if self.is_bundled(name) {
             return Some(ResolvedSkill {
                 name: name.to_string(),
                 source: SkillSource::Bundled,
             });
         }
         None
+    }
+
+    /// The **physical** directories `name` would resolve to, one per configured root,
+    /// in precedence order (project → user) — `<root>/<name>`, the name joined as the
+    /// relative path it is. Pure: no [`FileSystem`], no I/O; a caller stats them
+    /// itself (the `doctor` skill probe) or through the seam ([`Self::resolve`]).
+    ///
+    /// Exposed so the readiness probe and resolution cannot drift: `resolve_one` is
+    /// built on this, so the paths `doctor` reports as "looked in" are exactly the
+    /// paths the run searches.
+    pub fn candidate_dirs(&self, name: &str) -> Vec<PathBuf> {
+        let rel = Path::new(name);
+        self.roots.iter().map(|root| root.join(rel)).collect()
+    }
+
+    /// The manifest path whose presence makes `dir` a resolvable skill —
+    /// `<dir>/SKILL.md` (ADR-0017 §2/§5). The one place that marker is appended, so a
+    /// caller outside the engine (the wiring's host-requirement declaration) never
+    /// learns the skill layout.
+    pub fn manifest_in(dir: &Path) -> PathBuf {
+        dir.join(SKILL_MANIFEST)
+    }
+
+    /// Whether the attached embed carries `name` — the lowest-precedence virtual root's
+    /// membership (ADR-0062 amendment), `false` when no embed is attached. A
+    /// compiled-in static: knowing this touches no host, which is what lets the
+    /// hermetic `validate` pass and the host-blind declaration both ask it.
+    pub fn is_bundled(&self, name: &str) -> bool {
+        self.bundled.as_ref().is_some_and(|b| b.contains(name))
     }
 
     /// The host executables a resolved skill declares in its `SKILL.md` frontmatter
@@ -726,6 +753,45 @@ mod tests {
                 source: SkillSource::Bundled,
             }]
         );
+    }
+
+    #[test]
+    fn candidate_dirs_lists_the_roots_in_precedence_order() {
+        // The paths `resolve_one` walks, exposed for the `doctor` skill probe: one
+        // `<root>/<name>` per configured root, project → user, with a namespaced name
+        // joined as the relative path it is. Pure — no `FileSystem` argument at all,
+        // which is what keeps the hermetic declaration pass hermetic. `manifest_in`
+        // then appends the marker, so the probe never learns the layout.
+        let two_roots = prep(&["/repo/.afkd/skills", "/home/u/.afkd/skills"]);
+        assert_eq!(
+            two_roots.candidate_dirs("trello/commenting"),
+            vec![
+                PathBuf::from("/repo/.afkd/skills/trello/commenting"),
+                PathBuf::from("/home/u/.afkd/skills/trello/commenting"),
+            ]
+        );
+        assert_eq!(
+            SkillPrep::manifest_in(Path::new("/repo/.afkd/skills/trello/commenting")),
+            PathBuf::from("/repo/.afkd/skills/trello/commenting/SKILL.md")
+        );
+        // No roots configured (no home anchor, no project root) ⇒ no candidates; the
+        // embed is then the only tier.
+        assert!(prep(&[]).candidate_dirs("trello").is_empty());
+    }
+
+    #[test]
+    fn is_bundled_reads_the_injected_embed() {
+        // The membership question both the static `validate` pass and the host-blind
+        // declaration ask, answered off the injected embed alone — no I/O. Without an
+        // embed attached (the engine's own test seams) it is uniformly `false`.
+        let with_embed = prep(&["/root1"]).with_bundled(MockBundled::new("trello", "---\n---\n"));
+        assert!(with_embed.is_bundled("trello"));
+        assert!(
+            !with_embed.is_bundled("trello/commenting"),
+            "the near-miss is not the skill"
+        );
+        assert!(!with_embed.is_bundled(""));
+        assert!(!SkillPrep::default().is_bundled("trello"));
     }
 
     #[test]

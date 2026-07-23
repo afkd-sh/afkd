@@ -43,8 +43,8 @@ use std::sync::Arc;
 
 use afkd_config::{
     name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding,
-    Guard, LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, Step,
-    StripSpans, Workflow,
+    Guard, LoadOutcome, Sandbox, Service, SettingsSchema, SettingsTree, SettingsValue, SkillOrigin,
+    Step, StripSpans, Workflow,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -354,11 +354,12 @@ pub fn validate_report(path: impl AsRef<Path>) -> ValidationReport {
 /// one router; no AC forces two independent worker faults). Findings are stamped with
 /// the root config path.
 ///
-/// Also returns the non-fatal [`ConfigWarning`]s the worker build raised (today an
-/// unrecognized `model`): this is the one seam that both **produces** worker warnings
-/// (via [`build_worker_router`]) and knows the root config `path`, so it stamps that
-/// path onto each here — the warning cannot leave unstamped. `validate_report` merges
-/// them into the report's warnings for every CLI surface to present.
+/// Also returns the non-fatal [`ConfigWarning`]s raised here: the worker build's
+/// (an unrecognized `model`), the trigger factories' (a `monthly` overshoot), and the
+/// unbundled-`skills` notes ([`collect_unbundled_skill_warnings`]). This is the one
+/// seam that both **produces** them and knows the root config `path`, so it stamps
+/// that path onto each here — a warning cannot leave unstamped. `validate_report`
+/// merges them into the report's warnings for every CLI surface to present.
 fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<ConfigWarning>) {
     let mut errors: Vec<ConfigError> = Vec::new();
     let mut warnings: Vec<ConfigWarning> = Vec::new();
@@ -415,6 +416,17 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
             Err(e) => errors.push(e),
         }
     }
+
+    // Each declared `skills` name the compiled-in embed does not carry (ADR-0017 §5) —
+    // a note, not a fault: only `doctor` may stat the physical roots that could still
+    // supply it. Stamped with the root config `path` like the warnings above (the
+    // collector, being hermetic, knows no path). Hermetic itself: it reads the lowered
+    // config and the compiled-in embed, never the filesystem.
+    warnings.extend(
+        collect_unbundled_skill_warnings(config)
+            .into_iter()
+            .map(|w| w.with_source_file(path.to_path_buf())),
+    );
 
     let findings = errors
         .into_iter()
@@ -1521,6 +1533,122 @@ fn collect_retuning(steps: &[Step], out: &mut Vec<(String, AgentOverride)>) {
     }
 }
 
+/// Whether the compiled-in embed carries a skill named `name` — the app-side
+/// membership predicate for the **static** pass (the app owns `include_dir!`, so it
+/// is the one layer that can answer this at all).
+///
+/// Hermetic by construction: the embed is a compiled-in static, so this touches no
+/// filesystem — which is what lets `validate`, whose whole contract is
+/// config-only, ask it. It is the same question
+/// [`SkillPrep::is_bundled`](afkd_engine::skills::SkillPrep::is_bundled) answers on
+/// the resolution path, over the same [`bootstrap::embedded_skills`] provider.
+fn is_bundled_skill(name: &str) -> bool {
+    bootstrap::embedded_skills().contains(name)
+}
+
+/// Every declared `skills` name the compiled-in embed does **not** carry, as
+/// [`ConfigWarning::UnbundledSkill`] notes with an unstamped `file` (ADR-0017 §5).
+///
+/// A name that resolves nowhere is silently dropped at run time — nothing is staged,
+/// and the agent improvises without the helper it was configured with — so the static
+/// pass says what it can before the run. It **warns** rather than faults because it
+/// can only prove a name IS bundled: a physical skills root on the target host may
+/// legitimately supply an unbundled one, and rejecting that config would be wrong
+/// (`doctor`, which may stat, is the surface that decides). See
+/// [`ConfigWarning::UnbundledSkill`].
+///
+/// **Pure — and the signature is the guarantee.** It takes no [`FileSystem`] and no
+/// root, so it *cannot* stat: `validate` stays config-only however this evolves.
+///
+/// Two sources, because either can carry the typo:
+/// - each `agent` definition's own `skills`, located at the agent's header line;
+/// - each call-site `run_agent … { worker { skills … } }` override
+///   ([`AgentOverride::skills`]), over the same reachability set
+///   [`retuning_calls`] walks (all three service bodies and every workflow,
+///   descending nested bodies). No [`Step`] carries a source line, so a call-site
+///   note is located at the enclosing `service`/`workflow` header and its wording
+///   says it came from an override.
+fn collect_unbundled_skill_warnings(config: &Config) -> Vec<ConfigWarning> {
+    let mut warnings: Vec<ConfigWarning> = Vec::new();
+    let mut push = |agent: &str, skill: &str, origin: SkillOrigin, line: usize| {
+        if is_bundled_skill(skill) {
+            return;
+        }
+        let warning = ConfigWarning::UnbundledSkill {
+            agent: agent.to_string(),
+            skill: skill.to_string(),
+            origin,
+            line,
+            file: PathBuf::new(),
+        };
+        // The same name written twice (two call sites in one service, a definition
+        // repeated) is one note: dedupe by the whole warning, so nothing that differs
+        // in agent, origin, or line is collapsed.
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    };
+    for agent in &config.agents {
+        for skill in &agent.skills {
+            push(&agent.name, skill, SkillOrigin::Definition, agent.line);
+        }
+    }
+    for service in &config.services {
+        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+            for (agent, skill) in call_site_skills(body) {
+                push(&agent, &skill, SkillOrigin::CallSite, service.line);
+            }
+        }
+    }
+    for workflow in &config.workflows {
+        for (agent, skill) in call_site_skills(&workflow.steps) {
+            push(&agent, &skill, SkillOrigin::CallSite, workflow.line);
+        }
+    }
+    warnings
+}
+
+/// Every `(agent, skill)` pair a `run_agent` call-site `worker { skills … }` override
+/// names in `steps`, descending the nested `repeat`/`if`/`in_worktree`/`in_sandbox`/
+/// `in_env`/`in_parallel` bodies — the same reachability set [`collect_retuning`]
+/// walks, as a sibling walk rather than a widening of it: `retuning_calls` drops both
+/// the enclosing construct and the non-retuning calls, and widening it would perturb
+/// [`resolved_agents`].
+fn call_site_skills(steps: &[Step]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    collect_call_site_skills(steps, &mut out);
+    out
+}
+
+/// Walk `steps` (and their nested bodies) appending each call-site `skills` override's
+/// `(agent, skill)` pairs to `out`.
+fn collect_call_site_skills(steps: &[Step], out: &mut Vec<(String, String)>) {
+    for step in steps {
+        match step {
+            Step::RunAgent { name, over } => {
+                for skill in over.skills.iter().flatten() {
+                    out.push((name.clone(), skill.clone()));
+                }
+            }
+            // An override inside an `else` branch is written just the same.
+            Step::If {
+                body, else_body, ..
+            } => {
+                collect_call_site_skills(body, out);
+                collect_call_site_skills(else_body, out);
+            }
+            Step::Repeat { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InEnv { body, .. }
+            | Step::InParallel { body } => {
+                collect_call_site_skills(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Assemble one [`SupervisedService`] per service in `config`, validating every
 /// agent and trigger through its provider.
 ///
@@ -1956,6 +2084,40 @@ fn build_service(
     // use, below). Its search roots depend on `service.root`, which is why collection
     // lives per-service in `build_service` rather than hoisted config-wide.
     let skill_prep = skill_prep_for(service);
+
+    // Declare one `Skill` requirement per DECLARED skill name (ADR-0017 §5): the name
+    // must resolve to a source on this host, or nothing is staged and the agent runs
+    // without the helper it was configured with — silently, since staging is
+    // best-effort. It iterates each agent's `skills` rather than `skill_prep.resolve`
+    // precisely because `resolve` DROPS the unresolvable names this exists to catch.
+    // `*agents` is `resolved_agents(config)`, so a call-site `worker { skills … }`
+    // override rides along as its own agent variant and its typos are caught too.
+    // Both inputs are I/O-free (path joins and a compiled-in membership test), so the
+    // build stays as hermetic as it is today; the system side does the statting.
+    for agent in *agents {
+        for skill in &agent.skills {
+            // The two physical roots COINCIDE when the service's `work_dir` is the afkd
+            // home (both resolve to `<home>/.afkd/skills`) — a common enough layout.
+            // Dedupe so the not-ready reason names each tier once instead of listing the
+            // same path twice. Resolution is unaffected: first-hit-wins cannot notice an
+            // exact duplicate being removed.
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            for dir in skill_prep.candidate_dirs(skill) {
+                let manifest = afkd_engine::skills::SkillPrep::manifest_in(&dir);
+                if !candidates.contains(&manifest) {
+                    candidates.push(manifest);
+                }
+            }
+            let req = HostRequirement::Skill {
+                name: skill.clone(),
+                candidates,
+                bundled: skill_prep.is_bundled(skill),
+            };
+            if !host_requirements.contains(&req) {
+                host_requirements.push(req);
+            }
+        }
+    }
 
     // Fold each skill-declared executable into this service's host requirements
     // (ADR-0044): resolve every config agent's base skills through the SAME
@@ -5461,6 +5623,357 @@ mod tests {
             )),
             "the forge skill declares git: {reqs:?}"
         );
+    }
+
+    // --- ADR-0017 §5: an unresolvable `skills` name (validate warns / doctor fails) ---
+
+    /// The live case, verbatim: an agent declaring the namespaced near-miss
+    /// `trello/commenting` of the bundled `trello`. Written to `path` with the given
+    /// `work_dir`, so one source drives both the static pass and the `doctor`
+    /// front-half.
+    fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
+        format!(
+            "agent bot {{ worker claude {{ skills trello/commenting }} }}\n\
+             service discuss {{\n\
+             \x20 work_dir \"{}\"\n\
+             \x20 trigger interval {{ }}\n\
+             \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
+             }}\n",
+            work_dir.display()
+        )
+    }
+
+    /// Every [`ConfigWarning::UnbundledSkill`] in a report, unwrapped to the tuple the
+    /// assertions read — so a test names the fields it cares about, not the variant
+    /// shape.
+    fn unbundled_warnings(
+        report: &ValidationReport,
+    ) -> Vec<(&str, &str, SkillOrigin, usize, &std::path::Path)> {
+        report
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                ConfigWarning::UnbundledSkill {
+                    agent,
+                    skill,
+                    origin,
+                    line,
+                    file,
+                } => Some((
+                    agent.as_str(),
+                    skill.as_str(),
+                    *origin,
+                    *line,
+                    file.as_path(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `skill` findings of a `doctor` run over `reqs` — target and outcome, in
+    /// declaration order. Drives the REAL probe executor against the real host (a stat
+    /// only, so no confiner or spawn is involved).
+    fn skill_findings(reqs: &[HostRequirement]) -> Vec<(String, ProbeOutcome, String)> {
+        let report = probe_host(reqs, None, &ChildProcessGroups::new());
+        report
+            .findings
+            .into_iter()
+            .filter(|f| f.label == "skill")
+            .map(|f| (f.target.unwrap_or_default(), f.outcome, f.reason))
+            .collect()
+    }
+
+    #[test]
+    fn validate_report_warns_on_an_unbundled_skill_name() {
+        // The live typo earns exactly one warning naming the skill
+        // AND the agent it was declared on, located at the `agent` header line and
+        // stamped with the root config path — and ZERO errors, because a hard error
+        // here would reject a config that is correct on a host whose skills root holds
+        // the name.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("selfdev.conf");
+        std::fs::write(&path, unbundled_skill_src(tmp.path())).expect("write config");
+        let report = validate_report(&path);
+        assert!(
+            report.errors.is_empty(),
+            "a warning, never a fault: {:?}",
+            report.errors
+        );
+        assert_eq!(
+            unbundled_warnings(&report),
+            vec![(
+                "bot",
+                "trello/commenting",
+                SkillOrigin::Definition,
+                1,
+                path.as_path()
+            )],
+        );
+    }
+
+    #[test]
+    fn doctor_front_half_fails_an_unresolvable_skill() {
+        // The same source through the EXACT front-half `doctor` uses (`build_services`
+        // → `gather_host_requirements`), then the real probe.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let reqs = gather_for(&unbundled_skill_src(tmp.path()));
+        let findings = skill_findings(&reqs);
+        assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
+        let (target, outcome, reason) = &findings[0];
+        assert_eq!(target, "trello/commenting");
+        assert_eq!(*outcome, ProbeOutcome::NotReady);
+        assert!(
+            reason.contains(
+                &tmp.path()
+                    .join(".afkd/skills/trello/commenting/SKILL.md")
+                    .display()
+                    .to_string()
+            ),
+            "the project tier is named: {reason}"
+        );
+        assert!(reason.contains("the bundled skills"), "{reason}");
+        assert!(
+            !probe_host(&reqs, None, &ChildProcessGroups::new()).is_ready(),
+            "an unresolvable skill fails the gate"
+        );
+    }
+
+    #[test]
+    fn validate_and_doctor_are_clean_for_a_bundled_skill() {
+        // The correctly-spelled `skills trello` raises no warning on `validate`
+        // and passes `doctor` off the embed alone — no skills root planted anywhere.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src = unbundled_skill_src(tmp.path()).replace("trello/commenting", "trello");
+        let path = tmp.path().join("selfdev.conf");
+        std::fs::write(&path, &src).expect("write config");
+        let report = validate_report(&path);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(unbundled_warnings(&report), vec![]);
+        assert_eq!(
+            skill_findings(&gather_for(&src)),
+            vec![(
+                "trello".to_string(),
+                ProbeOutcome::Ready,
+                "provided by the bundled skills".to_string()
+            )],
+        );
+    }
+
+    #[test]
+    fn validate_ignores_a_project_skills_root() {
+        // Plant the skill under the SERVICE's
+        // own `.afkd/skills` — the first tier the run resolves against — and the static
+        // pass must STILL warn. This is the one scenario where a stat leaking into
+        // `validate` would change the answer, so it goes red the moment one does.
+        // (Structurally reinforced: `collect_unbundled_skill_warnings` takes no
+        // `FileSystem` and no root, so it cannot stat; this pins that the caller
+        // does not either.)
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let planted = tmp.path().join(".afkd/skills/trello/commenting");
+        std::fs::create_dir_all(&planted).expect("skill dir");
+        std::fs::write(planted.join("SKILL.md"), "---\nname: commenting\n---\n")
+            .expect("write SKILL.md");
+        let path = tmp.path().join("selfdev.conf");
+        std::fs::write(&path, unbundled_skill_src(tmp.path())).expect("write config");
+        let report = validate_report(&path);
+        let warnings = unbundled_warnings(&report);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "validate is config-only: a planted project root cannot silence it",
+        );
+        assert_eq!(warnings[0].1, "trello/commenting");
+    }
+
+    #[test]
+    fn an_unbundled_skill_in_the_user_root_warns_but_passes_doctor() {
+        // A name absent
+        // from the embed but present in `$AFKD_HOME/skills` WARNS in `validate` (which
+        // may not stat, so it cannot know better) and PASSES `doctor` (which may, and
+        // does). A change that hard-errors in `validate` cannot pass this test. The
+        // user-root half also pins hermeticity's second tier: the planted root is
+        // reachable and still does not silence the warning.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let home = tempfile::tempdir().expect("tempdir");
+        let planted = home.path().join(".afkd/skills/team/helper");
+        std::fs::create_dir_all(&planted).expect("skill dir");
+        std::fs::write(planted.join("SKILL.md"), "---\nname: helper\n---\n")
+            .expect("write SKILL.md");
+        let work = tempfile::tempdir().expect("tempdir");
+        let src = unbundled_skill_src(work.path()).replace("trello/commenting", "team/helper");
+        let path = work.path().join("selfdev.conf");
+        std::fs::write(&path, &src).expect("write config");
+
+        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let report = validate_report(&path);
+        let findings = skill_findings(&gather_for(&src));
+        restore_home(prior);
+        let warnings = unbundled_warnings(&report);
+
+        assert_eq!(
+            warnings.len(),
+            1,
+            "validate cannot prove a name absent — it warns regardless of the root",
+        );
+        assert_eq!(warnings[0].1, "team/helper");
+        assert_eq!(
+            findings,
+            vec![(
+                "team/helper".to_string(),
+                ProbeOutcome::Ready,
+                format!("found at {}", planted.join("SKILL.md").display()),
+            )],
+            "doctor stats the user root and passes it",
+        );
+    }
+
+    #[test]
+    fn a_skill_requirement_names_each_distinct_tier_once() {
+        // The two physical roots COINCIDE when a service's `work_dir` IS the afkd home
+        // — both resolve to `<home>/.afkd/skills` — a layout the shipped default config
+        // itself produces. The declared candidates dedupe, so the not-ready reason names
+        // each tier once rather than listing the same path twice; with distinct roots
+        // both are still named, because a reader has to know where to put the skill.
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let home = tempfile::tempdir().expect("tempdir");
+        let coincident = unbundled_skill_src(home.path());
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let distinct = unbundled_skill_src(elsewhere.path());
+
+        let prior = swap_afkd_home(Some(&home.path().display().to_string()), None);
+        let coincident = skill_findings(&gather_for(&coincident));
+        let distinct = skill_findings(&gather_for(&distinct));
+        restore_home(prior);
+
+        let manifest = home
+            .path()
+            .join(".afkd/skills/trello/commenting/SKILL.md")
+            .display()
+            .to_string();
+        assert_eq!(
+            coincident[0].2.matches(&manifest).count(),
+            1,
+            "the coinciding roots are one tier, named once: {coincident:?}"
+        );
+        assert!(
+            distinct[0].2.contains(&manifest)
+                && distinct[0].2.contains(
+                    &elsewhere
+                        .path()
+                        .join(".afkd/skills/trello/commenting/SKILL.md")
+                        .display()
+                        .to_string()
+                ),
+            "distinct roots are both named: {distinct:?}"
+        );
+    }
+
+    #[test]
+    fn validate_report_warns_on_a_call_site_skills_override() {
+        // A typo in a call-site `worker { skills … }` override is
+        // its own declaration and is caught too — located at the enclosing `service`
+        // header (no `Step` carries a line) and worded as an override, so the reader
+        // knows to look inside that construct. The nested body pins that the walk
+        // descends `times`/`in_parallel`; the definition's correctly-spelled `trello`
+        // raises nothing.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("selfdev.conf");
+        std::fs::write(
+            &path,
+            format!(
+                "agent bot {{ worker claude {{ skills trello }} }}\n\
+                 service discuss {{\n\
+                 \x20 work_dir \"{}\"\n\
+                 \x20 trigger interval {{ }}\n\
+                 \x20 run {{\n\
+                 \x20   times 2 {{\n\
+                 \x20     in_parallel {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}\n\
+                 \x20   }}\n\
+                 \x20 }}\n\
+                 }}\n",
+                tmp.path().display()
+            ),
+        )
+        .expect("write config");
+        let report = validate_report(&path);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            unbundled_warnings(&report),
+            vec![(
+                "bot",
+                "trello/commenting",
+                SkillOrigin::CallSite,
+                2,
+                path.as_path()
+            )],
+            "the base `trello` is bundled and silent; the override's typo is not",
+        );
+    }
+
+    #[test]
+    fn doctor_front_half_fails_a_call_site_skill_override() {
+        // A call-site override rides `resolved_agents` as its own
+        // agent variant, so its skills are declared — and its typo fails — exactly like
+        // a definition's. Both names are declared here (the base variant's `trello` and
+        // the override variant's `trello/commenting`), so the assertion is that the
+        // typo's row is the failing one.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let reqs = gather_for(&format!(
+            "agent bot {{ worker claude {{ skills trello }} }}\n\
+             service discuss {{\n\
+             \x20 work_dir \"{}\"\n\
+             \x20 trigger interval {{ }}\n\
+             \x20 run {{ run_agent bot {{ worker {{ skills trello/commenting }} }} }}\n\
+             }}\n",
+            tmp.path().display()
+        ));
+        let findings = skill_findings(&reqs);
+        assert!(
+            findings.contains(&(
+                "trello".to_string(),
+                ProbeOutcome::Ready,
+                "provided by the bundled skills".to_string()
+            )),
+            "the definition's bundled skill is ready: {findings:?}"
+        );
+        let failed: Vec<&String> = findings
+            .iter()
+            .filter(|(_, outcome, _)| *outcome == ProbeOutcome::NotReady)
+            .map(|(target, _, _)| target)
+            .collect();
+        assert_eq!(failed, vec!["trello/commenting"], "{findings:?}");
+    }
+
+    #[test]
+    fn bundled_membership_agrees_across_the_validate_and_doctor_paths() {
+        // The two surfaces fold the SAME datum — "does the embed carry this name" —
+        // through two paths: the static pass's `is_bundled_skill` and the declaration's
+        // `SkillPrep::is_bundled` over the injected embed. A drift between them would
+        // make `validate` warn about a name `doctor` calls bundled (or worse, the
+        // reverse). Compared as VALUES over one adversarial fixture list, not against
+        // hand-written expectations.
+        let config = load_src(
+            "service s {\n  work_dir \"/repo\"\n  trigger interval { }\n  run { run_cmd \"true\" }\n}\n",
+        );
+        let prep = skill_prep_for(&config.services[0]);
+        for name in [
+            "trello",             // really bundled
+            "trello/commenting",  // the live typo: a namespaced near-miss
+            "trello\\commenting", // the other separator the flatten maps
+            "校閲/査読",          // unicode/wide
+            "",                   // empty
+            &"a".repeat(512),     // very long
+        ] {
+            assert_eq!(
+                is_bundled_skill(name),
+                prep.is_bundled(name),
+                "the validate and doctor paths disagree on `{name}`",
+            );
+        }
+        // …and the fixture is not vacuous: it holds both answers.
+        assert!(is_bundled_skill("trello"));
+        assert!(!is_bundled_skill("trello/commenting"));
     }
 
     #[test]

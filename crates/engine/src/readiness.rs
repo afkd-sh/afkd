@@ -51,6 +51,14 @@
 //!   asks the platform-selected `Confiner` for a dry-run (ADR-0014 §7), reusing the
 //!   ADR-0011 §5 fail-closed check without spawning the workload. A policy needing
 //!   no confinement (an empty stack) is **not** declared.
+//! - [`HostRequirement::Skill`] — a declared `skills` name that must **resolve** on
+//!   this host: an existing `SKILL.md` under one of the named candidate dirs, or
+//!   membership of the compiled-in embed. The declarer (the wiring, which owns the
+//!   embed and the roots) hands over both the ordered candidate paths and the
+//!   embed answer as data; the system side only stats what it is given, staying
+//!   embed-blind and skill-layout-blind.
+
+use std::path::PathBuf;
 
 use crate::sandbox::SandboxStack;
 
@@ -89,6 +97,31 @@ pub enum HostRequirement {
         name: String,
         /// The composed policy stack the backend must be able to confine.
         stack: SandboxStack,
+    },
+    /// A declared `skills` name that must **resolve to a source on this host**
+    /// (ADR-0017 §5, ADR-0062 amendment): a name that resolves nowhere is silently
+    /// dropped at run time — nothing is staged and the agent runs without the helper
+    /// it was configured with — so `doctor` fails it up front.
+    ///
+    /// Resolution is the same project → user → embed precedence the run uses, but
+    /// split across the seam: the declarer (the wiring, which owns both the physical
+    /// roots and `include_dir!`) supplies the ordered `candidates` **and** the
+    /// already-answered `bundled` fact, and the system-side probe only stats the paths
+    /// it is handed. So `afkd-system` learns neither the embed nor the `SKILL.md`
+    /// layout — the same shape as [`HostRequirement::Executable`]'s `probe_args`,
+    /// which the declarer also supplies.
+    Skill {
+        /// The skill name as written (`trello`, `trello/commenting`) — the target
+        /// `doctor` names the row by, so several skill checks are told apart.
+        name: String,
+        /// The candidate manifest paths, in the physical roots' precedence order
+        /// (project → user): the first one that **exists** resolves the skill.
+        candidates: Vec<PathBuf>,
+        /// Whether the compiled-in bundled skills carry `name` — the virtual
+        /// lowest-precedence root, consulted after every candidate misses. A declared
+        /// fact, not a probe result: the embed is a static, so answering it touches no
+        /// host.
+        bundled: bool,
     },
 }
 

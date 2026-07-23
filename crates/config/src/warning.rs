@@ -8,8 +8,9 @@
 //! fault once: presentation layers only print the `Display`, they never re-phrase
 //! it. The variants cover a sandbox scope that widens against its enclosing policy,
 //! an empty `workflow`, an unrecognized worker `model`, a `monthly` day-of-month
-//! that overshoots short months (ADR-0048), and a `monthly` ordinal weekday that
-//! does the same (ADR-0054).
+//! that overshoots short months (ADR-0048), a `monthly` ordinal weekday that
+//! does the same (ADR-0054), and a `skills` name the compiled-in embed does not
+//! carry (ADR-0017 §5).
 
 use std::path::PathBuf;
 
@@ -213,6 +214,57 @@ pub enum ConfigWarning {
         /// `include`s (like [`ConfigWarning::UnauthenticatedBind`]'s `file`).
         file: PathBuf,
     },
+    /// A `skills` name the **compiled-in bundled skills do not carry** (ADR-0017 §5,
+    /// ADR-0062 amendment). A name that resolves nowhere is silently dropped at run
+    /// time — nothing is staged, the agent simply has no helper and improvises — so
+    /// the static pass says what it can before the run.
+    ///
+    /// A **warning, never a fault**, and deliberately so: the static pass can prove a
+    /// name **is** bundled (the embed is a compiled-in static, no I/O), but it cannot
+    /// prove one is **absent** — a physical skills root
+    /// (`<service root>/.afkd/skills`, `~/.afkd/skills`) on the machine that will run
+    /// the config may legitimately supply it, and `validate` must never stat the live
+    /// filesystem. Hard-erroring here would reject configs that are correct on their
+    /// target host. `doctor` is the surface that *can* stat, and it fails hard.
+    ///
+    /// Produced by the wiring seam (which owns `include_dir!`, so it alone can ask the
+    /// embed) with an **empty** `file`, stamped there like
+    /// [`ConfigWarning::UnknownModel`]'s.
+    UnbundledSkill {
+        /// Name of the agent the skill was declared on — its definition for a
+        /// [`SkillOrigin::Definition`], the called agent for a
+        /// [`SkillOrigin::CallSite`].
+        agent: String,
+        /// The skill name, verbatim as written (a relative path: `trello` or
+        /// `trello/commenting`).
+        skill: String,
+        /// Whether the name came from the agent's definition or from a call-site
+        /// `run_agent … { worker { skills … } }` override — which decides both the
+        /// wording and what `line` can honestly point at.
+        origin: SkillOrigin,
+        /// Line the declaration is located at: the `agent` header for a
+        /// [`SkillOrigin::Definition`], the enclosing `service`/`workflow` header for
+        /// a [`SkillOrigin::CallSite`] (no `Step` carries a line of its own).
+        line: usize,
+        /// The source file the declaration was written in — **empty** as produced by
+        /// the wiring seam, stamped with the root config path there
+        /// ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
+}
+
+/// Where a [`ConfigWarning::UnbundledSkill`]'s name was written — the distinction
+/// that keeps the message honest about the `line` it carries, since a `skills`
+/// override can appear at a call site that has no source line of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillOrigin {
+    /// An `agent NAME { worker … { skills … } }` definition: `line` is that agent's
+    /// header line, exactly.
+    Definition,
+    /// A `run_agent NAME { worker { skills … } }` call-site override (ADR-0007 §5):
+    /// `line` is the enclosing `service`/`workflow` header, so the message says the
+    /// name came from an override and the reader knows to look inside that construct.
+    CallSite,
 }
 
 /// A reserved `@{…}` namespace a top-level `map` can shadow (ADR-0061 §5,
@@ -315,7 +367,8 @@ impl ConfigWarning {
             | ConfigWarning::MapNamedReserved { file, line, .. }
             | ConfigWarning::KeySteal { file, line, .. }
             | ConfigWarning::UnauthenticatedBind { file, line, .. }
-            | ConfigWarning::SandboxOmitsScratch { file, line, .. } => {
+            | ConfigWarning::SandboxOmitsScratch { file, line, .. }
+            | ConfigWarning::UnbundledSkill { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -338,7 +391,8 @@ impl ConfigWarning {
             | ConfigWarning::MapNamedReserved { file, .. }
             | ConfigWarning::KeySteal { file, .. }
             | ConfigWarning::UnauthenticatedBind { file, .. }
-            | ConfigWarning::SandboxOmitsScratch { file, .. } => *file = source,
+            | ConfigWarning::SandboxOmitsScratch { file, .. }
+            | ConfigWarning::UnbundledSkill { file, .. } => *file = source,
         }
         self
     }
@@ -395,6 +449,19 @@ impl ConfigWarning {
             ConfigWarning::SandboxOmitsScratch { sandbox, .. } => {
                 format!("sandbox `{sandbox}` does not name the run scratch dir — writes to it will fail")
             }
+            ConfigWarning::UnbundledSkill {
+                agent,
+                skill,
+                origin,
+                ..
+            } => match origin {
+                SkillOrigin::Definition => {
+                    format!("skill `{skill}` in agent `{agent}` is not a bundled skill")
+                }
+                SkillOrigin::CallSite => format!(
+                    "skill `{skill}` in a `run_agent {agent}` override is not a bundled skill"
+                ),
+            },
         }
     }
 
@@ -444,6 +511,17 @@ impl ConfigWarning {
             ConfigWarning::SandboxOmitsScratch { .. } => {
                 "add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly".to_string()
             }
+            // A namespaced name is the near-miss worth spelling out: it reads like a
+            // child of the skill named by its first segment, and it is not one — it is
+            // a plain relative path a skills root must hold in full (ADR-0017 §5; the
+            // `/`→`-` flatten is staging-only, ADR-0021).
+            ConfigWarning::UnbundledSkill { skill, .. } => match namespace_head(skill) {
+                Some(head) => format!(
+                    "a namespaced name is a path under a skills root — \
+                     `<root>/{skill}/SKILL.md` must exist; it is not part of the skill `{head}`"
+                ),
+                None => format!("a skills root must provide `<root>/{skill}/SKILL.md`"),
+            },
         }
     }
 
@@ -490,6 +568,14 @@ impl ConfigWarning {
             ),
         }
     }
+}
+
+/// The **first segment** of a namespaced skill name (`trello` of `trello/commenting`),
+/// or `None` when the name is single-segment. Both separators count: the staging
+/// flatten maps `/` and `\` alike (ADR-0021), so both spellings are namespaced.
+fn namespace_head(skill: &str) -> Option<&str> {
+    let head = skill.split(['/', '\\']).next().unwrap_or(skill);
+    (head.len() < skill.len()).then_some(head)
 }
 
 /// The common-year (non-leap) month names shorter than the largest overshoot day —
@@ -610,6 +696,16 @@ impl std::fmt::Display for ConfigWarning {
             // "@{env:AFKD_SCRATCH_DIR}"` to name it explicitly` — the same body→fix shape
             // as the other single-line warnings.
             ConfigWarning::SandboxOmitsScratch { .. } => write!(
+                f,
+                "{}  {}  → {}",
+                self.location(),
+                self.card_body(),
+                self.card_fix(),
+            ),
+            // An unbundled skill reads `<file>:<line>  skill `trello/commenting` in agent
+            // `bot` is not a bundled skill  → a namespaced name is a path under a skills
+            // root — …` — the same body→fix shape as the other single-line warnings.
+            ConfigWarning::UnbundledSkill { .. } => write!(
                 f,
                 "{}  {}  → {}",
                 self.location(),
@@ -1052,5 +1148,108 @@ mod tests {
         assert_eq!(unstamped.location(), ":45");
         let stamped = unstamped.with_source_file(PathBuf::from("selfdev.conf"));
         assert_eq!(stamped.location(), "selfdev.conf:45");
+    }
+
+    /// The unbundled-skill nudge over the **live** typo (`trello/commenting`, a
+    /// namespaced near-miss of the bundled `trello`): the body names the skill and the
+    /// agent it was declared on, and the `→` tail records what a namespaced name
+    /// actually means — a path under a skills root, not a child of `trello`. Produced
+    /// with an empty `file` and stamped at the wiring seam, like `UnknownModel`.
+    #[test]
+    fn unbundled_skill_renders_a_namespaced_definition() {
+        let unstamped = ConfigWarning::UnbundledSkill {
+            agent: "afkd::discuss".to_string(),
+            skill: "trello/commenting".to_string(),
+            origin: SkillOrigin::Definition,
+            line: 31,
+            file: PathBuf::new(),
+        };
+        assert_eq!(unstamped.location(), ":31");
+        let w = unstamped.with_source_file(PathBuf::from("/home/u/.afkd/selfdev.conf"));
+        assert_eq!(w.location(), "/home/u/.afkd/selfdev.conf:31");
+        assert_eq!(
+            w.card_body(),
+            "skill `trello/commenting` in agent `afkd::discuss` is not a bundled skill"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "a namespaced name is a path under a skills root — \
+             `<root>/trello/commenting/SKILL.md` must exist; it is not part of the skill `trello`"
+        );
+        assert_eq!(
+            w.to_string(),
+            "/home/u/.afkd/selfdev.conf:31  skill `trello/commenting` in agent `afkd::discuss` \
+             is not a bundled skill  → a namespaced name is a path under a skills root — \
+             `<root>/trello/commenting/SKILL.md` must exist; it is not part of the skill `trello`",
+        );
+    }
+
+    /// A **single-segment** name has no namespace to explain, so the fix is the bare
+    /// `<root>/<name>/SKILL.md` shape. Driven over a unicode name, to pin that the
+    /// wording is byte-blind (the name is interpolated verbatim, never truncated).
+    #[test]
+    fn unbundled_skill_renders_a_single_segment_definition() {
+        let w = ConfigWarning::UnbundledSkill {
+            agent: "編集者".to_string(),
+            skill: "校閲".to_string(),
+            origin: SkillOrigin::Definition,
+            line: 4,
+            file: PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            w.card_body(),
+            "skill `校閲` in agent `編集者` is not a bundled skill"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "a skills root must provide `<root>/校閲/SKILL.md`"
+        );
+        assert_eq!(
+            w.to_string(),
+            "afkd.conf:4  skill `校閲` in agent `編集者` is not a bundled skill  → \
+             a skills root must provide `<root>/校閲/SKILL.md`",
+        );
+    }
+
+    /// A **call-site** override says so in its body — its `line` is the enclosing
+    /// `service`/`workflow` header, not the `run_agent` step (no `Step` carries a
+    /// line), so the wording has to point the reader inside that construct. Driven
+    /// over a backslash-namespaced, long name: both separators are namespaces (the
+    /// staging flatten maps them alike), and nothing is elided.
+    #[test]
+    fn unbundled_skill_renders_a_call_site_override() {
+        let skill = "engineering\\review/deeply/nested/pull-request-commentary".to_string();
+        let w = ConfigWarning::UnbundledSkill {
+            agent: "reviewer".to_string(),
+            skill: skill.clone(),
+            origin: SkillOrigin::CallSite,
+            line: 118,
+            file: PathBuf::from("services/review.conf"),
+        };
+        assert_eq!(
+            w.card_body(),
+            format!("skill `{skill}` in a `run_agent reviewer` override is not a bundled skill")
+        );
+        assert_eq!(
+            w.card_fix(),
+            format!(
+                "a namespaced name is a path under a skills root — `<root>/{skill}/SKILL.md` \
+                 must exist; it is not part of the skill `engineering`"
+            )
+        );
+        assert!(w.to_string().starts_with("services/review.conf:118  "));
+    }
+
+    /// The namespace split is on the **first** separator of either spelling, and an
+    /// empty name (an edge the walk can hand it) is single-segment, never a panic.
+    #[test]
+    fn namespace_head_splits_on_the_first_separator_of_either_spelling() {
+        assert_eq!(namespace_head("trello/commenting"), Some("trello"));
+        assert_eq!(namespace_head("a\\b"), Some("a"));
+        assert_eq!(namespace_head("a/b/c"), Some("a"));
+        assert_eq!(namespace_head("trello"), None);
+        assert_eq!(namespace_head(""), None);
+        // A leading separator makes the head empty — still namespaced, still no panic.
+        assert_eq!(namespace_head("/x"), Some(""));
     }
 }
