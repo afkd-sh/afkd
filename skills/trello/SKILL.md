@@ -201,8 +201,8 @@ Optional flags:
 - `--card ID` — attach to a different card (overrides `$TRELLO_CARD_ID`).
 
 A file larger than the ~10 MB Trello attachment cap fails cleanly before any
-upload. An attachment is an artifact, not conversation — unlike a comment it
-carries no afkd marker.
+upload. An attachment is an artifact, not conversation, so it never enters the
+comment-delta bookkeeping.
 
 ## How locators and credentials are resolved
 

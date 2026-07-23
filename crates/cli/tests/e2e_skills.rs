@@ -2358,7 +2358,7 @@ fn trello_post_attachment_uploads_multipart_with_query_creds() {
     );
     assert!(
         !upload.body.contains("[afkd-note]"),
-        "an attachment carries no afkd-note marker: {}",
+        "no afkd surface writes the afkd-note marker: {}",
         upload.body
     );
 }

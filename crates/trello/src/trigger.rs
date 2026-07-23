@@ -64,11 +64,13 @@ const ATTEMPT_MARKER: &str = "[afkd-attempt]";
 /// Marker prefix on the durable high-water-mark comment posted at run end.
 const RAN_MARKER: &str = "[afkd-ran]";
 
-/// Marker prefix on a substantive reply the agent itself posts back to the card
-/// (via the `trello` skill's `post_comment.py`). Unlike the control markers it
-/// *is* shown in the brief as prior conversation (with the marker stripped), but
-/// it is kept out of the new-human-feedback delta so the agent's own reply from
-/// round N never re-enters round N+1 as fresh "new" feedback.
+/// Marker prefix that once tagged a substantive reply the agent itself posted
+/// back to the card. **Read-only legacy**: afkd no longer writes it — a comment
+/// is afkd's own when its [`author`](Comment::author) is afkd's member id (see
+/// [`is_afkd`]) — but boards in flight are full of marked comments, so a marked
+/// comment still reads as afkd's own reply: shown in the brief as prior
+/// conversation with the marker stripped, and kept out of the
+/// new-human-feedback delta.
 const NOTE_MARKER: &str = "[afkd-note]";
 
 /// A claim's lifetime, measured from its own post time.
@@ -122,10 +124,10 @@ struct Unit {
     /// arrives mid-run falls strictly after it and reaches the next run rather
     /// than being silently swallowed by a run-end timestamp.
     delivered_upto: SystemTime,
-    /// afkd's own member id, taken from the posted claim's author. On the
-    /// `discuss_with` path it is the identity the backstop's "did afkd speak this
-    /// turn?" diff keys on (a new comment authored by this id). Harmless on the
-    /// non-`discuss_with` path, where the backstop never runs.
+    /// afkd's own member id, taken from the posted claim's author. It is the self
+    /// identity the brief and the feedback delta key on ([`is_afkd`]) on **both**
+    /// paths; on the `discuss_with` path it is additionally what the backstop's
+    /// "did afkd speak this turn?" diff matches a new comment's author against.
     self_author: String,
 }
 
@@ -472,9 +474,10 @@ impl TrelloTrigger {
         let claim = self
             .board
             .post_comment(&card.id, &claim_text(&self.owner))?;
-        // afkd's own member id, for the backstop's last-speaker diff (harmless off
-        // the `discuss_with` path). The claim is one afkd authored, so its author is
-        // exactly the self identity, with no extra `/members/me` round-trip.
+        // afkd's own member id: the identity the feedback delta and the brief key
+        // on, and the backstop's last-speaker diff off the `discuss_with` path. The
+        // claim is one afkd authored, so its author is exactly the self identity,
+        // with no extra `/members/me` round-trip.
         let self_author = claim.author.clone();
         // Settle so a rival's earlier claim has time to be seen; a stop here
         // abandons the attempt and releases our claim.
@@ -521,12 +524,13 @@ impl TrelloTrigger {
             self.apply_actions(&self.on_claim, &card, &RunFacts::none());
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
-            // just-posted claim is present but dropped by `is_afkd`; this
-            // run's own `[afkd-ran]` does not exist yet (posted at release),
-            // so it cannot pollute the watermark. The delivery boundary is
-            // fixed here, at the read, so comments arriving during the run land
-            // strictly after it and are delivered next run (never swallowed).
-            let feedback = feedback_comments(&comments);
+            // just-posted claim is present but dropped by `is_afkd` (it is
+            // self-authored); this run's own `[afkd-ran]` does not exist yet
+            // (posted at release), so it cannot pollute the watermark. The
+            // delivery boundary is fixed here, at the read, so comments arriving
+            // during the run land strictly after it and are delivered next run
+            // (never swallowed).
+            let feedback = feedback_comments(&comments, &self_author);
             let delivered = delivered_upto(&comments, &feedback);
             Ok(Some(Unit {
                 card,
@@ -733,7 +737,14 @@ impl TrelloTrigger {
         let mut last_reason = String::new();
         let mut last = RunFacts::none();
         for n in 1..=self.max_attempts {
-            let facts = self.run_one_attempt(runner, stop, &unit.card, &unit.comments, n);
+            let facts = self.run_one_attempt(
+                runner,
+                stop,
+                &unit.card,
+                &unit.comments,
+                &unit.self_author,
+                n,
+            );
             match &facts.outcome {
                 Signal::Proceed | Signal::Break => return (RunOutcome::Clean, facts),
                 Signal::Fault(reason) => {
@@ -789,6 +800,7 @@ impl TrelloTrigger {
         stop: &StopToken,
         card: &Card,
         comments: &[Comment],
+        self_id: &str,
         n: u32,
     ) -> RunFacts {
         // Mint the §5 run name (`…-card-<id>-<attempt>`) once, shared by the dir and the
@@ -803,7 +815,7 @@ impl TrelloTrigger {
             },
             |candidate| self.scratch_root.join(candidate).exists(),
         );
-        let scratch = self.prepare_scratch(card, comments, &name);
+        let scratch = self.prepare_scratch(card, comments, self_id, &name);
         let _run_log = RunFileLog::open(
             self.run_log.as_ref(),
             self.trace_sink.as_ref(),
@@ -833,10 +845,16 @@ impl TrelloTrigger {
     /// Create the scratch directory and write the task text into it. The card id
     /// now travels only via [`ENV_CARD_ID`], so no `card/id` file is written.
     /// Best-effort: a write failure is logged and surfaces later as a step fault.
-    fn prepare_scratch(&self, card: &Card, comments: &[Comment], name: &str) -> PathBuf {
+    fn prepare_scratch(
+        &self,
+        card: &Card,
+        comments: &[Comment],
+        self_id: &str,
+        name: &str,
+    ) -> PathBuf {
         let dir = self.scratch_root.join(name);
         if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, comments)))
+            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, comments, self_id)))
         {
             let msg = format!(
                 "afkd: trello could not prepare scratch for card '{}': {e}",
@@ -1245,14 +1263,15 @@ fn ran_text(owner: &str, upto: SystemTime) -> String {
 }
 
 /// The backstop comment posted at the end of a silent `discuss_with` turn. It
-/// carries the [`NOTE_MARKER`] so it is author=self *and* text-marked — the tail
-/// boundary counts it, and the feedback/brief machinery renders it as afkd's own
-/// reply rather than mistaking it for human feedback. A clean-but-silent turn
-/// states there was nothing to add; an exhausted run states why it did not finish.
+/// carries no marker: afkd posts it, so it is author=self, which is what both the
+/// tail boundary and the feedback/brief machinery key on ([`is_afkd`]) — it is
+/// counted as afkd speaking and rendered as afkd's own reply rather than mistaken
+/// for human feedback. A clean-but-silent turn states there was nothing to add;
+/// an exhausted run states why it did not finish.
 fn backstop_text(outcome: &RunOutcome) -> String {
     match outcome {
-        RunOutcome::Clean => format!("{NOTE_MARKER} reviewed, nothing to add"),
-        RunOutcome::Exhausted(reason) => format!("{NOTE_MARKER} run did not complete: {reason}"),
+        RunOutcome::Clean => "reviewed, nothing to add".to_string(),
+        RunOutcome::Exhausted(reason) => format!("run did not complete: {reason}"),
     }
 }
 
@@ -1312,22 +1331,31 @@ fn is_control_marker(text: &str) -> bool {
     t.starts_with(CLAIM_MARKER) || t.starts_with(ATTEMPT_MARKER) || t.starts_with(RAN_MARKER)
 }
 
-/// Whether a comment is a substantive reply the agent itself posted (an
-/// `[afkd-note]`). Notes *are* shown in the brief (as prior conversation, marker
-/// stripped) but are kept out of the new-human-feedback delta.
+/// Whether a comment carries the legacy [`NOTE_MARKER`] — a reply the agent
+/// itself posted back when the skill tagged its comments. Notes *are* shown in
+/// the brief (as prior conversation, marker stripped) but are kept out of the
+/// new-human-feedback delta.
 fn is_note(text: &str) -> bool {
     text.trim_start().starts_with(NOTE_MARKER)
 }
 
-/// Whether a comment is afkd-originated for delta purposes — a control marker
-/// **or** an agent note. Both are excluded from the new-human-feedback delta so
-/// the agent never re-actions its own bookkeeping or its own earlier replies.
-/// Identity is by marker **prefix** only — sufficient because every comment afkd
-/// posts carries one. (Member-id filtering via `Comment.author` is deliberately
-/// deferred: it would need a new token→member lookup and the interpretation
-/// marks it optional/belt-and-suspenders.)
-fn is_afkd(text: &str) -> bool {
+/// Whether a comment's **text** marks it as afkd-originated — a control marker
+/// **or** the legacy `[afkd-note]`. The marker half of [`is_afkd`], kept for the
+/// comments already on live boards; nothing afkd posts today carries a note
+/// marker, so text alone is no longer the identity.
+fn is_afkd_marked(text: &str) -> bool {
     is_control_marker(text) || is_note(text)
+}
+
+/// Whether a comment is afkd's own. Identity is the **member id**: afkd's own id
+/// (`self_id`, taken from the claim it posted) against [`Comment::author`], so a
+/// comment afkd posted any way at all — through the skill, hand-rolled around it,
+/// or by the engine backstop — is recognized as its own and never handed back as
+/// human feedback. [`is_afkd_marked`] remains as a fallback for comments posted
+/// before that, and for a board action carrying no `idMemberCreator` (`self_id`
+/// empty ⇒ the author is not evidence, so only the marker is).
+fn is_afkd(c: &Comment, self_id: &str) -> bool {
+    (!self_id.is_empty() && c.author == self_id) || is_afkd_marked(&c.text)
 }
 
 /// The display text of a shown comment: leading whitespace and a leading
@@ -1340,36 +1368,36 @@ fn strip_marker(text: &str) -> &str {
 }
 
 /// The human-feedback delta to deliver this run: comments posted strictly after
-/// the run's boundary, with afkd's own comments dropped (control markers **and**
-/// the agent's own `[afkd-note]` replies, so a reply from round N never re-enters
-/// round N+1 as fresh feedback), returned oldest-first so a multi-comment review
-/// thread reads chronologically in the brief (the real board returns comment
-/// actions newest-first).
+/// the run's boundary, with afkd's own comments dropped ([`is_afkd`] — so a reply
+/// from round N never re-enters round N+1 as fresh feedback), returned
+/// oldest-first so a multi-comment review thread reads chronologically in the
+/// brief (the real board returns comment actions newest-first).
 ///
 /// The boundary is two-tier. When a prior `[afkd-ran]` watermark exists it wins
 /// (the dev path's during-run-straggler pin). When it does not — the
 /// `discuss_with` grooming path posts no `[afkd-ran]`, and a groomed card
 /// promoted to the dev list has none yet either — the boundary falls back to
-/// afkd's newest `[afkd-note]`, so a groomed thread's settled Q&A reads as
-/// earlier conversation and only what a human added after afkd's last note is
-/// new. The fallback is note-only on purpose: the claim/attempt **control
-/// markers** (including *this* run's own claim, already posted and read back into
-/// `comments` by the time this is called) are per-run bookkeeping and must not
-/// move the line — anchoring to them would mask every real human comment. With
-/// neither a watermark nor a note, all human comments are kept (true first sight).
+/// afkd's newest **conversational** comment, so a groomed thread's settled Q&A
+/// reads as earlier conversation and only what a human added after afkd's last
+/// reply is new. Control markers are excluded from that fallback on purpose: the
+/// claim/attempt/ran markers (including *this* run's own claim, already posted,
+/// self-authored, and read back into `comments` by the time this is called) are
+/// per-run bookkeeping and must not move the line — anchoring to them would mask
+/// every real human comment. With neither a watermark nor an afkd reply, all
+/// human comments are kept (true first sight).
 ///
-/// Driven solely by `Comment.posted_at` and marker identity — no local clock.
-fn feedback_comments(comments: &[Comment]) -> Vec<Comment> {
+/// Driven solely by `Comment.posted_at` and comment identity — no local clock.
+fn feedback_comments(comments: &[Comment], self_id: &str) -> Vec<Comment> {
     let boundary = watermark_of(comments).or_else(|| {
         comments
             .iter()
-            .filter(|c| is_note(&c.text))
+            .filter(|c| is_afkd(c, self_id) && !is_control_marker(&c.text))
             .map(|c| c.posted_at)
             .max()
     });
     let mut kept: Vec<Comment> = comments
         .iter()
-        .filter(|c| !is_afkd(&c.text))
+        .filter(|c| !is_afkd(c, self_id))
         .filter(|c| boundary.is_none_or(|b| c.posted_at > b))
         .cloned()
         .collect();
@@ -1379,13 +1407,14 @@ fn feedback_comments(comments: &[Comment]) -> Vec<Comment> {
 
 /// One comment rendered for the brief: `**<speaker>:** <body>`, where `body` is
 /// the marker-stripped text and `speaker` is the literal `afkd` for the agent's
-/// own note, else the commenter's [`author_name`](Comment::author_name) — so a
+/// own reply ([`is_afkd`] — so afkd's own display name is never mistaken for a
+/// human's), else the commenter's [`author_name`](Comment::author_name) — so a
 /// thread with two people disagreeing reads with its speakers named rather than as
 /// an undifferentiated stream. The name is the display half resolved at parse time
 /// (`client.rs::action_to_comment`); `Comment.author` stays the opaque
 /// `idMemberCreator` the claim and `discuss_with` paths match on.
-fn render_comment(c: &Comment) -> String {
-    let speaker = if is_note(&c.text) {
+fn render_comment(c: &Comment, self_id: &str) -> String {
+    let speaker = if is_afkd(c, self_id) {
         "afkd"
     } else {
         &c.author_name
@@ -1396,12 +1425,12 @@ fn render_comment(c: &Comment) -> String {
 /// The brief written to `task.md`: the standing brief (title/description), then
 /// the **full comment thread** as context — prior conversation and the new,
 /// actionable comments, each in its own clearly-headed section. Control markers
-/// are dropped (bookkeeping, not conversation); the agent's own `[afkd-note]`
-/// replies are shown as prior conversation so a terse follow-up reads with its
-/// antecedents. The new set is exactly `feedback_comments` (the post-watermark
-/// delta); everything else shown falls under prior. Both sections are
-/// oldest-first so the back-and-forth reads chronologically.
-fn brief_text(card: &Card, comments: &[Comment]) -> String {
+/// are dropped (bookkeeping, not conversation); the agent's own replies are shown
+/// as prior conversation so a terse follow-up reads with its antecedents. The new
+/// set is exactly `feedback_comments` (the post-watermark delta); everything else
+/// shown falls under prior. Both sections are oldest-first so the back-and-forth
+/// reads chronologically.
+fn brief_text(card: &Card, comments: &[Comment], self_id: &str) -> String {
     let mut s = task_text(card);
     // The checklist section (if any) sits between the task text and the comment
     // thread. The empty-string return + guarded push keeps the no-checklist brief
@@ -1411,7 +1440,7 @@ fn brief_text(card: &Card, comments: &[Comment]) -> String {
         s.push_str("\n\n");
         s.push_str(&checklists);
     }
-    let new = feedback_comments(comments);
+    let new = feedback_comments(comments, self_id);
     let new_ids: HashSet<&str> = new.iter().map(|c| c.id.as_str()).collect();
     let mut prior: Vec<&Comment> = comments
         .iter()
@@ -1424,7 +1453,7 @@ fn brief_text(card: &Card, comments: &[Comment]) -> String {
         s.push_str("\n\n## Earlier conversation\n");
         for c in &prior {
             s.push('\n');
-            s.push_str(&render_comment(c));
+            s.push_str(&render_comment(c, self_id));
             s.push('\n');
         }
     }
@@ -1432,7 +1461,7 @@ fn brief_text(card: &Card, comments: &[Comment]) -> String {
         s.push_str("\n\n## New comments\n");
         for c in &new {
             s.push('\n');
-            s.push_str(&render_comment(c));
+            s.push_str(&render_comment(c, self_id));
             s.push('\n');
         }
     }
@@ -1733,10 +1762,24 @@ mod tests {
         )
     }
 
-    /// An `[afkd-note]` comment: a substantive reply the agent itself posted
-    /// (mirrors `post_comment.py`'s marker tag), for the multi-round tests.
+    /// A **legacy** `[afkd-note]` comment: the shape afkd's own replies carry on
+    /// boards in flight, from back when the skill tagged them. Deliberately keeps
+    /// `comment`'s non-self `author`, so every test built on it exercises the
+    /// marker fallback alone — the author path cannot rescue it.
     fn note(id: &str, text: &str, secs: u64) -> Comment {
         comment(id, &format!("{NOTE_MARKER} {text}"), secs)
+    }
+
+    /// A comment afkd itself posted carrying NO marker — the shape an agent that
+    /// bypassed the skill leaves on the board, and the shape everything afkd posts
+    /// has today. The display name is deliberately human-looking, so a test that
+    /// passes can only have keyed on the member id.
+    fn self_comment(id: &str, text: &str, secs: u64) -> Comment {
+        Comment {
+            author: SELF_ID.into(),
+            author_name: "Robin Vale".into(),
+            ..comment(id, text, secs)
+        }
     }
 
     #[test]
@@ -1816,7 +1859,7 @@ mod tests {
             comment("h1", "please also fix the typo", 100),
             comment("h2", "and add a test", 200),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["please also fix the typo", "and add a test"]);
     }
@@ -1827,7 +1870,7 @@ mod tests {
         // posted its watermark later (t=200), so a re-run with nothing new
         // delivers an empty delta ("exactly once").
         let comments = [comment("h1", "do the thing", 100), ran("ran1", 100, 200)];
-        assert!(feedback_comments(&comments).is_empty());
+        assert!(feedback_comments(&comments, SELF_ID).is_empty());
     }
 
     #[test]
@@ -1839,26 +1882,27 @@ mod tests {
             ran("ran1", 100, 200),
             comment("h2", "new note", 300),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["new note"]);
     }
 
     #[test]
     fn feedback_drops_afkd_own_comments() {
-        // Claim/attempt/ran markers AND the agent's own `[afkd-note]` replies are
-        // all afkd-originated and never echoed back into the delta, even when
+        // Claim/attempt/ran markers AND legacy `[afkd-note]` replies are all
+        // afkd-originated by their TEXT alone — the fallback that keeps boards in
+        // flight behaving — and are never echoed back into the delta, even when
         // newer than the watermark.
-        assert!(is_afkd(&claim_text("me")));
-        assert!(is_afkd(&attempt_text(1, 3, "boom")));
-        assert!(is_afkd(&ran_text("me", UNIX_EPOCH)));
-        assert!(!is_afkd("a human comment"));
+        assert!(is_afkd_marked(&claim_text("me")));
+        assert!(is_afkd_marked(&attempt_text(1, 3, "boom")));
+        assert!(is_afkd_marked(&ran_text("me", UNIX_EPOCH)));
+        assert!(!is_afkd_marked("a human comment"));
         assert!(is_ran(&ran_text("me", UNIX_EPOCH)));
         assert!(!is_ran(&claim_text("me")));
         // A note is afkd-originated but is NOT a control marker — it is shown in
         // the brief (control markers are not).
         let note_text = format!("{NOTE_MARKER} on it");
-        assert!(is_afkd(&note_text));
+        assert!(is_afkd_marked(&note_text));
         assert!(is_note(&note_text));
         assert!(!is_control_marker(&note_text));
         assert!(!is_note(&claim_text("me")));
@@ -1870,9 +1914,70 @@ mod tests {
             note("note1", "already replied", 350),
             comment("h1", "real feedback", 400),
         ];
-        let fb = feedback_comments(&comments);
+        // The legacy note is authored by someone *other* than afkd, so it is the
+        // marker — not the member id — carrying it out of the delta. Without this
+        // guard a future edit to `note()` would quietly turn the whole legacy suite
+        // into an author-keyed one and nothing would cover the fallback.
+        assert_ne!(comments[3].author, SELF_ID);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["real feedback"]);
+    }
+
+    #[test]
+    fn feedback_drops_an_unmarked_self_authored_comment() {
+        // Regression: an agent that reached the board around the
+        // skill posts a reply carrying NO marker. Keyed on text it reads as fresh
+        // human feedback and is handed back next poll as something to answer; keyed
+        // on the member id it is afkd's own and never re-enters the delta.
+        let comments = [
+            comment("h1", "two questions, then: what is the boundary?", 100),
+            self_comment("self1", "q2 restated, plainly: the watermark wins", 150),
+            comment("h2", "got it — go ahead", 200),
+        ];
+        let fb = feedback_comments(&comments, SELF_ID);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["got it — go ahead"]);
+
+        // With nothing after afkd's own reply the delta is EMPTY — the precise
+        // failure the card describes (afkd's reply handed back to itself) is what
+        // this arm would show.
+        let settled = [comments[0].clone(), comments[1].clone()];
+        assert!(feedback_comments(&settled, SELF_ID).is_empty());
+    }
+
+    #[test]
+    fn feedback_no_watermark_boundary_ignores_this_runs_own_control_markers() {
+        // The trap to avoid. With no `[afkd-ran]` the boundary is
+        // afkd's newest CONVERSATIONAL comment. This run posts its own claim (and,
+        // on a retry, an attempt marker) before reading the thread back, so both sit
+        // in `comments` — self-authored and newer than every human comment. A naive
+        // `author == self_id` fallback would anchor the line at 1001 and empty the
+        // delta on every grooming poll; excluding control markers keeps it at 150.
+        let comments = [
+            comment("h1", "grooming question", 100),
+            self_comment("self1", "grooming answer", 150),
+            comment("h2", "promoted, one tweak", 200),
+            Comment {
+                author: SELF_ID.into(),
+                ..comment("claim1", &claim_text("me"), 1000)
+            },
+            Comment {
+                author: SELF_ID.into(),
+                ..comment("att1", &attempt_text(1, 3, "boom"), 1001)
+            },
+        ];
+        let fb = feedback_comments(&comments, SELF_ID);
+        let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(got, vec!["promoted, one tweak"]);
+
+        // And the settled case still empties, so this cannot pass by never filtering.
+        let settled = [
+            comments[0].clone(),
+            comments[1].clone(),
+            comments[3].clone(),
+        ];
+        assert!(feedback_comments(&settled, SELF_ID).is_empty());
     }
 
     #[test]
@@ -1884,7 +1989,7 @@ mod tests {
             ran("ran1", 100, 100),
             comment("h1", "added after the last run", 200),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["added after the last run"]);
     }
@@ -1898,7 +2003,7 @@ mod tests {
             comment("h2", "second note", 200),
             comment("h1", "first note", 100),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["first note", "second note"]);
     }
@@ -1914,26 +2019,33 @@ mod tests {
             note("n1", "here is my read", 150),
             comment("h2", "actually reconsider X", 300),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["actually reconsider X"]);
     }
 
     #[test]
     fn feedback_control_markers_do_not_move_no_watermark_boundary() {
-        // With no watermark the boundary is afkd's newest NOTE,
-        // never a control marker. The dev service posts its claim before reading
-        // the thread back, so this run's own claim sits in `comments` at delta
-        // time; anchoring the boundary to it (the naive `is_afkd`-max) would push
-        // the line past every real comment and mask them all. The note (150), not
-        // the claim (1000), is the line, so the post-note human is still new.
+        // The same trap as
+        // `feedback_no_watermark_boundary_ignores_this_runs_own_control_markers`,
+        // guarded for a LEGACY-marked thread: with no watermark the boundary is
+        // afkd's newest note, never a control marker. The dev service posts its
+        // claim before reading the thread back, so this run's own claim — authored
+        // by afkd, as the real board records it — sits in `comments` at delta time;
+        // anchoring the boundary to it would push the line past every real comment
+        // and mask them all. The note (150), not the claim (1000), is the line, so
+        // the post-note human is still new.
+        let claim1 = Comment {
+            author: SELF_ID.into(),
+            ..comment("claim1", &claim_text("me"), 1000)
+        };
         let comments = [
             comment("h1", "grooming question", 100),
             note("n1", "grooming answer", 150),
             comment("h2", "promoted, one tweak", 200),
-            comment("claim1", &claim_text("me"), 1000),
+            claim1.clone(),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["promoted, one tweak"]);
 
@@ -1942,9 +2054,9 @@ mod tests {
         let settled = [
             comment("h1", "grooming question", 100),
             note("n1", "grooming answer", 150),
-            comment("claim1", &claim_text("me"), 1000),
+            claim1,
         ];
-        assert!(feedback_comments(&settled).is_empty());
+        assert!(feedback_comments(&settled, SELF_ID).is_empty());
     }
 
     #[test]
@@ -1969,7 +2081,7 @@ mod tests {
             comment("claim1", &claim_text("me"), 180),
             comment("h2", "one more thing before you start", 200),
         ];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         let earlier = brief
             .find("## Earlier conversation")
             .expect("prior heading");
@@ -2001,7 +2113,7 @@ mod tests {
         // Run A reads at the claim: a prior boundary at t=100 and a human comment
         // delivered at t=150. The boundary A will stamp is the delivered line.
         let read_set = [ran("ran0", 100, 100), comment("h1", "delivered now", 150)];
-        let feedback = feedback_comments(&read_set);
+        let feedback = feedback_comments(&read_set, SELF_ID);
         let boundary = delivered_upto(&read_set, &feedback);
         assert_eq!(boundary, UNIX_EPOCH + Duration::from_secs(150));
 
@@ -2012,7 +2124,7 @@ mod tests {
             ran("ranA", 150, 400),
             comment("h2", "added while A was running", 300),
         ];
-        let next_fb = feedback_comments(&next_read);
+        let next_fb = feedback_comments(&next_read, SELF_ID);
         let got: Vec<&str> = next_fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["added while A was running"]);
     }
@@ -2028,7 +2140,7 @@ mod tests {
             comment("ranX", &format!("{RAN_MARKER} owner=afkd-1 upto="), 200),
             comment("h2", "new", 300),
         ];
-        let fb = feedback_comments(&comments);
+        let fb = feedback_comments(&comments, SELF_ID);
         let got: Vec<&str> = fb.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(got, vec!["new"]);
     }
@@ -2046,7 +2158,7 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
         };
         // With no comments the brief is exactly the task text — no section.
-        assert_eq!(brief_text(&card, &[]), task_text(&card));
+        assert_eq!(brief_text(&card, &[], SELF_ID), task_text(&card));
         // With only new comments (no prior watermark), the section follows the
         // standing brief, each comment role-labelled under `## New comments`.
         let comments = [
@@ -2054,7 +2166,7 @@ mod tests {
             comment("h2", "rename the flag", 200),
         ];
         assert_eq!(
-            brief_text(&card, &comments),
+            brief_text(&card, &comments, SELF_ID),
             "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n\n**Dana Rivera:** rename the flag\n"
         );
     }
@@ -2082,7 +2194,7 @@ mod tests {
             .expect("the seeded card");
 
         let comments = [comment("h1", "a note", 100)];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
 
         // The exact section shape (grouping, counts, glyphs, `· id:` on each line).
         let section = "## Checklists\n\n### Acceptance (1/2)\n- [x] done thing · id: i1\n- [ ] todo thing · id: i2\n\n### Empty (0/0)";
@@ -2116,7 +2228,7 @@ mod tests {
             comment("h1", "also handle empty input", 100),
             comment("h2", "rename the flag", 200),
         ];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         assert_eq!(
             brief,
             "Fix\n\ndo x\n\n## New comments\n\n**Dana Rivera:** also handle empty input\n\n**Dana Rivera:** rename the flag\n"
@@ -2126,7 +2238,7 @@ mod tests {
             "no checklist section for a checklist-free card: {brief:?}"
         );
         // With no comments either, the brief is exactly the task text.
-        assert_eq!(brief_text(&card, &[]), task_text(&card));
+        assert_eq!(brief_text(&card, &[], SELF_ID), task_text(&card));
     }
 
     #[test]
@@ -2151,7 +2263,7 @@ mod tests {
             ran("ran1", 100, 200),
             comment("h2", "new note", 300),
         ];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         let earlier = brief
             .find("## Earlier conversation")
             .expect("prior heading");
@@ -2191,7 +2303,7 @@ mod tests {
             ran("ran1", 150, 200),
             comment("h2", "great, ship it", 300),
         ];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         assert!(
             brief.contains("**afkd:** done, switched to B"),
             "the note is labelled afkd, marker stripped: {brief:?}"
@@ -2208,6 +2320,51 @@ mod tests {
         assert!(
             !brief.contains(NOTE_MARKER),
             "note marker stripped: {brief:?}"
+        );
+    }
+
+    #[test]
+    fn brief_labels_an_unmarked_self_authored_comment_as_afkd() {
+        // An unmarked reply afkd posted around the skill is still labelled `afkd`,
+        // never by the display name the board records for it — the label is keyed on
+        // the member id. The body is the realistic shape such a reply carries: two
+        // paragraphs around a fenced block, non-ASCII, and trailing whitespace the
+        // renderer trims.
+        let card = Card {
+            id: "1".into(),
+            short_link: "sl-1".into(),
+            title: "Fix".into(),
+            description: "do x".into(),
+            checklists: Vec::new(),
+            members: Vec::new(),
+            labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
+        };
+        let comments = [
+            comment("h1", "please use approach B", 100),
+            self_comment(
+                "self1",
+                "q2 restated, plainly:\n\n```\nboundary = max(watermark, last reply)\n```\n\n— 陳 asked the same 🙂  \n",
+                150,
+            ),
+            comment("h2", "ship it, then", 200),
+        ];
+        let brief = brief_text(&card, &comments, SELF_ID);
+        assert_eq!(
+            brief,
+            "Fix\n\ndo x\n\n## Earlier conversation\n\
+             \n**Dana Rivera:** please use approach B\n\
+             \n**afkd:** q2 restated, plainly:\
+             \n\n```\nboundary = max(watermark, last reply)\n```\
+             \n\n— 陳 asked the same 🙂\n\
+             \n\n## New comments\n\
+             \n**Dana Rivera:** ship it, then\n"
+        );
+        // The board's display name for afkd never reaches the brief — a reader
+        // (and the agent) would otherwise take afkd's own reply for a human's.
+        assert!(
+            !brief.contains("Robin Vale"),
+            "afkd is not named: {brief:?}"
         );
     }
 
@@ -2230,7 +2387,7 @@ mod tests {
             ran("ran1", 150, 200),
             comment("h1", "keep going", 300),
         ];
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         assert!(!brief.contains(CLAIM_MARKER), "no claim marker: {brief:?}");
         assert!(
             !brief.contains(ATTEMPT_MARKER),
@@ -2252,7 +2409,7 @@ mod tests {
 
         // Round 1: a human asks, the agent replies + stamps its watermark.
         comments.push(comment("h1", "do the first thing", 100));
-        let r1 = feedback_comments(&comments);
+        let r1 = feedback_comments(&comments, SELF_ID);
         assert_eq!(
             r1.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             vec!["do the first thing"]
@@ -2262,7 +2419,7 @@ mod tests {
 
         // Round 2: a fresh human comment. The round-1 note must NOT be "new".
         comments.push(comment("h2", "now the second thing", 200));
-        let r2 = feedback_comments(&comments);
+        let r2 = feedback_comments(&comments, SELF_ID);
         assert_eq!(
             r2.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             vec!["now the second thing"]
@@ -2272,7 +2429,7 @@ mod tests {
 
         // Round 3: another fresh human comment; neither prior note resurfaces.
         comments.push(comment("h3", "finally the third thing", 300));
-        let r3 = feedback_comments(&comments);
+        let r3 = feedback_comments(&comments, SELF_ID);
         assert_eq!(
             r3.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             vec!["finally the third thing"]
@@ -2290,7 +2447,7 @@ mod tests {
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
         };
-        let brief = brief_text(&card, &comments);
+        let brief = brief_text(&card, &comments, SELF_ID);
         assert!(
             brief.contains("**afkd:** first thing done"),
             "note1 prior: {brief:?}"
@@ -3503,8 +3660,10 @@ mod tests {
     #[test]
     fn backstop_posts_when_agent_is_silent() {
         // On the `discuss_with` path a turn where the agent posts nothing ends with
-        // exactly one engine backstop comment — authored by self, carrying the note
-        // marker — and NO `[afkd-ran]` watermark (that machinery is off this path).
+        // exactly one engine backstop comment — authored by self, carrying NO marker
+        // — and NO `[afkd-ran]` watermark (that machinery is off this path). The
+        // filter is author + not-a-control-marker, which is how afkd's own replies
+        // are identified everywhere now; an `is_note` filter would find nothing.
         let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
         seed_source_card(&h.board, "card1");
         h.board
@@ -3515,13 +3674,18 @@ mod tests {
             .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         let comments = h.board.comments_on("card1");
-        let notes: Vec<&Comment> = comments.iter().filter(|c| is_note(&c.text)).collect();
-        assert_eq!(notes.len(), 1, "exactly one backstop comment: {comments:?}");
-        assert_eq!(notes[0].author, SELF_ID, "the backstop is authored by afkd");
-        assert!(
-            notes[0].text.contains("reviewed, nothing to add"),
-            "a clean silent turn's backstop: {}",
-            notes[0].text
+        let replies: Vec<&Comment> = comments
+            .iter()
+            .filter(|c| c.author == SELF_ID && !is_control_marker(&c.text))
+            .collect();
+        assert_eq!(
+            replies.len(),
+            1,
+            "exactly one backstop comment: {comments:?}"
+        );
+        assert_eq!(
+            replies[0].text, "reviewed, nothing to add",
+            "a clean silent turn's backstop, posted unmarked"
         );
         assert!(
             !comments.iter().any(|c| is_ran(&c.text)),
@@ -3529,22 +3693,17 @@ mod tests {
         );
     }
 
-    /// A [`StepsRunner`] that posts, during the run, a self-authored `[afkd-note]`
+    /// A [`StepsRunner`] that posts, during the run, a self-authored (unmarked)
     /// reply AND a human straggler comment — the shape the backstop diff must read
-    /// as "afkd spoke" (its own note) without being fooled by the straggler.
+    /// as "afkd spoke" (its own reply) without being fooled by the straggler.
     struct PostingRunner {
         board: Arc<MockBoard>,
         card: String,
     }
     impl StepsRunner for PostingRunner {
         fn run_once(&self, _base: &RunContext) -> Signal {
-            self.board.seed_comment_by(
-                &self.card,
-                "agent-note",
-                &format!("{NOTE_MARKER} here is my reply"),
-                SELF_ID,
-                500,
-            );
+            self.board
+                .seed_comment_by(&self.card, "agent-note", "here is my reply", SELF_ID, 500);
             // A human comment lands mid-run — a straggler the diff must not count as
             // afkd speaking.
             self.board
@@ -3574,13 +3733,21 @@ mod tests {
             .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
 
         let comments = h.board.comments_on("card1");
-        let notes: Vec<&Comment> = comments.iter().filter(|c| is_note(&c.text)).collect();
-        // Only the agent's own note exists; the engine added none.
-        assert_eq!(notes.len(), 1, "no engine backstop was added: {comments:?}");
+        let replies: Vec<&Comment> = comments
+            .iter()
+            .filter(|c| c.author == SELF_ID && !is_control_marker(&c.text))
+            .collect();
+        // Only the agent's own reply exists; the engine added none. The filter is
+        // author-keyed, so an erroneously-added (unmarked) backstop is visible here.
+        assert_eq!(
+            replies.len(),
+            1,
+            "no engine backstop was added: {comments:?}"
+        );
         assert!(
-            notes[0].text.contains("here is my reply"),
-            "the surviving note is the agent's own: {}",
-            notes[0].text
+            replies[0].text.contains("here is my reply"),
+            "the surviving reply is the agent's own: {}",
+            replies[0].text
         );
         assert!(
             !comments.iter().any(|c| c.text.contains("nothing to add")),
@@ -3591,13 +3758,13 @@ mod tests {
     #[test]
     fn backstop_text_states_outcome() {
         // A clean-but-silent turn says there was nothing to add; an exhausted run
-        // states the failure reason. Both carry the note marker so the tail boundary
-        // counts them and the brief renders them as afkd's own reply.
+        // states the failure reason. Neither carries a marker: afkd posts them, so
+        // author=self already tells the tail boundary and the brief they are afkd's.
         let clean = backstop_text(&RunOutcome::Clean);
-        assert!(clean.starts_with(NOTE_MARKER), "{clean}");
+        assert!(!clean.contains(NOTE_MARKER), "{clean}");
         assert!(clean.contains("reviewed, nothing to add"), "{clean}");
         let exhausted = backstop_text(&RunOutcome::Exhausted("compile failed".into()));
-        assert!(exhausted.starts_with(NOTE_MARKER), "{exhausted}");
+        assert!(!exhausted.contains(NOTE_MARKER), "{exhausted}");
         assert!(exhausted.contains("compile failed"), "{exhausted}");
     }
 
@@ -3697,7 +3864,7 @@ mod tests {
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
         // The unit carries the full claim-read set; the delta is derived from it.
-        let delta = feedback_comments(&unit.comments);
+        let delta = feedback_comments(&unit.comments, &unit.self_author);
         let texts: Vec<&str> = delta.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["please also fix the typo"]);
         // The claim afkd posted IS in the full set but is not in the derived delta.
@@ -4168,7 +4335,7 @@ mod tests {
         };
         let facts = h
             .trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
         assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
@@ -4229,12 +4396,12 @@ mod tests {
             ..card.clone()
         };
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 2);
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 2);
         let runner2 = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner2, &StopToken::new(), &other, &[], 1);
+            .run_one_attempt(&runner2, &StopToken::new(), &other, &[], SELF_ID, 1);
 
         let seen = runner.seen();
         // Stable across the two same-card fires.
@@ -4333,7 +4500,7 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
         };
 
-        trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+        trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
 
         let dir = scratch_root.join("260708-065212-card-9Ywonlbz-1");
         assert!(dir.is_dir(), "the grammar-named scratch dir exists");
@@ -4375,7 +4542,7 @@ mod tests {
         };
         let comments = [comment("h1", "also handle empty input", 100)];
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &comments, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &card, &comments, SELF_ID, 1);
 
         let base = &runner.seen()[0];
         assert_eq!(
@@ -4402,6 +4569,15 @@ mod tests {
             "Alice Smith",
             400,
         );
+        // Only the member id tells it apart from Alice's and Bob's comments.
+        h.board.seed_comment_named(
+            "card1",
+            "self1",
+            "q2 restated, plainly: which of the two boundaries wins?\n\n- the watermark\n- the last reply\n",
+            SELF_ID,
+            "Robin Vale",
+            450,
+        );
         h.board.seed_comment_named(
             "card1",
             "h2",
@@ -4416,20 +4592,35 @@ mod tests {
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        h.trigger
-            .run_one_attempt(&runner, &stop, &unit.card, &unit.comments, 1);
+        h.trigger.run_one_attempt(
+            &runner,
+            &stop,
+            &unit.card,
+            &unit.comments,
+            &unit.self_author,
+            1,
+        );
 
+        // The whole chain, end to end: `poll` resolves the self id off the claim it
+        // posted, `Unit.self_author` carries it, and the brief keys on it — Alice and
+        // afkd's own unmarked reply are earlier conversation (afkd's reply is the
+        // no-watermark boundary), only Bob's post-reply comment is new, and the reply
+        // is labelled `afkd` rather than `Robin Vale`.
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
         assert_eq!(
             brief,
-            "Title\n\nBody\n\n## New comments\n\
+            "Title\n\nBody\n\n## Earlier conversation\n\
              \n**Alice Smith:** this breaks the retry path when the token expires:\
              \n\n```\nGET /v1 401\n```\n\
+             \n**afkd:** q2 restated, plainly: which of the two boundaries wins?\
+             \n\n- the watermark\n- the last reply\n\
+             \n\n## New comments\n\
              \n**Bob Jones:** disagree — 陳's patch already handles that 🙂\n"
         );
         // Neither of the two shapes this replaced survives anywhere in the brief.
         assert!(!brief.contains("**human:**"), "{brief}");
         assert!(!brief.contains("5f4d1c2b9a"), "no raw member id: {brief}");
+        assert!(!brief.contains("Robin Vale"), "afkd is not named: {brief}");
         // The identity key is untouched, which is what `discuss_with` keys on.
         assert!(unit
             .comments
@@ -5119,7 +5310,7 @@ mod tests {
         };
 
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
+            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
 
         assert!(h
             .captured()

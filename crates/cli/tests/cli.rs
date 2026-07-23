@@ -2560,9 +2560,12 @@ fn post_comment_posts_text_to_the_card() {
         "the request hits the card's comment endpoint: {request:?}"
     );
     assert!(
-        request.contains("text=%5Bafkd-note%5D+plan+finished")
-            || request.contains("text=%5Bafkd-note%5D%20plan%20finished"),
-        "the comment text carries the afkd-note marker, url-encoded: {request:?}"
+        request.contains("text=plan+finished") || request.contains("text=plan%20finished"),
+        "the comment text is posted verbatim, url-encoded: {request:?}"
+    );
+    assert!(
+        !request.contains("%5Bafkd-note%5D"),
+        "no afkd marker is prepended: {request:?}"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -2576,10 +2579,11 @@ fn post_comment_posts_text_to_the_card() {
 }
 
 #[test]
-fn post_comment_prefixes_the_afkd_note_marker() {
-    // The poster tags every comment with the `[afkd-note]` marker so the trigger
-    // can keep the agent's own replies out of the new-human-feedback delta. The
-    // marker is url-encoded (%5B…%5D) and sits immediately after `text=`.
+fn post_comment_posts_the_text_without_a_marker() {
+    // The poster tags nothing. A comment is recognized as afkd's own by the
+    // posting member id (crates/trello/src/trigger.rs::is_afkd), which holds
+    // however the comment reached the board — including around this helper — so
+    // the text-prefix marker it used to prepend is gone from the write side.
     let (base, captured) = serve_once_capturing("200 OK", r#"{"id":"comment1"}"#);
     let out = StdCommand::new("python3")
         .arg(post_comment_script())
@@ -2599,8 +2603,12 @@ fn post_comment_prefixes_the_afkd_note_marker() {
     );
     let request = captured.lock().unwrap().clone();
     assert!(
-        request.contains("text=%5Bafkd-note%5D"),
-        "the marker is url-encoded immediately after text=: {request:?}"
+        !request.contains("afkd-note") && !request.contains("%5Bafkd-note%5D"),
+        "no marker, encoded or literal, rides on the comment: {request:?}"
+    );
+    assert!(
+        request.contains("text=use+approach+B") || request.contains("text=use%20approach%20B"),
+        "the message is the whole text: {request:?}"
     );
 }
 

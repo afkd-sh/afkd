@@ -11,9 +11,11 @@
 # retrying blindly.
 #
 # The file part is named `file` (Trello's field); an optional `name` text part
-# rides alongside. Unlike post_comment.py this posts NO `[afkd-note]` marker — an
-# attachment is an artifact, not conversation, so it never enters the
-# comment-delta bookkeeping.
+# rides alongside. It posts NO `[afkd-note]` marker — and neither does any other
+# afkd surface any more (post_comment.py stopped too): a comment is recognized as
+# afkd's own by the posting member id, not by its text. An attachment is an
+# artifact, not conversation, so it never enters the comment-delta bookkeeping
+# either way.
 #
 # It reads the card id and board credentials FROM THE ENVIRONMENT — the env the
 # afkd trello trigger already merges into the worker child

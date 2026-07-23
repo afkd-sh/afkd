@@ -32,13 +32,6 @@ import urllib.parse
 
 PLACEHOLDER = "<REPLACE WITH YOUR COMMENT>"
 
-# Prefix every posted comment with this marker. It mirrors the trigger's control
-# markers (crates/trello/src/trigger.rs) so afkd can recognize its own replies
-# and keep them out of the "new human feedback" delta — a reply from one round
-# does not re-enter the next as fresh feedback. urlencode percent-encodes the
-# brackets (%5B…%5D) and Trello decodes them back to the literal marker.
-NOTE_MARKER = "[afkd-note]"
-
 
 def connection(base):
     """Open an HTTP(S) connection to the API host parsed from `base`."""
@@ -119,14 +112,13 @@ def main():
     # --- The API host: production by default, overridable only for tests. ---
     base = os.environ.get("TRELLO_API_BASE", "https://api.trello.com")
 
-    # --- Tag the comment as afkd-originated. Done AFTER every guard so the raw
-    #     placeholder comparison above is unaffected; the trigger strips this
-    #     marker for display and excludes the reply from the new-human delta. ---
-    marked = f"{NOTE_MARKER} {text}"
-
-    # --- Post the comment. A non-2xx (e.g. an auth failure or a refused post) is
-    #     a non-zero exit the agent surfaces; the token is never echoed. ---
-    status, _ = post_comment(base, card, marked, key, token)
+    # --- Post the comment VERBATIM. It carries no afkd marker: the trigger keys
+    #     a comment's identity on the posting member id (Comment.author against
+    #     afkd's own), so a reply is recognized as afkd's own — kept out of the
+    #     "new human feedback" delta — however it reached the board. A non-2xx
+    #     (e.g. an auth failure or a refused post) is a non-zero exit the agent
+    #     surfaces; the token is never echoed. ---
+    status, _ = post_comment(base, card, text, key, token)
     if not 200 <= status < 300:
         print(
             f"post_comment.py: failed to post the comment to card {card}",
