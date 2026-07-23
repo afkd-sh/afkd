@@ -473,10 +473,11 @@ impl std::error::Error for ManifestError {}
 /// provider.
 ///
 /// For each resolved skill of a worker whose `kind` declares a staging subdir:
-/// 1. `link_skill` copies it as a **unit** into `<scratch>/<staging-subdir>/skills/<flat>`
-///    (the flat name with `/` → `-`; creating missing parents; `link_skill`
-///    **never overwrites** an existing leaf, so a skill already staged under that
-///    flat name wins). The staging dir is under **scratch**, never under
+/// 1. It is materialized as a **unit** into `<scratch>/<staging-subdir>/skills/<flat>`:
+///    a physical root by `link_skill` copy, a bundled skill by the embed's `extract`
+///    (ADR-0062 amendment). The flat name maps `/` → `-`, missing parents are created,
+///    and neither path **overwrites** an existing leaf, so a skill already staged under
+///    that flat name wins. The staging dir is under **scratch**, never under
 ///    `working_dir`, never `.claude/` (ADR-0019 §2/§5).
 /// 2. A copy that cannot be made is **logged and skipped** — never fatal.
 ///
@@ -538,8 +539,10 @@ pub(crate) fn prepare_skills(
         let dst = staged_skills_dir.join(&flat);
         // Stage from the source the name resolved to (ADR-0062 amendment): a physical
         // root by copy (`link_skill`), the embed by extract — sharing the same
-        // best-effort, never-overwrite, log-and-skip policy. A `Bundled` hit with no
-        // embed attached (only the engine's own test seams) is a silent no-op.
+        // best-effort, never-overwrite, log-and-skip policy. The `None` arm is
+        // unreachable by construction (a name only resolves `Bundled` when
+        // `is_bundled` saw an attached embed); it keeps the match total without an
+        // unwrap, and staging nothing is the inert reading if it ever were reached.
         let result = match &skill.source {
             SkillSource::Root(dir) => fs.link_skill(dir, &dst),
             SkillSource::Bundled => match &prep.bundled {

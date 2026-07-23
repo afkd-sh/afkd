@@ -95,14 +95,15 @@ pub struct RunContext {
     /// The run's cooperative [`StopToken`] — per-run state, beside `run_token`
     /// (ADR-0009 §8). The supervisor mints one stop per service loop and the
     /// trigger stamps it onto the per-run context here, so a step can both
-    /// **observe** stop (cooperative cancellation, e.g. a future interruptible
-    /// `sleep`, ADR-0009 §7) and **signal** a scoped child stop (sibling
-    /// cancellation under a future `in_parallel`, ADR-0009 §4).
+    /// **observe** stop (cooperative cancellation — an interruptible `sleep`
+    /// waits on it, ADR-0009 §7) and **signal** a scoped child stop (sibling
+    /// cancellation under an `in_parallel`, ADR-0009 §4).
     ///
-    /// This is **prerequisite plumbing** (ADR-0009 Slice A): it is reachable but
-    /// no current step reads it, so behavior is unchanged. A context built
-    /// without one (`new`) carries a fresh, un-flipped token — never `None`, so a
-    /// step never has to handle an absent stop.
+    /// Read by every waiting step: `sleep` waits on it (§7), `in_parallel` runs
+    /// each branch under a child of it (§4), and a `wait true` lifecycle step
+    /// blocks on a child of it (ADR-0052 §5a). A context built without one
+    /// (`new`) carries a fresh, un-flipped token — never `None`, so a step never
+    /// has to handle an absent stop.
     pub stop: StopToken,
     /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
     /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the

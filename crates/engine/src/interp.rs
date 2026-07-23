@@ -87,13 +87,12 @@ pub struct Interpreter<'a> {
     fs: &'a (dyn FileSystem + Sync),
     worktrees: &'a (dyn Worktrees + Sync),
     process: &'a (dyn ProcessGroups + Sync),
-    /// The clock seam, beside the other seams (ADR-0009 §8). It is **prerequisite
-    /// plumbing** (Slice A): reachable but unread by every current step, so
-    /// behavior is unchanged. A future `sleep` step (ADR-0009 §7) waits on it via
-    /// [`Clock::wait`] — the same interruptible wait the interval trigger uses —
-    /// so `FakeClock` can drive a sleep in tests without really sleeping. `Sync`
-    /// because a future `in_parallel` (ADR-0009 §4) runs branches on scoped
-    /// threads that each borrow the interpreter's seams.
+    /// The clock seam, beside the other seams (ADR-0009 §8). A `sleep` step
+    /// (ADR-0009 §7) waits on it via [`Clock::wait`] — the same interruptible wait
+    /// the interval trigger uses — so `FakeClock` can drive a sleep in tests without
+    /// really sleeping, and a `wait true` lifecycle step (ADR-0052 §5a) waits its
+    /// completion on it too. `Sync` because an `in_parallel` (ADR-0009 §4) runs
+    /// branches on scoped threads that each borrow the interpreter's seams.
     clock: &'a (dyn Clock + Sync),
     workflows: &'a [Workflow],
     agents: &'a [Agent],
@@ -609,7 +608,7 @@ impl<'a> Interpreter<'a> {
     /// `worker` is `Sync` because a `run_agent` step runs it on a scoped thread
     /// to race the agent deadline; `process` is the seam that thread uses to cut
     /// an over-running run's process group short. `clock` is the time seam a
-    /// future `sleep` step waits on (ADR-0009 §8), `Sync` for the same scoped-thread
+    /// `sleep` step waits on (ADR-0009 §8), `Sync` for the same scoped-thread
     /// reason as `worker`.
     ///
     /// The parameter count is the seam roster itself — one positional per seam
@@ -644,8 +643,9 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// The run's clock seam (ADR-0009 §8). Slice-A plumbing: exposed so a future
-    /// `sleep` step can wait on it; no current step reads it.
+    /// The interpreter's injected clock seam (ADR-0009 §8) — the one a `sleep` step
+    /// and a `wait true` lifecycle step wait on. Exposed so a test can drive the held
+    /// seam directly (the production steps read the private field).
     pub fn clock(&self) -> &(dyn Clock + Sync) {
         self.clock
     }
@@ -2079,14 +2079,13 @@ mod tests {
         }
     }
 
-    // ---- Slice-A plumbing (ADR-0009 §8) -------------------------------------
+    // ---- the stop and clock seams (ADR-0009 §8) -----------------------------
 
     #[test]
     fn interpreter_sees_the_runs_stop_flip_via_the_context() {
         // Prove the run's StopToken is reachable inside the interpreter through
-        // the RunContext: stamping it and then flipping it is observable where a
-        // future `sleep`/`in_parallel` step would read it. No existing step reads
-        // it, so this is pure plumbing.
+        // the RunContext: stamping it and then flipping it is observable where the
+        // `sleep`/`in_parallel` steps read it.
         let stop = StopToken::new();
         let c = ctx().with_stop(stop.clone());
         assert!(!c.stop.is_stopped());
@@ -2097,9 +2096,9 @@ mod tests {
     #[test]
     fn interpreter_holds_the_injected_clock_seam() {
         // Prove a FakeClock is injectable and reachable as an interpreter seam,
-        // so a future `sleep` step can call `Clock::wait` on it. Driving it here
-        // (an exhausted FakeClock blocks until stop, returning Interrupted) shows
-        // the held seam is the one the interpreter would wait on.
+        // the one a `sleep` step calls `Clock::wait` on. Driving it here (an
+        // exhausted FakeClock blocks until stop, returning Interrupted) shows the
+        // held seam is the one the interpreter waits on.
         use crate::clock::WaitOutcome;
         let p = Parts::new();
         let interp = p.interp();

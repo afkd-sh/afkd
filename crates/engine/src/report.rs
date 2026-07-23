@@ -34,15 +34,22 @@ pub trait Reporter: Send + Sync {
     /// init fault (the drive is skipped, so the service never arms).
     fn service_armed(&self, service: &str);
 
-    /// The service's pause state changed. Defined now for the front-end's
-    /// header/badge to reflect; only a future control seam (ADR-0024) will *cause*
-    /// it, so the engine itself never calls this today.
+    /// The service's pause state changed — `paused` true when it parks `Stopped`,
+    /// false when it re-arms (ADR-0026). Emitted by the control seam: a control
+    /// `Stop`'s terminal settle and the graceful-drain park report `true`, a
+    /// `Start`/`Restart` re-arm reports `false`, and an `autostart false` service is
+    /// seeded `true` at boot (ADR-0043).
     fn service_paused(&self, service: &str, paused: bool);
 
-    /// A graceful-drain interrupt (`q`, not a control `Stop`) is transitioning this
-    /// running service to `Stopping`. Emitted once per drained `Running` service at
-    /// the token-flip, never for an already-`Stopping` control-`Stop`, never on
-    /// init fault / crash / force-quit.
+    /// A service is transitioning to `Stopping`. Emitted once per such edge, on the
+    /// graceful-drain path (`q`/SIGTERM) at the token-flip of a `Running` service, on a
+    /// control `Stop` of a `Running` service at the same flip, and on a control `Stop`
+    /// that lands on a `Restarting` service and downgrades its pending re-arm (the
+    /// `Restart` itself announced nothing, so that downgrade is the edge's only
+    /// announcement). The DSL `afkd_stop` path has no client to paint an optimistic
+    /// `Stopping` badge, so the engine announces the edge itself. Never re-emitted for a
+    /// service already `Stopping` when the drain reaches it, and never on init fault /
+    /// crash / force-quit.
     fn service_stopping(&self, service: &str);
 
     /// A fire began — the service's `on_trigger` body is about to run.
@@ -428,7 +435,7 @@ mod tests {
     #[test]
     fn noop_reporter_every_method_is_an_inert_no_op() {
         // Drive every method through `&dyn Reporter` so each empty body is hit,
-        // including `service_paused` (the engine never calls it today).
+        // including `service_paused` (which the control seam does emit).
         let reporter: &dyn Reporter = &NoopReporter;
         reporter.service_armed("svc");
         reporter.service_paused("svc", true);

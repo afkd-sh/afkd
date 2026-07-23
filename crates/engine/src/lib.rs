@@ -68,9 +68,10 @@
 //! - [`wallclock`] — the [`wallclock::WallClock`] **calendar** seam (ADR-0016 §5):
 //!   the engine's only civil-time source, defined here and satisfied in `system`
 //!   over an IANA database; the monotonic [`clock::Clock`] stays calendar-blind.
-//! - [`schedule`] — the pure `daily`/`hourly` schedule arithmetic (ADR-0016 §2/§5):
-//!   given the configured `at`/`days`/`between` and a [`wallclock::CivilTime`], the
-//!   [`std::time::Duration`] to the next firing instant, fakeable and unit-tested.
+//! - [`schedule`] — the pure `daily`/`hourly`/`monthly` schedule arithmetic (ADR-0016
+//!   §2/§5, ADR-0048): given the configured `at`/`days`/`between`/`day` and a
+//!   [`wallclock::CivilTime`], the [`std::time::Duration`] to the next firing instant,
+//!   fakeable and unit-tested.
 //! - [`fire`] — the no-overlap single-slot [`fire::FireSlot`] the `drive` loops use
 //!   to coalesce a burst of fires into one follow-up run (ADR-0016 §4).
 //! - [`fswatch`] — the [`fswatch::FsWatch`] **filesystem-watch** seam (ADR-0016 §6):
@@ -82,7 +83,8 @@
 //!   [`watch::WatchFilter`] plus the trailing-debounce state machine over the
 //!   [`fswatch::FsWatch`] source (ADR-0016 §3/§6).
 //! - [`trigger`] — the [`trigger::Trigger`] seam and the [`trigger::IntervalTrigger`],
-//!   [`trigger::DailyTrigger`], and [`trigger::HourlyTrigger`] implementations.
+//!   [`trigger::DailyTrigger`], [`trigger::HourlyTrigger`], [`trigger::MonthlyTrigger`]
+//!   (ADR-0048), and [`trigger::NoneTrigger`] (ADR-0028) implementations.
 //! - [`supervisor`] — the service supervisor and the shutdown state machine.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]

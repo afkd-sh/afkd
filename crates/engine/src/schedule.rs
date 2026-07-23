@@ -62,13 +62,24 @@ pub(crate) struct NextFire {
 const SEARCH_DAYS: u32 = 8;
 
 /// The horizon the `monthly` search scans before giving up and waiting one capped
-/// step (ADR-0048). Unlike the day-stepping `daily`/`hourly` search, the calendar
-/// worst case spans **months**: a `day 31`-only schedule at `now = Jan 31` (just past
-/// today's fire) skips Jan (past) and Feb (no 31) and lands on Mar 31 — offset 2, so 3
-/// is the proven floor; 4 keeps a margin without unbounding the search (as
-/// `SEARCH_DAYS = 8` does for the day-stepping kinds). A degenerate all-overshoot
-/// schedule with no `last` that reaches no real day in the horizon degrades to the
-/// capped re-poll, never an infinite loop.
+/// step (ADR-0048, ADR-0054). Unlike the day-stepping `daily`/`hourly` search, the
+/// calendar worst case spans **months**. `MonthlySchedule::next_minutes` walks the
+/// offsets `0..SEARCH_MONTHS` from **`now`'s own month**, and `now` routinely sits in a
+/// month that has already fired — so that month burns offset 0 without yielding a
+/// candidate:
+///
+/// - `day 31` only, `now = Jan 31` just past today's fire: Jan (offset 0) is behind and
+///   Feb (offset 1) has no 31st, so the fire is Mar 31 — offset 2, comfortably inside.
+/// - `fifth-<weekday>`: consecutive months holding a fifth given weekday are at most
+///   **4** apart, so the same just-fired `now` puts the next fire at offset 4 — one past
+///   this horizon. That is an accepted blind window, not a missed fire: the walk finds
+///   nothing, so `next_gap` returns the capped non-reaching re-poll and `next_in` returns
+///   `None` for the rest of the fire month. As soon as `now` rolls into the following
+///   month the fire sits at offset 3, back in range, and the countdown resumes — the fire
+///   still happens on time, only its uncapped countdown is briefly absent.
+///
+/// A degenerate all-overshoot schedule with no `last` that reaches no real day in the
+/// horizon degrades to the same capped re-poll, never an infinite loop.
 const SEARCH_MONTHS: u32 = 4;
 
 /// A validated `daily` schedule: fire at one or more wall-clock times of day, on an
@@ -1170,6 +1181,36 @@ mod tests {
                 .next_gap(&civ_on(2026, 5, 31, 8, 59, 30)),
             reaching(30)
         );
+    }
+
+    /// The `SEARCH_MONTHS` blind window, pinned as documented behaviour: a
+    /// `fifth-<weekday>` whose next occurrence is the maximal 4 months out is *unreachable*
+    /// for the remainder of its own fire month, because that month burns offset 0.
+    /// Fifth Fridays run 2026-01-30 → 2026-05-29 (Feb/Mar/Apr have only four), so at
+    /// 09:00:30 on the 30th — thirty seconds past the fire — the walk finds nothing: the
+    /// countdown is absent (`next_in` `None`) and the drive loop takes the capped
+    /// non-reaching re-poll. The fire is not lost: once `now` is in February the target
+    /// sits at offset 3 and the countdown is back.
+    #[test]
+    fn monthly_fifth_ordinal_countdown_is_absent_for_the_rest_of_the_fire_month() {
+        let sched = ordinal_sched(vec![od(Nth::Fifth, Weekday::Fri)]);
+        // Just past the fire, and still late in the same month: nothing in the horizon.
+        for now in [
+            civ_on(2026, 1, 30, 9, 0, 30),
+            civ_on(2026, 1, 31, 23, 59, 0),
+        ] {
+            assert_eq!(sched.next_in(&now), None, "{now:?}");
+            assert_eq!(sched.next_gap(&now), capped(), "{now:?}");
+        }
+        // The month rolls over and 2026-05-29 09:00 is back in range (offset 3), so the
+        // uncapped countdown returns; the drive loop still re-polls capped toward it.
+        let feb = civ_on(2026, 2, 1, 0, 0, 0);
+        assert_eq!(
+            sched.next_in(&feb),
+            Some(Duration::from_secs((117 * 24 + 9) * 3600)),
+            "Feb 1 00:00 → May 29 09:00"
+        );
+        assert_eq!(sched.next_gap(&feb), capped());
     }
 
     /// An ordinal target crosses a month boundary — and a year boundary — at `00:00`,
