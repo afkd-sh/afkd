@@ -84,3 +84,119 @@ pub struct LoadOutcome {
     /// layer must not render a partial list as full coverage.
     pub files: Vec<PathBuf>,
 }
+
+#[cfg(test)]
+mod tests {
+    //! Cover the seam this module owns: how a [`Finding`] locates itself, and that
+    //! it forwards the wording accessors to the [`ConfigError`] it wraps rather
+    //! than re-phrasing anything.
+
+    use super::*;
+
+    /// A realistic include path — nested under a conf.d, with a unicode segment and
+    /// an extension — so a location that stringified the path wrong (or appended a
+    /// separator) is visible, unlike a bare `foo.conf`.
+    fn fixture_file() -> PathBuf {
+        PathBuf::from("/home/ops/.afkd/conf.d/services/媒体-ingest.conf")
+    }
+
+    /// The locating contract: a line-located fault renders `<file>:<line>` — the same
+    /// string [`ConfigWarning::location`] renders for the same `(file, line)`, since
+    /// both feed one column — while a **path-located** fault ([`ConfigError::line`] is
+    /// `None`) renders the bare path, with no `:0` noise.
+    ///
+    /// The parity half is asserted only over the line-located case: `ConfigWarning`
+    /// has no path-located variant (every warning carries a `line`), so the `None`
+    /// arm is `Finding`'s alone.
+    #[test]
+    fn location_renders_file_and_line_and_omits_the_line_for_path_located_faults() {
+        let file = fixture_file();
+        let line = 137;
+
+        // Parity: one `(file, line)` fixture, both surfaces, one expected string —
+        // read from the warning surface rather than hand-written twice.
+        let finding = Finding {
+            file: file.clone(),
+            error: ConfigError::ServiceWithoutTrigger {
+                name: "媒体-ingest".into(),
+                line,
+            },
+        };
+        let warning = ConfigWarning::EmptyWorkflow {
+            name: "媒体-ingest".into(),
+            line,
+            file: file.clone(),
+        };
+        assert_eq!(
+            finding.location(),
+            warning.location(),
+            "a finding and a warning must locate the same (file, line) identically"
+        );
+        assert!(
+            finding.location().ends_with(":137"),
+            "{}",
+            finding.location()
+        );
+
+        // Path-located: the fault's own message carries the path, so the location is
+        // the bare file — notably *not* the `:5` the variant happens to carry, and
+        // not a `:0` placeholder.
+        let finding = Finding {
+            file: file.clone(),
+            error: ConfigError::ReadInclude {
+                path: "conf.d/services/媒体-ingest.conf".into(),
+                line: 5,
+            },
+        };
+        assert_eq!(finding.location(), file.display().to_string());
+    }
+
+    /// A `Finding` is a locating wrapper, not a re-phrasing one: every accessor
+    /// answers exactly what the wrapped [`ConfigError`] answers. Asserted against the
+    /// error's own answers over a fatal fault, a recoverable one, and a
+    /// suggestion-carrying one, so it cannot pass by restating a literal.
+    #[test]
+    fn a_finding_forwards_every_accessor_to_its_error() {
+        let errors = [
+            // Fatal, path-located, and its fix note is non-empty.
+            ConfigError::ReadMainConfig {
+                path: "/home/ops/.afkd/afkd.conf".into(),
+            },
+            // Recoverable, no suggestion, and a deliberately **empty** fix note —
+            // forwarding must not substitute anything for it.
+            ConfigError::IncludeTooDeep {
+                path: "conf.d/services/媒体-ingest.conf".into(),
+                limit: 8,
+            },
+            // Recoverable, carries a suggestion that its fix note folds in.
+            ConfigError::UnknownStep {
+                word: "run_agnet".into(),
+                line: 42,
+                owner: "service `媒体-ingest`".into(),
+                suggestion: Some("run_agent".into()),
+            },
+        ];
+        for error in errors {
+            let expected = (
+                error.is_fatal(),
+                error.card_message(),
+                error.fix_note(),
+                error.suggestion().map(str::to_string),
+            );
+            let finding = Finding {
+                file: fixture_file(),
+                error,
+            };
+            assert_eq!(
+                (
+                    finding.is_fatal(),
+                    finding.card_message(),
+                    finding.fix_note(),
+                    finding.suggestion().map(str::to_string),
+                ),
+                expected,
+                "finding must forward every accessor unchanged"
+            );
+        }
+    }
+}

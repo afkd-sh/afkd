@@ -3581,26 +3581,13 @@ mod tests {
         }
     }
 
-    /// An empty bag is a no-op equivalent to omitting it (`is_file "p" {}`
-    /// equals bare `is_file "p"`). Together with
-    /// [`undeclared_command_prop_is_a_load_error`] this is `is_file`'s half of the
-    /// predicate triad's `PREDICATE_KEYS` proof; `path_exists`/`is_dir` have their
-    /// own `*_empty_bag_is_a_no_op_and_props_are_undeclared`.
-    #[test]
-    fn empty_prop_bag_equals_no_bag() {
-        assert_eq!(
-            only_step(r#"workflow w { is_file "p" {} }"#),
-            only_step(r#"workflow w { is_file "p" }"#),
-        );
-        assert_eq!(
-            only_step(r#"workflow w { is_file "p" {} }"#),
-            Step::IsFile { path: "p".into() },
-        );
-    }
-
     /// An undeclared prop is a config-load error. `is_file` declares no
     /// props, so any key is undeclared; a near-typo of a declared key carries the
-    /// did-you-mean hint, the context naming the command.
+    /// did-you-mean hint, the context naming the command. Together with
+    /// [`b33_empty_prop_bag_equals_no_bag_on_command_steps`] (the empty-bag half,
+    /// over every command step) this is `is_file`'s `PREDICATE_KEYS` proof;
+    /// `path_exists`/`is_dir` have their own
+    /// `*_empty_bag_is_a_no_op_and_props_are_undeclared`.
     #[test]
     fn undeclared_command_prop_is_a_load_error() {
         match load(r#"workflow w { is_file "p" { force true } }"#).unwrap_err() {
@@ -4706,48 +4693,34 @@ mod tests {
 
     // ---- ADR-0043 service `autostart` property ---------------------------------
 
-    /// A service with no `autostart` key defaults to `true` — byte-for-byte
-    /// today's always-armed service.
+    /// The whole boolean vocabulary [`parse_bool`](crate::settings::parse_bool)
+    /// accepts, with the value each token means — shared by the `autostart` and
+    /// `persist_runs` vocabulary tests so the two service bools cannot drift apart.
+    const BOOL_VOCABULARY: [(&str, bool); 8] = [
+        ("true", true),
+        ("yes", true),
+        ("1", true),
+        ("on", true),
+        ("false", false),
+        ("no", false),
+        ("0", false),
+        ("off", false),
+    ];
+
+    /// A service with no `autostart` key defaults to `true` —
+    /// byte-for-byte today's always-armed service.
     #[test]
     fn service_without_autostart_defaults_true() {
         let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
         assert!(cfg.services[0].autostart);
     }
 
-    /// An explicit `autostart true` (and every other accepted-true token of the
-    /// shared `parse_bool` vocabulary) parses to `true`.
+    /// `autostart` takes the **whole** shared
+    /// [`parse_bool`](crate::settings::parse_bool) vocabulary, and each token means
+    /// the same bare as quoted — `autostart on` == `autostart "on"`.
     #[test]
-    fn autostart_true_parses_true() {
-        for token in ["true", "yes", "1", "on"] {
-            let src = format!(
-                r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
-            );
-            assert!(load(&src).unwrap().services[0].autostart, "for {token}");
-        }
-    }
-
-    /// Every accepted-false token parses to `false`.
-    #[test]
-    fn autostart_false_parses_false() {
-        for token in ["false", "no", "0", "off"] {
-            let src = format!(
-                r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
-            );
-            assert!(!load(&src).unwrap().services[0].autostart, "for {token}");
-        }
-    }
-
-    /// The `autostart` bool may be written bare or quoted; both parse to the same
-    /// value — `autostart yes` == `autostart "yes"`, `autostart no` ==
-    /// `autostart "no"`.
-    #[test]
-    fn autostart_accepts_bare_or_quoted_bool() {
-        for (token, want) in [
-            ("yes", true),
-            ("true", true),
-            ("no", false),
-            ("false", false),
-        ] {
+    fn autostart_accepts_the_whole_bool_vocabulary_bare_or_quoted() {
+        for (token, want) in BOOL_VOCABULARY {
             let bare = format!(
                 r#"service s {{ autostart {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
@@ -4761,10 +4734,10 @@ mod tests {
         }
     }
 
-    /// A non-boolean value and a bare `autostart` with no value are
-    /// each a hard load error (`InvalidServiceProp` naming the `autostart` prop),
-    /// never a silent default. (A *quoted* boolean like `autostart "true"` is now
-    /// accepted — see `autostart_accepts_bare_or_quoted_bool`.)
+    /// A non-boolean value and a bare `autostart` with no value
+    /// are each a hard load error (`InvalidServiceProp` naming the `autostart` prop),
+    /// never a silent default. (A *quoted* boolean like `autostart "true"` is
+    /// accepted — see `autostart_accepts_the_whole_bool_vocabulary_bare_or_quoted`.)
     #[test]
     fn autostart_bad_value_is_a_load_error() {
         for (src, value) in [
@@ -4799,39 +4772,12 @@ mod tests {
         assert!(cfg.services[0].persist_runs);
     }
 
-    /// An explicit `persist_runs true` (and every other accepted-true token of the
-    /// shared `parse_bool` vocabulary) parses to `true`.
+    /// `persist_runs` takes the **whole** shared
+    /// [`parse_bool`](crate::settings::parse_bool) vocabulary, and each token means the
+    /// same bare as quoted — `persist_runs off` == `persist_runs "off"`.
     #[test]
-    fn persist_runs_true_parses_true() {
-        for token in ["true", "yes", "1", "on"] {
-            let src = format!(
-                r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
-            );
-            assert!(load(&src).unwrap().services[0].persist_runs, "for {token}");
-        }
-    }
-
-    /// Every accepted-false token parses to `false`.
-    #[test]
-    fn persist_runs_false_parses_false() {
-        for token in ["false", "no", "0", "off"] {
-            let src = format!(
-                r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
-            );
-            assert!(!load(&src).unwrap().services[0].persist_runs, "for {token}");
-        }
-    }
-
-    /// The `persist_runs` bool may be written bare or quoted; both parse to the same
-    /// value — `persist_runs no` == `persist_runs "no"`.
-    #[test]
-    fn persist_runs_accepts_bare_or_quoted_bool() {
-        for (token, want) in [
-            ("yes", true),
-            ("true", true),
-            ("no", false),
-            ("false", false),
-        ] {
+    fn persist_runs_accepts_the_whole_bool_vocabulary_bare_or_quoted() {
+        for (token, want) in BOOL_VOCABULARY {
             let bare = format!(
                 r#"service s {{ persist_runs {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
             );
@@ -6634,26 +6580,6 @@ workflow w { in_sandbox s { break } }"#,
         assert!(matches!(
             load("service s { run { break } }").unwrap_err(),
             ConfigError::ServiceWithoutTrigger { .. }
-        ));
-    }
-
-    /// J99: `autostart` accepts a boolean (any `parse_bool` spelling, bare or
-    /// quoted), defaults to `true` when absent, and rejects a non-boolean value.
-    #[test]
-    fn j99_autostart_boolean() {
-        let cfg = load("service s { trigger interval { every 1h } autostart false }").unwrap();
-        assert!(!cfg.services[0].autostart);
-        // Absent ⇒ the default true.
-        let cfg = load("service s { trigger interval { every 1h } }").unwrap();
-        assert!(cfg.services[0].autostart);
-        // A quoted boolean is accepted, equal to the bare form (see
-        // `autostart_accepts_bare_or_quoted_bool`).
-        let cfg = load("service s { trigger interval { every 1h } autostart \"false\" }").unwrap();
-        assert!(!cfg.services[0].autostart);
-        // A non-boolean value is a hard fault.
-        assert!(matches!(
-            load("service s { trigger interval { every 1h } autostart maybe }").unwrap_err(),
-            ConfigError::InvalidServiceProp { .. }
         ));
     }
 

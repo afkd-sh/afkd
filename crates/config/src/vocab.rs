@@ -84,31 +84,50 @@ mod tests {
         let words = dsl_keywords();
 
         // Sorted and de-duped: the guard diffs it as a set, so a stray duplicate or
-        // out-of-order entry would signal the union broke.
-        let mut sorted = words.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(words, sorted, "dsl_keywords must be sorted and de-duped");
+        // out-of-order entry would signal the union broke. Strictly increasing is
+        // both properties in one predicate — asserted directly, not by re-running
+        // `sort`/`dedup` over the answer (that would only prove they are idempotent).
+        if let Some(pair) = words.windows(2).find(|w| w[0] >= w[1]) {
+            panic!("dsl_keywords must be strictly increasing, but `{pair:?}` is not");
+        }
 
-        // A witness from each family so a dropped table is caught here, not only in
-        // the downstream grammar guard.
-        for expected in [
-            "workflow",       // definition kind
-            "afkd_reload",    // step keyword
-            "icon",           // service key
-            "worker",         // agent key
-            "detached",       // run_cmd key
-            "create_parents", // create_dir key
-            "between",        // hourly trigger key
-            "listen",         // webhook trigger key
-            "every",          // interval duration key
-            "runs_dir",       // top-level directive
-            "not",            // connective
+        // One witness per table `dsl_keywords` unions, so a dropped table is caught
+        // here and not only in the downstream grammar guard. Where a table is a
+        // *subset* of a sibling (the command steps are also step keywords, `daily`'s
+        // keys are all `hourly` keys too) no witness can single it out; those rows
+        // name the table that would still supply the word.
+        for (expected, table) in [
+            ("workflow", "DEFINITION_KINDS"),
+            ("afkd_reload", "STEP_KEYWORDS"),
+            ("path_exists", "COMMAND_KEYWORDS (⊆ STEP_KEYWORDS)"),
+            ("icon", "SERVICE_KEYS"),
+            ("worker", "AGENT_KEYS"),
+            ("prompt_file", "AGENT_OVERRIDE_KEYS"),
+            ("detached", "RUN_CMD_KEYS"),
+            ("wait", "LIFECYCLE_KEYS"),
+            ("force", "DELETE_FILE_KEYS (⊆ DELETE_DIR_KEYS)"),
+            ("recurse", "DELETE_DIR_KEYS"),
+            ("create_parents", "CREATE_DIR_KEYS"),
+            ("days", "DAILY_KEYS (⊆ HOURLY_KEYS)"),
+            ("between", "HOURLY_KEYS"),
+            ("day", "MONTHLY_KEYS"),
+            ("glob", "FSWATCH_KEYS"),
+            ("listen", "WEBHOOK_KEYS"),
+            ("every", "INTERVAL_DURATION_KEYS"),
+            ("debounce", "FSWATCH_DURATION_KEYS (⊆ FSWATCH_KEYS)"),
+            ("runs_dir", "TOP_LEVEL_DIRECTIVES"),
+            ("not", "CONNECTIVES"),
         ] {
             assert!(
                 words.contains(&expected),
-                "dsl_keywords is missing `{expected}`"
+                "dsl_keywords is missing `{expected}` — {table} dropped out of the union"
             );
         }
+
+        // The two remaining tables are deliberately **empty** (a `none` trigger and
+        // the filesystem predicates declare no keys), so they contribute no word to
+        // witness. Should either gain one, it needs a row above.
+        assert!(PREDICATE_KEYS.is_empty(), "PREDICATE_KEYS needs a witness");
+        assert!(NONE_KEYS.is_empty(), "NONE_KEYS needs a witness");
     }
 }

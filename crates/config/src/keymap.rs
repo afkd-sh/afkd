@@ -778,4 +778,104 @@ mod tests {
         assert_eq!(chord("enter").render(), "enter");
         assert_eq!(chord("?").render(), "?");
     }
+
+    /// Every [`NamedKey`] — kept exhaustive by the `match` in the test below, which a
+    /// new variant fails to compile until its author adds an arm **and** a row here.
+    const ALL_NAMED_KEYS: [NamedKey; 11] = [
+        NamedKey::Up,
+        NamedKey::Down,
+        NamedKey::Left,
+        NamedKey::Right,
+        NamedKey::Enter,
+        NamedKey::Space,
+        NamedKey::Esc,
+        NamedKey::Tab,
+        NamedKey::PageUp,
+        NamedKey::PageDown,
+        NamedKey::Backspace,
+    ];
+
+    /// Every [`Scope`] — same forcing shape as [`ALL_NAMED_KEYS`].
+    const ALL_SCOPES: [Scope; 7] = [
+        Scope::Global,
+        Scope::Overview,
+        Scope::Output,
+        Scope::OutputTree,
+        Scope::OutputLog,
+        Scope::Info,
+        Scope::Confirm,
+    ];
+
+    /// The whole vocabulary round-trips its DSL spelling, not the three keys the
+    /// neighbouring tests sample. For **every** named key the rendered chord parses
+    /// back to itself (bare and under `ctrl-`), and for **every** scope the dotted
+    /// `dsl_name` a diagnostic prints is the name that resolves back to that scope —
+    /// so an operator can paste a collision message's scope straight into a
+    /// `keys { … }` block.
+    #[test]
+    fn every_named_key_and_scope_round_trips_its_dsl_spelling() {
+        let mut tokens = HashSet::new();
+        for key in ALL_NAMED_KEYS {
+            // The forcing function: a new `NamedKey` variant fails to compile here
+            // until it is also added to `ALL_NAMED_KEYS`.
+            match key {
+                NamedKey::Up
+                | NamedKey::Down
+                | NamedKey::Left
+                | NamedKey::Right
+                | NamedKey::Enter
+                | NamedKey::Space
+                | NamedKey::Esc
+                | NamedKey::Tab
+                | NamedKey::PageUp
+                | NamedKey::PageDown
+                | NamedKey::Backspace => {}
+            }
+            let token = key.token();
+            assert!(
+                tokens.insert(token),
+                "`{token}` is the token of two named keys"
+            );
+            assert_eq!(
+                NamedKey::from_token(token),
+                Some(key),
+                "from_token({token})"
+            );
+            for ctrl in [false, true] {
+                let chord = KeyChord {
+                    ctrl,
+                    key: KeyToken::Named(key),
+                };
+                assert_eq!(parse_chord(&chord.render()).ok(), Some(chord), "{token}");
+            }
+        }
+
+        let mut names = HashSet::new();
+        for scope in ALL_SCOPES {
+            match scope {
+                Scope::Global
+                | Scope::Overview
+                | Scope::Output
+                | Scope::OutputTree
+                | Scope::OutputLog
+                | Scope::Info
+                | Scope::Confirm => {}
+            }
+            let name = scope.dsl_name();
+            assert!(names.insert(name), "`{name}` is the name of two scopes");
+            // `output.tree` resolves head-then-tail, exactly as `walk_block` does.
+            let (head, sub) = match name.split_once('.') {
+                Some((head, sub)) => (head, Some(sub)),
+                None => (name, None),
+            };
+            let parent = scope_from_dsl(head)
+                .unwrap_or_else(|| panic!("`{head}` is not a resolvable scope name"));
+            let resolved = match sub {
+                Some(sub) => sub_scope_from_dsl(parent, sub)
+                    .unwrap_or_else(|| panic!("`{sub}` is not a sub-scope of `{head}`")),
+                None => parent,
+            };
+            assert_eq!(resolved, scope, "`{name}` resolved to the wrong scope");
+        }
+    }
 }

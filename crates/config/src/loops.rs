@@ -854,6 +854,180 @@ mod tests {
         assert_eq!(service(&cfg, "api").icon, "🔌");
     }
 
+    /// §8: the substitution walk reaches **every** stringly-typed position of every
+    /// definition kind the body admits — not just the name/icon/`run_cmd` operand the
+    /// tests above sample. One kitchen-sink `foreach` over a two-entry map, asserted
+    /// through the public `load` (so every value read is production-produced), for
+    /// both entries: a leftover `@{` anywhere reds it.
+    ///
+    /// The map's value atoms are deliberately awkward — an emoji and a quoted string
+    /// carrying a space and non-ASCII text — so a position that drops the
+    /// substitution, or applies it twice, is visible rather than absorbed.
+    ///
+    /// `run_agent`'s **name** is the one documented non-substitution (see
+    /// [`subst_step`]); it is asserted as such, so the boundary cannot drift silently.
+    #[test]
+    fn a_foreach_substitutes_its_variable_in_every_position_of_every_definition() {
+        let cfg = load(
+            "map repos {\n  \
+               blog 📝 \"重要 notes\"\n  \
+               api 🔌 \"ingest ✓\"\n\
+             }\n\
+             foreach repo icon note in repos {\n  \
+               sandbox \"@{repo}-box\" { network none; read_only \"/w/@{repo}\" }\n  \
+               workflow \"@{repo}-setup\" { run_cmd \"setup @{note}\" }\n  \
+               agent \"@{repo}-bot\" {\n    \
+                 worker claude { model \"@{note}\"; skills \"@{repo}/review\" }\n  \
+               }\n  \
+               service \"@{repo}-sibling\" { trigger interval { every 1h } run { run_cmd \"true\" } }\n  \
+               service \"@{repo}\" {\n    \
+                 work_dir \"/w/@{repo}\"\n    \
+                 icon \"@{icon}\"\n    \
+                 sandbox \"@{repo}-box\"\n    \
+                 trigger gitea { repo \"@{repo}\"; filter { branch \"@{note}\" } }\n    \
+                 env { NOTE \"@{note}\" }\n    \
+                 init {\n      \
+                   run_workflow \"@{repo}-setup\"\n      \
+                   create_dir \"/w/@{repo}/logs\" { create_parents true }\n    \
+                 }\n    \
+                 run {\n      \
+                   if is_file \"/w/@{repo}/README.md\" { run_cmd \"echo @{note}\" } \
+                     else { fail \"@{note}\" }\n      \
+                   times 2 { path_exists \"/w/@{repo}\" }\n      \
+                   in_parallel { is_dir \"/w/@{repo}\"; delete_file \"/w/@{repo}/tmp\" { force true } }\n      \
+                   in_env { NOTE \"@{note}\" } { delete_dir \"/w/@{repo}/old\" { recurse true } }\n      \
+                   in_sandbox \"@{repo}-box\" { run_cmd \"in box @{note}\" }\n      \
+                   in_worktree \"@{repo}-branch\" { run_cmd \"in tree @{note}\" }\n      \
+                   afkd_trigger \"@{repo}-sibling\"\n      \
+                   run_agent \"@{repo}-bot\" { prompt \"@{note}\"; worker { model \"@{icon}\"; skills \"@{repo}/lint\" } }\n    \
+                 }\n    \
+                 cleanup { run_cmd \"cleanup @{note}\" }\n  \
+               }\n\
+             }",
+        )
+        .unwrap();
+
+        for (repo, icon, note) in [("blog", "📝", "重要 notes"), ("api", "🔌", "ingest ✓")]
+        {
+            // --- the sandbox definition: name and policy value -----------------
+            let sandbox = cfg
+                .sandboxes
+                .iter()
+                .find(|s| s.name == format!("{repo}-box"))
+                .unwrap_or_else(|| panic!("no sandbox `{repo}-box`"));
+            assert_eq!(
+                sandbox.policy.opt_scalar("read_only"),
+                Some(&*format!("/w/{repo}"))
+            );
+
+            // --- the workflow definition: name and body ------------------------
+            assert_eq!(
+                cmds(workflow_steps(&cfg, &format!("{repo}-setup"))),
+                vec![format!("setup {note}")]
+            );
+
+            // --- the agent definition: name, nested settings, typed skills -----
+            let agent = cfg
+                .agents
+                .iter()
+                .find(|a| a.name == format!("{repo}-bot"))
+                .unwrap_or_else(|| panic!("no agent `{repo}-bot`"));
+            assert_eq!(agent.settings.opt_scalar("model"), Some(note));
+            assert_eq!(agent.skills, vec![format!("{repo}/review")]);
+
+            // --- the service definition: every scalar slot ---------------------
+            let svc = service(&cfg, repo);
+            assert_eq!(svc.root, std::path::PathBuf::from(format!("/w/{repo}")));
+            assert_eq!(svc.icon, icon);
+            assert_eq!(svc.sandbox.as_deref(), Some(&*format!("{repo}-box")));
+            assert_eq!(svc.trigger.settings.opt_scalar("repo"), Some(repo));
+            // A nested settings block substitutes too (the recursion in `subst_settings`).
+            assert_eq!(
+                svc.trigger
+                    .settings
+                    .block("filter")
+                    .and_then(|b| b.opt_scalar("branch")),
+                Some(note)
+            );
+            assert_eq!(svc.env[0].value, note);
+
+            // --- init: a workflow reference and a command step's path ----------
+            match &svc.init[..] {
+                [Step::RunWorkflow { name }, Step::CreateDir { path, .. }] => {
+                    assert_eq!(name, &format!("{repo}-setup"));
+                    assert_eq!(path, &format!("/w/{repo}/logs"));
+                }
+                other => panic!("unexpected init body: {other:?}"),
+            }
+
+            // --- run: every wrapper, guard leaf, and operand -------------------
+            match &svc.on_trigger[..] {
+                [Step::If {
+                    guard,
+                    body,
+                    else_body,
+                }, Step::Repeat { body: repeat, .. }, Step::InParallel { body: parallel }, Step::InEnv {
+                    bindings,
+                    body: env_body,
+                }, Step::InSandbox {
+                    name: box_name,
+                    body: box_body,
+                }, Step::InWorktree {
+                    rev,
+                    body: tree_body,
+                }, Step::AfkdLifecycle { target, .. }, Step::RunAgent { name, over }] => {
+                    // The guard leaf is reached through `subst_guard`.
+                    assert_eq!(
+                        *guard,
+                        Guard::Cmd(Box::new(Step::IsFile {
+                            path: format!("/w/{repo}/README.md")
+                        }))
+                    );
+                    assert_eq!(cmds(body), vec![format!("echo {note}")]);
+                    match &else_body[..] {
+                        [Step::Fail { reason, .. }] => assert_eq!(reason.as_deref(), Some(note)),
+                        other => panic!("unexpected else body: {other:?}"),
+                    }
+                    assert_eq!(
+                        repeat[..],
+                        [Step::PathExists {
+                            path: format!("/w/{repo}")
+                        }]
+                    );
+                    match &parallel[..] {
+                        [Step::IsDir { path }, Step::DeleteFile { path: tmp, .. }] => {
+                            assert_eq!(path, &format!("/w/{repo}"));
+                            assert_eq!(tmp, &format!("/w/{repo}/tmp"));
+                        }
+                        other => panic!("unexpected in_parallel body: {other:?}"),
+                    }
+                    assert_eq!(bindings[0].value, note);
+                    match &env_body[..] {
+                        [Step::DeleteDir { path, .. }] => {
+                            assert_eq!(path, &format!("/w/{repo}/old"))
+                        }
+                        other => panic!("unexpected in_env body: {other:?}"),
+                    }
+                    assert_eq!(box_name, &format!("{repo}-box"));
+                    assert_eq!(cmds(box_body), vec![format!("in box {note}")]);
+                    assert_eq!(rev, &format!("{repo}-branch"));
+                    assert_eq!(cmds(tree_body), vec![format!("in tree {note}")]);
+                    assert_eq!(*target, LifecycleTarget::Named(format!("{repo}-sibling")));
+                    // The documented boundary: a `run_agent` **name** is left verbatim
+                    // for the interpreter, while its prompt/settings/skills substitute.
+                    assert_eq!(name, "@{repo}-bot");
+                    assert_eq!(over.prompt, Prompt::Inline(note.to_string()));
+                    assert_eq!(over.worker.opt_scalar("model"), Some(icon));
+                    assert_eq!(over.skills.as_deref(), Some(&[format!("{repo}/lint")][..]));
+                }
+                other => panic!("unexpected run body: {other:?}"),
+            }
+
+            // --- cleanup -------------------------------------------------------
+            assert_eq!(cmds(&svc.cleanup), vec![format!("cleanup {note}")]);
+        }
+    }
+
     // --- §8/§13 templated name, sibling suffix, afkd_trigger target ------------
 
     #[test]

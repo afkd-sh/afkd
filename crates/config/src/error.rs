@@ -2516,4 +2516,601 @@ mod tests {
         assert!(!err.card_message().contains("line 9"));
         assert_eq!(err.card_message(), "commas aren't used here");
     }
+
+    // --- the whole catalogue, walked -------------------------------------------
+
+    /// The variant name of a fault, as the specimen-coverage check's identity.
+    ///
+    /// The match is **exhaustive on purpose**: a new [`ConfigError`] variant fails to
+    /// compile here, and its author then adds an arm **and** a specimen to
+    /// [`specimens`] below (the count assert alone cannot catch a missing specimen,
+    /// only a removed one).
+    fn tag(error: &ConfigError) -> &'static str {
+        match error {
+            ConfigError::ReadMainConfig { .. } => "ReadMainConfig",
+            ConfigError::ReadInclude { .. } => "ReadInclude",
+            ConfigError::UnclosedBlock { .. } => "UnclosedBlock",
+            ConfigError::UnexpectedBrace { .. } => "UnexpectedBrace",
+            ConfigError::UnexpectedTopLevel { .. } => "UnexpectedTopLevel",
+            ConfigError::RemovedDirective { .. } => "RemovedDirective",
+            ConfigError::UnknownDefinitionKind { .. } => "UnknownDefinitionKind",
+            ConfigError::UnknownStep { .. } => "UnknownStep",
+            ConfigError::UnknownProperty { .. } => "UnknownProperty",
+            ConfigError::StrayComma { .. } => "StrayComma",
+            ConfigError::MissingSeparator { .. } => "MissingSeparator",
+            ConfigError::NestingTooDeep { .. } => "NestingTooDeep",
+            ConfigError::ServiceWithoutTrigger { .. } => "ServiceWithoutTrigger",
+            ConfigError::IncludeCycle { .. } => "IncludeCycle",
+            ConfigError::IncludeTooDeep { .. } => "IncludeTooDeep",
+            ConfigError::DuplicateBlock { .. } => "DuplicateBlock",
+            ConfigError::DuplicateDefinition { .. } => "DuplicateDefinition",
+            ConfigError::UnknownKind { .. } => "UnknownKind",
+            ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
+            ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
+            ConfigError::RelativeSandboxPath { .. } => "RelativeSandboxPath",
+            ConfigError::RelativeServiceWorkDir { .. } => "RelativeServiceWorkDir",
+            ConfigError::BreakEscapesParallel { .. } => "BreakEscapesParallel",
+            ConfigError::BadEnvName { .. } => "BadEnvName",
+            ConfigError::DuplicateEnvKey { .. } => "DuplicateEnvKey",
+            ConfigError::InvalidStepProp { .. } => "InvalidStepProp",
+            ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
+            ConfigError::InvalidInstances { .. } => "InvalidInstances",
+            ConfigError::InvalidIcon { .. } => "InvalidIcon",
+            ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
+            ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
+            ConfigError::GuardBagInCompound { .. } => "GuardBagInCompound",
+            ConfigError::UnclosedGuardParen { .. } => "UnclosedGuardParen",
+            ConfigError::DuplicateRunsDir { .. } => "DuplicateRunsDir",
+            ConfigError::DuplicateBind { .. } => "DuplicateBind",
+            ConfigError::DuplicateTop { .. } => "DuplicateTop",
+            ConfigError::InvalidSetting { .. } => "InvalidSetting",
+            ConfigError::MissingRequiredBlock { .. } => "MissingRequiredBlock",
+            ConfigError::EmptySandbox { .. } => "EmptySandbox",
+            ConfigError::DuplicateConst { .. } => "DuplicateConst",
+            ConfigError::UndefinedConst { .. } => "UndefinedConst",
+            ConfigError::UndefinedEnv { .. } => "UndefinedEnv",
+            ConfigError::ConstCycle { .. } => "ConstCycle",
+            ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
+            ConfigError::ConstReferencedBeforeDeclared { .. } => "ConstReferencedBeforeDeclared",
+            ConfigError::ConstMissingValue { .. } => "ConstMissingValue",
+            ConfigError::MalformedName { .. } => "MalformedName",
+            ConfigError::MapEmpty { .. } => "MapEmpty",
+            ConfigError::MapEntryMissingValue { .. } => "MapEntryMissingValue",
+            ConfigError::DuplicateMapKey { .. } => "DuplicateMapKey",
+            ConfigError::DuplicateMap { .. } => "DuplicateMap",
+            ConfigError::UndefinedForeachMap { .. } => "UndefinedForeachMap",
+            ConfigError::UndefinedMapKey { .. } => "UndefinedMapKey",
+            ConfigError::ForeachArityMismatch { .. } => "ForeachArityMismatch",
+            ConfigError::LoopVarShadowsConst { .. } => "LoopVarShadowsConst",
+            ConfigError::MapUsedBeforeDeclared { .. } => "MapUsedBeforeDeclared",
+            ConfigError::ForeachBodyNotDefinition { .. } => "ForeachBodyNotDefinition",
+            ConfigError::ForEachMissingIn { .. } => "ForEachMissingIn",
+            ConfigError::BreakBindsForeach { .. } => "BreakBindsForeach",
+            ConfigError::ForeachNested { .. } => "ForeachNested",
+            ConfigError::MissingLifecycleOperand { .. } => "MissingLifecycleOperand",
+            ConfigError::UnknownService { .. } => "UnknownService",
+            ConfigError::UnknownNamespace { .. } => "UnknownNamespace",
+            ConfigError::SelfStartNotAllowed { .. } => "SelfStartNotAllowed",
+            ConfigError::SelfWaitNotAllowed { .. } => "SelfWaitNotAllowed",
+            ConfigError::TimeoutWithoutWait { .. } => "TimeoutWithoutWait",
+            ConfigError::KeyUnknownScope { .. } => "KeyUnknownScope",
+            ConfigError::KeyUnknownAction { .. } => "KeyUnknownAction",
+            ConfigError::KeyUnknownToken { .. } => "KeyUnknownToken",
+            ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
+            ConfigError::KeyCollision { .. } => "KeyCollision",
+        }
+    }
+
+    /// The number of [`ConfigError`] variants [`specimens`] must witness.
+    const VARIANT_COUNT: usize = 71;
+
+    /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
+    /// [`Finding`](crate::Finding) renders their location as the bare path.
+    const PATH_LOCATED: [&str; 4] = [
+        "ReadMainConfig",
+        "ReadInclude",
+        "IncludeCycle",
+        "IncludeTooDeep",
+    ];
+
+    /// One specimen per [`ConfigError`] variant, plus a second (or third) wherever an
+    /// arm **branches internally** and words each branch differently: the `include`
+    /// half of `UnexpectedTopLevel`, each [`IconFault`] and [`GuardLead`],
+    /// `InvalidStepProp`'s duration/boolean/other kinds, `MissingRequiredBlock`'s
+    /// `worker` special case, and every suggestion-carrying variant both with and
+    /// without a candidate.
+    ///
+    /// The data is realistic rather than `foo`/`bar` — a nested include path, a
+    /// non-ASCII service name, values carrying spaces — so a wording that mangles its
+    /// operand shows up in the assertions below.
+    fn specimens() -> Vec<ConfigError> {
+        let conf = || PathBuf::from("conf.d/services/媒体-ingest.conf");
+        vec![
+            ConfigError::ReadMainConfig {
+                path: "/home/ops/.afkd/afkd.conf".into(),
+            },
+            ConfigError::ReadInclude {
+                path: conf(),
+                line: 12,
+            },
+            ConfigError::UnclosedBlock { line: 12 },
+            ConfigError::UnexpectedBrace { line: 12 },
+            ConfigError::UnexpectedTopLevel {
+                word: "include".into(),
+                line: 3,
+            },
+            ConfigError::UnexpectedTopLevel {
+                word: "媒体".into(),
+                line: 3,
+            },
+            ConfigError::RemovedDirective {
+                word: "worktree".into(),
+                line: 4,
+            },
+            ConfigError::UnknownDefinitionKind {
+                word: "servce".into(),
+                line: 5,
+                suggestion: Some("service".into()),
+            },
+            ConfigError::UnknownDefinitionKind {
+                word: "媒体".into(),
+                line: 5,
+                suggestion: None,
+            },
+            ConfigError::UnknownStep {
+                word: "run_agnet".into(),
+                line: 6,
+                owner: "service `媒体-ingest`".into(),
+                suggestion: Some("run_agent".into()),
+            },
+            ConfigError::UnknownStep {
+                word: "媒体".into(),
+                line: 6,
+                owner: "workflow `nightly deploy`".into(),
+                suggestion: None,
+            },
+            ConfigError::UnknownProperty {
+                key: "timeut".into(),
+                line: 7,
+                context: "run_cmd".into(),
+                suggestion: Some("timeout".into()),
+            },
+            ConfigError::UnknownProperty {
+                key: "媒体".into(),
+                line: 7,
+                context: "service".into(),
+                suggestion: None,
+            },
+            ConfigError::StrayComma { line: 8 },
+            ConfigError::MissingSeparator { line: 8 },
+            ConfigError::NestingTooDeep { line: 9, limit: 8 },
+            ConfigError::ServiceWithoutTrigger {
+                name: "媒体-ingest".into(),
+                line: 10,
+            },
+            ConfigError::IncludeCycle {
+                chain: vec![conf(), "conf.d/shared.conf".into(), conf()],
+            },
+            ConfigError::IncludeTooDeep {
+                path: conf(),
+                limit: 8,
+            },
+            ConfigError::DuplicateBlock {
+                keyword: "trigger".into(),
+                owner: "service".into(),
+                name: "媒体-ingest".into(),
+                first_line: 11,
+                second_line: 19,
+            },
+            ConfigError::DuplicateDefinition {
+                name: "媒体-ingest".into(),
+                first_line: 11,
+                second_line: 19,
+            },
+            ConfigError::UnknownKind {
+                role: "trigger".into(),
+                kind: "intreval".into(),
+                line: 12,
+                suggestion: Some("interval".into()),
+            },
+            ConfigError::UnknownKind {
+                role: "worker".into(),
+                kind: "媒体".into(),
+                line: 12,
+                suggestion: None,
+            },
+            ConfigError::WorkerKindAtCallSite { line: 13 },
+            ConfigError::UnknownSandbox {
+                name: "lockd".into(),
+                line: 14,
+                suggestion: Some("locked".into()),
+            },
+            ConfigError::UnknownSandbox {
+                name: "媒体".into(),
+                line: 14,
+                suggestion: None,
+            },
+            ConfigError::RelativeSandboxPath {
+                sandbox: "locked".into(),
+                key: "read_only".into(),
+                path: "../shared media".into(),
+                line: 15,
+            },
+            ConfigError::RelativeServiceWorkDir {
+                service: "媒体-ingest".into(),
+                path: "./work dir".into(),
+                line: 16,
+            },
+            ConfigError::BreakEscapesParallel { line: 17 },
+            ConfigError::BadEnvName {
+                name: "MEDIA ROOT".into(),
+                line: 18,
+            },
+            // The empty-name branch: `env { = "v" }` words itself differently.
+            ConfigError::BadEnvName {
+                name: String::new(),
+                line: 18,
+            },
+            ConfigError::DuplicateEnvKey {
+                name: "MEDIA_ROOT".into(),
+                line: 18,
+            },
+            ConfigError::InvalidStepProp {
+                step: "run_cmd",
+                prop: "timeout".into(),
+                value: "30 x".into(),
+                expected: "duration".into(),
+                line: 19,
+            },
+            ConfigError::InvalidStepProp {
+                step: "run_cmd",
+                prop: "detached".into(),
+                value: "媒体".into(),
+                expected: "boolean".into(),
+                line: 19,
+            },
+            ConfigError::InvalidStepProp {
+                step: "delete_dir",
+                prop: "recurse".into(),
+                value: "媒体".into(),
+                expected: "flag".into(),
+                line: 19,
+            },
+            ConfigError::InvalidServiceProp {
+                prop: "autostart",
+                value: "maybe not".into(),
+                line: 20,
+            },
+            ConfigError::InvalidInstances {
+                value: "many".into(),
+                line: 21,
+            },
+            ConfigError::InvalidIcon {
+                value: "a\tb".into(),
+                fault: IconFault::ControlChar,
+                line: 22,
+            },
+            ConfigError::InvalidIcon {
+                value: String::new(),
+                fault: IconFault::ZeroWidth,
+                line: 22,
+            },
+            ConfigError::InvalidIcon {
+                value: "媒体📝".into(),
+                fault: IconFault::TooWide,
+                line: 22,
+            },
+            ConfigError::MutuallyExclusiveProps {
+                step: "run_cmd",
+                a: "timeout",
+                b: "detached",
+                line: 23,
+            },
+            ConfigError::GuardNotCommand {
+                lead: GuardLead::Word,
+                found: "is_fil".into(),
+                line: 24,
+                suggestion: Some("is_file".into()),
+            },
+            ConfigError::GuardNotCommand {
+                lead: GuardLead::Word,
+                found: "媒体".into(),
+                line: 24,
+                suggestion: None,
+            },
+            ConfigError::GuardNotCommand {
+                lead: GuardLead::Str,
+                found: "\"test -f p\"".into(),
+                line: 24,
+                suggestion: None,
+            },
+            ConfigError::GuardNotCommand {
+                lead: GuardLead::Other,
+                found: "end of input".into(),
+                line: 24,
+                suggestion: None,
+            },
+            ConfigError::GuardBagInCompound { line: 25 },
+            ConfigError::UnclosedGuardParen { line: 25 },
+            ConfigError::DuplicateRunsDir {
+                first_line: 1,
+                second_line: 26,
+            },
+            ConfigError::DuplicateBind {
+                first_line: 1,
+                second_line: 26,
+            },
+            ConfigError::DuplicateTop {
+                first_line: 1,
+                second_line: 26,
+            },
+            ConfigError::InvalidSetting {
+                kind: "interval".into(),
+                key: "every".into(),
+                line: 27,
+                problem: "`1 hour` is not a duration; did you mean `1h`?".into(),
+            },
+            ConfigError::MissingRequiredBlock {
+                owner: "agent".into(),
+                name: "媒体-bot".into(),
+                block: "worker",
+                line: 28,
+            },
+            ConfigError::MissingRequiredBlock {
+                owner: "service".into(),
+                name: "媒体-ingest".into(),
+                block: "run",
+                line: 28,
+            },
+            ConfigError::EmptySandbox {
+                name: "locked".into(),
+                line: 29,
+            },
+            ConfigError::DuplicateConst {
+                name: "POLL_INTERVAL".into(),
+                first_line: 2,
+                second_line: 30,
+            },
+            ConfigError::UndefinedConst {
+                name: "POLL_INTERVAI".into(),
+                line: 31,
+                suggestion: Some("POLL_INTERVAL".into()),
+            },
+            ConfigError::UndefinedConst {
+                name: "媒体".into(),
+                line: 31,
+                suggestion: None,
+            },
+            ConfigError::UndefinedEnv {
+                name: "MEDIA_ROOT".into(),
+                line: 32,
+            },
+            ConfigError::ConstCycle {
+                names: vec![
+                    "POLL_INTERVAL".into(),
+                    "BASE".into(),
+                    "POLL_INTERVAL".into(),
+                ],
+                line: 33,
+            },
+            ConfigError::ConstNotScalar {
+                name: "SKILL_LIST".into(),
+                line: 34,
+            },
+            ConfigError::ConstReferencedBeforeDeclared {
+                name: "POLL_INTERVAL".into(),
+                line: 35,
+            },
+            ConfigError::ConstMissingValue {
+                name: "POLL_INTERVAL".into(),
+                line: 36,
+            },
+            ConfigError::MalformedName {
+                name: "ops::".into(),
+                line: 37,
+            },
+            ConfigError::MapEmpty {
+                name: "repos".into(),
+                line: 38,
+            },
+            ConfigError::MapEntryMissingValue {
+                map: "repos".into(),
+                key: "媒体".into(),
+                line: 39,
+            },
+            ConfigError::DuplicateMapKey {
+                map: "repos".into(),
+                key: "媒体".into(),
+                first_line: 39,
+                second_line: 41,
+            },
+            ConfigError::DuplicateMap {
+                name: "repos".into(),
+                first_line: 38,
+                second_line: 44,
+            },
+            ConfigError::UndefinedForeachMap {
+                name: "repo".into(),
+                line: 45,
+                suggestion: Some("repos".into()),
+            },
+            ConfigError::UndefinedForeachMap {
+                name: "媒体".into(),
+                line: 45,
+                suggestion: None,
+            },
+            ConfigError::UndefinedMapKey {
+                map: "repos".into(),
+                key: "blg".into(),
+                line: 46,
+                suggestion: Some("blog".into()),
+            },
+            ConfigError::UndefinedMapKey {
+                map: "repos".into(),
+                key: "媒体".into(),
+                line: 46,
+                suggestion: None,
+            },
+            ConfigError::ForeachArityMismatch {
+                map: "repos".into(),
+                key: "媒体".into(),
+                expected: 3,
+                found: 2,
+                line: 47,
+            },
+            ConfigError::LoopVarShadowsConst {
+                var: "POLL_INTERVAL".into(),
+                line: 48,
+            },
+            ConfigError::MapUsedBeforeDeclared {
+                name: "repos".into(),
+                line: 49,
+            },
+            ConfigError::ForeachBodyNotDefinition { line: 50 },
+            ConfigError::ForEachMissingIn { line: 50 },
+            ConfigError::BreakBindsForeach { line: 51 },
+            ConfigError::ForeachNested { line: 52 },
+            ConfigError::MissingLifecycleOperand {
+                step: "afkd_restart",
+                line: 53,
+                suggestion: Some("afkd_reload".into()),
+            },
+            ConfigError::MissingLifecycleOperand {
+                step: "afkd_stop",
+                line: 53,
+                suggestion: None,
+            },
+            ConfigError::UnknownService {
+                name: "媒体-ingst".into(),
+                line: 54,
+                suggestion: Some("媒体-ingest".into()),
+            },
+            ConfigError::UnknownService {
+                name: "媒体".into(),
+                line: 54,
+                suggestion: None,
+            },
+            ConfigError::UnknownNamespace {
+                kind: "service",
+                name: "ingest".into(),
+                namespace: "op".into(),
+                line: 55,
+                suggestion: Some("ops".into()),
+            },
+            ConfigError::UnknownNamespace {
+                kind: "agent",
+                name: "媒体".into(),
+                namespace: "媒体".into(),
+                line: 55,
+                suggestion: None,
+            },
+            ConfigError::SelfStartNotAllowed { line: 56 },
+            ConfigError::SelfWaitNotAllowed {
+                step: "afkd_restart",
+                line: 57,
+            },
+            ConfigError::TimeoutWithoutWait {
+                step: "afkd_stop",
+                line: 58,
+            },
+            ConfigError::KeyUnknownScope {
+                scope: "overvew".into(),
+                line: 59,
+            },
+            ConfigError::KeyUnknownAction {
+                scope: "overview".into(),
+                action: "service_frie".into(),
+                line: 60,
+            },
+            ConfigError::KeyUnknownToken {
+                token: "媒体".into(),
+                line: 61,
+            },
+            ConfigError::KeySequenceUnsupported {
+                atom: "g g".into(),
+                line: 62,
+            },
+            ConfigError::KeyCollision {
+                key: "ctrl-r".into(),
+                first: "reload".into(),
+                second: "service_restart".into(),
+                scope: "global".into(),
+                line: 63,
+            },
+        ]
+    }
+
+    /// The catalogue-wide wording contract, walked over **every** variant rather than
+    /// sampled: the four pinned-by-example tests above (`card_message_and_fix_note_are_pinned`,
+    /// `card_message_omits_the_line_that_display_carries`,
+    /// `line_is_none_for_the_path_located_variants`, `const_faults_are_pinned`) each
+    /// prove one of these invariants for one variant; this proves all of them for all
+    /// of them.
+    ///
+    /// It deliberately does **not** assert that `fix_note` is non-empty:
+    /// `IncludeTooDeep`, `InvalidSetting` (whose provider hint is already folded into
+    /// `problem`), a suggestion-less `UndefinedConst` and `InvalidStepProp`'s other
+    /// kinds return `String::new()` **by design**, and the renderer then omits the
+    /// `→` column. The exact wording of each variant stays the sampled tests' job.
+    #[test]
+    fn every_error_variant_words_its_card_and_fix_to_the_catalogue_contract() {
+        let mut seen = std::collections::BTreeSet::new();
+        for error in specimens() {
+            let tag = tag(&error);
+            seen.insert(tag);
+
+            // 1. The card body is one trimmed, non-empty line — it is a column in an
+            //    aligned card, so a newline or an edge space breaks the layout.
+            let card = error.card_message();
+            assert!(!card.is_empty(), "{tag}: empty card message");
+            assert_eq!(card.trim(), card, "{tag}: card message is not trimmed");
+            assert!(
+                !card.contains('\n'),
+                "{tag}: multi-line card message: {card}"
+            );
+
+            // 2. The card body never carries the `(line N)` suffix `Display` owns —
+            //    the line lives in the card's own `file:line` column. The two-line
+            //    faults still word both lines ("(lines 3 and 7)", "(first line 3,
+            //    repeat line 7)"), which is a different, deliberate shape.
+            assert!(
+                !card.contains("(line "),
+                "{tag}: card message carries Display's line suffix: {card}"
+            );
+
+            // 3. Only the path-located variants locate without a line.
+            assert_eq!(
+                error.line().is_none(),
+                PATH_LOCATED.contains(&tag),
+                "{tag}: line() disagrees with the path-located set"
+            );
+
+            // 4. A carried suggestion always reaches the operator, whether the arm
+            //    returns it bare or folds it into a longer note.
+            if let Some(hint) = error.suggestion() {
+                let fix = error.fix_note();
+                assert!(
+                    fix.contains(&format!("did you mean `{hint}`?")),
+                    "{tag}: fix note drops the suggestion `{hint}`: {fix}"
+                );
+            }
+
+            // 5. A non-empty fix note is a single trimmed line, for the same reason
+            //    as the card body. (Empty is legal — see the doc comment.)
+            let fix = error.fix_note();
+            if !fix.is_empty() {
+                assert_eq!(fix.trim(), fix, "{tag}: fix note is not trimmed");
+                assert!(!fix.contains('\n'), "{tag}: multi-line fix note: {fix}");
+            }
+
+            // 6. The `Display` one-liner — the run-path banner's text — is never empty.
+            assert!(!error.to_string().is_empty(), "{tag}: empty Display");
+        }
+
+        assert_eq!(
+            seen.len(),
+            VARIANT_COUNT,
+            "every ConfigError variant needs a specimen in `specimens()`; witnessed: {seen:?}"
+        );
+    }
 }
