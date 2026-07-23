@@ -2976,6 +2976,561 @@ fn trello_set_description_rejects_missing_or_conflicting_desc_sources() {
     );
 }
 
+/// A house-style card title as the grooming agent actually writes them: a
+/// conventional-commit prefix, a wide emoji, an em dash, and the `&`/`?`/quote
+/// characters a query string would have to escape — the fixture both `set_name.py`
+/// body assertions read, so the "one shape per endpoint" claim is tested against
+/// the input that would break the other shape.
+const HOUSE_STYLE_TITLE: &str =
+    "feat(tui): the 🕸️ note names the operation — \"restart to adopt\" & not the key?";
+
+/// `set_name.py` PUTs the new `name` as a **JSON body**, with only the creds in the
+/// query string — the one-shape-per-endpoint rule its header documents, mirroring
+/// `set_description.py`. Asserted by decoding the captured body and comparing the
+/// title byte-for-byte (so the emoji/em-dash escaping round-trips), an *exact* query
+/// string, and the token appearing in neither stream.
+#[test]
+fn trello_set_name_puts_a_json_body_with_query_creds() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[HOUSE_STYLE_TITLE],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    let payload: serde_json::Value = serde_json::from_str(&put.body).expect("the PUT body is JSON");
+    assert_eq!(
+        payload["name"], HOUSE_STYLE_TITLE,
+        "the title arrives intact — emoji, em dash, quotes and all; body={}",
+        put.body
+    );
+    assert_eq!(
+        put.target, "/1/cards/CARD?key=k&token=supersecret",
+        "the query carries the creds and nothing else (no name on the request line)"
+    );
+    assert!(
+        stdout_of(&out).contains("renamed card CARD"),
+        "the rename is reported; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// A multi-kilobyte title PUTs successfully and arrives INTACT — the same HTTP 414
+/// regression lock `trello_set_description_large_desc_file_rides_the_body` holds for
+/// the description: the title in the body (asserted on a marker at its tail, so a
+/// truncated transfer fails) and provably not on the request line.
+#[test]
+fn trello_set_name_long_title_rides_the_body() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let title = format!(
+        "{HOUSE_STYLE_TITLE} {}END-OF-TITLE-MARKER",
+        "x".repeat(8_000)
+    );
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[&title],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", "END-OF-TITLE-MARKER"),
+        "the title's tail arrived, so the whole body did"
+    );
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("exactly one request was issued; captured=\n{captured:?}");
+    };
+    assert!(
+        !put.target.contains("name") && put.target.len() < 128,
+        "the title stays off the request line; target={}",
+        put.target
+    );
+}
+
+/// `set_name.py` honours `--card`, addressing the override rather than
+/// `$TRELLO_CARD_ID` — the account-wide-token blast radius the other helpers carry.
+#[test]
+fn trello_set_name_honours_card_override() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/OTHER", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[HOUSE_STYLE_TITLE, "--card", "OTHER"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("PUT", "/1/cards/OTHER"),
+        "the rename targeted the --card override"
+    );
+    assert!(
+        !forge.saw("PUT", "/1/cards/CARD"),
+        "the env card id was not used when --card overrides it"
+    );
+}
+
+/// The SKILL.md placeholder title is refused with exit 2 and no request, the way
+/// `create_card.py` refuses its own. The string below is copied from SKILL.md, so a
+/// doc/code drift fails here.
+#[test]
+fn trello_set_name_refuses_the_placeholder_title() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["<REPLACE WITH YOUR NEW TITLE>"],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "the placeholder title is refused; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        forge.captured().is_empty(),
+        "the placeholder never reaches the board; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// The title is a required positional: no args fails (argparse, exit 2) before any
+/// network — the argparse-rejection case of the description template.
+#[test]
+fn trello_set_name_requires_a_title() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a title is required");
+    assert!(
+        forge.captured().is_empty(),
+        "the missing title never reaches the network; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// A non-2xx from the board exits non-zero, prints no success line, and never
+/// echoes the token (mirrors `trello_create_card_non_2xx_fails`).
+#[test]
+fn trello_set_name_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("PUT", "/1/cards/CARD", 401, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/set_name.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[HOUSE_STYLE_TITLE],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 401 must fail the rename");
+    assert!(
+        stderr_of(&out).contains("CARD"),
+        "the error names the card; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("renamed card"),
+        "no success line on a failed rename; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// `move_card.py <LIST-ID>` PUTs `idList` (plus the `top` default `pos`) as a JSON
+/// body with only the creds in the query — the same one-shape-per-endpoint rule
+/// `set_name.py` follows. A positional id needs no board read, so the move is
+/// *exactly one* request.
+#[test]
+fn trello_move_card_by_list_id_puts_idlist() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L9"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("a list id needs no board read, so exactly one request; captured=\n{captured:?}");
+    };
+    assert!(
+        put.body.contains(r#""idList": "L9""#) && put.body.contains(r#""pos": "top""#),
+        "the target list and the `top` default travel in the JSON body; body={}",
+        put.body
+    );
+    assert_eq!(
+        put.target, "/1/cards/CARD?key=k&token=supersecret",
+        "the query carries the creds and nothing else (no idList on the request line)"
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// `move_card.py --name Backlog` reads the card's own `idBoard`, resolves the name
+/// against that board's lists, and PUTs the resolved id. The board fixture is
+/// adversarial: a `Backlog (old)` decoy the target is a prefix of, and a wide
+/// CJK/emoji list name — so a prefix, substring, or case-folded match resolves the
+/// wrong list and reds here.
+#[test]
+fn trello_move_card_by_name_resolves_and_moves() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID"}"#)
+        .get(
+            "/1/boards/BID/lists",
+            r#"[{"id":"L1","name":"Backlog (old)"},
+                {"id":"L2","name":"📋 バックログ"},
+                {"id":"L9","name":"Backlog"},
+                {"id":"L3","name":"backlog"}]"#,
+        )
+        .put("/1/cards/CARD", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+            // The board a --name resolves against comes from the CARD, never from
+            // this: a wrong board here must not reach the wire.
+            ("TRELLO_BOARD_ID", "WRONG-BOARD"),
+        ],
+        &["--name", "Backlog"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("GET", "/1/boards/BID/lists") && !forge.saw("GET", "/1/boards/WRONG-BOARD"),
+        "the name resolved against the card's own board; captured=\n{:?}",
+        forge.captured()
+    );
+    let put = forge
+        .captured()
+        .into_iter()
+        .find(|c| c.method == "PUT")
+        .expect("the PUT request was captured");
+    let payload: serde_json::Value = serde_json::from_str(&put.body).expect("the PUT body is JSON");
+    assert_eq!(
+        payload["idList"], "L9",
+        "--name Backlog resolved to the exact match, not a prefix or a case fold; body={}",
+        put.body
+    );
+}
+
+/// `--pos bottom` is honoured and rides the body — the override of the `top` default
+/// asserted by `trello_move_card_by_list_id_puts_idlist`.
+#[test]
+fn trello_move_card_pos_bottom_rides_the_body() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L9", "--pos", "bottom"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", r#""pos": "bottom""#),
+        "the --pos override travels in the JSON body; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// A `--name` that matches no list on the board, and one that matches two (Trello
+/// permits duplicate list names), each error non-zero and move nothing.
+#[test]
+fn trello_move_card_unknown_and_ambiguous_names_fail() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .get("/1/cards/CARD", r#"{"idBoard":"BID"}"#)
+        .get(
+            "/1/boards/BID/lists",
+            r#"[{"id":"L1","name":"Doing"},
+                {"id":"L2","name":"Doing"},
+                {"id":"L9","name":"Backlog"}]"#,
+        )
+        .put("/1/cards/CARD", "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+        ("TRELLO_CARD_ID", "CARD"),
+    ];
+
+    let unknown = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &env,
+        &["--name", "ghost"],
+    );
+    assert_ne!(unknown.status.code(), Some(0), "an unknown name must fail");
+    assert!(
+        stderr_of(&unknown).contains("ghost"),
+        "the error names the unknown list; stderr=\n{}",
+        stderr_of(&unknown)
+    );
+
+    let ambiguous = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &env,
+        &["--name", "Doing"],
+    );
+    assert_ne!(
+        ambiguous.status.code(),
+        Some(0),
+        "a name matching two lists must fail rather than guess"
+    );
+    assert!(
+        stderr_of(&ambiguous).contains("ambiguous"),
+        "the error says why; stderr=\n{}",
+        stderr_of(&ambiguous)
+    );
+    assert!(
+        !forge.saw("PUT", "/1/cards/CARD"),
+        "an unresolved name issues no move; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// `move_card.py` honours `--card`, and takes exactly one target selector: neither
+/// a list id nor `--name`, or both at once, fails with exit 2 before any network.
+#[test]
+fn trello_move_card_honours_card_override_and_requires_one_target() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/OTHER", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let env = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+        ("TRELLO_CARD_ID", "CARD"),
+    ];
+
+    let out = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &env,
+        &["L9", "--card", "OTHER"],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw("PUT", "/1/cards/OTHER"),
+        "the move targeted the --card override"
+    );
+    assert!(
+        !forge.saw("PUT", "/1/cards/CARD"),
+        "the env card id was not used when --card overrides it"
+    );
+
+    let neither = run_skill("trello/move_card.py", bin.path(), &env, &[]);
+    assert_eq!(
+        neither.status.code(),
+        Some(2),
+        "a target list is required; stderr=\n{}",
+        stderr_of(&neither)
+    );
+    let both = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &env,
+        &["L9", "--name", "Backlog"],
+    );
+    assert_eq!(
+        both.status.code(),
+        Some(2),
+        "a list id and --name are mutually exclusive; stderr=\n{}",
+        stderr_of(&both)
+    );
+    assert_eq!(
+        forge.captured().len(),
+        1,
+        "only the override run reached the network; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// A non-2xx on the move exits non-zero, prints no success line, and never echoes
+/// the token (mirrors `trello_set_name_non_2xx_fails`).
+#[test]
+fn trello_move_card_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("PUT", "/1/cards/CARD", 400, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/move_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["L9"],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 400 must fail the move");
+    assert!(
+        stderr_of(&out).contains("L9"),
+        "the error names the target list; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("moved card"),
+        "no success line on a failed move; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
 /// `list_checklists.py` GETs the card's checklists and prints each grouped — one
 /// line per item carrying the checkItemId and its `[x]`/`[ ]` state — asserted by
 /// both item ids and their states on stdout and the read request the loopback saw.

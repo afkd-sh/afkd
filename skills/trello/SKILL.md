@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Navigate and work the Trello card this run works on — read and post comments, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
+description: Navigate and work the Trello card this run works on — read and post comments, rewrite the card's title and description, move it to another list, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; rename a groomed card into house style and move it out of the column it was groomed in; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/set_name.py *), Bash(*/move_card.py *), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
 requires-executables: [python3]
 ---
 
@@ -57,6 +57,49 @@ Its flags:
 override can rewrite the description of **any** card the token reaches, and
 `set_description.py` overwrites the whole field — read first, splice, write back.
 The default (no flag) stays scoped to this run's card.
+
+## Rename the card
+
+When a groomed card's title no longer says what the card is, rewrite it —
+**substituting your real title** for the placeholder. Never run it with the
+placeholder text; the helper rejects it and exits non-zero.
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/set_name.py" "<REPLACE WITH YOUR NEW TITLE>"`
+
+`set_name.py` **replaces** the whole title — there is no append or edit-in-place —
+so pass the finished title you want the card to carry. Pass `--card ID` to rename a
+different card (overrides `$TRELLO_CARD_ID`).
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a `--card`
+override can rename **any** card the token reaches, and the old title is gone. The
+default (no flag) stays scoped to this run's card.
+
+## Move the card to another list
+
+When you are done with the card in the column it lives in — a groomed card leaving
+grooming, say — move it. Get the target list's id from `list_lists.py` (see
+"Navigate the board"):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/move_card.py" "<LIST-ID>"`
+
+or address the list by name instead of id (resolved against this card's own board):
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/move_card.py" --name "Backlog"`
+
+Take exactly one of a list id or `--name`; a `--name` that matches no list on the
+board — or more than one, which Trello permits — errors non-zero and moves nothing
+(use the id). Optional flags:
+
+- `--pos top|bottom` — where in the target list the card lands (default `top`,
+  matching where a service's own `move_to` puts a card).
+- `--card ID` — move a different card (overrides `$TRELLO_CARD_ID`).
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a `--card`
+override can move **any** card the token reaches, and a list id can address **any**
+list on **any** board the token can. Sharper still: moving a card **into** the list
+the afkd trello trigger picks from (`pick_from`) **enqueues autonomous work for afkd
+itself**, exactly as creating one there does. The helper never learns `pick_from`
+and cannot enforce this — you are the guardrail.
 
 ## File a new card
 
