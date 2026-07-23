@@ -457,15 +457,15 @@ fn run_word_loads_a_config_named_run_and_faults() {
 fn no_args_loads_and_faults_on_a_broken_default() {
     // `afkd` LOADS the default config, so a malformed default faults through the
     // aligned findings card (exit 1) — proving the run path reaches load. The fault
-    // fires before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a lone
-    // top-level desync the strict `load` rejects even though the collecting `validate`
-    // pass recovers from it — `render::config_fault` renders it on the same card.)
+    // fires before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a
+    // top-level desync the up-front collecting pass records, so it renders through
+    // `main`'s report branch, on the same card `render::config_fault` would have used.)
     cmd_with_home(&home_with_config("gibberish } {"))
         .assert()
         .code(1)
         .stderr(predicate::str::contains("✗"))
         .stderr(predicate::str::contains(
-            "only agent/service/workflow/sandbox/include may appear here",
+            "only a definition or a top-level directive may appear here",
         ))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }

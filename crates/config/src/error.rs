@@ -5,8 +5,11 @@
 //! one-line message**; the CLI's presentation layer (`render`) adds banner
 //! styling on top of that message rather than re-phrasing the fault. So the
 //! facts of a fault are phrased here, once, and only the styling lives in the
-//! front-end. Loading reports the **first** problem it meets and stops; it does
-//! not accumulate.
+//! front-end. There are two loading surfaces:
+//! [`load`](crate::ConfigLoaderBuilder::load) reports the **first** problem it
+//! meets and stops, while
+//! [`load_collecting`](crate::ConfigLoaderBuilder::load_collecting) recovers and
+//! accumulates a [`Finding`](crate::Finding) per fault.
 //!
 //! Some "unknown keyword" faults also carry a **`suggestion`** — the nearest
 //! valid keyword for that context, when one is a plausible typo. The set of
@@ -1216,7 +1219,7 @@ impl ConfigError {
                 if word == "include" {
                     "include target must be quoted".to_string()
                 } else {
-                    "only agent/service/workflow/sandbox/include may appear here".to_string()
+                    "only a definition or a top-level directive may appear here".to_string()
                 }
             }
             ConfigError::RemovedDirective { word, .. } => {
@@ -1469,7 +1472,13 @@ impl ConfigError {
                 if word == "include" {
                     "use `include \"selfdev.conf\"`".to_string()
                 } else {
-                    String::new()
+                    // The definition half is derived from the grammar's table; the
+                    // directive half is `vocab::TOP_LEVEL_DIRECTIVES`, in that table's
+                    // order — diff the literal against it when the vocabulary grows.
+                    format!(
+                        "definitions: {}; directives: include, const, runs_dir, map, foreach, bind, top, keys",
+                        crate::grammar::DEFINITION_KINDS.join(", ")
+                    )
                 }
             }
             ConfigError::RemovedDirective { .. } => "remove the line".to_string(),
@@ -2075,6 +2084,49 @@ mod tests {
             }
             .line(),
             Some(20)
+        );
+    }
+
+    /// An unexpected top-level word names the whole legal vocabulary, not the closed
+    /// five-spelling set the grammar long ago outgrew: the body states the category and
+    /// the fix cell enumerates every definition kind and top-level directive. The
+    /// `include` special case (an unquoted target) still wins over both.
+    #[test]
+    fn an_unexpected_top_level_word_names_the_whole_vocabulary() {
+        let fault = |word: &str| ConfigError::UnexpectedTopLevel {
+            word: word.into(),
+            line: 3,
+        };
+        let note = fault("gibberish").fix_note();
+        // Every definition kind, derived from the grammar's own table.
+        for kind in crate::grammar::DEFINITION_KINDS {
+            assert!(note.contains(kind), "`{kind}` missing from: {note}");
+        }
+        // Every top-level directive — `vocab::TOP_LEVEL_DIRECTIVES`, pinned here so a
+        // drift in either spelling is a red test rather than a lying error message.
+        for directive in [
+            "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys",
+        ] {
+            assert!(
+                note.contains(directive),
+                "`{directive}` missing from: {note}"
+            );
+        }
+        // The body is category-level: it must not re-enumerate (that is the fix cell's
+        // job) and above all must not name a *subset* as if it were the whole set.
+        let body = fault("gibberish").card_message();
+        assert_eq!(
+            body, "only a definition or a top-level directive may appear here",
+            "the body must not enumerate"
+        );
+        // The `include` arm still wins on both surfaces.
+        assert_eq!(
+            fault("include").card_message(),
+            "include target must be quoted"
+        );
+        assert_eq!(
+            fault("include").fix_note(),
+            "use `include \"selfdev.conf\"`"
         );
     }
 

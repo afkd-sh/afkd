@@ -538,8 +538,9 @@ fn subst_guard(guard: &mut Guard, binding: &Binding) {
 /// The `match` has **no wildcard**, mirroring [`crate::consts::walk_step`]: a step
 /// variant added later cannot be silently skipped — the compiler forces a decision.
 /// `RunAgent`'s `name` is left untouched (parity with the const walk's boundary): a
-/// templated agent reference is out of ADR-0061 §8's stated operand set, and would
-/// survive to a `validate` `UnknownAgent`.
+/// templated agent reference is out of ADR-0061 §8's stated operand set. `validate`
+/// checks no agent reference, so an unsubstituted name survives the load and is the
+/// interpreter's fault to report at run time.
 fn subst_step(step: &mut Step, binding: &Binding) {
     match step {
         Step::RunAgent { name: _, over } => {

@@ -1,16 +1,16 @@
 //! The configuration **warning** type: a non-fatal note a config load may carry.
 //!
-//! Mirrors [`crate::error`], but for faults that do **not** stop a load. Loading
-//! today reports the first *fault* and stops; a warning, by contrast, rides the
-//! `Ok` path — the config still loads and validates. Each variant carries the
+//! Mirrors [`crate::error`], but for faults that do **not** stop a load: whichever
+//! loading surface raised it — the first-fault
+//! [`load`](crate::ConfigLoaderBuilder::load) or the accumulating
+//! [`load_collecting`](crate::ConfigLoaderBuilder::load_collecting) — a warning rides
+//! the `Ok` path, and the config still loads and validates. Each variant carries the
 //! structured data a note is about, and the `Display` impl owns the **canonical
 //! one-line message**, exactly as [`ConfigError`](crate::ConfigError) phrases a
 //! fault once: presentation layers only print the `Display`, they never re-phrase
-//! it. The variants cover a sandbox scope that widens against its enclosing policy,
-//! an empty `workflow`, an unrecognized worker `model`, a `monthly` day-of-month
-//! that overshoots short months (ADR-0048), a `monthly` ordinal weekday that
-//! does the same (ADR-0054), and a `skills` name the compiled-in embed does not
-//! carry (ADR-0017 §5).
+//! it. The variants are legal-but-a-footgun spellings — a policy that cannot mean
+//! what it says, a definition that does nothing, a name the runtime will not find —
+//! each documented on itself; see [`ConfigWarning`] for the current set.
 
 use std::path::PathBuf;
 

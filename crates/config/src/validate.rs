@@ -5,7 +5,9 @@
 //! grammar deliberately does not — top-level name uniqueness, rejection of a
 //! repeated `worker`/`trigger` block, the "a service must have a trigger" rule,
 //! and rejection of unrecognized block properties — and lowers the result into a
-//! validated [`Config`]. It reports the **first** fault it meets.
+//! validated [`Config`]. [`validate`] reports the **first** fault it meets;
+//! [`validate_collecting`] instead accumulates every fault it can trust, as the
+//! `afkd validate` surface needs.
 //!
 //! TODO(phase-2): referential validation belongs here too — rejecting
 //! `run_workflow`/`run_agent` references to undefined names and `break` outside
@@ -231,6 +233,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     warnings.extend(collect_sandbox_widening_warnings(
         &raw.workflows,
         &services,
+        &service_namespaces,
         &raw.sandboxes,
     ));
     // ADR-0061 §5: a `map` named `env` shadows the environment namespace for
@@ -1369,14 +1372,29 @@ enum FsOuter {
 fn collect_sandbox_widening_warnings(
     workflows: &[Located<Workflow>],
     services: &[Located<Service>],
+    service_namespaces: &HashMap<String, String>,
     sandboxes: &[Sandbox],
 ) -> Vec<ConfigWarning> {
     let mut out = Vec::new();
     for wf in workflows {
         let mut stack: Vec<PolicySummary> = Vec::new();
-        walk_for_widening(&wf.item.steps, sandboxes, &mut stack, &mut out);
+        // Every reference resolves local-first to the owner's namespace, exactly as
+        // `reject_unknown_in_sandbox_refs` resolved it (ADR-0072 §3) — the lint must
+        // summarize the same policy the run will apply.
+        walk_for_widening(
+            &wf.item.steps,
+            &wf.item.namespace,
+            sandboxes,
+            &mut stack,
+            &mut out,
+        );
     }
     for svc in services {
+        // The lowered `Service` has no namespace field; read the owner's namespace
+        // captured off the raw services (`""` if somehow absent — a global scope).
+        let enclosing_ns = service_namespaces
+            .get(&svc.item.name)
+            .map_or("", String::as_str);
         let svc = &svc.item;
         // The service `sandbox NAME` property is strict sugar over an *outermost*
         // `in_sandbox NAME` around each lifecycle body (ADR-0015 §2), so it seeds the
@@ -1384,24 +1402,52 @@ fn collect_sandbox_widening_warnings(
         // then composes against it exactly as under a hand-written outer scope.
         let mut stack: Vec<PolicySummary> = Vec::new();
         if let Some(name) = &svc.sandbox {
-            if let Some(sb) = sandboxes.iter().find(|s| &s.name == name) {
+            if let Some(sb) = resolve_sandbox(name, enclosing_ns, sandboxes) {
                 stack.push(summarize_policy(sb));
             }
         }
         // The walk is push/pop-balanced, so the seeded scope survives across all
         // three bodies (the property confines init/run/cleanup alike).
-        walk_for_widening(&svc.init, sandboxes, &mut stack, &mut out);
-        walk_for_widening(&svc.on_trigger, sandboxes, &mut stack, &mut out);
-        walk_for_widening(&svc.cleanup, sandboxes, &mut stack, &mut out);
+        walk_for_widening(&svc.init, enclosing_ns, sandboxes, &mut stack, &mut out);
+        walk_for_widening(
+            &svc.on_trigger,
+            enclosing_ns,
+            sandboxes,
+            &mut stack,
+            &mut out,
+        );
+        walk_for_widening(&svc.cleanup, enclosing_ns, sandboxes, &mut stack, &mut out);
     }
     out
 }
 
-/// Walk `steps` with `stack` as the enclosing scopes (outermost first). At each
+/// Resolve a `sandbox`/`in_sandbox` NAME to its definition from inside a definition of
+/// namespace `enclosing_ns`, through the same [`resolve_name`] walk
+/// [`reject_unknown_sandbox_name`] rejects with — so the lint reads the policy the run
+/// will actually apply, and a namespaced config lints like its flat twin. `None` when
+/// the name resolves to nothing.
+fn resolve_sandbox<'a>(
+    name: &str,
+    enclosing_ns: &str,
+    sandboxes: &'a [Sandbox],
+) -> Option<&'a Sandbox> {
+    let defs: Vec<(&str, &str)> = sandboxes
+        .iter()
+        .map(|s| (s.name.as_str(), s.namespace.as_str()))
+        .collect();
+    match resolve_name(name, enclosing_ns, &defs) {
+        NameResolution::Found(full) => sandboxes.iter().find(|s| s.name == full),
+        NameResolution::UnknownName | NameResolution::UnknownNamespace { .. } => None,
+    }
+}
+
+/// Walk `steps` with `stack` as the enclosing scopes (outermost first), resolving each
+/// reference from `enclosing_ns` (the owner definition's namespace). At each
 /// `in_sandbox NAME`, compare the referenced policy against the composed enclosing
 /// meet, emit any widening warning, then push it and recurse (lexical nesting).
 fn walk_for_widening(
     steps: &[Step],
+    enclosing_ns: &str,
     sandboxes: &[Sandbox],
     stack: &mut Vec<PolicySummary>,
     out: &mut Vec<ConfigWarning>,
@@ -1410,28 +1456,31 @@ fn walk_for_widening(
         match step {
             Step::InSandbox { name, body } => {
                 // On the Ok path the name always resolves (`reject_unknown_in_sandbox_refs`
-                // ran first); recurse defensively if it somehow does not.
-                match sandboxes.iter().find(|s| &s.name == name) {
+                // ran first, through the same walk); recurse defensively if it somehow
+                // does not.
+                match resolve_sandbox(name, enclosing_ns, sandboxes) {
                     Some(sb) => {
                         let summary = summarize_policy(sb);
                         out.extend(detect_widening(&summary, stack));
                         stack.push(summary);
-                        walk_for_widening(body, sandboxes, stack, out);
+                        walk_for_widening(body, enclosing_ns, sandboxes, stack, out);
                         stack.pop();
                     }
-                    None => walk_for_widening(body, sandboxes, stack, out),
+                    None => walk_for_widening(body, enclosing_ns, sandboxes, stack, out),
                 }
             }
             Step::If {
                 body, else_body, ..
             } => {
-                walk_for_widening(body, sandboxes, stack, out);
-                walk_for_widening(else_body, sandboxes, stack, out);
+                walk_for_widening(body, enclosing_ns, sandboxes, stack, out);
+                walk_for_widening(else_body, enclosing_ns, sandboxes, stack, out);
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
             | Step::InEnv { body, .. }
-            | Step::InParallel { body } => walk_for_widening(body, sandboxes, stack, out),
+            | Step::InParallel { body } => {
+                walk_for_widening(body, enclosing_ns, sandboxes, stack, out)
+            }
             _ => {}
         }
     }
@@ -3108,6 +3157,82 @@ mod tests {
             }
             other => panic!("expected sandbox-widening, got {other:?}"),
         }
+    }
+
+    /// One config body in two spellings: flat, and with every **definition** qualified
+    /// into namespace `ns` while every **reference** stays a bare local name (ADR-0072
+    /// §3 resolves it local-first). `ns` empty renders the flat form. The two differ
+    /// only in the name literals, so the warnings they raise must match once the
+    /// `"{ns}::"` prefix is stripped — the shared fixture behind the parity assertion
+    /// below.
+    ///
+    /// Deliberately not a one-warning toy: three sandboxes covering all three widening
+    /// shapes (network, stricter-fs, disjoint-fs), reached from a workflow's nested
+    /// `in_sandbox` chain *and* from a service whose `sandbox` property seeds the
+    /// outermost scope across all three lifecycle bodies.
+    fn widening_fixture(ns: &str) -> String {
+        let q = |name: &str| {
+            if ns.is_empty() {
+                name.to_string()
+            } else {
+                format!("{ns}::{name}")
+            }
+        };
+        format!(
+            r#"
+            sandbox {strict} {{
+              network none
+              read_only "/srv/data"
+            }}
+            sandbox {loose} {{
+              network host
+              read_write "/srv/data"
+            }}
+            sandbox {elsewhere} {{
+              read_write "/var/tmp/scratch"
+            }}
+            workflow {deploy} {{
+              in_sandbox strict {{
+                in_sandbox loose {{ run_cmd "ship" }}
+                in_sandbox elsewhere {{ run_cmd "stage" }}
+              }}
+            }}
+            service {nightly} {{
+              trigger interval {{ }}
+              sandbox strict
+              init {{ in_sandbox elsewhere {{ run_cmd "warm" }} }}
+              run {{ in_sandbox loose {{ run_cmd "backup" }} }}
+              cleanup {{ in_sandbox elsewhere {{ run_cmd "sweep" }} }}
+            }}
+            "#,
+            strict = q("strict"),
+            loose = q("loose"),
+            elsewhere = q("elsewhere"),
+            deploy = q("deploy"),
+            nightly = q("nightly"),
+        )
+    }
+
+    #[test]
+    fn the_widening_lint_reads_namespaced_and_flat_configs_alike() {
+        // The lint resolves an `in_sandbox`/`sandbox` reference through the same walk
+        // `reject_unknown_in_sandbox_refs` does, so a namespaced config raises exactly
+        // the warnings its de-namespaced twin does. Before the fix the namespaced form
+        // resolved nothing (a flat `name ==` compare against qualified definitions) and
+        // silently lost every widening warning.
+        let render = |ns: &str| -> Vec<String> {
+            let (_, warnings) = load_with_warnings(&widening_fixture(ns)).expect("valid config");
+            warnings
+                .iter()
+                .map(|w| w.to_string().replace("ops::", ""))
+                .collect()
+        };
+        let flat = render("");
+        assert!(
+            flat.iter().filter(|w| w.contains("widens")).count() >= 3,
+            "the fixture must exercise every widening shape: {flat:?}"
+        );
+        assert_eq!(render("ops"), flat);
     }
 
     // --- break inside in_parallel (ADR-0009 §5/§11) ----------------------------

@@ -28,9 +28,9 @@ use crate::triggers::{
 
 /// The top-level directive spellings dispatched by `parse_top_level_item` that are
 /// *not* definition kinds: one keyword taking an operand rather than a `NAME { … }`
-/// body. `map` is a definition kind (`map NAME { … }`) and so lives in
-/// [`DEFINITION_KINDS`], but it is listed here too because it also reads as a
-/// directive — the union folds the duplicate away.
+/// body. `map` is spelled `map NAME { … }` but is not one of the four
+/// [`DEFINITION_KINDS`] (the kinds a `WORD NAME { … }` shape is matched against), so
+/// it is named here — this is its only table.
 const TOP_LEVEL_DIRECTIVES: &[&str] = &[
     "include", "const", "runs_dir", "map", "foreach", "bind", "top", "keys",
 ];

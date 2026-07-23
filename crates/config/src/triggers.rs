@@ -273,9 +273,13 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
     settings.reject_unknown(FSWATCH_KEYS)?;
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths", settings.block_line())?;
-    let debounce = match settings.opt_scalar("debounce") {
-        None => WatchConfig::DEFAULT_DEBOUNCE,
-        Some(_) => settings.duration("debounce")?,
+    // Presence, not shape: `opt_scalar` reads a list- or block-shaped `debounce` as
+    // absent, which would silently default a malformed value instead of faulting.
+    // Mirrors `settings.rs`'s `opt_u32`/`opt_duration_spec` idiom.
+    let debounce = if settings.has("debounce") {
+        settings.duration("debounce")?
+    } else {
+        WatchConfig::DEFAULT_DEBOUNCE
     };
     Ok(WatchConfig {
         paths,
@@ -387,11 +391,13 @@ fn parse_events(settings: &SettingsTree) -> Result<Vec<EventKindToken>, Settings
             "modify" => EventKindToken::Modify,
             "delete" => EventKindToken::Delete,
             other => {
-                let _ = EVENT_TOKENS; // documents the accepted set in one place
                 return Err(bad(
                     "events",
                     line,
-                    format!("`{other}` is not an event kind (create modify delete)"),
+                    format!(
+                        "`{other}` is not an event kind ({})",
+                        EVENT_TOKENS.join(" ")
+                    ),
                 ));
             }
         };
@@ -1441,6 +1447,40 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.key, "debounce");
         assert!(err.problem.contains("duration"), "{}", err.problem);
+    }
+
+    /// A `debounce` that is present but not a single scalar — a two-atom list
+    /// (`debounce 1s 2s`) or a block (`debounce { … }`) — is a fault, not a silent
+    /// fall-back to [`WatchConfig::DEFAULT_DEBOUNCE`]. The reader keys off *presence*,
+    /// so a shape it cannot read reaches `duration()`'s reject instead of reading as
+    /// absent.
+    #[test]
+    fn watch_rejects_a_debounce_that_is_present_but_not_a_scalar() {
+        let block = SettingsEntry {
+            key: "debounce".into(),
+            line: 5,
+            value: None,
+            block: Some(tree(vec![scalar("quiet", "1s")])),
+        };
+        for entry in [list("debounce", &["1s", "2s"]), block] {
+            let err = fswatch_config(&tree(vec![scalar("paths", "content"), entry])).unwrap_err();
+            assert_eq!(err.key, "debounce");
+            assert!(
+                err.problem.contains("single duration value"),
+                "{}",
+                err.problem
+            );
+        }
+        // The controls: a well-formed scalar still parses, and an absent key still
+        // takes the default — the reject is about the shape, not the key.
+        let cfg = fswatch_config(&tree(vec![
+            scalar("paths", "content"),
+            scalar("debounce", "1500ms"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.debounce, std::time::Duration::from_millis(1500));
+        let cfg = fswatch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
+        assert_eq!(cfg.debounce, WatchConfig::DEFAULT_DEBOUNCE);
     }
 
     #[test]

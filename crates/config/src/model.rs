@@ -49,9 +49,8 @@ pub struct Config {
     /// The process-wide TUI keymap (keybindings slice 1): the default keymap with
     /// every top-level `keys { … }` block lowered and merged onto it. Always present
     /// — an absent `keys` block leaves this the stock [`Keymap::default`] — so no
-    /// downstream consumer has to know the defaulting rule. **Built and exposed but
-    /// read by nothing this slice** (the TUI keeps its hardcoded bindings); dispatch
-    /// (slice 2) and display (slice 3) consume it.
+    /// downstream consumer has to know the defaulting rule. Consumed by the TUI's
+    /// key dispatch and by its help/footer legends.
     pub keymap: Keymap,
 }
 
@@ -295,15 +294,15 @@ pub enum Step {
         /// The service the verb acts on: the executing one, or a named one.
         target: LifecycleTarget,
         /// Whether the step blocks until the supervisor confirms the action
-        /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default.
-        ///
-        /// **This release ships the fire-and-forget half only.** The field is parsed
-        /// and modelled to the ADR's final shape so the wait card touches only
-        /// `validate` + the engine, but `validate` today rejects `wait true`
-        /// outright, and a `None` on a `Named` target fires-and-forgets rather than
-        /// applying §4's `wait = true` default.
+        /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default: a `Named`
+        /// target waits, a self-ish one does not. A `self` target that asks to
+        /// `wait true` is a validate-time fault — the terminal edge it would observe
+        /// is the join of the very thread waiting on it.
         wait: Option<bool>,
         /// The deadline bounding a blocking `wait` (ADR-0052 §4); `None` ⇒ unbounded.
+        /// With no wait to bound — an explicit `wait false`, or a self-ish target,
+        /// whose `wait` defaults `false` — a `timeout` is dead config, and `validate`
+        /// rejects it.
         timeout: Option<Duration>,
         /// Source line of the verb keyword (for the validate-time diagnostics).
         line: usize,
@@ -681,10 +680,8 @@ pub struct Service {
     /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
     /// new step kind).
     ///
-    /// Note: `init` is a newly added public `Service` field
-    /// (ADR-0012 Slice A). It is **parsed and stored only**; the supervisor wiring
-    /// that actually runs `init` before the drive loop (and gates the loop on its
-    /// success) is ADR-0012 Slice B — not yet executed by the engine.
+    /// The supervisor runs it before the drive loop and gates the loop on its
+    /// success (`engine`'s `run_service_lifecycle`, ADR-0012 Slice B).
     pub init: Vec<Step>,
     /// The body run **on each trigger fire** — the per-fire body. Declared with the
     /// preferred key `run` (deprecated alias: `on_trigger`, which still loads with a
@@ -707,10 +704,8 @@ pub struct Service {
     /// on absence (ADR-0033 §6). A fault inside `cleanup` is best-effort: logged,
     /// but it changes nothing after it (ADR-0012 §5).
     ///
-    /// Note: `cleanup` is a newly added public `Service` field
-    /// (ADR-0012 Slice A). It is **parsed and stored only**; the supervisor wiring
-    /// that runs it on every exit path (including graceful drain under the run
-    /// `StopToken`) is ADR-0012 Slices B/C — not yet executed by the engine.
+    /// The supervisor runs it on every exit path, including a graceful drain under
+    /// the run `StopToken` (`engine`'s `run_service_lifecycle`, ADR-0012 Slices B/C).
     pub cleanup: Vec<Step>,
     /// The dashboard **group** this service renders under: the bucket the collapsible
     /// tree view groups it into. Since ADR-0072 step 6 removed the `group` key, this
@@ -754,9 +749,9 @@ pub struct Sandbox {
     pub line: usize,
     /// The **actual source file** the sandbox was defined in, resolved through
     /// `include`s (stamped in [`crate::resolve`], like a deprecated-key warning's
-    /// `file`). `None` at parse time, filled at splice; per-file line numbers mean a
-    /// diagnostic pointing at a sandbox def (e.g. the widening warning) needs the
-    /// file to render a usable `path:line`.
+    /// `file`). An empty placeholder at parse time, filled at splice; per-file line
+    /// numbers mean a diagnostic pointing at a sandbox def (e.g. the widening
+    /// warning) needs the file to render a usable `path:line`.
     pub file: PathBuf,
     /// The confinement policy, opaque to the core and interpreted by the
     /// backend. Stored, never inspected — the core validates no policy key.

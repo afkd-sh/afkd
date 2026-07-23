@@ -225,9 +225,9 @@ fn doctor_mode(path: Option<String>) -> Result<Outcome> {
         eprintln!("{line}");
     }
     // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
-    // same rare collecting-vs-strict gap the run path guards (a lone top-level desync the
-    // collecting pass recovers from): render it through the same card, never the generic
-    // unexpected-error banner.
+    // same rare collecting-vs-strict gap the run path guards — a fault the collecting
+    // pass recovered from that the strict load raises: render it through the same card,
+    // never the generic unexpected-error banner.
     let readiness = match afkd_app::doctor(&path) {
         Ok(readiness) => readiness,
         Err(err) => {
@@ -291,8 +291,8 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // Validate + construct the whole config UP FRONT, before the supervisor starts, and
     // render any fault through the SAME aligned findings card `afkd validate` produces —
     // byte-for-byte identical, all findings source-ordered, exit 1. `validate_report` is
-    // the accumulating pass and a superset of `load`/`build_first`, so it also catches a
-    // bad vendor/trigger setting here (surfaced up front) rather than after the run has
+    // the accumulating pass, and it runs the wiring stage too, so it also catches a bad
+    // vendor/trigger setting here (surfaced up front) rather than after the run has
     // begun. A missing/unreadable main file is a *finding* on this same card, not the
     // pre-config banner (only the two pre-config faults above keep that banner).
     let report = afkd_app::validate_report(&path);
@@ -306,11 +306,11 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     for line in render::worker_warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
-    // A clean report almost always implies a clean `load` (validate ⊇ build). The one gap
-    // is a lone top-level desync the collecting pass's cascade guard recovers from but the
-    // strict `load` rejects: render THAT fault through the same card too (a single finding)
-    // so a config fault is never the generic unexpected-error banner. `load` also emits the
-    // config warnings once on the clean path.
+    // A clean report almost always implies a clean `load`, but the collecting pass is not
+    // a *provable* superset of the strict one: where it recovers, `load` may still reject.
+    // Render THAT fault through the same card too (a single finding) so a config fault is
+    // never the generic unexpected-error banner. `load` also emits the config warnings
+    // once on the clean path.
     let config = match afkd_app::load(&path) {
         Ok(config) => config,
         Err(err) => {

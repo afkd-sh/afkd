@@ -1,6 +1,10 @@
 //! The process-wide TUI keymap: the data model a top-level `keys { … }` block
 //! lowers onto, plus the merge/validate pass that builds it.
 //!
+//! A top-level `keys { … }` block *expresses* a keymap, and this module lowers it to
+//! a validated table exposed on the loaded [`Config`](crate::Config) — the table the
+//! TUI dispatches keys through and renders its help/footer legends from.
+//!
 //! The whole vocabulary is the [`DEFAULT_KEYS`] table: it is the stock keymap
 //! ([`Keymap::default`] parses it), the **legal action allowlist** (`(scope, action)`
 //! must appear in it), and the scope/sub-scope shape (a `keys { … }` block resolves

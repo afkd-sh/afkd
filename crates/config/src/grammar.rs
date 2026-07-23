@@ -566,8 +566,12 @@ pub(crate) fn parse_recovering(tokens: &[Token]) -> (ParsedFile, Vec<ConfigError
     )
 }
 
-/// Whether `word` opens a top-level definition — the sync point the panic-mode
-/// recovery resynchronizes a broken top-level statement to.
+/// Whether `word` is a top-level **sync point** — a statement the panic-mode recovery
+/// may resynchronize a broken top-level statement to. That is every top-level opener,
+/// definition or directive alike: exactly [`DEFINITION_KINDS`] ∪
+/// [`vocab::TOP_LEVEL_DIRECTIVES`](crate::vocab). The `is_definition_keyword` name
+/// predates the directives (`map`/`foreach` arrived with ADR-0061) and is kept for
+/// what it is — a name, not a claim about the set.
 fn is_definition_keyword(word: &str) -> bool {
     matches!(
         word,
@@ -578,6 +582,8 @@ fn is_definition_keyword(word: &str) -> bool {
             | "include"
             | "runs_dir"
             | "const"
+            | "map"
+            | "foreach"
             | "bind"
             | "top"
             | "keys"
@@ -605,10 +611,12 @@ struct Productions<'t> {
     errors: Vec<ConfigError>,
     /// Whether a fatal fault cut the scan short (recovering entry only).
     stopped_early: bool,
-    /// The cascade-guard cursor: the token index of the last sync point. A new error
-    /// is suppressed until the cursor has advanced **past** this, killing the phantom
-    /// `expected …` chain a desync would otherwise spew.
-    guard_until: usize,
+    /// The cascade-guard cursor: the token index of the last sync point, or `None`
+    /// while no resync has happened yet. A new error is suppressed until the cursor has
+    /// advanced **past** that index, killing the phantom `expected …` chain a desync
+    /// would otherwise spew; with no sync point behind it there is no chain to kill, so
+    /// `None` suppresses nothing.
+    guard_until: Option<usize>,
 }
 
 impl<'t> Productions<'t> {
@@ -624,7 +632,7 @@ impl<'t> Productions<'t> {
             recovering,
             errors: Vec::new(),
             stopped_early: false,
-            guard_until: 0,
+            guard_until: None,
         }
     }
 
@@ -650,7 +658,7 @@ impl<'t> Productions<'t> {
                         return items; // fatal ⇒ stop the scan
                     }
                     self.synchronize_top_level();
-                    self.guard_until = self.cur.pos();
+                    self.guard_until = Some(self.cur.pos());
                     // Guarantee forward progress so a stubborn token cannot loop.
                     if self.cur.pos() == before {
                         self.cur.bump();
@@ -673,8 +681,10 @@ impl<'t> Productions<'t> {
         }
         // Cascade guard: only emit when the parser has advanced past the last sync
         // point (or consumed at least the statement's leading token). A no-progress
-        // repeat is the phantom chain of one root desync — swallow it.
-        if self.cur.pos() > self.guard_until || self.cur.pos() > before {
+        // repeat is the phantom chain of one root desync — swallow it. With no sync
+        // point yet (`None`) there is no chain in flight, so nothing is swallowed:
+        // the file's very first statement faults on its own account.
+        if self.guard_until.is_none_or(|g| self.cur.pos() > g) || self.cur.pos() > before {
             self.errors.push(e);
         }
         false
@@ -1899,7 +1909,7 @@ impl<'t> Productions<'t> {
                             // resumed statement as a fresh block-opening one.
                             skip_statement(&mut self.cur);
                             first = true;
-                            self.guard_until = self.cur.pos();
+                            self.guard_until = Some(self.cur.pos());
                             if self.cur.pos() == before {
                                 self.cur.bump();
                             }
@@ -8124,6 +8134,117 @@ workflow w { times 3 { if is_file "p" { in_sandbox s { run_cmd "x" } } } }"#,
         let parsed = super::parse(&crate::lexer::lex(src)).expect("valid");
         assert_eq!(items.len(), parsed.items.len());
         assert_eq!(items.len(), 2);
+    }
+
+    /// The cascade guard suppresses a *repeat* of one desync, not the file's opening
+    /// statement: with no sync point behind it there is no chain to kill. A recoverable
+    /// top-level fault written as the **first** item used to be swallowed outright —
+    /// `afkd validate` printed `✓` for a config the strict `load` refuses.
+    ///
+    /// Driven over the `namespace foo { }` spelling that is not real syntax (ADR-0072
+    /// is `ns::name` only), which is exactly how an operator writes the mistake.
+    #[test]
+    fn recovering_records_a_fault_in_the_files_very_first_statement() {
+        // Alone in the file: one finding, nothing lowered.
+        let (items, errors, stopped) = recover("namespace ops { }\n");
+        assert!(!stopped);
+        assert!(items.is_empty(), "nothing lowers from a bad opener");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [ConfigError::UnknownDefinitionKind { word, line: 1, .. }] if word == "namespace"
+            ),
+            "{errors:?}"
+        );
+        // A non-ASCII name is the same fault — the guard keys off the cursor, not the
+        // bytes.
+        let (_items, errors, _) = recover("namespace \u{00fc}bung { }\n");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        // In a realistic file: the opening fault AND a later one are both reported, in
+        // source order, with every well-formed definition around them still recognized.
+        let (items, errors, stopped) = recover(concat!(
+            "namespace ops {\n",
+            "  service backup { trigger none }\n",
+            "}\n",
+            "service nightly {\n",
+            "  trigger none\n",
+            "  run { run_cmd \"backup.sh\" }\n",
+            "}\n",
+            ",\n",
+            "workflow deploy { run_cmd \"ship\" }\n",
+        ));
+        assert!(!stopped);
+        assert_eq!(items.len(), 2, "the service and the workflow still parse");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [
+                    ConfigError::UnknownDefinitionKind { line: 1, .. },
+                    ConfigError::StrayComma { line: 8 },
+                ]
+            ),
+            "{errors:?}"
+        );
+        // The positive control: the same fault *below* a valid definition was always
+        // reported — the fix widens nothing there.
+        let (_items, errors, _) = recover("service a {\n  trigger none\n}\nnamespace ops { }\n");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [ConfigError::UnknownDefinitionKind { line: 4, .. }]
+            ),
+            "{errors:?}"
+        );
+    }
+
+    /// `map` and `foreach` are top-level sync points like any definition, so a resync
+    /// lands **on** the directive instead of walking past its balanced body to the next
+    /// definition — and a fault inside it still surfaces.
+    #[test]
+    fn a_resync_lands_on_a_map_or_foreach_directive() {
+        // `map M { }` is empty (a `MapEmpty` fault) and sits after a removed directive:
+        // both findings survive.
+        let (_items, errors, _stopped) = recover("sparkline_style bars\nmap M { }\n");
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [
+                    ConfigError::RemovedDirective { line: 1, .. },
+                    ConfigError::MapEmpty { line: 2, .. },
+                ]
+            ),
+            "{errors:?}"
+        );
+        // Same shape over `foreach`, whose body must hold definitions only.
+        let (_items, errors, _stopped) =
+            recover("sparkline_style bars\nforeach k in M { const x 1 }\n");
+        assert!(
+            matches!(
+                errors.first(),
+                Some(ConfigError::RemovedDirective { line: 1, .. })
+            ),
+            "{errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(e, ConfigError::ForeachBodyNotDefinition { line: 2 })),
+            "the fault inside the overshot directive is reported: {errors:?}"
+        );
+        // The controls: each fault alone is reported, so the pairing above is about
+        // where the resync lands, not about the faults themselves.
+        let (_items, errors, _) = recover("map M { }\n");
+        assert!(
+            matches!(errors.as_slice(), [ConfigError::MapEmpty { line: 1, .. }]),
+            "{errors:?}"
+        );
+        let (_items, errors, _) = recover("foreach k in M { const x 1 }\n");
+        assert!(
+            errors
+                .iter()
+                .any(|e| matches!(e, ConfigError::ForeachBodyNotDefinition { line: 1 })),
+            "{errors:?}"
+        );
     }
 
     // --- const directives (ADR-0051) -------------------------------------------

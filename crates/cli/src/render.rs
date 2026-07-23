@@ -1007,10 +1007,10 @@ fn config_message(err: &dyn std::fmt::Display) {
 ///
 /// `run_mode`/`doctor_mode` validate up front with the accumulating `validate_report`
 /// and render its findings directly; this is the fallback for the rare fault the strict
-/// `load`/`doctor` raises that the collecting pass recovered from (a lone top-level
-/// desync the parser's cascade guard swallows), keeping the two paths on one card and
-/// off the `unexpected_error` path. The fault's `file` is the config the run tried to
-/// load (its own path), so the row carries no `(included by …)` trail.
+/// `load`/`doctor` raises that the collecting pass recovered from, keeping the two
+/// paths on one card and off the `unexpected_error` path. The fault's `file` is the
+/// config the run tried to load (its own path), so the row carries no
+/// `(included by …)` trail.
 pub(crate) fn config_fault(path: &Path, err: ConfigError) {
     let finding = Finding {
         file: path.to_path_buf(),
