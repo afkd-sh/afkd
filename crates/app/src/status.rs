@@ -83,19 +83,16 @@ struct StatusModel {
     services: BTreeMap<String, ServiceState>,
 }
 
-/// The initial coarse state a **reload-added** service enters with. Boot does not come
-/// through here: [`StatusModel::new`] seeds every service `starting` unconditionally,
-/// and the parked ones settle to `stopped` on the `service_paused(true)` edge `arm_all`
-/// emits. A reload-added service has no such edge, so this maps it to its settled state
-/// directly — `starting` if autostart, else `stopped`. One caller,
-/// [`StatusHandle::seed_service`].
-fn seed_state(autostart: bool) -> &'static str {
-    if autostart {
-        "starting"
-    } else {
-        "stopped"
-    }
-}
+/// The coarse state a **parked** service reads as on both operator surfaces — `afkd
+/// status` (via [`StatusHandle::seed_service`]) and the `afkd top` wire seed. A hot
+/// reload never arms, so it is the state *every* reload-added service enters with,
+/// whatever its `autostart` (ADR-0028/ADR-0043).
+///
+/// Boot does not come through here: [`StatusModel::new`] seeds every service `starting`
+/// unconditionally, and the parked ones settle to `stopped` on the
+/// `service_paused(true)` edge `arm_all` emits. A reload-added service has no such edge,
+/// so the seed lands it at its settled state directly.
+pub(crate) const PARKED_STATE: &str = "stopped";
 
 impl StatusModel {
     fn new(pid: u32, config_path: &Path, service_names: &[String]) -> Self {
@@ -336,18 +333,19 @@ impl StatusHandle {
         });
     }
 
-    /// A reload added `name`: seed a fresh entry at its initial coarse state so `afkd
-    /// status` lists it immediately — parked or not — matching a boot-config service of
-    /// the same shape. The engine's `Insert` emits no reporter event for a parked add,
-    /// so without this seed the service would only surface lazily on its first fire (a
-    /// parked one never fires). A fresh insert is the right semantics: an added service
+    /// A reload added `name`: seed a fresh entry at [`PARKED_STATE`] so `afkd status`
+    /// lists it immediately, matching a boot-config parked service of the same shape. A
+    /// hot reload never arms the add, whatever its `autostart`, so parked is the whole
+    /// story here. The engine's `Insert` emits no reporter event for a parked add, so
+    /// without this seed the service would only surface lazily on its first fire — and a
+    /// parked one never fires. A fresh insert is the right semantics: an added service
     /// names one not yet in the snapshot.
-    pub(crate) fn seed_service(&self, name: &str, autostart: bool) {
+    pub(crate) fn seed_service(&self, name: &str) {
         self.update(|m| {
             m.services.insert(
                 name.to_string(),
                 ServiceState {
-                    state: seed_state(autostart).to_string(),
+                    state: PARKED_STATE.to_string(),
                     ..Default::default()
                 },
             );
@@ -550,36 +548,21 @@ mod tests {
     }
 
     #[test]
-    fn seed_service_parked_is_stopped() {
-        // A reload-added parked service is seeded at its settled coarse state (`stopped`)
-        // with zero counters, so `afkd status` lists it immediately without a fire.
+    fn seed_service_is_always_parked() {
+        // A reload-added service is seeded parked (`stopped`) with zero counters, so `afkd
+        // status` lists it immediately without a fire. Its `autostart` does not enter into
+        // it: a hot reload never arms, so there is one seed state, not two.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
 
-        handle.seed_service("b", false);
+        handle.seed_service("b");
 
         let svc = read_service(&path, "b").expect("b seeded");
         assert_eq!(svc["state"], "stopped");
         assert_eq!(svc["fires"], 0);
         assert_eq!(svc["failures"], 0);
         assert_eq!(svc["errors"], 0);
-    }
-
-    #[test]
-    fn seed_service_autostart_is_starting() {
-        // An autostart reload-add is seeded `starting` — the same initial state boot uses
-        // — and settles to `idle` via the `service_armed` fold its `Start` triggers.
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let path = dir.path().join("status.json");
-        let handle = StatusHandle::new(path.clone(), Path::new("/h/.afkd/afkd.conf"), &[]);
-
-        handle.seed_service("b", true);
-
-        assert_eq!(
-            read_service(&path, "b").expect("b seeded")["state"],
-            "starting"
-        );
     }
 
     #[test]
@@ -613,7 +596,7 @@ mod tests {
             &["boot".to_string()],
         );
         handle.paused("boot", true);
-        handle.seed_service("reload", false);
+        handle.seed_service("reload");
 
         let mut boot = read_service(&path, "boot").expect("boot present");
         let mut reload = read_service(&path, "reload").expect("reload present");

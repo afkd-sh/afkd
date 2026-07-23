@@ -1,8 +1,12 @@
 //! End-to-end tests of the **headless** run path (a bare `afkd`, no `-i`): the
 //! server/daemon surface restored alongside the interactive dashboard.
 //!
-//! Every config uses the sentinel-guard idiom documented in `common`, so assertions
-//! are invariant to how many times a trigger fires before the signal lands.
+//! Most configs use the sentinel-guard idiom documented in `common`, so assertions are
+//! invariant to how many times a trigger fires before the signal lands. The reload tests
+//! additionally use a **counting** service ([`counting_service`]), whose ever-growing file
+//! makes a service's *liveness* observable — what an orphan's "still the one live
+//! instance" needs, and what turns "the parked add never fired" from a sleep into a
+//! barrier ([`wait_for_further_fires`]).
 
 mod common;
 
@@ -24,36 +28,151 @@ fn guarded_service(name: &str) -> String {
     )
 }
 
+/// A counting interval service: every fire appends a line to `<file>`. Unlike the guarded
+/// marker services above it makes the daemon's *liveness* observable — the file keeps
+/// growing — which is what the reload tests need for a clock, and what a renamed service's
+/// orphan needs so "it is still the one live instance" can be seen after the reload. `file`
+/// is separate from `name` because a namespaced service's id is not a filename.
+fn counting_service(name: &str, file: &str) -> String {
+    format!(
+        r#"service {name} {{
+             trigger interval {{ every 100ms }}
+             run {{ run_cmd "echo fired >> {file}" }}
+           }}"#
+    )
+}
+
+/// The number of fires a counting service has recorded in `path` so far.
+fn fire_count(path: &std::path::Path) -> usize {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// Wait until the counting service writing `path` has completed `fires` further fires past
+/// `baseline`, returning whether it did inside the budget.
+///
+/// This is what makes the "the parked add never fired" assertions below more than a sleep:
+/// the parked-add log line lands at the same instant an unfixed daemon dispatches the
+/// `Start`, so reading a marker right after it is a coin flip. Advancing a *live* 100ms
+/// service by several fires is a positive, daemon-driven measure that the arm-and-fire
+/// window has been and gone — an added service armed at the reload runs on the same
+/// cadence, so it would have fired `fires` times over.
+fn wait_for_further_fires(path: &std::path::Path, baseline: usize, fires: usize) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if fire_count(path) >= baseline + fires {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The daemon-side barrier every reload-add assertion below hangs off: poll the daemon's
+/// own transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until it records that `name` was
+/// added, returning whether it landed inside the budget.
+///
+/// It has to be this line and not a marker file: the whole point of these tests is that
+/// the add *never* fires. `headless_reload` writes it on the reload thread at the very
+/// point an unfixed daemon would have sent the `Start`, so it pins "the reload has fully
+/// applied" — and [`wait_for_further_fires`] then pins "long enough for an armed service to
+/// have fired", which is the half that makes the negative assertions bite.
+fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
+    let log = dir.join(".afkd").join("daemon.log");
+    let needle = format!("added service `{name}` (parked");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains(&needle)
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Run `afkd status` against the daemon rooted at `dir` and return its stdout.
+fn status_output(dir: &std::path::Path) -> String {
+    let out = std::process::Command::new(bin_path())
+        .env("HOME", dir)
+        .env_remove("AFKD_HOME")
+        .arg("status")
+        .output()
+        .expect("run afkd status");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
-fn sighup_reloads_and_adds_a_new_service() {
-    // A live SIGHUP reload adds a service: start with service `a`, rewrite the config to
-    // ALSO define `b`, send SIGHUP, and prove `b` arms and fires (its marker appears) —
-    // the headless counterpart of the TUI's `Ctrl-R` reconcile. A final SIGINT drains
-    // cleanly (exit 0).
-    let dir = dir_with_config(&guarded_service("a"));
+fn sighup_adds_a_service_parked_not_started() {
+    // A live SIGHUP reload **inserts and parks**: start with service `a`, rewrite the
+    // config to ALSO define `b` (with `autostart` at its default, i.e. on), send SIGHUP,
+    // and prove `b` is added but never armed — its marker never appears and `afkd status`
+    // lists it `stopped`. `autostart` means "armed when afkd starts", so the same `b` in
+    // the same config **does** fire once the daemon is restarted on it, which the tail of
+    // this test drives on the same dir. A final SIGINT drains cleanly (exit 0) each time.
+    // `a` counts its fires rather than guarding a marker, so it is the clock the negative
+    // assertion hangs off: `b` shares its 100ms cadence.
+    let a_count = "a.count";
+    let dir = dir_with_config(&counting_service("a", a_count));
     let child = spawn_headless(dir.path(), &[]);
 
-    // `a` runs first — its marker proves the supervisor is up.
-    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(a_fired, "service `a` must fire before the reload");
+    // `a` runs first — its counter proves the supervisor is up.
+    let a_path = dir.path().join(a_count);
+    assert!(
+        wait_for(&a_path, Duration::from_secs(10)),
+        "service `a` must fire before the reload"
+    );
 
     // Rewrite the config to add `b`, then SIGHUP to reload it in place.
     write_sibling(
         dir.path(),
         "afkd.conf",
-        &format!("{}\n{}", guarded_service("a"), guarded_service("b")),
+        &format!(
+            "{}\n{}",
+            counting_service("a", a_count),
+            guarded_service("b")
+        ),
     );
     signal_child(&child, libc::SIGHUP);
 
-    // The reload inserts and starts `b`; its marker proves the new service armed.
-    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+    // Barriers: the reload has applied the add, and the live `a` has then run five more
+    // fires — so a `b` armed by the reload, on the same 100ms cadence, would have fired
+    // several times over by the time the marker is checked.
+    let added = wait_for_parked_add(dir.path(), "b");
+    let ticked = wait_for_further_fires(&a_path, fire_count(&a_path), 5);
+    let b_fired = dir.path().join("b.marker").exists();
+    let stdout = status_output(dir.path());
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        b_fired,
-        "SIGHUP must add and start service `b`; stderr=\n{}",
+        added,
+        "SIGHUP must add service `b`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        ticked,
+        "the surviving `a` must keep firing past the reload (the arm window barrier); \
+         stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !b_fired,
+        "a reload-added service must not arm: `b` fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
+    assert!(
+        b_line.contains("stopped"),
+        "`afkd status` shows the reload-added `b` parked: {b_line}"
     );
     assert_eq!(
         out.status.code(),
@@ -61,6 +180,8 @@ fn sighup_reloads_and_adds_a_new_service() {
         "the reloaded supervisor still drains cleanly on SIGINT"
     );
 
+    // The summary names the add as parked, so the operator reading the log sees a
+    // follow-up action rather than "nothing happened".
     let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
         .expect("the daemon log exists");
     assert!(
@@ -68,8 +189,101 @@ fn sighup_reloads_and_adds_a_new_service() {
         "the SIGHUP is named in the log: {log}"
     );
     assert!(
-        log.contains("reload:") && log.contains("added and started service `b`"),
+        log.contains("reload:") && log.contains("added service `b` (parked; start to arm)"),
         "the reload outcome is recorded in the log: {log}"
+    );
+    assert!(
+        log.contains("Config reloaded: 1 added (parked)"),
+        "the reload summary marks the add parked: {log}"
+    );
+
+    // The other half of the rule, on the same `b`, the same config, the same dir: boot
+    // *does* honour `autostart`. Restart the daemon and `b` fires. Same input, two
+    // outcomes — parked when a reload adds it, armed when afkd starts on it.
+    let restarted = spawn_headless(dir.path(), &[]);
+    let b_fired_at_boot = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+    signal_child(&restarted, libc::SIGINT);
+    let out = wait_or_kill(restarted, Duration::from_secs(10));
+    assert!(
+        b_fired_at_boot,
+        "restarting the daemon on the same config must arm `b`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the restarted supervisor drains cleanly on SIGINT"
+    );
+}
+
+#[test]
+fn sighup_rename_leaves_exactly_one_live_instance() {
+    // The card's motivating regression, end to end: renaming a running service is a remove
+    // plus an add as far as reconcile can see, so arming the add left TWO live instances
+    // polling the same board — the orphan on its stashed recipe, plus a fresh one under a
+    // name the config no longer mentions. Each side counts its own fires into its own file
+    // (a counter, not a guarded marker, so *liveness* stays observable across the reload).
+    // After the reload: `refine.count` keeps growing — the orphan is the one live instance
+    // — and `discuss.count` never exists at all.
+    let dir = dir_with_config(&format!(
+        "{}\n{}",
+        guarded_service("a"),
+        counting_service("lun::refine", "refine.count"),
+    ));
+    let child = spawn_headless(dir.path(), &[]);
+
+    // `a` (the keep-alive) and the pre-rename `lun::refine` are both live before the edit.
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "service `a` must fire before the reload"
+    );
+    let refine_count = dir.path().join("refine.count");
+    assert!(
+        wait_for(&refine_count, Duration::from_secs(10)),
+        "`lun::refine` must be firing before the rename"
+    );
+
+    // Rename `lun::refine` → `lun::discuss`, counting into a different file, and SIGHUP.
+    write_sibling(
+        dir.path(),
+        "afkd.conf",
+        &format!(
+            "{}\n{}",
+            guarded_service("a"),
+            counting_service("lun::discuss", "discuss.count"),
+        ),
+    );
+    signal_child(&child, libc::SIGHUP);
+    let added = wait_for_parked_add(dir.path(), "lun::discuss");
+
+    // The orphan is still the one live instance: its counter runs five more fires past the
+    // reload. That is also the arm window — `lun::discuss` carries the same 100ms cadence,
+    // so had the reload armed it, its own counter would exist several times over by now.
+    let grew = wait_for_further_fires(&refine_count, fire_count(&refine_count), 5);
+    let discuss_fired = dir.path().join("discuss.count").exists();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        added,
+        "the rename's new name must be added by the reload; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        grew,
+        "the orphaned `lun::refine` must keep running (it may be mid-fire); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !discuss_fired,
+        "the renamed-in `lun::discuss` must be parked, not a second live instance; \
+         stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the reloaded supervisor still drains cleanly on SIGINT"
     );
 }
 
@@ -79,10 +293,10 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
     // change on the next fire, with no process restart. Service `a` (guarded) runs once:
     // it rewrites `afkd.conf` to ALSO define `b`, then runs `afkd_reload`. The step only
     // enqueues onto the existing reload channel — the reload applies between fires (the
-    // in-flight `a` fire finishes against its original config, so `b` cannot fire until
-    // afterward), and `b` then arms and fires (its marker appears). This drives the real
-    // binary, so the whole interp → reporter → reload-channel → `headless_reload` path is
-    // *observed*, not asserted. A final SIGINT drains cleanly (exit 0).
+    // in-flight `a` fire finishes against its original config) and `b` is inserted, parked
+    // (a hot reload never arms), which the daemon log and `afkd status` both show. This
+    // drives the real binary, so the whole interp → reporter → reload-channel →
+    // `headless_reload` path is *observed*, not asserted. A final SIGINT drains cleanly.
 
     // `a`'s guarded body: touch its marker, swap in the two-service config, then reload —
     // once. Identical across both configs, so the reload adopts `a` unchanged and only
@@ -112,16 +326,22 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
     let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
     assert!(a_fired, "service `a` must fire and edit the config");
 
-    // The `afkd_reload` step inserts and starts `b`; its marker proves the new service
-    // armed on the next fire — the edit took effect without a process restart.
-    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+    // The `afkd_reload` step inserts `b` parked. That the add landed at all is what proves
+    // the edit took effect without a process restart — the step's whole subject.
+    let added = wait_for_parked_add(dir.path(), "b");
+    let stdout = status_output(dir.path());
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        b_fired,
-        "afkd_reload must reconcile the edited config and start `b`; stderr=\n{}",
+        added,
+        "afkd_reload must reconcile the edited config and add `b`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
+    assert!(
+        b_line.contains("stopped"),
+        "the step's added `b` is parked, like any reload add: {b_line}"
     );
     assert_eq!(
         out.status.code(),
@@ -135,7 +355,7 @@ fn afkd_reload_step_reloads_the_config_on_the_next_fire() {
     let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
         .expect("the daemon log exists");
     assert!(
-        log.contains("reload:") && log.contains("added and started service `b`"),
+        log.contains("reload:") && log.contains("added service `b` (parked; start to arm)"),
         "the reload outcome is recorded in the log: {log}"
     );
 }
@@ -145,25 +365,35 @@ fn a_reload_command_over_the_socket_reconciles_config() {
     // ADR-0060 §2: a `reload` command over the control socket drives the SAME headless
     // reconcile a SIGHUP does. Start with service `a`, rewrite the config to ALSO define
     // `b`, then — instead of `signal_child(SIGHUP)` — attach to the UDS (Hello → Welcome
-    // → Snapshot) and write `{"type":"command","command":"reload"}`, and prove `b` arms
-    // and fires (its marker appears). A final SIGINT drains cleanly (exit 0). This drives
-    // the real binary, so the whole wire → host → reload-channel → `headless_reload` path
-    // is *observed*, not just asserted.
+    // → Snapshot) and write `{"type":"command","command":"reload"}`, and prove `b` is
+    // added — parked, as any reload add is, so its marker must NOT appear. A final SIGINT
+    // drains cleanly (exit 0). This drives the real binary, so the whole wire → host →
+    // reload-channel → `headless_reload` path is *observed*, not just asserted.
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
-    let dir = dir_with_config(&guarded_service("a"));
+    // `a` counts its fires rather than guarding a marker, so it is the clock the negative
+    // assertion hangs off: `b` shares its 100ms cadence.
+    let a_count = "a.count";
+    let dir = dir_with_config(&counting_service("a", a_count));
     let child = spawn_headless(dir.path(), &[]);
 
-    // `a` runs first — its marker proves the supervisor is up.
-    let a_fired = wait_for(&dir.path().join("a.marker"), Duration::from_secs(10));
-    assert!(a_fired, "service `a` must fire before the reload");
+    // `a` runs first — its counter proves the supervisor is up.
+    let a_path = dir.path().join(a_count);
+    assert!(
+        wait_for(&a_path, Duration::from_secs(10)),
+        "service `a` must fire before the reload"
+    );
 
     // Rewrite the config to add `b`, then attach and send a `reload` over the socket.
     write_sibling(
         dir.path(),
         "afkd.conf",
-        &format!("{}\n{}", guarded_service("a"), guarded_service("b")),
+        &format!(
+            "{}\n{}",
+            counting_service("a", a_count),
+            guarded_service("b")
+        ),
     );
 
     let socket = dir.path().join(".afkd").join("sock");
@@ -198,14 +428,28 @@ fn a_reload_command_over_the_socket_reconciles_config() {
         .unwrap();
     writer.flush().unwrap();
 
-    // The reload inserts and starts `b`; its marker proves the new service armed.
-    let b_fired = wait_for(&dir.path().join("b.marker"), Duration::from_secs(10));
+    // The reload inserts `b` parked: the daemon log records the add, and — five further
+    // fires of the live `a` later, so the arm window has been and gone — no fire follows.
+    let added = wait_for_parked_add(dir.path(), "b");
+    let ticked = wait_for_further_fires(&a_path, fire_count(&a_path), 5);
+    let b_fired = dir.path().join("b.marker").exists();
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
-        b_fired,
-        "a `reload` command must add and start service `b`; stderr=\n{}",
+        added,
+        "a `reload` command must add service `b`; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        ticked,
+        "the surviving `a` must keep firing past the reload (the arm window barrier); \
+         stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !b_fired,
+        "a socket reload adds `b` parked, so it must not fire; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -532,10 +776,12 @@ fn parked_service(name: &str) -> String {
 
 #[test]
 fn reload_seeds_added_and_removes_dropped_in_status() {
-    // The reload-added service surfaces in `afkd status` immediately, parked or not, and a
-    // dropped service is purged — the status snapshot is kept in step with the config on a
-    // live reload, matching boot. Boot config: `a` (autostart, keeps the daemon alive) +
-    // `b` + `d` (both parked). Reload adds `c` (parked), keeps `b`, drops `d`.
+    // The reload-added service surfaces in `afkd status` immediately — parked, whatever its
+    // `autostart` — and a dropped service is purged, so the status snapshot is kept in step
+    // with the config on a live reload. Boot config: `a` (autostart, keeps the daemon
+    // alive) + `b` + `d` (both `autostart false`). Reload adds `c` with `autostart` at its
+    // **default** (on), keeps `b`, drops `d`: a hot reload never arms, so `c` must land
+    // exactly where boot-parked `b` does and must never fire.
     let dir = dir_with_config(&format!(
         "{}\n{}\n{}",
         guarded_service("a"),
@@ -556,7 +802,7 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
             "{}\n{}\n{}",
             guarded_service("a"),
             parked_service("b"),
-            parked_service("c"),
+            guarded_service("c"),
         ),
     );
     signal_child(&child, libc::SIGHUP);
@@ -566,32 +812,24 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
     // because they happen at different points of one reload (the added loop seeds `c`
     // before the dropped loop purges `d`), so waiting on `c` alone can snapshot a
     // half-applied reload and read a `d` that is about to go.
-    let status = || {
-        let out = std::process::Command::new(bin_path())
-            .env("HOME", dir.path())
-            .env_remove("AFKD_HOME")
-            .arg("status")
-            .output()
-            .expect("run afkd status");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let mut stdout = status();
+    let mut stdout = status_output(dir.path());
     while (!status_lists(&stdout, "c") || status_lists(&stdout, "d"))
         && std::time::Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(50));
-        stdout = status();
+        stdout = status_output(dir.path());
     }
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
 
-    // The added parked service `c` is listed, coarse state `stopped`, without a fire.
+    // The added service `c` is listed, coarse state `stopped`, without a fire — even
+    // though its `autostart` defaults on, because a hot reload inserts and parks.
     let c_line = status_line(&stdout, "c").unwrap_or_else(|| panic!("`c` not listed: {stdout}"));
     assert!(
         c_line.contains("stopped"),
-        "reload-added parked `c` shows coarse state stopped: {c_line}"
+        "reload-added `c` shows coarse state stopped: {c_line}"
     );
     // The reload-added `c` and the boot-config parked `b` render identically bar name.
     let b_line = status_line(&stdout, "b").unwrap_or_else(|| panic!("`b` not listed: {stdout}"));
@@ -605,7 +843,8 @@ fn reload_seeds_added_and_removes_dropped_in_status() {
         !status_lists(&stdout, "d"),
         "dropped service `d` must be purged from status: {stdout}"
     );
-    // No parked service ever fired — the seed is pure snapshot bookkeeping.
+    // No parked service ever fired — the seed is pure snapshot bookkeeping, and the
+    // autostart-default `c` is parked by the reload rather than armed by it.
     for parked in ["b", "c", "d"] {
         assert!(
             !dir.path().join(format!("{parked}.marker")).exists(),

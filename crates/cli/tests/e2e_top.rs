@@ -2874,12 +2874,13 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 /// `Ctrl-R` cold reload over the wire (the explicit AC): a daemon runs a service `a`; the
 /// client attaches, the on-disk config is rewritten to add a service `b`, and `Ctrl-R`
 /// (raw byte `0x12` / DC2) is sent. The client's `Ctrl-R` → wire `reload` command →
-/// daemon config reconcile arms `b`, whose `init` touches `b.marker` — the deterministic
-/// daemon-side observable that the whole chain ran end to end. The reload result now also
-/// crosses the split: the client renders `b`'s row **with its real trigger
-/// label** (`interval 2h`, distinct from `a`'s `1h` so it cannot be `a`'s), proving the
-/// added service arrives with full metadata, not the blank husk the old side-effect path
-/// pushed.
+/// daemon config reconcile **inserts `b` parked** — a hot reload never arms, whatever the
+/// added service's `autostart` — so the deterministic daemon-side observable is the reload's
+/// own log line, not a marker. The reload result crosses the split: the client renders `b`'s
+/// row **with its real trigger label** (`interval 2h`, distinct from `a`'s `1h` so it cannot
+/// be `a`'s), proving the added service arrives with full metadata, not the blank husk the
+/// old side-effect path pushed, and its badge reads `Stopped` from the reload itself rather
+/// than after a heartbeat — while `b`'s `init` (which only runs when armed) never fires.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
     let dir = dir_with_config(
@@ -2926,15 +2927,20 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     .expect("rewrite config with added service b");
 
     tui.send(b"\x12");
-    // The client's Ctrl-R → wire `reload` → daemon reconcile arms `b`, running its `init`.
+    // The daemon-side barrier: `headless_reload` logs the parked add on the reload thread,
+    // at exactly the point an unfixed daemon would instead have dispatched `b`'s `Start`.
+    // Waiting on the *screen* would not do — `b`'s `init` runs on the arm thread,
+    // concurrently with the footer flash, so "flash seen ⇒ the marker would exist by now"
+    // is not guaranteed, and a `Stopped` row passes under a regression too until the
+    // `armed` event lands.
     assert!(
-        wait_for(&dir.path().join("b.marker"), BUDGET),
-        "Ctrl-R never reloaded the daemon (b.marker did not appear); last screen:\n{}",
+        wait_for_log_count(dir.path(), "added service `grp::b` (parked", 1),
+        "Ctrl-R never reloaded the daemon (no parked-add line in the log); last screen:\n{}",
         tui.screen()
     );
     // The reload outcome flashes the verdict summary in the footer (the AC end-to-end over
-    // the real socket): adding one service `b` reads `Config reloaded: 1 added`, and
-    // `1 added` is in the leading span the vt100 grid keeps when it truncates to width.
+    // the real socket): adding one service `b` reads `Config reloaded: 1 added (parked)`,
+    // and its leading span is what the vt100 grid keeps when it truncates to width.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("1 added")),
         "Ctrl-R never flashed the reload verdict summary in the footer; last screen:\n{}",
@@ -2946,6 +2952,25 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         tui.wait_until(BUDGET, |s| s.contains('b') && s.contains("2h")),
         "the client never rendered added service `b` with its `2h` trigger label; \
          last screen:\n{}",
+        tui.screen()
+    );
+    // Parked from the moment of the reload, not after a heartbeat: `b` reads `Stopped`
+    // while `a` stays `Idle`, and `b`'s `init` — which only runs when armed — never ran.
+    // Each badge is read off its own row, keyed on the cadence only that service carries,
+    // so a third service in the fixture could not satisfy this by accident.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            let row = |cadence: &str, badge: &str| {
+                s.lines().any(|l| l.contains(cadence) && l.contains(badge))
+            };
+            row("2h", "Stopped") && row("1h", "Idle")
+        }),
+        "the added `b` never rendered `Stopped` beside a still-`Idle` `a`; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !dir.path().join("b.marker").exists(),
+        "a reload-added service must not arm: `b`'s init ran; last screen:\n{}",
         tui.screen()
     );
 

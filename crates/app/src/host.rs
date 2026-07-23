@@ -3125,7 +3125,7 @@ mod tests {
             .map(|n| (*n).to_string())
             .collect();
         host.broadcast_reload_result(
-            "Config reloaded: 1 added, 1 orphaned".to_string(),
+            "Config reloaded: 1 added (parked), 1 orphaned".to_string(),
             vec![added],
             Vec::new(),
             vec!["older::chore".into()],

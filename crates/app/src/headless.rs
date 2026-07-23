@@ -46,7 +46,7 @@ use afkd_system::{ChildProcessGroups, SignalListener, SignalObserver, SystemLogC
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
 use crate::proto::ServiceState;
-use crate::status::StatusHandle;
+use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
     behaves_the_same, build_first, build_reload, outcome_of, reconcile, sandbox_registry,
     status_file_path, uses_in_sandbox, ConfigOfRecord, DaemonLog, FirstBuild, InstanceLock,
@@ -433,11 +433,11 @@ pub fn run_headless(
 /// keep-last-good path: a parse failure, an unhonorable sandbox, or the
 /// confiner-presence refusal all log a notice and touch nothing running.
 ///
-/// On a real change it: inserts each added service (starting it when its resolved
-/// `autostart` is true), stages the new recipe onto each changed service — a **running**
-/// one keeps running on its old recipe until an `r`/restart re-arms from the staged spec,
-/// a **non-running** one is armed from it by its next `Start` — reports removed services,
-/// and swaps the config-of-record. Every action is narrated to stderr for the operator.
+/// On a real change it: inserts each added service **parked** (never armed — `autostart` is
+/// boot's to read), stages the new recipe onto each changed service — a **running** one
+/// keeps running on its old recipe until an `r`/restart re-arms from the staged spec, a
+/// **non-running** one is armed from it by its next `Start` — reports removed services, and
+/// swaps the config-of-record. Every action is narrated to stderr for the operator.
 // One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
 // format, client host, daemon log) — a wiring seam, not a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
@@ -512,24 +512,21 @@ fn headless_reload(
             let running = reporter.running_snapshot();
             let result = reconcile(cor, &new, &running, &BuiltinSchema);
 
-            // Added: park the new service and, when its resolved `autostart` is true
-            // (incl. the default), arm it — matching boot, where `arm_all` honors it.
+            // Added: insert the new service and park it — the `Insert` alone is the add,
+            // never a `Start`. A hot reload is not boot: `autostart` is initial-state-only
+            // (ADR-0043), read once by `arm_all`, and the `added` verdict's own doc states
+            // the outcome as "inserted as Stopped". Arming here made a rename — a remove
+            // plus an add, all reconcile can see — run the service twice: the orphan on its
+            // stashed recipe beside a fresh instance under a name the config no longer
+            // mentions. The operator arms the add with the same gesture a stale service
+            // takes.
             for name in &result.added {
                 if let Some(recipe) = recipes.get(name) {
                     control.send(ServiceControl::Insert(Box::new(recipe.clone())));
-                    // Seed the status snapshot with the same resolved `autostart` that
-                    // decides the `Start` below, so `afkd status` lists the add at once —
-                    // the parked `Insert` emits no reporter event to seed it lazily.
-                    reporter.seed_status(name, recipe.autostart);
-                    if recipe.autostart {
-                        control.send(ServiceControl::Start {
-                            name: name.clone(),
-                            recipe: None,
-                        });
-                        log_detail(&format!("added and started service `{name}`"));
-                    } else {
-                        log_detail(&format!("added service `{name}` (parked; autostart off)"));
-                    }
+                    // Seed the status snapshot parked, so `afkd status` lists the add at
+                    // once — the parked `Insert` emits no reporter event to seed it lazily.
+                    reporter.seed_status(name);
+                    log_detail(&format!("added service `{name}` (parked; start to arm)"));
                 }
             }
 
@@ -559,8 +556,8 @@ fn headless_reload(
             // Keyed on the run state, not on `changed - stale`: an autostart-only flip on
             // a **running** service is `changed` but never `stale`, and it must stay on the
             // running path. And a parked `autostart true` service is *not* started here —
-            // a reload is not a start trigger; boot's `arm_all` is a different moment. Only
-            // `added` starts.
+            // a reload is not a start trigger; boot's `arm_all` is a different moment.
+            // Nothing on this path starts: an `added` service is inserted parked too.
             for name in &result.changed {
                 if running.contains(name) {
                     continue;
@@ -590,17 +587,9 @@ fn headless_reload(
                 log_detail(&format!("service `{name}` removed from config"));
             }
 
-            // Build each added service's full seed metadata via the SAME path the attach
-            // snapshot uses, *before* `*new` moves into the config-of-record, so a
-            // reload-added service crosses to the client with its real trigger label/detail
-            // + sandbox flag rather than the blank husk `BroadcastReporter::emit` appends.
+            // Built *before* `*new` moves into the config-of-record.
             let added_registry = sandbox_registry(&new.sandboxes);
-            let added: Vec<ServiceState> = result
-                .added
-                .iter()
-                .filter_map(|name| new.services.iter().find(|s| &s.name == name))
-                .map(|svc| service_state(&new, svc, &added_registry))
-                .collect();
+            let added = added_service_states(&new, &result.added, &added_registry);
             // Surviving services whose **wire metadata** drifted: build each one's fresh
             // `ServiceState` via the SAME path, keyed on the five wire fields differing
             // (not on the reconcile's `stale`/`changed` verdict), so an icon or a
@@ -669,6 +658,10 @@ fn headless_reload(
 /// Verdicts are listed in a fixed order and zero ones are dropped; all-zero — a genuine
 /// no-op reload — reads `Config reloaded (no changes)`. This is the single owner of that
 /// no-op text (both the fast path and the applied arm route through here).
+///
+/// `added` reads `N added (parked)`: a hot reload inserts but never arms, so the operator
+/// has a follow-up action to take, and this one line is the only reload text an attached
+/// `afkd top` sees (the per-service details never reach the footer).
 fn reload_summary(
     added: usize,
     changed: usize,
@@ -677,7 +670,7 @@ fn reload_summary(
     adopted: usize,
 ) -> String {
     let parts: Vec<String> = [
-        (added, "added"),
+        (added, "added (parked)"),
         (changed, "changed"),
         (removed, "removed"),
         (orphaned, "orphaned"),
@@ -694,12 +687,40 @@ fn reload_summary(
     }
 }
 
+/// Build the `afkd top` wire seeds for a reload's `added` services, in reconcile order —
+/// each one's full metadata via the SAME [`service_state`] path the attach snapshot uses,
+/// so a reload-added service crosses to the client with its real trigger label/detail +
+/// sandbox flag rather than the blank husk `BroadcastReporter::emit` appends.
+///
+/// `state` is the one field overridden: it is [`PARKED_STATE`] whatever the service's
+/// `autostart`, because a hot reload inserts and never arms. No `Start` follows the
+/// `Insert` and no reporter edge will move it, so an autostart service seeded `starting`
+/// here would sit on `Starting` forever for a client that attaches *later* and reads this
+/// entry out of the host's snapshot registry. The same parked state `afkd status` is
+/// seeded with ([`StatusHandle::seed_service`]) — one datum, two surfaces.
+fn added_service_states(
+    new: &Config,
+    added: &[String],
+    registry: &[(String, SandboxPolicy)],
+) -> Vec<ServiceState> {
+    added
+        .iter()
+        .filter_map(|name| new.services.iter().find(|s| &s.name == name))
+        .map(|svc| ServiceState {
+            state: PARKED_STATE.to_string(),
+            ..service_state(new, svc, registry)
+        })
+        .collect()
+}
+
 /// Build one service's [`ServiceState`] seed for the `afkd top` wire (ADR-0060 §3):
 /// its name, autostart-aware initial coarse state, trigger label/detail, and sandbox
 /// flag, all read from config — never probed. The **single** path that computes a
 /// service's seed metadata, shared by the attach snapshot and a reload-added service,
-/// so an added service crosses with the *identical* fields a boot-time one does (never
-/// the blank husk the broadcast reporter would otherwise append).
+/// so an added service crosses with the *identical* **metadata** a boot-time one does
+/// (never the blank husk the broadcast reporter would otherwise append). `state` is the
+/// one field a reload-added service overrides — [`added_service_states`] parks it,
+/// because a hot reload never arms.
 fn service_state(
     config: &Config,
     svc: &Service,
@@ -708,8 +729,13 @@ fn service_state(
     ServiceState {
         name: svc.name.clone(),
         // An autostart service seeds `starting` (the coarse label for
-        // `Badge::Starting`), a non-autostart one `stopped`.
-        state: if svc.autostart { "starting" } else { "stopped" }.to_string(),
+        // `Badge::Starting`), a non-autostart one parked.
+        state: if svc.autostart {
+            "starting"
+        } else {
+            PARKED_STATE
+        }
+        .to_string(),
         trigger_label: trigger_label(svc),
         trigger_detail: trigger_detail(svc),
         trigger_fields: trigger_fields(svc),
@@ -993,11 +1019,11 @@ impl HeadlessReporter {
         }
     }
 
-    /// Seed a reload-added service into the status snapshot (ADR-0059) so `afkd status`
-    /// lists it immediately, matching boot — no-op when the run has no status handle.
-    fn seed_status(&self, name: &str, autostart: bool) {
+    /// Seed a reload-added service **parked** into the status snapshot (ADR-0059) so
+    /// `afkd status` lists it immediately — no-op when the run has no status handle.
+    fn seed_status(&self, name: &str) {
         if let Some(status) = self.status() {
-            status.seed_service(name, autostart);
+            status.seed_service(name);
         }
     }
 
@@ -1486,13 +1512,24 @@ mod tests {
         // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
         assert_eq!(
             reload_summary(1, 2, 1, 0, 0),
-            "Config reloaded: 1 added, 2 changed, 1 removed"
+            "Config reloaded: 1 added (parked), 2 changed, 1 removed"
         );
         // The trailing verdicts, with all the leading ones dropped: proves the order holds
         // and zeros are elided regardless of position.
         assert_eq!(
             reload_summary(0, 0, 0, 1, 1),
             "Config reloaded: 1 orphaned, 1 adopted"
+        );
+    }
+
+    #[test]
+    fn reload_summary_marks_added_as_parked() {
+        // A hot reload inserts but never arms, so the summary — the only reload text an
+        // attached `afkd top` operator sees — names the follow-up action's premise. The
+        // rename's own summary: the new name added (parked) beside the still-live orphan.
+        assert_eq!(
+            reload_summary(1, 0, 0, 1, 0),
+            "Config reloaded: 1 added (parked), 1 orphaned"
         );
     }
 
@@ -2101,7 +2138,8 @@ mod tests {
     #[test]
     fn a_reload_does_not_start_a_changed_non_running_autostart_service() {
         // A reload is not a start trigger: `autostart` is honored at boot (`arm_all`) and
-        // for an `added` service, not for one that merely drifted while parked.
+        // nowhere else — not for one that merely drifted while parked, and (since the
+        // rename hazard) not for an `added` one either.
         let commands = reload_commands(
             &drift_fixture(true, OLD_INIT),
             &drift_fixture(true, NEW_INIT),
@@ -2112,6 +2150,142 @@ mod tests {
             vec!["Restage:infra::mongo".to_string()],
             "a parked `autostart true` service must be staged but never started by a reload",
         );
+    }
+
+    #[test]
+    fn a_reload_never_starts_an_added_autostart_service() {
+        // The add is an `Insert` and nothing else, whatever the service's resolved
+        // `autostart` — `infra::mongo` is `autostart true` here and `infra::keeper` takes
+        // the default (also true), so both would have been armed before this fix.
+        // `autostart` means "armed when afkd starts", and boot's `arm_all` is its only
+        // reader; a later `Start` from the operator is what arms a reload-added service.
+        let commands = reload_commands("", &drift_fixture(true, OLD_INIT), &[]);
+        assert_eq!(
+            commands,
+            vec![
+                "Insert:infra::keeper".to_string(),
+                "Insert:infra::mongo".to_string()
+            ],
+            "a reload-added service must be inserted parked, never started",
+        );
+    }
+
+    #[test]
+    fn a_reload_that_renames_a_running_service_parks_the_new_name() {
+        // A rename is a remove
+        // plus an add and reconcile cannot see otherwise, so arming the add left TWO live
+        // instances polling the same board — the orphan on its stashed recipe, plus a fresh
+        // one under a name no config mentions. Now: one `Insert` for the new name (parked,
+        // so not a second instance) and nothing at all for the orphan (its run is its own,
+        // possibly mid-fire — the card's non-goal).
+        let renamed = drift_fixture(true, OLD_INIT).replace("infra::mongo", "infra::discuss");
+        let commands = reload_commands(
+            &drift_fixture(true, OLD_INIT),
+            &renamed,
+            &["infra::keeper", "infra::mongo"],
+        );
+        assert_eq!(
+            commands,
+            vec!["Insert:infra::discuss".to_string()],
+            "a rename must leave exactly one live instance: the new name parked, the orphan untouched",
+        );
+    }
+
+    /// Anything that reads `autostart` at reload time diverges on this input; nothing that
+    /// parks unconditionally does.
+    const PARKED_ADD_FIXTURE: &str = r#"
+        service lun::vendor::refine {
+          work_dir "/repo"
+          icon "🛠️"
+          trigger interval { every "1m..3m" }
+          init { run_cmd "docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0" }
+          run { run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }
+        }
+        "#;
+
+    /// Reload an empty config-of-record onto `src` with a real status snapshot attached,
+    /// and return the coarse `state` `afkd status` reads back for `name` — through the
+    /// on-disk file, the way the reader gets it.
+    fn reloaded_status_state(src: &str, name: &str) -> String {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config_path = dir.path().join("afkd.conf");
+        std::fs::write(&config_path, src).expect("write config");
+        let status_path = dir.path().join("status.json");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        reporter.set_status(Arc::new(StatusHandle::new(
+            status_path.clone(),
+            &config_path,
+            &[],
+        )));
+        let (control, control_rx) = control_channel();
+        let mut cor = ConfigOfRecord {
+            config: load_src(""),
+            ..ConfigOfRecord::default()
+        };
+        let observer = Arc::new(ReportProbe::default()) as Arc<dyn Reporter>;
+        headless_reload(
+            &config_path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &control,
+            &reporter,
+            &observer,
+            &mut cor,
+            LogFormat::Console,
+            None,
+            &daemon,
+        );
+        drop(control);
+        drop(control_rx);
+        let json = std::fs::read_to_string(&status_path).expect("status written");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        v["services"]
+            .as_array()
+            .expect("services array")
+            .iter()
+            .find(|s| s["name"] == name)
+            .expect("added service seeded")["state"]
+            .as_str()
+            .expect("coarse state")
+            .to_string()
+    }
+
+    #[test]
+    fn the_added_wire_seed_and_the_status_seed_agree_on_parked() {
+        // An added service's initial coarse state is ONE datum folded by two
+        // surfaces — `status.json` (what `afkd status` prints) and the `ServiceState` the
+        // reload pushes onto the host registry (what a late-attaching `afkd top` snapshots).
+        // They used to diverge the moment `autostart` defaulted on: the wire said `starting`
+        // and, with no `Start` to follow, sat there forever. Assert they read the same value
+        // over one shared fixture, not two hand-written strings.
+        let config = load_src(PARKED_ADD_FIXTURE);
+        let name = "lun::vendor::refine";
+        let wire = added_service_states(
+            &config,
+            &[name.to_string()],
+            &sandbox_registry(&config.sandboxes),
+        );
+        let wire_state = &wire.first().expect("added seed built").state;
+        assert_eq!(
+            wire_state,
+            &reloaded_status_state(PARKED_ADD_FIXTURE, name),
+            "the `afkd top` wire seed and the `afkd status` seed must agree on an added \
+             service's coarse state",
+        );
+        // ...and the value they agree on is parked, not the `autostart` reading either one
+        // used to take.
+        assert_eq!(wire_state, PARKED_STATE);
+        // The metadata still crosses whole — the override is `state` alone, not a husk.
+        let seed = wire.first().expect("added seed built");
+        assert_eq!(seed.name, name);
+        assert_eq!(seed.icon, "🛠️");
+        assert_eq!(seed.group, "lun::vendor");
+        assert_eq!(seed.trigger_label, "interval 1m..3m");
     }
 
     #[test]

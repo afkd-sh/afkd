@@ -1103,9 +1103,9 @@ where
             // moves the row), an orphaned one lights the 🪦 marker, a re-adopted one
             // clears it.
             // Reusing the model's `ServiceEvent` handlers keeps the mid-session-add
-            // ring-capacity logic in the model; an autostart add's badge self-corrects when
-            // its later `armed` `Event` folds (badge is not an AC — the trigger label + flag
-            // are, and land at once).
+            // ring-capacity logic in the model; the `Added` fold's `Stopped` badge is the
+            // terminal truth, since a hot reload inserts parked and no `armed` `Event`
+            // follows to move it — the operator's `s` is what arms the add.
             for svc in added {
                 model.apply(
                     ServiceEvent::Added {
