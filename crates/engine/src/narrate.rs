@@ -98,12 +98,27 @@ mod tests {
     }
 
     /// A signal renders its conventional name; an unmapped one is `SIG{n}`,
-    /// never a fabricated name.
+    /// never a fabricated name. The whole mapped table is pinned — a missing arm would
+    /// silently degrade to the `SIG{n}` fallback, which reads plausible and is exactly
+    /// the failure the "never invents a name" contract is about.
     #[test]
     fn signal_name_is_truthful() {
-        assert_eq!(signal_name(15), "SIGTERM");
-        assert_eq!(signal_name(9), "SIGKILL");
-        assert_eq!(signal_name(2), "SIGINT");
-        assert_eq!(signal_name(31), "SIG31");
+        for (sig, name) in [
+            (1, "SIGHUP"),
+            (2, "SIGINT"),
+            (3, "SIGQUIT"),
+            (6, "SIGABRT"),
+            (9, "SIGKILL"),
+            (13, "SIGPIPE"),
+            (15, "SIGTERM"),
+        ] {
+            assert_eq!(signal_name(sig), name, "signal {sig}");
+        }
+        // Unmapped numbers fall back to the numeric form rather than borrowing a
+        // neighbour's name: an in-range gap, a real-time signal, the boundaries, and a
+        // nonsense value a `WEXITSTATUS`-style decode could hand us.
+        for sig in [0, 4, 14, 16, 31, 34, 64, 255, -1, i32::MAX] {
+            assert_eq!(signal_name(sig), format!("SIG{sig}"), "signal {sig}");
+        }
     }
 }

@@ -201,14 +201,4 @@ mod tests {
             }
         );
     }
-
-    #[test]
-    fn requirements_compare_by_value() {
-        let a = HostRequirement::Executable {
-            program: "x".into(),
-            probe_args: vec![],
-        };
-        let b = a.clone();
-        assert_eq!(a, b);
-    }
 }

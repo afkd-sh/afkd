@@ -2689,6 +2689,10 @@ mod tests {
             self.run_once_facts(base).outcome
         }
         fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
+            // A duration fixture, not a sequencer: it orders no two threads. The
+            // assertion is only that the measured span is non-zero, and host load can
+            // only lengthen this pause — never shorten it — so there is no schedule
+            // under which it passes for the wrong reason.
             std::thread::sleep(Duration::from_millis(2));
             self.0.clone()
         }
@@ -3073,7 +3077,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![none_service("svc", &runner)])
+        let supervisor = Supervisor::new(vec![none_service("svc", &runner), probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3102,7 +3106,9 @@ mod tests {
         sender.send(ServiceControl::Stop("svc".into()));
         wait_for(&events, "paused:svc:true");
         sender.send(ServiceControl::Fire { name: "svc".into() });
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the `Fire` above was already dispatched,
+        // so an advanced count would be a real re-fire, not a race we out-ran.
+        barrier(&sender, &events);
         assert_eq!(
             runner.runs(),
             1,
@@ -3338,13 +3344,25 @@ mod tests {
         wait_for(&events, "paused:drainer:true");
 
         // A control mid-drain: swallowed. A `Start{drainer}` would re-arm the Stopped drainer
-        // if dispatched — it must not.
-        sender.send(ServiceControl::Start {
-            name: "drainer".into(),
-            recipe: None,
+        // if dispatched — it must not. Sent **with an ack**, which is what turns "we waited a
+        // bit and nothing happened" into a positive observation: the drain's ignore arm drops
+        // the request, and that drop resolves the ack `Undelivered` (ADR-0052 §5a). Blocking
+        // on it therefore proves the supervisor received this control and threw it away
+        // rather than acting on it — and orders the second interrupt strictly after.
+        let waiter_stop = StopToken::new();
+        let (ack, waiter) = AckWaiter::pair(&waiter_stop);
+        sender.send_request(ControlRequest {
+            command: ServiceControl::Start {
+                name: "drainer".into(),
+                recipe: None,
+            },
+            ack: Some(ack),
         });
-        // Give the swallowed control time to be (not) acted on before forcing the exit.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            waiter.wait(&FakeClock::new([]), &waiter_stop, None),
+            LifecycleOutcome::Undelivered,
+            "the drain must receive the control and drop it, not dispatch it",
+        );
 
         // Second interrupt → forced shutdown (still reachable during the held drain).
         signals.release();
@@ -3452,7 +3470,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![keep])
+        let supervisor = Supervisor::new(vec![keep, probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3467,8 +3485,9 @@ mod tests {
         wait_for(&events, "armed:keep");
         // Insert the new service: it parks Stopped, emitting no armed/fire yet.
         sender.send(ServiceControl::Insert(Box::new(added)));
-        // Give the dispatch a moment, then assert it has NOT armed (its init never ran).
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the `Insert` was already dispatched, so
+        // the absent `armed:added` below is a decision, not a race.
+        barrier(&sender, &events);
         assert!(
             !events.lock().unwrap().iter().any(|e| e == "armed:added"),
             "Insert parks Stopped; it must not arm until Start, saw {:?}",
@@ -3590,7 +3609,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![svc, probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3609,7 +3628,9 @@ mod tests {
             name: "svc".into(),
             recipe: Box::new(replacement),
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the `Restage` was already dispatched, so
+        // the empty log below is the staging rule, not a race.
+        barrier(&sender, &events);
         assert!(
             replacement_log.lock().unwrap().is_empty(),
             "Restage does not arm: the staged recipe's init never runs until a restart"
@@ -3652,6 +3673,7 @@ mod tests {
         let supervisor = Supervisor::new(vec![
             none_service("afkd::discuss", &staged_runner),
             none_service("afkd::triage", &plain_runner),
+            probe_service(),
         ])
         .with_reporter(reporter)
         .with_control(Some(inbox));
@@ -3679,7 +3701,9 @@ mod tests {
             name: "afkd::discuss".into(),
         });
         wait_for_runs(&staged_runner, 1);
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the whole control stream up to here has
+        // been dispatched, so a second run would have to have already landed.
+        barrier(&sender, &events);
         assert_eq!(
             staged_runner.runs(),
             1,
@@ -3752,7 +3776,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![svc, probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3769,7 +3793,9 @@ mod tests {
             name: "ghost".into(),
             recipe: Box::new(ghost),
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the unknown `Restage` was dispatched
+        // (and dropped), so the empty log below is the no-op, not a race.
+        barrier(&sender, &events);
         assert!(
             ghost_log.lock().unwrap().is_empty(),
             "Restage on an unknown name is a no-op: the staged recipe never runs"
@@ -3813,7 +3839,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![svc, probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3827,7 +3853,9 @@ mod tests {
 
         wait_for(&events, "armed:svc");
         sender.send(ServiceControl::Insert(Box::new(dup)));
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // FIFO barrier: `probe` settling proves the duplicate `Insert` was dispatched
+        // (and dropped), so the empty log below is the no-op, not a race.
+        barrier(&sender, &events);
         assert!(
             dup_log.lock().unwrap().is_empty(),
             "Insert on an existing name is a no-op: the duplicate recipe never runs"
@@ -4715,7 +4743,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![svc, probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -4732,8 +4760,9 @@ mod tests {
         sender.send(ServiceControl::Stop("svc".into()));
 
         // The join is pending (the fire still holds on the gate): paused:true must NOT
-        // have been emitted yet. Give the dispatch a moment to run, then assert absence.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // have been emitted yet. The FIFO barrier proves the `Stop` above was dispatched,
+        // so the absence below is the deferral, not a race.
+        barrier(&sender, &events);
         assert!(
             !events
                 .lock()
@@ -5344,7 +5373,7 @@ mod tests {
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![gated_service("svc", runner)])
+        let supervisor = Supervisor::new(vec![gated_service("svc", runner), probe_service()])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -5360,9 +5389,10 @@ mod tests {
         wait_flag(&entered);
         sender.send(ServiceControl::Restart { name: "svc".into() });
 
-        // The join is pending: nothing may re-arm yet. Give the dispatch a moment to run,
-        // then assert absence (the sibling idiom of `stop_emits_paused_only_after_…`).
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The join is pending: nothing may re-arm yet. The FIFO barrier proves the
+        // `Restart` above was dispatched, so the absence below is the deferral, not a
+        // race (the sibling idiom of `stop_emits_paused_only_after_…`).
+        barrier(&sender, &events);
         assert_eq!(
             count_of(&events, "armed:svc"),
             1,

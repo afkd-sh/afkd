@@ -36,6 +36,97 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The backstop every barrier below blocks under. It is **not** a timing assumption:
+/// a passing run never reaches it, because the condvar returns the instant the other
+/// thread arrives. It exists so a regression that removes the arrival fails loudly
+/// instead of wedging the suite — the same role [`wait_for`]'s deadline plays in the
+/// supervisor tests.
+///
+/// [`wait_for`]: crate::supervisor
+const BARRIER_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Block on `woken` until `arrived` reports true, panicking with `what` if the
+/// [`BARRIER_DEADLINE`] passes first. Shared by both barrier primitives.
+fn block_until<T>(
+    guard: MutexGuard<'_, T>,
+    woken: &Condvar,
+    arrived: impl Fn(&T) -> bool,
+    what: impl Fn(&T) -> String,
+) {
+    let expiry = Instant::now() + BARRIER_DEADLINE;
+    let mut guard = guard;
+    while !arrived(&guard) {
+        let left = expiry.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "barrier timed out: {}", what(&guard));
+        guard = woken
+            .wait_timeout(guard, left)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+}
+
+/// A one-way latch a double flips as it enters a blocking arm, so the owning test
+/// can **block until** the other thread has provably got there — the positive
+/// handshake that replaces "sleep a bit and hope".
+///
+/// Cloning shares the latch, so a double keeps one half and hands the test the other.
+#[derive(Clone, Default)]
+pub(crate) struct Handshake(Arc<(Mutex<bool>, Condvar)>);
+
+impl Handshake {
+    /// An un-flipped latch.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Flip the latch and wake every waiter — called by the double on the way in.
+    fn signal(&self) {
+        let (flag, woken) = &*self.0;
+        *lock(flag) = true;
+        woken.notify_all();
+    }
+
+    /// Block until the latch is flipped (returning at once if it already is).
+    pub(crate) fn wait(&self) {
+        let (flag, woken) = &*self.0;
+        block_until(
+            lock(flag),
+            woken,
+            |set| *set,
+            |_| "the double never entered its blocking arm".to_string(),
+        );
+    }
+}
+
+/// A monotonically-rising tally a double bumps at a point of interest, which a test
+/// can **block on** reaching a count. Where [`Handshake`] answers "has it got there
+/// yet", this answers "has it got there *again*" — the shape needed to order a
+/// re-park after a wake.
+#[derive(Default)]
+pub(crate) struct Counter {
+    count: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl Counter {
+    /// Record one more arrival and wake every waiter.
+    fn bump(&self) {
+        let mut count = lock(&self.count);
+        *count += 1;
+        self.changed.notify_all();
+    }
+
+    /// Block until the tally has reached at least `n`.
+    fn await_at_least(&self, n: usize) {
+        block_until(
+            lock(&self.count),
+            &self.changed,
+            |count| *count >= n,
+            |count| format!("waited for {n} arrival(s), saw {count}"),
+        );
+    }
+}
+
 /// An in-memory [`FileSystem`]: existence, contents, and recorded mutations.
 ///
 /// Interior mutability is behind a `Mutex` (not a `RefCell`) so the mock is
@@ -442,6 +533,14 @@ pub(crate) enum Tick {
 pub(crate) struct ParkSwitch {
     cancelled: Mutex<bool>,
     woken: Condvar,
+    /// How many times a worker has parked on this switch — bumped **under the
+    /// `cancelled` lock**, immediately before each `wait`, so a [`Self::poke`] that
+    /// observed the bump cannot notify before the worker is inside the wait.
+    waiters: Counter,
+    /// How many times a parked worker has returned from its `wait` and re-evaluated
+    /// its exit condition — the observable that makes "it woke, saw the flipped stop,
+    /// and parked again anyway" a fact rather than an inference.
+    wakes: Counter,
 }
 
 impl ParkSwitch {
@@ -451,6 +550,8 @@ impl ParkSwitch {
         Arc::new(Self {
             cancelled: Mutex::new(false),
             woken: Condvar::new(),
+            waiters: Counter::default(),
+            wakes: Counter::default(),
         })
     }
 
@@ -461,15 +562,38 @@ impl ParkSwitch {
         self.woken.notify_all();
     }
 
+    /// Wake every parked worker **without** cancelling — so a test can prove a worker
+    /// re-evaluated its exit condition and chose to park again. Nothing in production
+    /// does this; it exists to turn "it is still parked" into an observed re-park.
+    pub(crate) fn poke(&self) {
+        // Taking the lock first is what closes the race: a worker that has bumped
+        // `waiters` still holds it until `wait` atomically releases it.
+        let _cancelled = lock(&self.cancelled);
+        self.woken.notify_all();
+    }
+
+    /// Block until at least `n` workers have parked on this switch.
+    pub(crate) fn await_waiters(&self, n: usize) {
+        self.waiters.await_at_least(n);
+    }
+
+    /// Block until parked workers have re-evaluated their exit condition at least
+    /// `n` times (a [`Self::poke`] or a [`Self::cancel`] each cause one).
+    pub(crate) fn await_wakes(&self, n: usize) {
+        self.wakes.await_at_least(n);
+    }
+
     /// Block until [`Self::cancel`] is called (returning at once if already
     /// cancelled) — where a [`Tick::Park`] worker waits instead of parking forever.
     fn wait_until_cancelled(&self) {
         let mut cancelled = lock(&self.cancelled);
         while !*cancelled {
+            self.waiters.bump();
             cancelled = self
                 .woken
                 .wait(cancelled)
                 .unwrap_or_else(|p| p.into_inner());
+            self.wakes.bump();
         }
     }
 }
@@ -489,6 +613,10 @@ pub(crate) struct FakeClock {
     /// [`Tick::Park`] arm, which the many non-`Park` tests never reach — for them
     /// [`FakeClock::new`] mints a private, never-cancelled switch that is inert.
     park: Arc<ParkSwitch>,
+    /// Flipped as a [`Tick::UntilStop`] wait enters its spin, so a test driving that
+    /// arm from another thread can block until the wait is provably parked instead of
+    /// sleeping a guess. Ignored by every other arm.
+    entered: Handshake,
 }
 
 impl FakeClock {
@@ -502,6 +630,7 @@ impl FakeClock {
             script: Mutex::new(ticks.into_iter().collect()),
             waits: Mutex::new(Vec::new()),
             park: ParkSwitch::new(),
+            entered: Handshake::new(),
         }
     }
 
@@ -514,6 +643,7 @@ impl FakeClock {
             script: Mutex::new(ticks.into_iter().collect()),
             waits: Mutex::new(Vec::new()),
             park: switch,
+            entered: Handshake::new(),
         }
     }
 
@@ -521,6 +651,12 @@ impl FakeClock {
     /// `waits` field).
     pub(crate) fn waits(&self) -> Vec<Duration> {
         self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The latch a [`Tick::UntilStop`] wait flips as it enters its spin — block on it
+    /// to know the wait is parked before flipping the stop from another thread.
+    pub(crate) fn entered(&self) -> Handshake {
+        self.entered.clone()
     }
 }
 
@@ -542,6 +678,7 @@ impl Clock for FakeClock {
             Tick::Elapsed => WaitOutcome::Elapsed,
             Tick::Interrupted => WaitOutcome::Interrupted,
             Tick::UntilStop => {
+                self.entered.signal();
                 while !stop.is_stopped() {
                     stop.wait_timeout(Dur::from_millis(50));
                 }
@@ -649,6 +786,9 @@ enum WatchStep {
 pub(crate) struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
     run_stop: StopToken,
+    /// Flipped as a blocking step ([`WatchStep::Quiet`]) parks, so a test firing from
+    /// another thread can prove the fire arrived *during* the block.
+    entered: Handshake,
 }
 
 /// A builder for a [`FakeFsWatch`]'s scripted [`WatchStep`] sequence — reads in test
@@ -701,7 +841,14 @@ impl FakeFsWatch {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
+            entered: Handshake::new(),
         }
+    }
+
+    /// The latch a blocking `next_events` flips as it parks — block on it to know the
+    /// source read is genuinely blocked before firing from another thread.
+    pub(crate) fn entered(&self) -> Handshake {
+        self.entered.clone()
     }
 }
 
@@ -720,6 +867,7 @@ impl FsWatch for FakeFsWatch {
             // window elapses. Block until that flip, then report `Interrupted` =
             // "the window went quiet" → the trigger fires.
             Some(WatchStep::Quiet) => {
+                self.entered.signal();
                 block_until_stopped(stop);
                 WatchOutcome::Interrupted
             }
@@ -776,6 +924,9 @@ enum DeliveryStep {
 pub(crate) struct FakeWebhookSource {
     steps: Mutex<VecDeque<DeliveryStep>>,
     run_stop: StopToken,
+    /// Flipped as a blocking step ([`DeliveryStep::Blocked`]) parks, so a test firing
+    /// from another thread can prove the fire arrived *during* the block.
+    entered: Handshake,
 }
 
 /// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
@@ -826,7 +977,14 @@ impl FakeWebhookSource {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
+            entered: Handshake::new(),
         }
+    }
+
+    /// The latch a blocking `next_delivery` flips as it parks — block on it to know the
+    /// source read is genuinely blocked before firing from another thread.
+    pub(crate) fn entered(&self) -> Handshake {
+        self.entered.clone()
     }
 }
 
@@ -841,6 +999,7 @@ impl WebhookSource for FakeWebhookSource {
             // The idle-block case: `stop` is the wake child the trigger's `[t]` gate
             // flips. Block until that flip, then report `Interrupted`.
             Some(DeliveryStep::Blocked) => {
+                self.entered.signal();
                 block_until_stopped(stop);
                 DeliveryOutcome::Interrupted
             }
@@ -861,6 +1020,9 @@ impl WebhookSource for FakeWebhookSource {
 pub(crate) struct ScriptedSignals {
     remaining: Mutex<usize>,
     idle: Condvar,
+    /// How many exhausted reads have parked on `idle` — bumped under the `remaining`
+    /// lock, so a registered waiter is direct evidence the read is blocked.
+    waiters: Counter,
 }
 
 impl ScriptedSignals {
@@ -869,7 +1031,13 @@ impl ScriptedSignals {
         Self {
             remaining: Mutex::new(count),
             idle: Condvar::new(),
+            waiters: Counter::default(),
         }
+    }
+
+    /// Block until at least `n` exhausted reads have parked on the idle wait.
+    pub(crate) fn await_waiters(&self, n: usize) {
+        self.waiters.await_at_least(n);
     }
 }
 
@@ -881,6 +1049,7 @@ impl SignalSource for ScriptedSignals {
                 *remaining -= 1;
                 return Interrupt;
             }
+            self.waiters.bump();
             remaining = self.idle.wait(remaining).unwrap_or_else(|p| p.into_inner());
         }
     }
@@ -1284,36 +1453,49 @@ mod tests {
 
     #[test]
     fn fake_clock_until_stop_blocks_then_wakes_on_stop() {
-        // Drive the UntilStop spin loop with a not-yet-flipped token: the wait
-        // parks (in 50ms increments) until another thread flips the stop.
+        // Drive the UntilStop spin loop with a not-yet-flipped token: the wait parks
+        // (in 50ms increments) until another thread flips the stop. The clock's
+        // entered-latch orders the two threads — the flip provably lands on a wait
+        // that has already parked, with no sleep to guess at.
         let clock = Arc::new(FakeClock::new([Tick::UntilStop]));
+        let entered = clock.entered();
         let stop = StopToken::new();
         let c = Arc::clone(&clock);
         let s = stop.clone();
         let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
-        std::thread::sleep(Dur::from_millis(20));
+        entered.wait();
         stop.stop();
         assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
     }
 
     #[test]
     fn park_switch_releases_a_parked_clock_worker() {
-        // A `Tick::Park` worker blocks on the switch (ignoring even a flipped stop
-        // token), then returns `Interrupted` once the owning test cancels it — the
-        // releasable-park contract the supervisor deadlock fix relies on.
+        // A `Tick::Park` worker blocks on the switch **ignoring even a flipped stop
+        // token**, and only `cancel` releases it — the releasable-park contract the
+        // supervisor deadlock fix relies on.
+        //
+        // The ignoring half is proven causally rather than by sampling: the worker is
+        // parked, the stop is flipped, a `poke` wakes it *without* cancelling, and it
+        // is observed re-evaluating its exit condition (a wake) with the stop already
+        // flipped and then parking a second time. "Still parked N ms later" would also
+        // be true of a thread that had not yet been scheduled.
         let park = ParkSwitch::new();
         let clock = Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(&park)));
         let stop = StopToken::new();
         let c = Arc::clone(&clock);
         let s = stop.clone();
         let waiter = std::thread::spawn(move || c.wait(Dur::from_secs(1), &s));
-        // It ignores even a flipped stop token — only `cancel` releases it.
+
+        park.await_waiters(1);
         stop.stop();
-        std::thread::sleep(Dur::from_millis(30));
+        park.poke();
+        park.await_wakes(1);
+        park.await_waiters(2);
         assert!(
             !waiter.is_finished(),
-            "a parked worker ignores the stop token"
+            "a woken worker that saw the flipped stop parked again rather than draining"
         );
+
         park.cancel();
         assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
     }
@@ -1321,13 +1503,15 @@ mod tests {
     #[test]
     fn scripted_signals_yields_then_blocks() {
         // The first `count` reads return an interrupt; the next read blocks until
-        // signalled (here, never — so it must be left parked on its own thread).
+        // signalled (here, never — so it must be left parked on its own thread). The
+        // registered waiter *is* the proof: a thread parked inside `next_interrupt` is
+        // direct evidence the exhausted read blocks, where "had not finished yet" is
+        // equally true of a thread that has not been scheduled.
         let signals = Arc::new(ScriptedSignals::new(1));
         assert!(matches!(signals.next_interrupt(), Interrupt));
         let s = Arc::clone(&signals);
         let waiter = std::thread::spawn(move || s.next_interrupt());
-        // The extra read must block, not return: still running after a beat.
-        std::thread::sleep(Dur::from_millis(30));
+        signals.await_waiters(1);
         assert!(!waiter.is_finished(), "the exhausted source must block");
         // Detach the parked thread; it will never complete and that is the point.
         drop(waiter);

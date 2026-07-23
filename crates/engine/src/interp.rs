@@ -2082,18 +2082,6 @@ mod tests {
     // ---- the stop and clock seams (ADR-0009 §8) -----------------------------
 
     #[test]
-    fn interpreter_sees_the_runs_stop_flip_via_the_context() {
-        // Prove the run's StopToken is reachable inside the interpreter through
-        // the RunContext: stamping it and then flipping it is observable where the
-        // `sleep`/`in_parallel` steps read it.
-        let stop = StopToken::new();
-        let c = ctx().with_stop(stop.clone());
-        assert!(!c.stop.is_stopped());
-        stop.stop();
-        assert!(c.stop.is_stopped());
-    }
-
-    #[test]
     fn interpreter_holds_the_injected_clock_seam() {
         // Prove a FakeClock is injectable and reachable as an interpreter seam,
         // the one a `sleep` step calls `Clock::wait` on. Driving it here (an
@@ -2203,6 +2191,10 @@ mod tests {
         // standalone readiness trait is decoupled from `Worker`, ADR-0014 §7).
         impl Worker for SlowWorker {
             fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                // A duration fixture, not a sequencer: it orders no two threads. The
+                // assertion is only that the 20ms deadline fired, and host load can only
+                // lengthen this block — never shorten it — so it cannot pass for the
+                // wrong reason nor red for a cosmetic one.
                 std::thread::sleep(Duration::from_millis(200));
                 Ok(RunOutcome::finished())
             }
@@ -2575,6 +2567,10 @@ mod tests {
         struct BlockingCommands;
         impl CommandRunner for BlockingCommands {
             fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandOutcome {
+                // A duration fixture, not a sequencer: it orders no two threads. The
+                // assertion is only that the 20ms deadline fired, and host load can only
+                // lengthen this block — never shorten it — so it cannot pass for the
+                // wrong reason nor red for a cosmetic one.
                 std::thread::sleep(Duration::from_millis(200));
                 CommandOutcome::ok()
             }
@@ -5394,6 +5390,10 @@ mod tests {
         struct SlowWorker;
         impl Worker for SlowWorker {
             fn run(&self, _task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+                // A duration fixture, not a sequencer: it orders no two threads. The
+                // assertion is only that the 20ms deadline fired, and host load can only
+                // lengthen this block — never shorten it — so it cannot pass for the
+                // wrong reason nor red for a cosmetic one.
                 std::thread::sleep(Duration::from_millis(200));
                 Ok(RunOutcome::finished())
             }

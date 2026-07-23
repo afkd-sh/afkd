@@ -263,19 +263,42 @@ mod tests {
 
     #[test]
     fn wait_timeout_wakes_mid_wait_when_flipped() {
-        // Enter the wait un-flipped (so the blocking branch is taken), then flip
-        // from another thread: the waiter must wake early with Interrupted — the
-        // graceful-shutdown-during-a-pending-interval path.
+        // A flip from another thread cuts a pending wait short — the
+        // graceful-shutdown-during-a-pending-interval path. Sequenced with a second,
+        // test-owned token rather than a sleep: the waiter flips `ready` in the two
+        // instructions before it enters `wait_timeout`, and this thread blocks on
+        // `ready` (production API throughout, no polling).
+        //
+        // Two honest limits, so nobody reads more into this than it proves. (a) The
+        // handshake does not *guarantee* the blocking branch is taken: if `other.stop()`
+        // wins the race to the flag, `wait_timeout` returns `Interrupted` on the
+        // fast path instead. That branch's coverage belongs to the sibling
+        // `wait_timeout_elapses_when_not_flipped`, which can never take the fast path;
+        // the contract here is "a flip cuts a pending wait short". (b) That contract is
+        // asserted rather than assumed by bounding the waiter's wall-clock span well
+        // below the 3600s timeout, so a regression that let the wait run to term fails
+        // loudly instead of hanging CI for an hour.
         let token = StopToken::new();
         let other = token.clone();
+        let ready = StopToken::new();
+        let entered = ready.clone();
         let waiter = std::thread::spawn(move || {
+            entered.stop();
+            let started = std::time::Instant::now();
             // A long timeout the flip below must cut short well before it elapses.
-            token.wait_timeout(Duration::from_secs(3600))
+            (
+                token.wait_timeout(Duration::from_secs(3600)),
+                started.elapsed(),
+            )
         });
-        // Give the waiter time to block on the condvar, then flip.
-        std::thread::sleep(Duration::from_millis(20));
+        ready.wait_timeout(Duration::from_secs(3600));
         other.stop();
-        assert_eq!(waiter.join().unwrap(), WaitOutcome::Interrupted);
+        let (outcome, waited) = waiter.join().unwrap();
+        assert_eq!(outcome, WaitOutcome::Interrupted);
+        assert!(
+            waited < Duration::from_secs(60),
+            "the flip cut the wait short, it did not run to term: {waited:?}"
+        );
     }
 
     #[test]

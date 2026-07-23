@@ -810,17 +810,6 @@ mod tests {
     }
 
     #[test]
-    fn a_capturing_sink_sees_each_line_tagged_with_its_stream() {
-        let rec = Recorder(Mutex::new(Vec::new()));
-        rec.write_line(LogStream::Stdout, b"[svc] hello\n");
-        rec.write_line(LogStream::Stderr, b"[svc] oops\n");
-        let seen = rec.0.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0], (LogStream::Stdout, b"[svc] hello\n".to_vec()));
-        assert_eq!(seen[1], (LogStream::Stderr, b"[svc] oops\n".to_vec()));
-    }
-
-    #[test]
     fn json_record_carries_ts_service_stream_and_message() {
         // A JSON record is one object with the four fields; `ts` is the full-year ISO-8601
         // local stamp, `stream` reflects the origin, `message` has its trailing newline

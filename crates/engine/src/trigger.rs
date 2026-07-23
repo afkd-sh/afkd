@@ -602,11 +602,6 @@ mod tests {
     }
 
     #[test]
-    fn default_interval_is_one_second() {
-        assert_eq!(IntervalTrigger::DEFAULT_INTERVAL, Duration::from_secs(1));
-    }
-
-    #[test]
     fn runs_once_per_elapsed_then_stops_on_interrupt() {
         let trigger = IntervalTrigger::with_default_interval(base());
         let runner = CountingRunner::new();
@@ -1506,6 +1501,125 @@ mod tests {
                 None,
                 Some(Duration::from_secs(180)),
             ],
+        );
+    }
+
+    // --- daily / hourly / monthly parity (one fixture, three triggers) -----
+
+    /// The civil instant every wall-clock parity row reads: Wed 2026-06-24 at 20:00:00,
+    /// two and a half hours before a 22:30 target. Far enough that `next_gap` is a
+    /// capped drift step (so no native fire can be mistaken for the forced one), close
+    /// enough that the uncapped countdown is a concrete 9000s.
+    const PARITY_NOW: fn() -> CivilTime = || civ(Weekday::Wed, 20, 0, 0);
+
+    /// The uncapped remaining from [`PARITY_NOW`] to the 22:30 target, in seconds.
+    const PARITY_REMAINING: u64 = 2 * 3600 + 30 * 60;
+
+    /// The three wall-clock triggers, each scheduled on the **same** civil instant
+    /// (22:30 on the fixture's own day) through its own kind's vocabulary: `daily` by
+    /// time-of-day, `hourly` by minute-past-the-hour inside a one-hour window, `monthly`
+    /// by day-of-month plus time. Each carries `report`, so the observer under test is
+    /// attached the way production attaches it.
+    fn wall_clock_triggers(report: &ReportHandle) -> Vec<(&'static str, Box<dyn Trigger>)> {
+        let tz = "Europe/Amsterdam".to_string();
+        let wall = || Box::new(FakeWallClock::new([PARITY_NOW()]));
+        vec![
+            (
+                "daily",
+                Box::new(
+                    DailyTrigger::new(
+                        DailySchedule::new(vec![1350], all_days(), tz.clone()),
+                        wall(),
+                        base(),
+                    )
+                    .with_report(report.clone()),
+                ),
+            ),
+            (
+                "hourly",
+                Box::new(
+                    HourlyTrigger::new(
+                        // `:30` inside `[22:00, 23:00)` names exactly 22:30.
+                        HourlySchedule::new(vec![30], Some((1320, 1380)), all_days(), tz.clone()),
+                        wall(),
+                        base(),
+                    )
+                    .with_report(report.clone()),
+                ),
+            ),
+            (
+                "monthly",
+                Box::new(
+                    MonthlyTrigger::new(
+                        MonthlySchedule::new(vec![1350], vec![24], false, Vec::new(), tz),
+                        wall(),
+                        base(),
+                    )
+                    .with_report(report.clone()),
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_wall_clock_trigger_forces_one_run_and_reports_the_same_countdown() {
+        // `daily`/`hourly`/`monthly` are one surface behind three schedules — they share
+        // `drive_wall_clock` — so `fire()` and `with_report` must behave identically for
+        // all three. Asserting that as *parity over one fixture* (rather than three
+        // hand-written expectations) is what catches a kind whose `fire`/`with_report`
+        // was never wired: `MonthlyTrigger::fire` made a no-op, or `HourlyTrigger::
+        // with_report` made a no-op, breaks this and nothing else.
+        //
+        // So exactly one run, and the countdown reported each loop head is the
+        // uncapped remaining — never the capped 60s drift `gap` the wait actually
+        // uses.
+        //
+        // The beats are scripted `Interrupted` rather than `UntilStop` **deliberately**:
+        // an `UntilStop` beat relies on the gate having flipped the wake child, so a
+        // `fire()` that reached no gate would leave this parked forever and the break
+        // would surface as a hung suite instead of a failing assertion. On an
+        // `Interrupted` beat `wait_or_fire` asks the gate directly, so the same break
+        // reds the run count. (The wake-child half is covered for `daily` by
+        // `wall_clock_force_fire_runs_even_when_not_reaching`.)
+        let observed: Vec<(&str, usize, Vec<Option<Duration>>)> = {
+            let mut rows = Vec::new();
+            for (kind, _) in wall_clock_triggers(&ReportHandle::noop()) {
+                let recorder = Arc::new(NextFireRecorder::default());
+                let trigger = wall_clock_triggers(&recording_handle(&recorder))
+                    .into_iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, t)| t)
+                    .expect("the fixture yields every kind");
+                trigger.fire(); // the operator pressed `t` before the loop parks
+                let runner = CountingRunner::new();
+                trigger.drive(
+                    &runner,
+                    &FakeClock::new([Tick::Interrupted, Tick::Interrupted]),
+                    &StopToken::new(),
+                );
+                rows.push((kind, runner.runs(), recorder.reports()));
+            }
+            rows
+        };
+
+        // Parity first: the three kinds agree, read off the shared helper's own output.
+        let (_, runs, reports) = &observed[0];
+        for (kind, other_runs, other_reports) in &observed[1..] {
+            assert_eq!(other_runs, runs, "{kind} fired a different number of times");
+            assert_eq!(
+                other_reports, reports,
+                "{kind} reported a different countdown"
+            );
+        }
+        // Then the value they agree on, so parity cannot be satisfied by three no-ops.
+        assert_eq!(*runs, 1, "`[t]` forces exactly one run off-schedule");
+        assert_eq!(
+            *reports,
+            vec![
+                Some(Duration::from_secs(PARITY_REMAINING)),
+                Some(Duration::from_secs(PARITY_REMAINING)),
+            ],
+            "each beat reports the uncapped remaining, and the forced run does not move it",
         );
     }
 

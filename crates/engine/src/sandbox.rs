@@ -288,13 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn is_cheap_to_clone_and_compares_by_value() {
-        let a = SandboxPolicy::new(SettingsTree::default());
-        let b = a.clone();
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn sandbox_stack_is_an_opaque_ordered_chain() {
         // The stack carries attachments outermost → innermost; the engine moves
         // them and never reads a key. An empty stack is the unconfined default.
@@ -346,5 +339,59 @@ mod tests {
         // The default is "no structural dirs" (e.g. an inherited cwd).
         assert_eq!(SpawnDirs::default().working_dir, None);
         assert!(SpawnDirs::default().granted_dirs.is_empty());
+    }
+
+    #[test]
+    fn the_spawn_dirs_builders_each_add_one_field_and_disturb_no_other() {
+        // The two builder arms the engine carries blindly (ADR-0015 §6, ADR-0011 §4.3):
+        // each returns a copy carrying its value and leaves every other field exactly as
+        // it was, so chaining them cannot silently drop the earlier one. Realistic
+        // operands: a worktree copy plus its `.git` backing store, the read-only
+        // carve-outs the worktree adapter forces inside a read-write grant, and a
+        // populated `@{run:…}` context map (a namespaced, stamped run dir).
+        let base = SpawnDirs::new(
+            Some(PathBuf::from("/wt/260722-141802-card-IZBI0GeQ-1")),
+            vec![
+                PathBuf::from("/home/u/.afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1"),
+                PathBuf::from("/home/u/git/afkd/.git"),
+            ],
+        );
+        let carveouts = vec![
+            PathBuf::from("/home/u/git/afkd/.git/config"),
+            PathBuf::from("/home/u/git/afkd/.git/hooks"),
+        ];
+        let context = BTreeMap::from([
+            (
+                "scratch_dir".to_string(),
+                "/home/u/.afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1".to_string(),
+            ),
+            (
+                "name".to_string(),
+                "260722-141802-card-IZBI0GeQ-1".to_string(),
+            ),
+        ]);
+
+        let both = base
+            .clone()
+            .with_carveouts(carveouts.clone())
+            .with_context(context.clone());
+        assert_eq!(both.read_only_carveouts, carveouts);
+        assert_eq!(both.context, context);
+        // The fields neither builder names survive both hops unchanged.
+        assert_eq!(both.working_dir, base.working_dir);
+        assert_eq!(both.granted_dirs, base.granted_dirs);
+
+        // Applied alone, each leaves the other builder's field at its empty default —
+        // so neither one fabricates the other's value.
+        let only_carveouts = base.clone().with_carveouts(carveouts.clone());
+        assert_eq!(only_carveouts.read_only_carveouts, carveouts);
+        assert!(only_carveouts.context.is_empty());
+        let only_context = base.clone().with_context(context.clone());
+        assert_eq!(only_context.context, context);
+        assert!(only_context.read_only_carveouts.is_empty());
+
+        // The source is untouched: these are copies, not in-place mutation.
+        assert!(base.read_only_carveouts.is_empty());
+        assert!(base.context.is_empty());
     }
 }

@@ -448,9 +448,69 @@ mod tests {
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed");
         reporter.service_abandoned("svc", "force-stopped; thread abandoned");
+        // The two the daemon reaches only through a step: without them the test's name
+        // ("every method") overstated what it drove.
+        reporter.quit_requested("svc");
+        reporter.reload_requested("svc");
         reporter.draining();
         reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_fire("svc", None);
+    }
+
+    /// Silence by omission: a `Reporter` that overrides **nothing** optional still
+    /// compiles and stays inert. This is the contract the defaulted arms' doc comments
+    /// assert — "every existing `Reporter` (and test-double) keeps compiling untouched"
+    /// — and it is what lets a new event be added without touching the ~10 reporters in
+    /// the tree. `Unaware` implements only the required methods; each defaulted one is
+    /// then driven through `&dyn Reporter` (so the trait's own body runs, not an
+    /// override) and must neither panic nor reach the recorder.
+    #[test]
+    fn a_reporter_that_overrides_nothing_optional_stays_inert() {
+        struct Unaware(Mutex<Vec<String>>);
+        impl Reporter for Unaware {
+            fn service_armed(&self, service: &str) {
+                self.0.lock().unwrap().push(format!("armed:{service}"));
+            }
+            fn service_paused(&self, _service: &str, _paused: bool) {}
+            fn service_stopping(&self, _service: &str) {}
+            fn fire_started(&self, _service: &str) {}
+            fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+            fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
+            fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+            fn agent_finished(
+                &self,
+                _service: &str,
+                _turns: Option<u32>,
+                _tokens: Option<u64>,
+                _cost: Option<f64>,
+            ) {
+            }
+            fn service_error(&self, _service: &str, _reason: &str) {}
+            fn service_crashed(&self, _service: &str, _reason: &str) {}
+        }
+
+        let unaware = Unaware(Mutex::new(Vec::new()));
+        let reporter: &dyn Reporter = &unaware;
+        reporter.service_abandoned(
+            "lunchbox::develop",
+            "force-stopped; thread abandoned — restart the daemon to reclaim it",
+        );
+        reporter.quit_requested("lunchbox::develop");
+        reporter.reload_requested("lunchbox::develop");
+        reporter.draining();
+        reporter.service_next_fire("lunchbox::develop", Some(Duration::from_secs(16_260)));
+        reporter.service_next_fire("lunchbox::develop", None);
+        assert!(
+            unaware.0.lock().unwrap().is_empty(),
+            "a defaulted arm is inert: it reaches nothing the reporter did override",
+        );
+        // And the one method it *did* override still works — the inertia above is the
+        // defaults, not a dead reporter.
+        reporter.service_armed("lunchbox::develop");
+        assert_eq!(
+            *unaware.0.lock().unwrap(),
+            vec!["armed:lunchbox::develop".to_string()]
+        );
     }
 
     #[test]

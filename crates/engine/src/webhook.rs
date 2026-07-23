@@ -115,7 +115,6 @@ mod tests {
     use crate::context::RunToken;
     use crate::testutil::{CountingRunner, DeliveryScript, FakeClock, FakeWebhookSource};
     use std::sync::Arc;
-    use std::time::Duration;
 
     fn base() -> RunContext {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
@@ -187,6 +186,7 @@ mod tests {
             DeliveryScript::new().blocked(),
             stop.clone(),
         ));
+        let blocked = source.entered();
         let trigger = Arc::new(WebhookTrigger::new(source, base()));
         let runner = Arc::new(CountingRunner::new());
 
@@ -194,8 +194,9 @@ mod tests {
         let r = Arc::clone(&runner);
         let s = stop.clone();
         let driver = std::thread::spawn(move || t.drive(r.as_ref(), &FakeClock::new([]), &s));
-        // Give the drive time to park on the idle read, then fire from this thread.
-        std::thread::sleep(Duration::from_millis(20));
+        // Block until the source read has provably parked, so the fire below lands
+        // *during* the idle block rather than merely after a guessed pause.
+        blocked.wait();
         trigger.fire();
         driver.join().unwrap();
 

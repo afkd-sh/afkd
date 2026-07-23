@@ -88,3 +88,189 @@ pub trait ClaimJournal: Send + Sync {
     /// live claim is never reaped, even after a config reload rebuilds the trigger).
     fn in_flight(&self, owner: &str) -> Vec<String>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// A recording [`ClaimJournal`]: it keeps the in-flight set per owner (as the
+    /// app's file-backed journal does) and logs every call verbatim, so a test can
+    /// assert both the effect and the exact `(owner, key)` the tracker bound.
+    #[derive(Default)]
+    struct RecordingJournal {
+        calls: Mutex<Vec<String>>,
+        held: Mutex<BTreeMap<String, Vec<String>>>,
+    }
+
+    impl RecordingJournal {
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl ClaimJournal for RecordingJournal {
+        fn claim(&self, owner: &str, key: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("claim:{owner}:{key}"));
+            self.held
+                .lock()
+                .unwrap()
+                .entry(owner.to_string())
+                .or_default()
+                .push(key.to_string());
+        }
+
+        fn release(&self, owner: &str, key: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("release:{owner}:{key}"));
+            if let Some(keys) = self.held.lock().unwrap().get_mut(owner) {
+                keys.retain(|k| k != key);
+            }
+        }
+
+        fn in_flight(&self, owner: &str) -> Vec<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("in_flight:{owner}"));
+            self.held
+                .lock()
+                .unwrap()
+                .get(owner)
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    /// The `<full-name>#<number>` shape a forge trigger reconstructs a release call
+    /// from, over the keys real vendors mint: a namespaced repo, a deep group path
+    /// (GitLab nests arbitrarily), a unicode/emoji project name, and a `#` inside the
+    /// name — which the **last**-separator split must resolve to the trailing number.
+    #[test]
+    fn split_unit_key_splits_a_real_key_at_the_last_separator() {
+        assert_eq!(
+            split_unit_key("acme/widgets#42"),
+            Some(("acme/widgets", 42))
+        );
+        assert_eq!(
+            split_unit_key("acme/platform/infra/deploy#1024"),
+            Some(("acme/platform/infra/deploy", 1024))
+        );
+        assert_eq!(
+            split_unit_key("äcme/wîdgets-🚀#7"),
+            Some(("äcme/wîdgets-🚀", 7))
+        );
+        // A `#` inside the project name: the split takes the LAST one, so the number
+        // is the trailing field and the name keeps its own separator.
+        assert_eq!(
+            split_unit_key("acme/wid#gets#42"),
+            Some(("acme/wid#gets", 42))
+        );
+        // Boundary numbers round-trip: zero, a leading-zero field, and u64::MAX.
+        assert_eq!(split_unit_key("acme/widgets#0"), Some(("acme/widgets", 0)));
+        assert_eq!(
+            split_unit_key("acme/widgets#007"),
+            Some(("acme/widgets", 7))
+        );
+        assert_eq!(
+            split_unit_key("acme/widgets#18446744073709551615"),
+            Some(("acme/widgets", u64::MAX))
+        );
+    }
+
+    /// Everything that is *not* that shape is `None` — never a fabricated name or a
+    /// clamped number, since the reap call it feeds would then hit the wrong unit.
+    #[test]
+    fn split_unit_key_rejects_every_off_shape_key() {
+        for key in [
+            "",                                  // empty
+            "acme/widgets",                      // no separator at all
+            "#42",                               // empty full name
+            "#",                                 // separator only
+            "acme/widgets#",                     // empty number
+            "acme/widgets#-1",                   // signed
+            "acme/widgets#4.2",                  // not an integer
+            "acme/widgets# 42",                  // padded — `parse` does not trim
+            "acme/widgets#42x",                  // trailing junk
+            "acme/widgets#18446744073709551616", // one past u64::MAX
+        ] {
+            assert_eq!(split_unit_key(key), None, "{key:?} must not split");
+        }
+    }
+
+    #[test]
+    fn a_tracker_forwards_every_call_under_its_bound_owner() {
+        let journal = Arc::new(RecordingJournal::default());
+        let tracker = ClaimTracker::new(
+            Arc::clone(&journal) as Arc<dyn ClaimJournal>,
+            "afkd::triage",
+        );
+
+        tracker.claim("acme/widgets#42");
+        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
+        tracker.release("acme/widgets#42");
+        assert!(tracker.in_flight().is_empty());
+
+        assert_eq!(
+            journal.calls(),
+            vec![
+                "claim:afkd::triage:acme/widgets#42",
+                "in_flight:afkd::triage",
+                "release:afkd::triage:acme/widgets#42",
+                "in_flight:afkd::triage",
+            ],
+            "every call carries the bound owner, never a bare key",
+        );
+    }
+
+    #[test]
+    fn two_trackers_over_one_journal_do_not_see_each_others_claims() {
+        // The owner-scoping the doc comment promises: two services share the journal,
+        // so a reap by one must never release the other's live claim — including when
+        // both hold the *same* unit key.
+        let journal = Arc::new(RecordingJournal::default()) as Arc<dyn ClaimJournal>;
+        let triage = ClaimTracker::new(Arc::clone(&journal), "afkd::triage");
+        let develop = ClaimTracker::new(Arc::clone(&journal), "afkd::develop");
+
+        triage.claim("acme/widgets#42");
+        develop.claim("acme/widgets#42");
+        develop.claim("acme/widgets#43");
+
+        assert_eq!(triage.in_flight(), vec!["acme/widgets#42".to_string()]);
+        assert_eq!(
+            develop.in_flight(),
+            vec!["acme/widgets#42".to_string(), "acme/widgets#43".to_string()]
+        );
+
+        // Reaping `triage`'s claim leaves `develop`'s identically-keyed one standing.
+        triage.release("acme/widgets#42");
+        assert!(triage.in_flight().is_empty());
+        assert_eq!(
+            develop.in_flight(),
+            vec!["acme/widgets#42".to_string(), "acme/widgets#43".to_string()],
+            "one owner's release must not reap another's claim",
+        );
+    }
+
+    #[test]
+    fn a_cloned_tracker_writes_through_to_the_same_journal_and_owner() {
+        // The doc's "cheap to clone (an `Arc` + a `String`)" claim, made observable: a
+        // clone writes through to the same journal under the same owner, which is what
+        // lets a trigger hand a copy to its per-unit work without the copy's claims
+        // landing under a different (or empty) owner.
+        let journal = Arc::new(RecordingJournal::default());
+        let tracker = ClaimTracker::new(
+            Arc::clone(&journal) as Arc<dyn ClaimJournal>,
+            "afkd::triage",
+        );
+        let clone = tracker.clone();
+        clone.claim("acme/widgets#42");
+        assert_eq!(tracker.in_flight(), vec!["acme/widgets#42".to_string()]);
+    }
+}

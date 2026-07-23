@@ -683,9 +683,15 @@ mod tests {
     #[test]
     fn daily_next_target_later_today() {
         // 09:00 13:30 17:00, now Mon 10:00:00 → next is 13:30 = 3h30m, capped & not
-        // reaching (the loop will re-poll toward it).
+        // reaching (the loop will re-poll toward it). `next_in` pins *which* target the
+        // search picked: capped() alone cannot tell 13:30 from 17:00 or tomorrow.
         let sched = DailySchedule::new(vec![540, 810, 1020], all_days(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 0, 0)), capped());
+        let now = civ(Weekday::Mon, 10, 0, 0);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(
+            sched.next_in(&now),
+            Some(Duration::from_secs(3 * 3600 + 1800))
+        );
     }
 
     #[test]
@@ -711,17 +717,25 @@ mod tests {
 
     #[test]
     fn daily_wraps_to_next_allowed_day() {
-        // Only Tue allowed; now Mon 23:59:30, target 00:01 (=1). Next allowed day is
-        // Tue (offset 1). The real gap is >1 day, so capped & not reaching.
+        // Only Tue allowed; now Mon 23:59:30, target 00:01 (=1). The next allowed day is
+        // Tue (offset 1), so the true remaining is 90s — over the cap, hence capped & not
+        // reaching. `next_in` is what proves it wrapped to *Tuesday's* 00:01 rather than
+        // to some later day the capped step could not distinguish.
         let sched = DailySchedule::new(vec![1], vec![Weekday::Tue], String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 23, 59, 30)), capped());
+        let now = civ(Weekday::Mon, 23, 59, 30);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(90)));
     }
 
     #[test]
     fn daily_no_target_left_today_uses_tomorrow() {
-        // 09:00 only; now Mon 10:00 → no target left today, wraps to Tue 09:00.
+        // 09:00 only; now Mon 10:00 → no target left today, wraps to Tue 09:00. The
+        // uncapped remaining (23h) is the assertion that makes "tomorrow" a fact: the
+        // capped step is identical for a target a week out.
         let sched = DailySchedule::new(vec![540], all_days(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 0, 0)), capped()); // ~23h
+        let now = civ(Weekday::Mon, 10, 0, 0);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(23 * 3600)));
     }
 
     #[test]
@@ -768,9 +782,12 @@ mod tests {
 
     #[test]
     fn hourly_rolls_to_next_hour() {
-        // :15 only, now 10:20 → next is 11:15 = 55m, capped.
+        // :15 only, now 10:20 → next is 11:15 = 55m, capped. `next_in` pins the roll to
+        // the *next* hour rather than any later one the capped step would also produce.
         let sched = HourlySchedule::new(vec![15], None, all_days(), String::new());
-        assert_eq!(sched.next_gap(&civ(Weekday::Mon, 10, 20, 0)), capped());
+        let now = civ(Weekday::Mon, 10, 20, 0);
+        assert_eq!(sched.next_gap(&now), capped());
+        assert_eq!(sched.next_in(&now), Some(Duration::from_secs(55 * 60)));
     }
 
     #[test]

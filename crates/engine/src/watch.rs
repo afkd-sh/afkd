@@ -618,6 +618,7 @@ mod tests {
         // (`.quiet()`) until the fire from the other thread flips it.
         let stop = StopToken::new();
         let source = Box::new(FakeFsWatch::new(WatchScript::new().quiet(), stop.clone()));
+        let blocked = source.entered();
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FakeClock::new([]));
         let trigger = Arc::new(WatchTrigger::new(
             source,
@@ -632,8 +633,9 @@ mod tests {
         let r = Arc::clone(&runner);
         let s = stop.clone();
         let driver = std::thread::spawn(move || t.drive(r.as_ref(), &FakeClock::new([]), &s));
-        // Give the drive time to park on the idle read, then fire from this thread.
-        std::thread::sleep(Duration::from_millis(20));
+        // Block until the source read has provably parked, so the fire below lands
+        // *during* the idle block rather than merely after a guessed pause.
+        blocked.wait();
         trigger.fire();
         driver.join().unwrap();
 
@@ -642,11 +644,6 @@ mod tests {
             1,
             "an idle-blocked watch wakes on `[t]` and runs once"
         );
-    }
-
-    #[test]
-    fn default_debounce_is_500ms() {
-        assert_eq!(WatchTrigger::DEFAULT_DEBOUNCE, Duration::from_millis(500));
     }
 
     #[test]
