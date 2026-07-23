@@ -184,7 +184,8 @@ pub trait GithubClient: Send + Sync {
     fn current_user(&self) -> Result<User, GithubError>;
 
     /// List issues in `repo` filtered by `state` and (comma-separated) `labels` —
-    /// `GET /repos/{o}/{r}/issues?state&labels`.
+    /// `GET /repos/{o}/{r}/issues?state&labels`. Issues only: the pull requests
+    /// GitHub folds into that endpoint are not returned.
     fn list_issues(
         &self,
         repo: &Repo,
@@ -484,8 +485,9 @@ impl GithubClient for Github {
     ) -> Result<Vec<Issue>, GithubError> {
         let stage = "list issues";
         // GET /repos/{o}/{r}/issues?state=&labels= → issues carrying the source
-        // label. (GitHub folds PRs into the issues list; eligibility also gates on
-        // the source label, so a PR without it is never claimed here.)
+        // label. GitHub folds PRs into the issues list and the API offers no
+        // server-side filter for that, so [`parse_issues`] drops the PR entries —
+        // PRs belong to the PR-review trigger, not this one.
         let req = self
             .agent
             .get(&self.url(&format!("/repos/{}/{}/issues", repo.owner, repo.name)))
@@ -677,13 +679,25 @@ pub fn parse_user(stage: &'static str, body: &str) -> Result<User, GithubError> 
     value_to_user(&value).ok_or_else(|| decode_err(stage, "user missing login"))
 }
 
-/// Parse an issues array into [`Issue`]s.
+/// Parse an issues array into [`Issue`]s, dropping the pull requests GitHub folds
+/// into `GET /issues` (see [`is_pull_request`]). The single-issue re-read
+/// ([`parse_issue`]) keeps them: the PR-review trigger claims through that path.
 pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, GithubError> {
     let value = decode(stage, body)?;
     Ok(as_array(stage, &value, "issues")?
         .iter()
+        .filter(|v| !is_pull_request(v))
         .filter_map(value_to_issue)
         .collect())
+}
+
+/// Whether an issues-list entry is really a pull request. GitHub's REST API states
+/// every PR is an issue, and marks the ones that are by hanging a `pull_request`
+/// member off the entry; a plain issue omits the key. An explicit `null` there is
+/// read as the omission it stands for, so a serializer that writes every field
+/// does not cost the repo its whole issue intake.
+fn is_pull_request(v: &Value) -> bool {
+    v.get("pull_request").is_some_and(|pr| !pr.is_null())
 }
 
 /// Parse a single-issue response into an [`Issue`].
@@ -1427,6 +1441,45 @@ mod parse_tests {
     }
 
     #[test]
+    fn parse_issues_drops_the_pull_requests_github_folds_into_the_list() {
+        // A realistic `GET /issues` page: a rich issue (object labels, an assignee, a
+        // multi-line unicode body), a PR carrying the *same* source label — GitHub
+        // marks it with a `pull_request` member — and a second issue after it, so the
+        // filter is proven not to truncate the rest of the page. That last one spells
+        // the member out as `null`, the shape a write-every-field serializer emits
+        // for an issue.
+        let body = r#"[
+            {"number":4,"title":"Räkna om båten","state":"open",
+             "body":"Steg ett\n\n- [ ] mät\n- [ ] räkna 📐\n",
+             "labels":[{"id":9,"name":"afkd/ready"},{"id":10,"name":"bug"}],
+             "assignees":[{"login":"bot"}]},
+            {"number":5,"title":"Fix the boat","state":"open","body":"",
+             "labels":[{"id":9,"name":"afkd/ready"}],"assignees":[],
+             "pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/5",
+                             "html_url":"https://github.com/acme/widgets/pull/5"}},
+            {"number":6,"title":"Also mine","state":"open","body":"plain",
+             "labels":[{"id":9,"name":"afkd/ready"}],"assignees":[],
+             "pull_request":null}
+        ]"#;
+        let issues = parse_issues("list issues", body).unwrap();
+        assert_eq!(
+            issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![4, 6],
+            "the labelled PR is dropped; both real issues survive"
+        );
+        assert_eq!(issues[0].body, "Steg ett\n\n- [ ] mät\n- [ ] räkna 📐\n");
+        assert_eq!(issues[0].assignees[0].login, "bot");
+        // The single-issue re-read the PR trigger claims through is untouched.
+        let pr = parse_issue(
+            "get issue",
+            r#"{"number":5,"title":"Fix the boat","state":"open","body":"",
+                "pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/5"}}"#,
+        )
+        .unwrap();
+        assert_eq!(pr.number, 5);
+    }
+
+    #[test]
     fn parse_pulls_reads_head_branch_and_author() {
         let body = r#"[{"number":12,"title":"PR","body":"","head":{"ref":"feature/x"},
                         "user":{"login":"bot"}}]"#;
@@ -1700,6 +1753,28 @@ mod http_tests {
         assert_eq!(req.path(), "/repos/acme/widgets/issues");
         assert!(req.has_query("state", "open"));
         assert!(req.has_query("labels", "afkd/ready"));
+    }
+
+    #[test]
+    fn list_issues_over_the_wire_hands_back_issues_only() {
+        // The whole seam, over a socket: a `GET /issues` page that mixes a real issue
+        // and a source-labelled PR yields only the issue, so no PR ever reaches the
+        // issue trigger's eligibility check.
+        let stub = Stub::serve(ok_json(
+            r#"[{"number":41,"title":"Räkna om båten","state":"open",
+                 "body":"Steg ett\n\n- [ ] mät 📐\n",
+                 "labels":[{"name":"afkd/ready"}],"assignees":[{"login":"bot"}]},
+                {"number":42,"title":"Fix the boat","state":"open","body":"",
+                 "labels":[{"name":"afkd/ready"}],"assignees":[],
+                 "pull_request":{"html_url":"https://github.com/acme/widgets/pull/42"}}]"#,
+        ));
+        let client = stub.client("t");
+        let issues = client.list_issues(&repo(), "open", "afkd/ready").unwrap();
+        assert_eq!(
+            issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![41]
+        );
+        assert_eq!(stub.captured().path(), "/repos/acme/widgets/issues");
     }
 
     #[test]

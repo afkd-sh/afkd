@@ -10,9 +10,11 @@
 //! [`MockClient`](crate::client::MockClient) and a fake clock.
 //!
 //! Work is only ever claimed from the source-labelled, unclaimed set; an issue
-//! already carrying `afkd::claimed` is never re-picked. Unlike Gitea there is **no
-//! group-wide polling** — a GitLab trigger addresses a single `project`; a project
-//! that resolves to no target claims nothing.
+//! already carrying `afkd::claimed` is never re-picked. With `source_label` unset
+//! the label filter is empty, so that set is *every* open issue — the key is what
+//! narrows intake. Unlike Gitea there is **no group-wide polling** — a GitLab
+//! trigger addresses a single `project`; a project that resolves to no target
+//! claims nothing.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -11,7 +11,9 @@
 //!
 //! Work is only ever claimed from the source-labelled, unclaimed set; an issue
 //! already carrying `afkd/claimed` is never re-picked (a human's or a crashed
-//! run's). To retry such an issue, a human removes the label / re-opens it.
+//! run's). To retry such an issue, a human removes the label / re-opens it. With
+//! `source_label` unset the label filter is empty, so that set is *every* open
+//! issue — the key is what narrows intake.
 //!
 //! Unlike Gitea there is **no org-wide polling** — a GitHub trigger addresses a
 //! single `repo`; a malformed `repo` degrades to a target that claims nothing.

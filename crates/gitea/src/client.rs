@@ -357,7 +357,17 @@ impl Gitea {
             .max_idle_connections(0)
             .build();
         Self {
-            base: base_url.into(),
+            // Normalize the configured base at its one storage site: a trailing
+            // slash or stray whitespace would otherwise ride into every
+            // [`url`](Self::url). A trailing slash doubles the separator on the
+            // wire — `…/gitea/` requests `/gitea//api/v1/…`, a bare host `//api/v1/…`
+            // — and whitespace is worse: the padded string does not parse as a URL
+            // at all (`invalid port number` on a `host:port` base, `invalid
+            // international domain name` on a named one), so every call fails at
+            // the transport layer until it is trimmed. Both siblings trim at the
+            // same seam (`github_api_base`, `gitlab_api_base`) and nothing upstream
+            // of here does it for gitea.
+            base: base_url.into().trim().trim_end_matches('/').to_string(),
             token: token.into(),
             agent,
         }
@@ -1735,6 +1745,33 @@ mod http_tests {
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/api/v1/user");
         assert_eq!(req.header("authorization").as_deref(), Some("token SECRET"));
+    }
+
+    #[test]
+    fn a_padded_or_trailing_slash_base_url_still_requests_one_slash() {
+        // A sub-path instance (`https://example.com/gitea/`) shows the doubling
+        // unambiguously in the captured target: untrimmed, the request line reads
+        // `/gitea//api/v1/user`.
+        let stub = Stub::serve(ok_json(r#"{"login":"bot"}"#));
+        Gitea::new(format!("{}/gitea/", stub.base), "t")
+            .current_user()
+            .unwrap();
+        assert_eq!(stub.captured().path(), "/gitea/api/v1/user");
+        // A bare host is not spared — nothing collapses the empty first segment, so
+        // untrimmed this sends `GET //api/v1/user`.
+        let stub = Stub::serve(ok_json(r#"{"login":"bot"}"#));
+        Gitea::new(format!("{}/", stub.base), "t")
+            .current_user()
+            .unwrap();
+        assert_eq!(stub.captured().path(), "/api/v1/user");
+        // Whitespace around a pasted base is not a path problem but a parse one: the
+        // padded string is not a URL (here, `127.0.0.1:PORT  ` is an invalid port),
+        // so untrimmed this never reaches the socket at all.
+        let stub = Stub::serve(ok_json(r#"{"login":"bot"}"#));
+        Gitea::new(format!("  {}  ", stub.base), "t")
+            .current_user()
+            .unwrap();
+        assert_eq!(stub.captured().path(), "/api/v1/user");
     }
 
     #[test]

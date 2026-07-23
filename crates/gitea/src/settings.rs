@@ -112,7 +112,8 @@ impl std::fmt::Debug for GiteaConfig {
     }
 }
 
-/// The issue trigger's full key set: the shared keys plus `source_label`.
+/// The issue trigger's full key set: the shared keys plus `source_label`,
+/// `discuss_with` and `on_needs_input`.
 const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "base_url",
     "repo",

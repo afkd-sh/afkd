@@ -4,8 +4,8 @@
 //! query-parameter auth, and how a comment's post time is recovered from its id.
 //! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async),
 //! and the response *parsing* is split into pure functions ([`parse_lists`] and
-//! friends) that are unit-tested with no network. The HTTP layer itself is not
-//! network-tested in CI — a read-only live check is run by hand.
+//! friends) that are unit-tested with no network. The HTTP layer itself is
+//! exercised only against a loopback `Stub` (no external host).
 //!
 //! Errors are typed [`BoardError`]s tagged with the stage they struck; an HTTP
 //! failure never panics.
@@ -53,9 +53,9 @@ impl TrelloClient {
         Self::with_base(TRELLO_BASE, key, token)
     }
 
-    /// A client pointed at `base` instead of the public API (for a stub server
-    /// in a live check; CI never exercises this path). Uses the default
-    /// connect/read timeouts.
+    /// A client pointed at `base` instead of the public API — the production wiring
+    /// path (the `base_url` setting flows here) and the one the in-file loopback
+    /// `Stub` tests drive. Uses the default connect/read timeouts.
     pub fn with_base(
         base: impl Into<String>,
         key: impl Into<String>,

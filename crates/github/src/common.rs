@@ -115,7 +115,7 @@ pub fn do_action(
 
 /// The pure claim decision: we won iff the re-read shows us assigned and **no**
 /// rival assignee landed. GitHub serializes assignee writes server-side, so the
-/// re-read after the claim add reflects whoever wrote as well; because assignment
+/// re-read after the claim add reflects whoever wrote last; because assignment
 /// is additive, a rival already assigned makes us lose (and release).
 pub fn won_claim(issue: &Issue, me: &str) -> bool {
     let mine = issue.assignees.iter().any(|u| u.login == me);

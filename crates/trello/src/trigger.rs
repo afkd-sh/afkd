@@ -837,7 +837,7 @@ impl TrelloTrigger {
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         // Stamp the trigger loop's cooperative stop onto the run (ADR-0009 §8) so
         // the interpreter can observe a graceful-shutdown flip — the same token
-        // `drive` waits on. Slice-A plumbing: no current step reads it.
+        // `drive` waits on.
         ctx = ctx.with_stop(stop.clone());
         runner.run_once_facts(&ctx)
     }
@@ -871,9 +871,9 @@ impl TrelloTrigger {
     /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
     /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch
     /// hands them in so an action can read what the run actually did. The pre-run
-    /// `on_claim` dispatch (no run yet) passes [`RunFacts::none`]. The value is
-    /// unread here — this is the plumbing seam for the `@{run:…}` card, which
-    /// consumes it in `do_action`.
+    /// `on_claim` dispatch (no run yet) passes [`RunFacts::none`]. A `comment` action
+    /// interpolates its `@{run:…}` references against them in [`Self::do_action`]
+    /// (ADR-0064).
     fn apply_actions(&self, actions: &[LifecycleAction], card: &Card, facts: &RunFacts) -> bool {
         for action in actions {
             if let Err(e) = self.do_action(action, card, facts) {
