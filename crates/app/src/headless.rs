@@ -545,7 +545,7 @@ fn headless_reload(
                         recipe: Box::new(recipe.clone()),
                     });
                     log_detail(&format!(
-                        "Service `{name}` config changed; staged (press r to adopt)"
+                        "Service `{name}` config changed; staged (restart to adopt)"
                     ));
                 }
             }

@@ -55,8 +55,11 @@ Every displayed key glyph is **sourced from the effective keymap** through
 `keys { }` rebind moves the footer and help overlay with dispatch; the
 chord→glyph map there is the canonical vocabulary above. Only *composition*
 (the `/` joiner, the ` or ` tail, the two-space movement gap) and the labels stay
-literal — and that includes a key named inside prose (`/ filter:`, `(esc)`,
-"press `r` to adopt"), which is a key like any other. An action with no bound
+literal — and that includes a key named inside prose (`/ filter:`, `(esc)`), which
+is a key like any other. Prose that names an **operation** instead is not a key and
+does not track a rebind: the 🕸️ legend note deliberately reads "restart to adopt",
+naming what the operator must do to a live service rather than which key does it —
+don't "fix" it back into a keystroke. An action with no bound
 chord renders **no hint at all**: a footer never advertises an unpressable key. A
 confirm dialog's accept hint is labeled with the **bare verb** — see §8.
 

@@ -3214,7 +3214,7 @@ fn top_late_attach_snapshots_an_orphan() {
 
 /// `Ctrl-R` **marks a changed running service stale** rather than restarting it (ADR-0028
 /// cold reload, restored): a running service whose `run` body drifts keeps running on its old
-/// recipe, the reload stages the new recipe, and the row lights the 🕸️ stale marker ("press r
+/// recipe, the reload stages the new recipe, and the row lights the 🕸️ stale marker ("restart
 /// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the marker.
 /// The body edit touches no wire metadata, so `(stale)` is the ONLY signal the reload changed
 /// anything about the running row — proving the marker, not an incidental metadata push.
@@ -3275,6 +3275,21 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
             && s.contains("(stale)")),
         "Ctrl-R never surfaced the changed running service as stale; last screen:\n{}",
         tui.screen()
+    );
+
+    // The daemon's own transcript names the same operation as the overlay's 🕸️ note. A log has
+    // no `r` to press and often no TUI attached at all, so the line must say what the operator
+    // does, not which key does it. The needle omits the (namespaced) service name so it pins
+    // the clause, not the naming.
+    assert!(
+        wait_for_log_count(dir.path(), "config changed; staged (restart to adopt)", 1),
+        "the daemon never logged the staged-recipe line"
+    );
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("read the daemon transcript");
+    assert!(
+        !log.contains("press r"),
+        "a daemon log line still tells the operator to press a key:\n{log}"
     );
 
     // Adopt: `r` restarts `victim` onto the staged recipe, which re-arms and clears the marker.

@@ -22,9 +22,8 @@ use crate::model::{Pane, ViewMode};
 /// input side refuses (`top_command` turns away start/stop/trigger/restart/reload): the
 /// suppression rides `keys`, which reports a refused action as unbound, so the rows drop
 /// themselves and everything still pressable — navigation, filter, output, info, peek, the
-/// group folds, quit, help — stays advertised. The 🕸️ note's "press `r` to adopt" clause is
-/// carried by the same rule ([`stale_note`] reads `service_restart`, which is refused), so it
-/// degrades to a bare `Stale (new config)` rather than promising a dead key.
+/// group folds, quit, help — stays advertised. The four sigil rows are glyph explanations,
+/// not keys, and survive the drain intact.
 ///
 /// Each pressable key is a [`Hint::Key`] the shell whitens structurally (no brackets); the
 /// alignment padding lives in the renderer, not the literals. Key hints follow the overlay
@@ -36,10 +35,10 @@ use crate::model::{Pane, ViewMode};
 /// whitened, and a blank [`Hint::bare`] separates the pressable rows from those markers.
 ///
 /// Every key glyph comes from the effective [`Keymap`](afkd_config::Keymap) through
-/// [`Keys`] (keybindings slice 3) — including the one **inside** the 🕸️ stale note's prose
-/// ("press `r` to adopt"), which names a pressable key like any other cell. Only the
-/// composition (the `/` joiner, the two-space movement gap) and the labels stay literal, so
-/// a rebind is reflected here and in the footer at once. An unbound action drops its row.
+/// [`Keys`] (keybindings slice 3). Only the composition (the `/` joiner, the two-space
+/// movement gap) and the labels stay literal, so a rebind is reflected here and in the
+/// footer at once. An unbound action drops its row. No label names a key in prose — the 🕸️
+/// note says "restart to adopt", the *operation*, so no rebind can invalidate it.
 pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
@@ -102,7 +101,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             // "keys you press" and "glyphs you'll see" must not blur together.
             rows.push(Hint::bare(""));
             rows.push(Hint::note("🪦", "Orphan (removed from config)"));
-            rows.push(Hint::note("🕸️", stale_note(keys)));
+            rows.push(Hint::note("🕸️", "Stale (new config; restart to adopt)"));
             rows.push(Hint::note("🔷", "Executing now (init/run/cleanup)"));
             rows.push(Hint::note(
                 "🔸",
@@ -171,17 +170,6 @@ fn run_shared_rows(keys: Keys<'_>) -> [Option<Hint>; 6] {
     ]
 }
 
-/// The 🕸️ stale marker's explanation, naming the **bound** adopt key ("press `r` to
-/// adopt"). A prose-embedded key is a key: it tracks a rebind like any cell. When
-/// `service_restart` is unbound the clause is dropped rather than printed blank — the
-/// note still explains the glyph, it just promises no keystroke.
-fn stale_note(keys: Keys<'_>) -> String {
-    match keys.primary(act::LIST_RESTART) {
-        Some(key) => format!("Stale (new config; press {key} to adopt)"),
-        None => "Stale (new config)".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,7 +224,7 @@ mod tests {
             "🪦",
             "Orphan",
             // ADR-0028 restored: a changed running service is staged, not bounced, and the
-            // legend documents the 🕸️ stale marker that says "press r to adopt".
+            // legend documents the 🕸️ stale marker that says "restart to adopt".
             "🕸️",
             "Stale",
             // ADR-0066: the list legend documents the collapse/expand keys it now binds —
@@ -578,9 +566,9 @@ mod tests {
                 "a refused row is dropped: {gone:?}: {quitting}"
             );
         }
-        // The four sigil rows explain glyphs, not keys, so a drain leaves them alone — but the
-        // 🕸️ note's embedded adopt key *is* a key, and `service_restart` is refused, so the
-        // clause degrades to the bare marker rather than promising a dead `r`.
+        // The four sigil rows explain glyphs, not keys, so a drain leaves them alone — whole,
+        // clause included: the 🕸️ note names the *operation* that adopts the staged recipe, so
+        // there is no promised keystroke for the drain's refusal to falsify.
         for glyph in ["🪦", "🕸️", "🔷", "🔸"] {
             assert!(
                 quitting.contains(glyph),
@@ -588,8 +576,8 @@ mod tests {
             );
         }
         assert!(
-            quitting.contains("Stale (new config)") && !quitting.contains("to adopt"),
-            "the stale note drops its refused adopt clause: {quitting}"
+            quitting.contains("Stale (new config; restart to adopt)"),
+            "the stale note survives the drain whole: {quitting}"
         );
     }
 
@@ -691,37 +679,61 @@ mod tests {
     }
 
     #[test]
-    fn a_rebound_restart_key_shows_in_the_stale_note() {
-        // The 🕸️ note embeds a key **in prose** ("press r to adopt"). A prose-embedded key
-        // is a key: it tracks the rebind like any cell, and the structural key-cell guard
-        // cannot see it, so it gets its own assertion.
-        let keymap = keymap_of("keys { overview { service_restart w } }");
-        let legend = joined_with(&ViewMode::List, Keys::from(&keymap));
-        assert!(
-            legend.contains("press w to adopt"),
-            "the stale note names the bound adopt key: {legend}"
-        );
-        assert!(
-            !legend.contains("press r to adopt"),
-            "the stale note drops the stale glyph: {legend}"
-        );
-        // Unbound: the clause is dropped rather than printed blank — the note still
-        // explains the glyph, it just promises no keystroke.
+    fn the_stale_note_names_the_operation_not_a_key() {
+        // The 🕸️ note explains the glyph by naming the **operation** that adopts the staged
+        // recipe, not the key that performs it: `r` restarts, and adoption is a consequence
+        // of the restart rather than an adopt action of its own. So the note reads the same
+        // whatever `service_restart` is bound to — including not bound at all, and including
+        // a drain that refuses the action outright.
+        let rebound = keymap_of("keys { overview { service_restart w } }");
         let unbound = keymap_of("keys { overview { service_restart } }");
-        let legend = joined_with(&ViewMode::List, Keys::from(&unbound));
-        assert!(
-            legend.contains("🕸️ Stale (new config)"),
-            "an unbound adopt key drops the clause: {legend}"
-        );
-        assert!(
-            !legend.contains("press"),
-            "no blank keystroke is promised: {legend}"
-        );
-        // The row it advertised is gone too, rather than rendering an empty key cell.
-        assert!(
-            !legend.contains("Restart service"),
-            "an unbound action advertises no row: {legend}"
-        );
+        let total = total_rebind();
+        for (what, keys) in [
+            ("stock", stock()),
+            ("rebound to w", Keys::from(&rebound)),
+            ("unbound", Keys::from(&unbound)),
+            ("every action rebound", Keys::from(&total)),
+            ("draining", stock().quitting(true)),
+        ] {
+            let legend = joined_with(&ViewMode::List, keys);
+            assert!(
+                legend.contains("🕸️ Stale (new config; restart to adopt)"),
+                "the stale note is keymap-independent ({what}): {legend}"
+            );
+            assert!(
+                !legend.contains("press"),
+                "the stale note promises no keystroke ({what}): {legend}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stale_note_never_sets_the_overlay_width() {
+        // The overlay is sized off its widest line (`shell::render_popup`), so the note's
+        // wording may only widen the popup if it is the widest row. It is not — and this is a
+        // property over the *other* rows rather than a hand-copied column count, so a future
+        // rewording is caught by the same assertion in both list legends (grouped and flat,
+        // which are different row sets).
+        for flat in [false, true] {
+            let rows = help_lines(&ViewMode::List, flat, stock());
+            let is_note = |h: &Hint| matches!(h, Hint::Note { glyph, .. } if glyph == "🕸️");
+            let note = rows
+                .iter()
+                .find(|h| is_note(h))
+                .map(crate::legend::hint_width)
+                .expect("the list legend carries the 🕸️ note");
+            let widest = rows
+                .iter()
+                .filter(|h| !is_note(h))
+                .map(crate::legend::hint_width)
+                .max()
+                .expect("the list legend has other rows");
+            assert!(
+                note < widest,
+                "the 🕸️ note ({note} cols) must not be the widest legend row \
+                 ({widest} cols, flat={flat})"
+            );
+        }
     }
 
     #[test]
