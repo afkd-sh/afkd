@@ -3,14 +3,16 @@
 //! We classify the raw arguments into a single [`Route`], deciding routing and
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
-//! `validate` and `doctor` are the only public command words, and the bare
-//! invocation is the only way to run. Help is the idiomatic
-//! `-h`/`--help` flag, not a command. The **first** bare value is reserved-word-
-//! or-positional-`PATH`: a word we do not recognize is the config `PATH` for the
-//! implicit run, **not** a refusal (so `afkd srvices` runs `./srvices` and faults
-//! on load, and `./validate` names a file). Each command — and the implicit run —
-//! accepts one optional positional `PATH`; a surplus second positional is
-//! unrecognized input, and so are unknown **switches**.
+//! `validate`, `doctor`, `status`, `top`, `unpack-skills` and `trace` are the
+//! public command words, and the bare invocation is the only way to run. Help is
+//! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
+//! reserved-word-or-positional-`PATH`: a word we do not recognize is the config
+//! `PATH` for the implicit run, **not** a refusal (so `afkd srvices` runs
+//! `./srvices` and faults on load, and `./validate` names a file). The implicit run,
+//! `validate`, `doctor` and `trace` each accept one optional positional `PATH`; `top`
+//! accepts an optional `<ip:port>` endpoint instead; `status` and `unpack-skills`
+//! accept none. A surplus positional — or any positional at all to a command that takes
+//! none — is unrecognized input, and so are unknown **switches**.
 
 use anyhow::Result;
 use lexopt::prelude::*;
@@ -107,19 +109,23 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut help = false;
     let mut version = false;
     // The single chosen command word, if any. Only the FIRST bare value is
-    // classified as a command (`validate`/`doctor`); `None` ⇒ the implicit run
-    // (ADR-0029). A later command-looking word is just a positional or a surplus,
-    // never a second command.
+    // classified as a command (`validate`/`doctor`/`status`/`top`/`unpack-skills`/
+    // `trace`); `None` ⇒ the implicit run (ADR-0029). A later command-looking word is
+    // just a positional or a surplus, never a second command.
     let mut command: Option<Command> = None;
     // Whether the first bare value has been seen yet — the reserved-word-wins rule
     // (ADR-0029) only applies to that first value.
     let mut first_value_seen = false;
-    // The optional positional argument (the PATH). Kept generic at parse time; the
-    // implicit run / `validate` / `doctor` each consume it.
+    // The one optional positional argument. Kept generic at parse time — who may consume
+    // it is decided below, once the command word is known: the implicit run / `validate`
+    // / `doctor` / `trace` take it as their `PATH`, `top` as its `<ip:port>` endpoint,
+    // and `status` / `unpack-skills` take none, so a value there is a surplus refusal.
     let mut positional: Option<String> = None;
     // The `--log-format` flag (ADR-0059), run-only: `console` (default) or `json`.
-    // `seen` records its spelling for the `validate`/`doctor` misuse refusal; `json`
-    // is the resolved choice. An unknown value refuses with the offending token.
+    // `seen` records that the flag was given, by its canonical `--log-format` name —
+    // which is what the command-word misuse refusal prints, whichever form was typed;
+    // `json` is the resolved choice. A missing value refuses with that same canonical
+    // name; an unknown value refuses with the offending `--log-format=<value>` token.
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
     // The `--managed` flag (ADR-0058), run-only: this daemon is under a process
@@ -135,15 +141,24 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Short('V') | Long("version") => version = true,
             Long("log-format") => {
                 log_format_seen = Some("--log-format".to_string());
-                // The flag's value (`--log-format json` or `--log-format=json`).
-                let value = parser
-                    .value()
-                    .map(|v| v.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                match value.as_str() {
-                    "json" => json = true,
-                    "console" => json = false,
-                    other => unrecognized.push(format!("--log-format={other}")),
+                // The flag's value (`--log-format json` or `--log-format=json`). A
+                // missing value is the flag's own misuse: refuse by the flag name, never
+                // the half-formed `--log-format=` token the operator never typed. The
+                // flag is already an offender here, so clear `seen` — a command word must
+                // not name it a second time. (An unknown *value* still names both: the
+                // value token and the run-only misuse are two different faults.) The `Err`
+                // arm must not use `?`: propagating lexopt's error would turn a usage
+                // refusal (exit 2) into the generic unexpected-error banner (exit 1).
+                match parser.value() {
+                    Ok(value) => match value.to_string_lossy().as_ref() {
+                        "json" => json = true,
+                        "console" => json = false,
+                        other => unrecognized.push(format!("--log-format={other}")),
+                    },
+                    Err(_) => {
+                        unrecognized.push("--log-format".to_string());
+                        log_format_seen = None;
+                    }
                 }
             }
             Long("managed") => {
@@ -181,8 +196,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     }
 
     // `--log-format` is valid for the implicit run (no command word, ADR-0059/0029);
-    // with `validate`/`doctor`/`status`/`top` it is unrecognized input, refused with
-    // the flag name.
+    // with **any** command word it is unrecognized input, refused with the flag name.
     if matches!(
         command,
         Some(
@@ -194,8 +208,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 | Command::Trace
         )
     ) {
-        // `--log-format` is run-only; with a read-only diagnostic, the `top` client, or
-        // `unpack-skills` it is unrecognized, refused with the flag name.
+        // The offender **this block** names is the canonical flag name, never the value
+        // form the operator typed: `validate --log-format=json` refuses with
+        // `--log-format`. (An unknown value adds its own `--log-format=<value>` token
+        // in-loop; that is the second of the two faults, not this one.)
         if let Some(flag) = log_format_seen {
             unrecognized.push(flag);
         }
@@ -340,6 +356,22 @@ mod tests {
     }
 
     #[test]
+    fn a_log_format_with_no_value_refuses_by_the_flag_name() {
+        // A trailing `--log-format` has no value at all. The refusal names the flag the
+        // operator actually typed — never the half-formed `--log-format=` token — and
+        // names it exactly once, even behind a command word that would otherwise add
+        // its own run-only misuse for the same flag.
+        assert_eq!(
+            route(&["--log-format"]),
+            Route::Unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["validate", "--log-format"]),
+            Route::Unrecognized(vec!["--log-format".into()])
+        );
+    }
+
+    #[test]
     fn log_format_is_rejected_with_validate_and_doctor() {
         // `--log-format` is run-only, like `-i`: with a read-only diagnostic it is
         // unrecognized, refused with the flag name.
@@ -449,7 +481,8 @@ mod tests {
     #[test]
     fn top_rejects_the_run_only_flags() {
         // `-i` and `--log-format` are run-only; with the `top` client they are
-        // unrecognized, refused with the exact spelling typed.
+        // unrecognized — `-i` refused by the spelling typed, `--log-format` by its
+        // canonical flag name (so the `=json` form refuses as bare `--log-format`).
         assert_eq!(
             route(&["top", "-i"]),
             Route::Unrecognized(vec!["-i".into()])
@@ -547,8 +580,10 @@ mod tests {
 
     #[test]
     fn a_second_command_word_is_unrecognized() {
-        // At most one command word per invocation (ADR-0003): `doctor` after
-        // `validate` is a surplus positional, hence a usage refusal.
+        // At most one command word per invocation (ADR-0003): a second command word is
+        // never a second command. As the first free positional it *is* the PATH —
+        // `validate doctor` validates a file named `doctor` — and only past a filled
+        // PATH slot does it refuse (the second assertion).
         assert_eq!(
             route(&["validate", "doctor"]),
             Route::Validate(Some("doctor".into()))

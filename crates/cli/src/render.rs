@@ -75,7 +75,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "  afkd <command> [PATH]    Run a read-only diagnostic (validate, doctor)."
+        "  afkd <command> [PATH]    Run one of the COMMANDS below (not all take a PATH)."
     )?;
     writeln!(out)?;
 
@@ -399,19 +399,13 @@ fn warning_sort_key(w: &ConfigWarning) -> (String, usize) {
     }
 }
 
-/// The shared `location` / `body` column widths across the mixed set (measured with
-/// `.chars().count()` so the multi-byte glyphs never skew alignment).
+/// The shared `location` / `body` column widths across the mixed set, in **terminal
+/// columns** — the unit [`pad_to`] then pads to. A service name quoted into a body (or a
+/// CJK path in a location) may be wide, and a `char` count would under-measure it and
+/// ragged the shared `→` column.
 fn card_widths(rows: &[CardRow]) -> (usize, usize) {
-    let w1 = rows
-        .iter()
-        .map(|r| r.loc.chars().count())
-        .max()
-        .unwrap_or(0);
-    let w2 = rows
-        .iter()
-        .map(|r| r.body.chars().count())
-        .max()
-        .unwrap_or(0);
+    let w1 = rows.iter().map(|r| r.loc.width()).max().unwrap_or(0);
+    let w2 = rows.iter().map(|r| r.body.width()).max().unwrap_or(0);
     (w1, w2)
 }
 
@@ -441,23 +435,12 @@ pub(crate) fn findings_rows(
 /// `(included by …)` trail is appended last, after the `→ fix` column, so it never
 /// widens the aligned `loc`/`body` columns.
 fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
-    let loc = pad(&row.loc, w1);
+    let loc = pad_to(&row.loc, w1);
     if row.fix.is_empty() {
         format!(" {loc}  {}{}", row.body, row.trail)
     } else {
-        let body = pad(&row.body, w2);
+        let body = pad_to(&row.body, w2);
         format!(" {loc}  {body}  → {}{}", row.fix, row.trail)
-    }
-}
-
-/// Left-pad `s` to `width` display cells, counting `char`s (the multi-byte-safe
-/// padding the readiness/findings cards use).
-fn pad(s: &str, width: usize) -> String {
-    let n = s.chars().count();
-    if n >= width {
-        s.to_string()
-    } else {
-        format!("{s}{}", " ".repeat(width - n))
     }
 }
 
@@ -521,9 +504,10 @@ fn write_findings_card(
 /// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
 /// in the established stderr order, the widening lines, empty-workflow nudges,
 /// unknown-model lines, monthly-overshoot lines, weak-webhook-id lines,
-/// map-env-shadow lines, key steals, open binds, unnamed-scratch sandboxes, and
-/// unbundled skills. On a piped/non-TTY sink this is the byte-for-byte plain block
-/// those helpers return (AC D), the same way [`write_findings_card`] degrades.
+/// reserved-namespace `map` shadows (`env`/`run`), key steals, open binds,
+/// unnamed-scratch sandboxes, and unbundled skills. On a piped/non-TTY sink this is
+/// the byte-for-byte plain block those helpers return (AC D), the same way
+/// [`write_findings_card`] degrades.
 fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
     for line in widening_lines(warnings) {
         write_severity_line(out, &line)?;
@@ -906,9 +890,11 @@ pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
 /// `text` right-padded with spaces to `width` **terminal columns** — the
 /// column-correct `{:<w$}`, which pads by `char` count and so under-pads any string
 /// holding a double-width character. A skill name is an arbitrary relative path and
-/// may well be CJK (`team/校閲`), so a doctor row would otherwise ragged its `→`
-/// column the moment one appears. Never truncates: over-wide text simply pushes its
-/// row's tail right, exactly as `{:<w$}` does.
+/// may well be CJK (`team/校閲`), as may a service name quoted into a finding's body,
+/// so a doctor row or a findings row would otherwise ragged its `→` column the moment
+/// one appears. The single padding helper for **both** cards ([`readiness_rows`] and
+/// [`row_tail`]), so the two measure alike by construction. Never truncates: over-wide
+/// text simply pushes its row's tail right, exactly as `{:<w$}` does.
 fn pad_to(text: &str, width: usize) -> String {
     let mut padded = text.to_string();
     padded.extend(std::iter::repeat_n(' ', width.saturating_sub(text.width())));
@@ -1115,6 +1101,11 @@ mod tests {
         assert!(!text.contains("--interactive"));
         assert!(text.contains("afkd top"));
         assert!(text.contains("afkd <command> [PATH]"));
+        // The `<command>` line points at the COMMANDS section rather than enumerating a
+        // two-command CLI: six commands are listed below it, one of which writes and
+        // three of which take no PATH.
+        assert!(text.contains("Run one of the COMMANDS below (not all take a PATH)."));
+        assert!(!text.contains("Run a read-only diagnostic"));
         assert!(text.contains("COMMANDS"));
         assert!(text.contains("Supervise the services"));
         assert!(text.contains("OPTIONS"));
@@ -1161,11 +1152,15 @@ mod tests {
 
     #[test]
     fn commands_section_lists_validate_doctor_only() {
-        // ADR-0029: `validate` and `doctor` are the only public command words; the
-        // `help` flag is not a command row.
+        // ADR-0029: the COMMANDS section lists command *forms* — `validate [PATH]` and
+        // `doctor [PATH]` among them — and neither `run` nor `help` is one of them
+        // (running is the bare invocation; help is the `-h`/`--help` flag).
         let text = plain("0.1.0");
+        // Anchored on the header *line*, not the bare word: the USAGE line above points
+        // the reader at this section by name, so a bare `"COMMANDS"` split would slice
+        // there instead.
         let commands = text
-            .split("COMMANDS")
+            .split("\nCOMMANDS\n")
             .nth(1)
             .and_then(|s| s.split("OPTIONS").next())
             .expect("COMMANDS section present");
@@ -1737,6 +1732,82 @@ mod tests {
         );
         assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
         assert!(rows[1].contains("→ add a `trigger` block"), "{rows:?}");
+    }
+
+    /// The shared adversarial token both halves of the column-parity test below measure:
+    /// the codebase's own realistic CJK case (a service or skill named `校閲`), **2**
+    /// `char`s but **4** terminal columns — so a `char`-counting pad under-measures it by
+    /// exactly 2 per occurrence.
+    const WIDE: &str = "校閲";
+
+    /// The display width of a row up to (but excluding) its `→` — the position of the
+    /// shared detail column, read the way a terminal lays the row out. One helper for
+    /// both cards, so neither half can drift onto its own notion of "column".
+    fn arrow_column(row: &str) -> usize {
+        let (head, _) = row.split_once('→').expect("each row carries a fix");
+        head.width()
+    }
+
+    #[test]
+    fn both_cards_align_their_arrow_in_terminal_columns() {
+        // The findings card and the readiness card fold the *same* datum — an arbitrary,
+        // possibly wide config name padded into a shared column — through the one padding
+        // helper ([`pad_to`]). The property, asserted **within** each surface: a wide row
+        // and an ASCII row in the same rendered set put `→` at the same display width.
+        // (The two surfaces emit structurally different lines, so their arrow columns
+        // cannot and should not coincide with each other — only with their own siblings.)
+        //
+        // The fixture is genuinely adversarial: `WIDE` is off by 2 columns per occurrence
+        // under a `char` count, which is exactly the measurement the findings card used to
+        // make in `card_widths`/`pad`.
+        assert_eq!(WIDE.chars().count() + 2, WIDE.width(), "the token bites");
+
+        // (a) The findings card, over a wide row and an ASCII row that both carry a `→`.
+        // The wide row is wide *twice*: a CJK file name in the `loc` column and a CJK
+        // service name quoted into the body, plus the `(included by …)` trail an
+        // include-sourced fault carries (which sits past the arrow and must not move it).
+        let errors = vec![
+            err_finding(
+                &format!("{WIDE}.conf"),
+                ConfigError::UnknownStep {
+                    word: "run_cmdd".into(),
+                    line: 12,
+                    owner: format!("service `{WIDE}`"),
+                    suggestion: Some("run_cmd".into()),
+                },
+            ),
+            err_finding(
+                "afkd.conf",
+                ConfigError::ServiceWithoutTrigger {
+                    name: "web".into(),
+                    line: 3,
+                },
+            ),
+        ];
+        let card = findings_rows(&errors, &[], "afkd.conf");
+        assert!(
+            card.iter().any(|r| r.contains(WIDE)),
+            "the wide row really rendered: {card:?}"
+        );
+        let card_arrows: Vec<usize> = card.iter().map(|r| arrow_column(r)).collect();
+        assert!(
+            card_arrows.windows(2).all(|w| w[0] == w[1]),
+            "one shared `→` column across the findings card's wide and ASCII rows: {card:?}"
+        );
+
+        // (b) The readiness card, over the same token as a probe target beside an ASCII
+        // one. This half is green before *and* after: it pins that the fixed surface now
+        // measures the way the already-correct one does, over the identical datum, rather
+        // than against a second hand-written expected string.
+        let readiness = readiness_rows(&[
+            skill(WIDE, ProbeOutcome::NotReady, "resolves nowhere"),
+            sandbox("repo-only", ProbeOutcome::Ready, "confinable on this host"),
+        ]);
+        let readiness_arrows: Vec<usize> = readiness.iter().map(|r| arrow_column(r)).collect();
+        assert!(
+            readiness_arrows.windows(2).all(|w| w[0] == w[1]),
+            "one shared `→` column across the readiness card's rows: {readiness:?}"
+        );
     }
 
     #[test]

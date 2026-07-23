@@ -3,10 +3,12 @@
 //! It parses arguments first (ADR-0003/0029), dispatches to a mode, and renders
 //! any escaping error. Running is the **default action**: a bare `afkd` supervises
 //! the services **headlessly** (the server/daemon path); the live dashboard is the
-//! separate `afkd top` client (ADR-0060), not a flag on the run. Both the run path
-//! and the `validate`/`doctor` modes load configuration (ADR-0010/0014); the version
-//! and help paths resolve entirely from the parsed arguments and the compile-time
-//! version string, and never touch the filesystem.
+//! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
+//! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`
+//! reads it best-effort inside `afkd-app` for its client defaults, while
+//! `status`/`trace`/`unpack-skills` never load config (they do read the home). The
+//! version and help paths resolve entirely from the parsed arguments and the
+//! compile-time version string, and never touch the filesystem.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -23,11 +25,12 @@ use anyhow::Result;
 use crate::args::Route;
 
 /// Resolve the config path a command operates on: an explicit positional `[PATH]`
-/// (ADR-0018) wins unchanged; otherwise the `$HOME`-derived default
-/// `~/.afkd/afkd.conf` (ADR-0020 §2). All `$HOME`/`.afkd` knowledge lives in
-/// `afkd-app::default_config_path`; the CLI only chooses override-or-default and
-/// propagates the structured "HOME unset" `ConfigError` through `main`'s banner
-/// (exit 1). The `?` keeps that the *only* place the default can fail.
+/// (ADR-0018) wins unchanged; otherwise the default `afkd.conf` under the home anchor
+/// (`$AFKD_HOME` when set, else `$HOME` — `crates/app/src/paths.rs`, ADR-0020 §2). All
+/// home/`.afkd` knowledge lives in `afkd-app::default_config_path`; the CLI only
+/// chooses override-or-default and propagates its structured "HOME unset"
+/// `DefaultConfigPathError` through `main`'s banner (exit 1). The `?` keeps that the
+/// *only* place the default can fail.
 fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
     match path {
         Some(explicit) => Ok(PathBuf::from(explicit)),
@@ -49,8 +52,12 @@ fn main() -> ExitCode {
     ExitCode::from(outcome.exit_code())
 }
 
-/// Parse arguments and dispatch. Returns the exit intent; any error escaping
-/// here is rendered by `main` (structured `ConfigError` or generic path).
+/// Parse arguments and dispatch. Returns the exit intent; any error escaping here is
+/// rendered by `main` — the two pre-config, app-owned faults (`DefaultConfigPathError`
+/// from resolving a home-derived path, `BootstrapError` from seeding the home) through
+/// the config banner, anything else through the generic unexpected-error path. No
+/// `ConfigError` escapes: every config fault is rendered on the aligned card by the mode
+/// that raised it.
 fn run() -> Result<Outcome> {
     match args::parse()? {
         Route::Help => {
@@ -169,10 +176,12 @@ fn status_mode() -> Result<Outcome> {
 
 /// The offline validation mode (ADR-0010): load + construct the config through
 /// both layers, discard the built runtime, and confirm. Like `run` (and unlike
-/// help/version), it loads config, so a config fault here is the *expected*
-/// output via the structured `ConfigError` path, rendered by `main` → exit 1; a
-/// clean config prints one confirmation line and exits 0. The supervisor is never
-/// started, so this returns immediately (no polling/working mode).
+/// help/version), it loads config, so a config fault here is the *expected* output:
+/// this mode renders it itself on the aligned findings card → exit 1, and the only
+/// thing that escapes to `main`'s banner is HOME-unset from `resolve_config_path`'s
+/// `?`. A clean config prints the `✓ valid` verdict, plus any warning notices and the
+/// include-closure listing, and exits 0. The supervisor is never started, so this
+/// returns immediately (no polling/working mode).
 fn validate_mode(path: Option<String>) -> Result<Outcome> {
     // `validate PATH` validates the named file; omitted ⇒ the same default
     // `~/.afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
@@ -300,9 +309,10 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
         render::validate_report(&path.display().to_string(), &report);
         return Ok(Outcome::Failure);
     }
-    // A worker warning (an unrecognized `model`) rides the clean report: emit it plainly
-    // to stderr before supervising. The config-layer warnings are emitted once by the
-    // `load()` below on the clean path, so this filtered emit does not double-print.
+    // The wiring-seam warnings — an unrecognized `model` and an unbundled `skills` name —
+    // ride the clean report: emit them plainly to stderr before supervising. The
+    // config-layer warnings are emitted once by the `load()` below on the clean path, so
+    // this filtered emit does not double-print.
     for line in render::worker_warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
