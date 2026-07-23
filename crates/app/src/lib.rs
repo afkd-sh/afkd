@@ -4410,8 +4410,8 @@ mod tests {
         // The trigger reference must document exactly the registered kind set: no
         // missing kind (a born-incomplete reference) and no stale or renamed one.
         // Slice the `## Triggers` section and compare its `### \`<kind>\`` headings
-        // against the registry's `trigger_kinds()` (the same path reaches the doc
-        // as `repo_bundled_gitea_skills_*` reaches `../../skills`).
+        // against the registry's `trigger_kinds()` (the same manifest-relative path
+        // reaches the doc as `bootstrap`'s skill-parity test reaches `../../skills`).
         let doc = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/configuration.md"
@@ -4616,177 +4616,6 @@ mod tests {
              (remove them from tools/vscode-afkd/syntaxes/afkd.tmLanguage.json, or \
              allowlist them in this test if deliberate): {stale:?}"
         );
-    }
-
-    #[test]
-    fn repo_bundled_gitea_skills_are_valid_with_executable_helpers() {
-        // The repo's bundled tree: the flat `gitea/` dir carries a SKILL.md with a
-        // `description` and executable `list_comments.py` / `post_comment.py` /
-        // `open_pr.py` helpers — the same validity bar the trello skill passes
-        // (ADR-0031 AC#9).
-        use std::os::unix::fs::PermissionsExt;
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/gitea"));
-        let manifest =
-            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
-        // Valid skill: YAML frontmatter with a non-empty `description`.
-        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
-        let frontmatter = manifest
-            .trim_start_matches("---")
-            .split("---")
-            .next()
-            .expect("a frontmatter block");
-        assert!(
-            frontmatter.lines().any(|l| {
-                let l = l.trim_start();
-                l.starts_with("description:") && l.trim_end().len() > "description:".len()
-            }),
-            "SKILL.md declares a non-empty description"
-        );
-
-        for helper in ["list_comments.py", "post_comment.py", "open_pr.py"] {
-            let script = dir.join(helper);
-            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
-            assert_ne!(
-                meta.permissions().mode() & 0o111,
-                0,
-                "{helper} is executable"
-            );
-        }
-    }
-
-    #[test]
-    fn bundled_skills_enumerates_the_gitea_skill() {
-        // The embed walk finds the bundled `gitea` skill by its SKILL.md marker,
-        // at its embed-relative path, with all three helpers captured — proving the
-        // flat reshape needs no embed/bootstrap code change (ADR-0031 AC#9).
-        let skills = bundled_skills();
-        let gitea = skills
-            .iter()
-            .find(|s| s.relpath == Path::new("gitea"))
-            .expect("the bundled gitea skill is enumerated");
-        let names: Vec<_> = gitea
-            .files
-            .iter()
-            .map(|f| f.relpath.to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "open_pr.py"), "{names:?}");
-    }
-
-    #[test]
-    fn repo_bundled_github_skills_are_valid_with_executable_helpers() {
-        // The repo's bundled tree: the flat `github/` dir carries a SKILL.md with a
-        // `description` and executable `list_comments.py` / `post_comment.py` /
-        // `open_pr.py` helpers — the same validity bar the gitea skill passes,
-        // re-pointed at the GitHub REST surface (ADR-0041).
-        use std::os::unix::fs::PermissionsExt;
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/github"));
-        let manifest =
-            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
-        // Valid skill: YAML frontmatter with a non-empty `description`.
-        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
-        let frontmatter = manifest
-            .trim_start_matches("---")
-            .split("---")
-            .next()
-            .expect("a frontmatter block");
-        assert!(
-            frontmatter.lines().any(|l| {
-                let l = l.trim_start();
-                l.starts_with("description:") && l.trim_end().len() > "description:".len()
-            }),
-            "SKILL.md declares a non-empty description"
-        );
-
-        for helper in ["list_comments.py", "post_comment.py", "open_pr.py"] {
-            let script = dir.join(helper);
-            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
-            assert_ne!(
-                meta.permissions().mode() & 0o111,
-                0,
-                "{helper} is executable"
-            );
-        }
-    }
-
-    #[test]
-    fn bundled_skills_enumerates_the_github_skill() {
-        // The embed walk finds the bundled `github` skill by its SKILL.md marker,
-        // at its embed-relative path, with all three helpers captured — proving the
-        // gitea-mirroring skill needs no embed/bootstrap code change (ADR-0041).
-        let skills = bundled_skills();
-        let github = skills
-            .iter()
-            .find(|s| s.relpath == Path::new("github"))
-            .expect("the bundled github skill is enumerated");
-        let names: Vec<_> = github
-            .files
-            .iter()
-            .map(|f| f.relpath.to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "open_pr.py"), "{names:?}");
-    }
-
-    #[test]
-    fn repo_bundled_gitlab_skills_are_valid_with_executable_helpers() {
-        // The repo's bundled tree: the flat `gitlab/` dir carries a SKILL.md with a
-        // `description` and executable `list_comments.py` / `post_comment.py` /
-        // `open_mr.py` helpers — the same validity bar the gitea skill passes,
-        // re-pointed at the GitLab REST v4 surface (ADR-0041).
-        use std::os::unix::fs::PermissionsExt;
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/gitlab"));
-        let manifest =
-            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
-        // Valid skill: YAML frontmatter with a non-empty `description`.
-        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
-        let frontmatter = manifest
-            .trim_start_matches("---")
-            .split("---")
-            .next()
-            .expect("a frontmatter block");
-        assert!(
-            frontmatter.lines().any(|l| {
-                let l = l.trim_start();
-                l.starts_with("description:") && l.trim_end().len() > "description:".len()
-            }),
-            "SKILL.md declares a non-empty description"
-        );
-
-        for helper in ["list_comments.py", "post_comment.py", "open_mr.py"] {
-            let script = dir.join(helper);
-            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
-            assert_ne!(
-                meta.permissions().mode() & 0o111,
-                0,
-                "{helper} is executable"
-            );
-        }
-    }
-
-    #[test]
-    fn bundled_skills_enumerates_the_gitlab_skill() {
-        // The embed walk finds the bundled `gitlab` skill by its SKILL.md marker,
-        // at its embed-relative path, with all three helpers captured — proving the
-        // gitea-mirroring skill needs no embed/bootstrap code change (ADR-0041).
-        let skills = bundled_skills();
-        let gitlab = skills
-            .iter()
-            .find(|s| s.relpath == Path::new("gitlab"))
-            .expect("the bundled gitlab skill is enumerated");
-        let names: Vec<_> = gitlab
-            .files
-            .iter()
-            .map(|f| f.relpath.to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "open_mr.py"), "{names:?}");
     }
 
     #[test]
@@ -5002,43 +4831,6 @@ mod tests {
             SkillSource::Root(override_skill),
             "the override tier (root 2) shadows the bundled embed"
         );
-    }
-
-    #[test]
-    fn repo_bundled_trello_is_a_valid_skill_with_executable_helpers() {
-        // The repo's bundled tree (the embed source `afkd unpack-skills` writes into
-        // `~/.afkd/skills`): `trello/` carries a SKILL.md with a
-        // `description` (a valid
-        // skill manifest, ADR-0017 §2) and executable `post_comment.py` +
-        // `list_comments.py` helpers.
-        let dir = repo_bundled_skill_dir();
-        let manifest =
-            std::fs::read_to_string(dir.join("SKILL.md")).expect("the bundled SKILL.md is present");
-        // Valid skill: YAML frontmatter with a non-empty `description`.
-        assert!(manifest.starts_with("---"), "SKILL.md has frontmatter");
-        let frontmatter = manifest
-            .trim_start_matches("---")
-            .split("---")
-            .next()
-            .expect("a frontmatter block");
-        assert!(
-            frontmatter.lines().any(|l| {
-                let l = l.trim_start();
-                l.starts_with("description:") && l.trim_end().len() > "description:".len()
-            }),
-            "SKILL.md declares a non-empty description"
-        );
-
-        use std::os::unix::fs::PermissionsExt;
-        for helper in ["post_comment.py", "list_comments.py"] {
-            let script = dir.join(helper);
-            let meta = std::fs::metadata(&script).unwrap_or_else(|_| panic!("{helper} is present"));
-            assert_ne!(
-                meta.permissions().mode() & 0o111,
-                0,
-                "{helper} is executable"
-            );
-        }
     }
 
     /// The repo's bundled `trello` skill dir (the embed source `afkd unpack-skills`
@@ -6453,46 +6245,6 @@ from . import helper
             matches!(result, Err(UnpackSkillsError::HomeUnset)),
             "{result:?}"
         );
-    }
-
-    #[test]
-    fn bundled_skills_enumerates_the_trello_skill() {
-        // The embed walk finds the bundled `trello` skill by its SKILL.md
-        // marker, at its embed-relative path, with all its files captured.
-        let skills = bundled_skills();
-        let trello = skills
-            .iter()
-            .find(|s| s.relpath == Path::new("trello"))
-            .expect("the bundled trello skill is enumerated");
-        let names: Vec<_> = trello
-            .files
-            .iter()
-            .map(|f| f.relpath.to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "post_comment.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list_comments.py"), "{names:?}");
-    }
-
-    #[test]
-    fn bundled_skills_enumerates_the_telegram_skill() {
-        // The embed walk finds the bundled `telegram` skill by its SKILL.md
-        // marker, at its embed-relative path, with both helpers captured —
-        // proving discovery with no embed/bootstrap code change.
-        let skills = bundled_skills();
-        let telegram = skills
-            .iter()
-            .find(|s| s.relpath == Path::new("telegram"))
-            .expect("the bundled telegram skill is enumerated");
-        let names: Vec<_> = telegram
-            .files
-            .iter()
-            .map(|f| f.relpath.to_string_lossy().to_string())
-            .collect();
-        assert!(names.iter().any(|n| n == "SKILL.md"), "{names:?}");
-        assert!(names.iter().any(|n| n == "send_message.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "send_file.py"), "{names:?}");
-        assert!(names.iter().any(|n| n == "list_messages.py"), "{names:?}");
     }
 
     // --- ADR-0028 cold reload: build_reload + confiner-presence guard ----------

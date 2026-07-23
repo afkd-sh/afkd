@@ -1177,19 +1177,6 @@ mod tests {
     }
 
     #[test]
-    fn monthly_trigger_factory_last_raises_no_warning() {
-        // `day 1 last` fires every month and never overshoots ⇒ zero warnings.
-        let groups = ChildProcessGroups::new();
-        let built = monthly_trigger_factory(
-            &settings(&[("day", "1 last"), ("at", "09:00")]),
-            &ctx("reconcile"),
-            &groups,
-        )
-        .expect("day 1 last builds");
-        assert!(built.warnings.is_empty());
-    }
-
-    #[test]
     fn monthly_trigger_factory_warns_once_on_an_overshoot_ordinal() {
         // A `fifth-mon` builds the trigger AND raises exactly
         // one `MonthlyOrdinalOvershoot` naming the service and the canonical token, at
@@ -1221,7 +1208,8 @@ mod tests {
 
     #[test]
     fn monthly_trigger_factory_non_fifth_ordinals_raise_no_warning() {
-        // `first-`…`fourth-` always occur and `last-<wd>` always exists ⇒ silent.
+        // A plain `1`, `last`, `first-`…`fourth-` (which always occur) and `last-<wd>`
+        // (which always exists) all build silently ⇒ zero warnings.
         let groups = ChildProcessGroups::new();
         let built = monthly_trigger_factory(
             &settings(&[
@@ -1496,13 +1484,21 @@ mod tests {
     /// `CountingRunner` is `#[cfg(test)]`-private to that crate, so we roll a tiny one.
     struct CountingSteps {
         runs: std::sync::atomic::AtomicUsize,
+        fired: std::sync::mpsc::Sender<()>,
     }
 
     impl CountingSteps {
-        fn new() -> Self {
-            Self {
-                runs: std::sync::atomic::AtomicUsize::new(0),
-            }
+        /// Count runs and announce each one on the returned receiver, so a watch test can
+        /// block on the fire itself instead of polling a counter behind a sleep.
+        fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+            let (fired, rx) = std::sync::mpsc::channel();
+            (
+                Self {
+                    runs: std::sync::atomic::AtomicUsize::new(0),
+                    fired,
+                },
+                rx,
+            )
         }
 
         fn runs(&self) -> usize {
@@ -1513,6 +1509,7 @@ mod tests {
     impl afkd_engine::step::StepsRunner for CountingSteps {
         fn run_once(&self, _base: &RunContext) -> afkd_engine::signal::Signal {
             self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.fired.send(());
             afkd_engine::signal::Signal::Proceed
         }
 
@@ -1576,7 +1573,8 @@ mod tests {
         let built =
             fswatch_trigger_factory(&settings, &ctx, &groups).expect("the watch trigger builds");
 
-        let runner = Arc::new(CountingSteps::new());
+        let (counting, fired) = CountingSteps::new();
+        let runner = Arc::new(counting);
         let stop = StopToken::new();
         let driver = {
             let trigger = Arc::clone(&built.trigger);
@@ -1587,27 +1585,25 @@ mod tests {
             })
         };
 
-        // Give the lazy watcher a beat to arm, then replay the install: stage
-        // `.afkd.new`, mark it executable, and atomically rename it over `afkd`.
-        std::thread::sleep(Duration::from_millis(80));
+        // Replay the install — stage `.afkd.new`, mark it executable, atomically rename it
+        // over `afkd` — and block on the runner's own fire signal. The watcher arms lazily,
+        // so instead of sleeping a guessed arming window we simply **re-issue** the install
+        // whenever a window passes with no fire: an event lost to a not-yet-armed watcher is
+        // replaced rather than waited out. Real inotify, real clock, the real 50ms debounce.
         let staged = watched.join(".afkd.new");
-        std::fs::write(&staged, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::rename(&staged, watched.join("afkd")).unwrap();
-
-        // Poll a bounded number of short windows for the fire (real inotify + real
-        // clock + the 50ms debounce), like the system-crate real-watcher tests.
-        let fired = (0..40).any(|_| {
-            if runner.runs() >= 1 {
-                return true;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            std::fs::write(&staged, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&staged, watched.join("afkd")).unwrap();
+            if fired.recv_timeout(Duration::from_millis(200)).is_ok() {
+                break;
             }
-            std::thread::sleep(Duration::from_millis(50));
-            runner.runs() >= 1
-        });
+        }
         stop.stop();
         driver.join().unwrap();
         assert!(
-            fired,
+            runner.runs() >= 1,
             "an absolute-paths `glob \"afkd\"` must fire on a direct-child install"
         );
     }

@@ -1152,9 +1152,9 @@ mod tests {
         // `afkd_reload`'s reporter hop enqueues onto the SAME coalescing reload
         // channel a SIGHUP / the wire `reload` feed — not a new command. Build a
         // reporter over a real `SignalListener`, drive `reload_requested`, and prove a
-        // reload became readable via `next_reload`. Run `next_reload` on a joined thread
-        // so a missing enqueue (a blocking recv that never returns) fails the test
-        // instead of hanging it.
+        // reload became readable via `next_reload`. Run `next_reload` on a thread that
+        // reports back over a channel, so a missing enqueue (a blocking recv that never
+        // returns) fails the test on the channel's timeout instead of hanging it.
         let listener = Arc::new(SignalListener::install().expect("install"));
         let reporter = HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -1164,18 +1164,16 @@ mod tests {
 
         reporter.reload_requested("svc");
 
+        let (tx, rx) = std::sync::mpsc::channel();
         let handle = {
             let listener = Arc::clone(&listener);
-            thread::spawn(move || listener.next_reload())
+            thread::spawn(move || {
+                listener.next_reload();
+                let _ = tx.send(());
+            })
         };
-        let start = std::time::Instant::now();
-        while !handle.is_finished() {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "reload_requested did not enqueue a reload on the listener's channel",
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("reload_requested did not enqueue a reload on the listener's channel");
         handle.join().expect("next_reload thread");
     }
 
@@ -1505,31 +1503,73 @@ mod tests {
         assert!(!reload_summary(1, 2, 1, 1, 1).contains('\n'));
     }
 
-    /// A [`Reporter`] recording the services it saw `service_abandoned` for, so a force-stop
-    /// test can prove the service poisoned. Every other callback is inert.
+    /// A [`Reporter`] recording the lifecycle edges the real-fire tests sequence on —
+    /// the stop dispatch, the force-abandon, and each fire's end — behind a [`Condvar`],
+    /// so a test **blocks on the edge** instead of sleeping past it. Every other callback
+    /// is inert.
     #[derive(Default)]
-    struct AbandonRecorder {
-        abandoned: std::sync::Mutex<Vec<String>>,
+    struct EventRecorder {
+        events: Mutex<Vec<String>>,
+        edge: Condvar,
     }
 
-    impl AbandonRecorder {
-        fn saw_abandon(&self, service: &str) -> bool {
-            self.abandoned
+    impl EventRecorder {
+        fn record(&self, event: String) {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(event);
+            self.edge.notify_all();
+        }
+
+        /// Block until `want` has been recorded, giving up after `within` (so a missing
+        /// edge fails the test rather than hanging it). Returns whether it arrived.
+        fn await_event(&self, want: &str, within: Duration) -> bool {
+            let deadline = std::time::Instant::now() + within;
+            let mut events = self.events.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if events.iter().any(|e| e == want) {
+                    return true;
+                }
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                events = self
+                    .edge
+                    .wait_timeout(events, left)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0;
+            }
+        }
+
+        /// How many fires of `service` have ended (either verdict) — the one-shot guard's
+        /// witness: a fixture that re-fired would count more than one.
+        fn fires_ended(&self, service: &str) -> usize {
+            let want = format!("fire_ended:{service}");
+            self.events
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
-                .any(|e| e == service)
+                .filter(|e| **e == want)
+                .count()
         }
     }
 
-    impl Reporter for AbandonRecorder {
+    impl Reporter for EventRecorder {
         fn service_armed(&self, _service: &str) {}
         fn service_paused(&self, _service: &str, _paused: bool) {}
-        fn service_stopping(&self, _service: &str) {}
+        fn service_stopping(&self, service: &str) {
+            self.record(format!("stopping:{service}"));
+        }
         fn fire_started(&self, _service: &str) {}
         fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+        fn fire_ok(&self, service: &str, _elapsed: Duration) {
+            self.record(format!("fire_ended:{service}"));
+        }
+        fn fire_failed(&self, service: &str, _reason: &str, _elapsed: Duration) {
+            self.record(format!("fire_ended:{service}"));
+        }
         fn agent_finished(
             &self,
             _service: &str,
@@ -1541,21 +1581,35 @@ mod tests {
         fn service_error(&self, _service: &str, _reason: &str) {}
         fn service_crashed(&self, _service: &str, _reason: &str) {}
         fn service_abandoned(&self, service: &str, _reason: &str) {
-            self.abandoned
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(service.to_string());
+            self.record(format!("abandoned:{service}"));
         }
+    }
+
+    /// Create a FIFO at `path`, the blocking rendezvous these tests sequence on instead of
+    /// sleeping: an `open` for read parks until a writer arrives (and vice versa), and a
+    /// read hits EOF exactly when the last writer's fd closes.
+    fn mkfifo(path: &Path) {
+        let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL");
+        // SAFETY: `c_path` is a live NUL-terminated path under the test's own `TempDir`;
+        // `mkfifo` only reads it and returns an error code we check.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(
+            rc,
+            0,
+            "mkfifo {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        );
     }
 
     /// A running supervisor assembled through the production `build_first` seam, with the
     /// handles a force-stop test drives: the retained active-run registry, a control sender,
-    /// the interrupt inbox, the abandon recorder, and the run's join handle.
+    /// the interrupt inbox, the event recorder, and the run's join handle.
     struct RunningSupervisor {
         active_runs: Arc<ActiveRuns>,
         control: ControlSender,
         inbox: Arc<InterruptInbox>,
-        reporter: Arc<AbandonRecorder>,
+        reporter: Arc<EventRecorder>,
         handle: thread::JoinHandle<Shutdown>,
     }
 
@@ -1574,7 +1628,7 @@ mod tests {
                 } => (process_groups, active_runs, services),
                 FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
             };
-        let reporter = Arc::new(AbandonRecorder::default());
+        let reporter = Arc::new(EventRecorder::default());
         let (control, control_rx) = control_channel();
         let inbox = Arc::new(InterruptInbox::new());
         let supervisor = Supervisor::new(services)
@@ -1594,35 +1648,38 @@ mod tests {
         }
     }
 
-    /// Spin until `cond` holds, failing after `within` — the deterministic barrier these
-    /// real-fire tests use instead of a fixed sleep.
-    fn wait_until(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + within;
-        while !cond() {
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        true
-    }
-
     /// ADR-0026: force-stopping a service wedged in a
     /// stop **SIGKILLs its in-flight run's child process group**, so a side-effecting child
     /// (the analogue of a `claude` agent still running to send its mail) never completes.
     ///
-    /// The fire marks itself started, sleeps well past the test window, then WOULD touch a
-    /// `finished` marker (its side effect). We wedge it with a control-`Stop` — the sleep
-    /// ignores the cooperative token, so the stop's join blocks and the service pins
-    /// `Stopping` — then `Force` it. Force must resolve the wedged fire's run token via the
-    /// registry `build_first` returned (and the runner wrote) and cut the child group NOW, so
-    /// `finished.marker` is NEVER written even though we wait past a plausible completion, and
-    /// the service poisons. Building through `build_first` means a wiring miss (an `ActiveRuns`
-    /// minted but not returned, or returned but not handed to the runners) also fails here.
+    /// The fire announces itself on the `ready` FIFO, then parks forever reading a `wedge`
+    /// FIFO nobody writes, and only afterwards WOULD touch a `finished` marker (its side
+    /// effect). We wedge it with a control-`Stop` — the blocked read ignores the cooperative
+    /// token, so the stop's join blocks and the service pins `Stopping` — then `Force` it.
+    /// Force must resolve the wedged fire's run token via the registry `build_first` returned
+    /// (and the runner wrote) and cut the child group NOW, and the kill is then observed
+    /// **exactly**: reading `ready` to EOF returns only once every writer's fd has closed,
+    /// i.e. once the child group is dead, at which point `finished.marker` can never appear.
+    /// Building through `build_first` means a wiring miss (an `ActiveRuns` minted but not
+    /// returned, or returned but not handed to the runners) also fails here.
+    ///
+    /// The fixture's `test ! -f started.marker` guard is **load-bearing**, not decoration: it
+    /// holds the 50 ms interval trigger to exactly one fire, so exactly one process ever holds
+    /// `ready`'s write end and EOF ⇔ that child died. A second fire would keep that fd open
+    /// and the EOF read would never return, so the proof is void without the guard — which
+    /// would surface as this test timing out on its bounded read, not as a silent pass.
     #[test]
     fn force_stopping_a_wedged_fire_kills_the_child_before_its_side_effect() {
+        use std::io::Read;
+
         let dir = tempfile::TempDir::new().unwrap();
         let work = dir.path().display();
+        // Both FIFOs exist before the supervisor starts, so the first fire's shell finds them
+        // (a redirection from a missing path fails instead of parking).
+        let ready = dir.path().join("ready");
+        let wedge = dir.path().join("wedge");
+        mkfifo(&ready);
+        mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
             r#"
                 service worker {{
@@ -1630,38 +1687,51 @@ mod tests {
                   trigger interval {{ every "50ms" }}
                   run {{
                     if run_cmd "test ! -f started.marker" {{
-                      run_cmd "touch started.marker && sleep 30 && touch finished.marker"
+                      run_cmd "touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker"
                     }}
                   }}
                 }}
-                "#
+                "#,
+            work = work,
+            ready = ready.display(),
+            wedge = wedge.display(),
         ));
 
-        // The fire is inside the sleep once `started.marker` exists.
-        let started = dir.path().join("started.marker");
-        assert!(
-            wait_until(Duration::from_secs(10), || started.exists()),
-            "the wedged fire never started",
-        );
+        // Started barrier: opening the read end parks until the child opens the write end, so
+        // this returns exactly when the fire is live — and the child then parks opening
+        // `wedge` for read, which nobody ever writes. No poll, no arming window.
+        let mut ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
 
-        // Wedge it: a control-`Stop` the sleep ignores → the join blocks, the service pins
-        // `Stopping`. Give the dispatch time to flip the token and off-load its joiner.
+        // Wedge it: a control-`Stop` the blocked read ignores → the join blocks, the service
+        // pins `Stopping`. The supervisor emits `service_stopping` at the token flip, so
+        // blocking on that edge sequences the `Force` behind the `Stop`'s dispatch.
         sup.control.send(ServiceControl::Stop("worker".into()));
-        thread::sleep(Duration::from_millis(300));
+        assert!(
+            sup.reporter
+                .await_event("stopping:worker", Duration::from_secs(10)),
+            "the stop never flipped the service's token",
+        );
         // Force it: resolve the wedged fire's run token and SIGKILL its child group NOW.
         sup.control.send(ServiceControl::Force("worker".into()));
 
         // The service poisoned (the force-abandon fired) …
         assert!(
-            wait_until(Duration::from_secs(5), || sup
-                .reporter
-                .saw_abandon("worker")),
+            sup.reporter
+                .await_event("abandoned:worker", Duration::from_secs(10)),
             "the force never abandoned the service",
         );
-        // … and — the core AC — the child died before its side effect: wait well past the
-        // point a surviving child would have finished (its sleep is 30s, so only a failed kill
-        // could beat this), and assert `finished.marker` was never written.
-        thread::sleep(Duration::from_secs(1));
+        // … and — the core AC — the child died before its side effect. Read `ready` to EOF on
+        // a thread: the read returns precisely when the wedged child's fd closes, and doing it
+        // off-thread turns a *failed* kill into a bounded failure instead of a hung test.
+        let (eof_tx, eof_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut drained = String::new();
+            let _ = ready_end.read_to_string(&mut drained);
+            let _ = eof_tx.send(());
+        });
+        eof_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the wedged child's write end never closed — Force did not cut its group");
         assert!(
             !dir.path().join("finished.marker").exists(),
             "Force SIGKILLed the child group, so the side-effecting step never completed",
@@ -1677,10 +1747,20 @@ mod tests {
     /// fire through the production seam and observe the run token appear in the RETURNED
     /// registry while the fire is live, then clear once it ends — so a mint-but-don't-return
     /// (or return-a-different-Arc) mis-wire, which would silently defeat Force, reddens here.
+    ///
+    /// The fire is held live on a `ready`/`release` FIFO pair rather than a sleep, so both
+    /// halves are observed at the exact edge. As in the force-stop test the fixture's
+    /// `test ! -f fired.marker` guard holds the interval trigger to one fire — without it a
+    /// re-fire would repopulate the registry after the first fire ended and the closing
+    /// assertion would flap. The recorder's ended-fire count pins that guard directly.
     #[test]
     fn a_live_fires_token_appears_in_the_returned_active_runs() {
         let dir = tempfile::TempDir::new().unwrap();
         let work = dir.path().display();
+        let ready = dir.path().join("ready");
+        let release = dir.path().join("release");
+        mkfifo(&ready);
+        mkfifo(&release);
         let sup = spawn_supervisor(&format!(
             r#"
                 service worker {{
@@ -1688,29 +1768,41 @@ mod tests {
                   trigger interval {{ every "50ms" }}
                   run {{
                     if run_cmd "test ! -f fired.marker" {{
-                      run_cmd "touch fired.marker && sleep 2"
+                      run_cmd "touch fired.marker && exec 3>{ready} && read _ < {release}"
                     }}
                   }}
                 }}
-                "#
+                "#,
+            work = work,
+            ready = ready.display(),
+            release = release.display(),
         ));
 
-        // While the (single, guarded) fire runs, its run token is registered under the service
-        // in the returned registry — proof the returned Arc IS the one the runner writes.
+        // Opening the read end parks until the fire's child opens the write end, so the fire
+        // is provably live here: its run token is registered under the service in the returned
+        // registry — proof the returned Arc IS the one the runner writes.
+        let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO for read");
         assert!(
-            wait_until(Duration::from_secs(10), || !sup
-                .active_runs
-                .tokens_for("worker")
-                .is_empty()),
+            !sup.active_runs.tokens_for("worker").is_empty(),
             "the live fire's token never reached the returned active-run registry",
         );
-        // Once the fire ends (the sleep elapses, the guard bars a re-fire), the token clears.
+
+        // Release the child, then block on the fire's own end edge — no timer either side.
+        std::fs::write(&release, b"go\n").expect("release the wedged child");
         assert!(
-            wait_until(Duration::from_secs(10), || sup
-                .active_runs
-                .tokens_for("worker")
-                .is_empty()),
+            sup.reporter
+                .await_event("fire_ended:worker", Duration::from_secs(10)),
+            "the released fire never ended",
+        );
+        drop(ready_end);
+        assert!(
+            sup.active_runs.tokens_for("worker").is_empty(),
             "the finished fire's token was never deregistered from the returned registry",
+        );
+        assert_eq!(
+            sup.reporter.fires_ended("worker"),
+            1,
+            "the fixture's marker guard must hold the trigger to exactly one fire",
         );
 
         sup.inbox.raise();

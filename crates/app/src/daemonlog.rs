@@ -429,26 +429,11 @@ mod tests {
     }
 
     #[test]
-    fn tee_writes_identical_bytes_to_both_branches() {
-        // The formatter sits above the fan-out, so `daemon.log` and the journal
-        // receive the byte-identical formatted line.
-        let file = Arc::new(RecordingSink::default());
-        let journal = Arc::new(RecordingSink::default());
-        let log = DaemonLog::over(
-            Some(Arc::clone(&file) as Arc<dyn LogSink>),
-            Arc::clone(&journal) as Arc<dyn LogSink>,
-            LogFormat::Console,
-            fixed(),
-        );
-        log.event("hi");
-        assert_eq!(file.captured(), "260626 17:42:09.123 hi\n");
-        assert_eq!(journal.captured(), file.captured());
-    }
-
-    #[test]
     fn both_branches_match_under_console_and_json() {
-        // Whichever `--log-format` is installed, the framing is applied once and both
-        // branches carry the same line — the console stamp and the `service:"afkd"` record.
+        // The formatter sits above the fan-out, so whichever `--log-format` is
+        // installed the framing is applied once and both branches — `daemon.log` and the
+        // journal — carry the byte-identical line: the console stamp, the `service:"afkd"`
+        // record.
         for (format, expected) in [
             (LogFormat::Console, "260626 17:42:09.123 hi\n".to_string()),
             (

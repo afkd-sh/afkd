@@ -3098,9 +3098,10 @@ mod tests {
     }
 
     #[test]
-    fn keypress_and_idle_draw_decisions_are_unchanged() {
-        // A key that mutated visible state still paints on the next spin, and a spin that
-        // folded nothing paintable still paints nothing (no spurious draw).
+    fn a_keypress_paints_but_an_idle_spin_and_the_run_view_alone_do_not() {
+        // A key that mutated visible state paints on the next spin; a spin that folded
+        // nothing paintable paints nothing (no spurious draw); and being in the run view is
+        // not itself a paint trigger.
         assert!(should_draw(true, Repaint::None, false, false, false));
         assert!(!should_draw(false, Repaint::None, false, false, false));
         assert!(
@@ -5691,24 +5692,17 @@ mod tests {
     }
 
     #[test]
-    fn resolve_target_defaults_a_portless_address() {
-        // A portless address dials `DEFAULT_TOP_PORT`, an
-        // explicit port is untouched, and IPv6 comes back bracketed so the dial string,
-        // the header label, and the unreachable message all name a real `host:port`.
+    fn resolve_target_normalizes_each_address_shape() {
+        // One row per shape: the *table* over `with_default_port` is `endpoint.rs`'s
+        // (`a_bare_ip_gains_the_default_port` and siblings); what is proven here is that
+        // `resolve_target` routes the argument through it at all.
         assert_eq!(
             resolved("198.51.100.39"),
             format!("198.51.100.39:{DEFAULT_TOP_PORT}")
         );
         assert_eq!(resolved("198.51.100.39:9000"), "198.51.100.39:9000");
         assert_eq!(resolved("::1"), format!("[::1]:{DEFAULT_TOP_PORT}"));
-        assert_eq!(resolved("[::1]:9000"), "[::1]:9000");
         assert_eq!(resolved("orion"), format!("orion:{DEFAULT_TOP_PORT}"));
-        assert_eq!(
-            resolved("build-box.lan"),
-            format!("build-box.lan:{DEFAULT_TOP_PORT}")
-        );
-        assert_eq!(resolved("build-box:8788"), "build-box:8788");
-        assert_eq!(resolved("build-box.lan:9000"), "build-box.lan:9000");
     }
 
     #[test]

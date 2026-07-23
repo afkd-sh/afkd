@@ -753,9 +753,29 @@ mod tests {
 
     #[test]
     fn human_duration_is_compact() {
+        // Mid-band, one per unit.
         assert_eq!(human_duration(450), "450ms");
         assert_eq!(human_duration(12_000), "12s");
         assert_eq!(human_duration(188_000), "3m08s");
         assert_eq!(human_duration(8_040_000), "2h14m");
+        // The switch points, where an off-by-one actually lives: each unit's last value
+        // and the first value of the next one, plus zero and the zero-padding boundary.
+        assert_eq!(human_duration(0), "0ms");
+        assert_eq!(human_duration(999), "999ms");
+        assert_eq!(human_duration(1_000), "1s");
+        assert_eq!(human_duration(59_000), "59s");
+        assert_eq!(human_duration(60_000), "1m00s");
+        assert_eq!(
+            human_duration(69_000),
+            "1m09s",
+            "the seconds field is zero-padded"
+        );
+        assert_eq!(human_duration(3_599_000), "59m59s");
+        assert_eq!(human_duration(3_600_000), "1h00m");
+        assert_eq!(
+            human_duration(3_659_000),
+            "1h00m",
+            "sub-minute detail is dropped"
+        );
     }
 }

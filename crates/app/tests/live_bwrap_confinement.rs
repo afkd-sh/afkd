@@ -23,6 +23,12 @@
 //! failing the suite or pretending it ran. The deterministic unit tests remain the
 //! always-on proof.
 //!
+//! A loud skip is still a *pass*, so on a host that cannot sandbox these tests assert
+//! nothing and nobody can tell the difference between "the live proof ran" and "it
+//! quietly stopped running". Set **`AFKD_LIVE_SANDBOX=require`** to turn each skip into
+//! a failure carrying the same explanation: a host (or CI job) that believes it can
+//! sandbox pins that belief with one env var, and the default stays a loud skip.
+//!
 //! It exercises the **new ADR-0011 path**: a [`SandboxStack`] is composed at the
 //! chokepoint (`afkd_sandbox::compose`, folding the working dir into the grant
 //! as read-write, §4.3) and handed to a real [`BwrapConfiner`].
@@ -114,25 +120,39 @@ fn user_namespaces_work() -> bool {
 }
 
 /// Skip-or-run gate: bwrap present AND user namespaces actually functional here.
-/// Returns `false` (with a loud explanation) when the host cannot sandbox.
+/// Returns `false` (with a loud explanation) when the host cannot sandbox — unless
+/// `AFKD_LIVE_SANDBOX=require` is set, in which case the same explanation is a
+/// **panic** (see the module header's "Gating" section).
 fn can_run_live() -> bool {
     if !bwrap_available() {
-        eprintln!(
+        skip_or_fail(
             "SKIP live_bwrap_confinement: `bwrap` not available on this platform \
-             (the deterministic afkd-bwrap unit tests remain the proof)."
+             (the deterministic afkd-bwrap unit tests remain the proof).",
         );
         return false;
     }
     if !user_namespaces_work() {
-        eprintln!(
+        skip_or_fail(
             "SKIP live_bwrap_confinement: bwrap is installed but unprivileged user \
              namespaces are not usable here (likely nested inside a sandbox, \
              where `--unshare-net`/userns is denied). \
-             The deterministic afkd-bwrap unit tests remain the proof."
+             The deterministic afkd-bwrap unit tests remain the proof.",
         );
         return false;
     }
     true
+}
+
+/// Announce a skip on `why` — loudly by default, **fatally** under
+/// `AFKD_LIVE_SANDBOX=require`. Without the escalation these six tests pass while
+/// asserting nothing on a host that cannot sandbox, so nothing distinguishes "the live
+/// confinement proof ran" from "it silently stopped running"; a host or CI job that
+/// believes it *can* sandbox sets the var and finds out.
+fn skip_or_fail(why: &str) {
+    if std::env::var_os("AFKD_LIVE_SANDBOX").is_some_and(|v| v == "require") {
+        panic!("AFKD_LIVE_SANDBOX=require, but the live sandbox is unusable. {why}");
+    }
+    eprintln!("{why}");
 }
 
 /// The full filesystem + exec assertions: a process confined to a `read_write`

@@ -2454,14 +2454,18 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(2)).unwrap().command
     }
 
-    /// Poll `cond` until it holds or a 2s deadline passes (then panic).
+    /// Spin until `cond` holds or a 2s deadline passes (then panic) — for the settles no
+    /// blocking read of the test's own can witness (another peer's slot being reaped, a
+    /// pushed view reaching `shared`, a post-detach log line). It **yields** rather than
+    /// sleeps, so no test in this crate sequences on a timer; every condition it is used
+    /// on is a single in-memory read except the daemon-log one, which re-reads the file.
     fn wait_until(mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if cond() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::yield_now();
         }
         panic!("condition not met within the timeout");
     }
@@ -4496,6 +4500,9 @@ mod tests {
 
         let log = home.path().join("daemon.log");
         // The detach is the last of the three lines, so waiting for it proves all landed.
+        // Unlike the refusal, this line is written *after* the client is gone, so the test
+        // has no frame left to block on and the wait re-reads the file — the one condition
+        // `wait_until` spins over I/O rather than an in-memory read.
         wait_until(|| {
             std::fs::read_to_string(&log)
                 .map(|b| b.contains("detached"))
@@ -4553,12 +4560,10 @@ mod tests {
             "the bogus handshake is rejected on the wire, got {reply:?}"
         );
 
+        // No wait: the refusal is logged (`daemon.client(None, "refused", …)`) *before*
+        // `refuse` writes the `Reject` to the wire, and the file sink flushes per line — so
+        // the line is on disk by the time the blocking read above returned.
         let log = home.path().join("daemon.log");
-        wait_until(|| {
-            std::fs::read_to_string(&log)
-                .map(|b| b.contains("refused"))
-                .unwrap_or(false)
-        });
         let body = std::fs::read_to_string(&log).unwrap();
         assert!(
             body.contains("client: refused (expected a hello handshake)"),
@@ -5162,8 +5167,10 @@ mod tests {
         let (host, path, _rx, _dir) = started(&["web"]);
         let sink = trace_sink("web", &host);
         let mut slow = TestClient::connect(&path);
+        // Reading the snapshot IS the registration proof (`TestClient::attach`): the
+        // snapshot read and the client push share the lock, so no wait is needed here.
         slow.attach(); // registered, then never reads again
-        wait_until(|| host.client_count() == 1);
+        assert_eq!(host.client_count(), 1, "the slow client is registered");
         for id in 1..=BURST {
             sink.emit(trace_opened(id, "wf"));
         }

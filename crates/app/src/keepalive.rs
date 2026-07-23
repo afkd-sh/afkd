@@ -133,4 +133,28 @@ mod tests {
             "probe count before declaring the peer dead is 4",
         );
     }
+
+    #[test]
+    fn arming_a_non_socket_fd_is_an_error_not_a_panic() {
+        // The best-effort contract the module header promises: every call site treats a
+        // failed `setsockopt` as "degrade to no keepalive", so the failure arm must be a
+        // returned `io::Error` — never an abort, and never a silent `Ok`. Exercised over
+        // the sharpest available non-socket: a regular file's fd, which `setsockopt`
+        // rejects with `ENOTSOCK` at the very first option.
+        use std::os::fd::{FromRawFd, IntoRawFd};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("not-a-socket")).unwrap();
+        // SAFETY: `into_raw_fd` consumes the `File`, so the fd has exactly one owner; the
+        // `TcpStream` takes that ownership and closes it on drop. It is never used as a
+        // real socket — only handed to `setsockopt`, which rejects it.
+        let not_a_socket = unsafe { TcpStream::from_raw_fd(file.into_raw_fd()) };
+
+        let err = arm_tcp_keepalive(&not_a_socket).expect_err("a regular file is not a socket");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(libc::ENOTSOCK),
+            "the fault is the socket-option refusal itself, not an unrelated error: {err}",
+        );
+    }
 }

@@ -340,3 +340,143 @@ fn set_executable(path: &Path) -> Result<(), BootstrapError> {
 fn set_executable(_path: &Path) -> Result<(), BootstrapError> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The repo's `skills/` tree — the very directory [`BUNDLED_SKILLS`] embeds — so the
+    /// two tests below can compare the embed against its source.
+    fn repo_skills_root() -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills"))
+    }
+
+    /// The projection both sides of the parity go through: a skill's manifest plus its
+    /// executable helpers, i.e. exactly the files production itself names
+    /// ([`SKILL_MANIFEST`] and [`is_executable_helper`]). The embed captures *every* file
+    /// under a skill dir, so an unprojected comparison would red on any untracked stray
+    /// (a `__pycache__/*.pyc`, an editor swapfile) — incidental pinning, not a contract.
+    fn projected(relpath: &Path) -> bool {
+        relpath == Path::new(SKILL_MANIFEST) || is_executable_helper(relpath)
+    }
+
+    /// Each skill's projected file set, keyed by the skill's embed-relative path.
+    fn embedded_projection() -> BTreeMap<String, BTreeSet<String>> {
+        bundled_skills()
+            .iter()
+            .map(|skill| {
+                let files = skill
+                    .files
+                    .iter()
+                    .filter(|f| projected(&f.relpath))
+                    .map(|f| f.relpath.to_string_lossy().to_string())
+                    .collect();
+                (skill.relpath.to_string_lossy().to_string(), files)
+            })
+            .collect()
+    }
+
+    /// The same projection over the repo tree on disk: every direct child of `skills/`
+    /// holding a `SKILL.md` (the embed walk's own skill test), with its projected files.
+    fn on_disk_projection() -> BTreeMap<String, BTreeSet<String>> {
+        let root = repo_skills_root();
+        let mut out = BTreeMap::new();
+        for entry in std::fs::read_dir(&root).expect("the repo skills tree is readable") {
+            let dir = entry.expect("a skills/ entry").path();
+            if !dir.join(SKILL_MANIFEST).is_file() {
+                continue;
+            }
+            let files = std::fs::read_dir(&dir)
+                .expect("a skill dir is readable")
+                .map(|f| f.expect("a skill file").file_name())
+                .filter(|name| projected(Path::new(name)))
+                .map(|name| name.to_string_lossy().to_string())
+                .collect();
+            let name = dir
+                .strip_prefix(&root)
+                .expect("under the skills root")
+                .to_string_lossy()
+                .to_string();
+            out.insert(name, files);
+        }
+        out
+    }
+
+    #[test]
+    fn bundled_skills_enumerates_exactly_the_repo_skills_tree() {
+        // Parity over one datum, two surfaces: the compiled-in embed `bundled_skills()`
+        // walks, and the `skills/` tree on disk it is generated from. Both go through the
+        // same projection and are compared as whole maps — so adding a skill, dropping a
+        // helper, or breaking the walk reds here, where a per-skill hand-listed assertion
+        // would silently keep passing for everything it did not spell out.
+        assert_eq!(
+            embedded_projection(),
+            on_disk_projection(),
+            "the embedded skills tree and the repo `skills/` tree disagree. If you just \
+             ADDED a file under `skills/`, the embed may simply be stale — `include_dir` \
+             has no build script here, so a brand-new file does not always re-trigger the \
+             macro; `touch crates/app/src/bootstrap.rs` and re-run before reading this as \
+             a real drift.",
+        );
+    }
+
+    #[test]
+    fn every_bundled_skill_is_a_valid_manifest_with_executable_helpers() {
+        // The validity bar for the WHOLE bundled set (ADR-0017 §2 / ADR-0020 §4), read
+        // from the embed rather than a hand-listed subset of the disk tree: each skill's
+        // `SKILL.md` opens with YAML frontmatter carrying a non-empty `description`, and
+        // every helper the extractor will chmod +x already carries the bit in the repo.
+        use std::os::unix::fs::PermissionsExt;
+
+        let skills = bundled_skills();
+        assert!(!skills.is_empty(), "the embed carries at least one skill");
+        for skill in &skills {
+            let name = skill.relpath.display();
+            let manifest = skill
+                .files
+                .iter()
+                .find(|f| f.relpath == Path::new(SKILL_MANIFEST))
+                .unwrap_or_else(|| panic!("{name} has a {SKILL_MANIFEST}"));
+            let text = std::str::from_utf8(manifest.contents)
+                .unwrap_or_else(|_| panic!("{name}'s {SKILL_MANIFEST} is UTF-8"));
+            assert!(
+                text.starts_with("---"),
+                "{name}'s {SKILL_MANIFEST} opens with frontmatter",
+            );
+            let frontmatter = text
+                .trim_start_matches("---")
+                .split("---")
+                .next()
+                .unwrap_or_else(|| panic!("{name} has a frontmatter block"));
+            assert!(
+                frontmatter.lines().any(|l| {
+                    let l = l.trim_start();
+                    l.starts_with("description:") && l.trim_end().len() > "description:".len()
+                }),
+                "{name}'s {SKILL_MANIFEST} declares a non-empty description",
+            );
+
+            // The mode is NOT embedded (the embed carries bytes only), so the bit is
+            // asserted where it is authored: the repo tree the embed is generated from.
+            let dir = repo_skills_root().join(&skill.relpath);
+            let helpers: Vec<_> = skill
+                .files
+                .iter()
+                .filter(|f| is_executable_helper(&f.relpath))
+                .collect();
+            assert!(!helpers.is_empty(), "{name} bundles at least one helper");
+            for helper in helpers {
+                let script = dir.join(&helper.relpath);
+                let meta = std::fs::metadata(&script)
+                    .unwrap_or_else(|e| panic!("{} is present: {e}", script.display()));
+                assert_ne!(
+                    meta.permissions().mode() & 0o111,
+                    0,
+                    "{} is executable",
+                    script.display(),
+                );
+            }
+        }
+    }
+}
