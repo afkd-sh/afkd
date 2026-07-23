@@ -914,6 +914,91 @@ fn trello_lost_claim_releases_and_does_not_fire() {
     );
 }
 
+/// **The `min_age` intake gate, observed through the real binary.** A card a human
+/// is still typing sits at the head of `pick_from`; the settled card under it is the
+/// one that gets claimed and run, in that same poll.
+///
+/// The fresh card is dated **now** and the settled one at `0x5f000000` (2020), both
+/// out of their own 24-hex ObjectId ids — the free route, so the board is never asked
+/// for a creation time. Its brief is deliberately the mid-write shape the gate exists
+/// for: a truncated multi-line description with a wide/emoji tail, which is exactly
+/// the half-finished text a claim would otherwise snapshot into `task.md`.
+///
+/// The gate runs before the claim post, so the discriminator is that the young card
+/// is never written to at all: no comment `POST` and no `GET` of its actions.
+/// Shares the ~10 s-settle spawn shape of `trello_poll_claims_an_eligible_card_and_runs_it`.
+#[test]
+fn trello_min_age_holds_a_fresh_card_and_claims_the_settled_one_under_it() {
+    // The head card's id carries this second as its ObjectId prefix, so it stays
+    // minutes-young against `min_age 10m` for the whole test, with no sleeping.
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs();
+    let fresh = format!("{now_secs:08x}0000000000000009");
+    let settled = "5f0000000000000000000008";
+    let forge = Loopback::builder()
+        .get(
+            "/boards/BID/lists",
+            r#"[{"id":"L1","name":"Up for Grabs"}]"#,
+        )
+        .get(
+            "/lists/L1/cards",
+            &format!(
+                concat!(
+                    r#"[{{"id":"{fresh}","name":"Rework the retry path 🔁","#,
+                    r#""desc":"when the token expires mid-run we\n\n  - retry once\n  - then giv","#,
+                    r#""shortLink":"FrEsHcRd"}},"#,
+                    r#"{{"id":"{settled}","name":"Fix","desc":"do it","shortLink":"{SHORT_LINK}"}}]"#,
+                ),
+                fresh = fresh,
+                settled = settled,
+                SHORT_LINK = SHORT_LINK,
+            ),
+        )
+        .post(
+            &format!("/cards/{settled}/actions/comments"),
+            &format!(r#"{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}"#),
+        )
+        .get(
+            &format!("/cards/{settled}/actions"),
+            &format!(r#"[{{"id":"{OURS}","data":{{"text":"[afkd-claim] owner=afkd"}}}}]"#),
+        )
+        .delete(&format!("/cards/{settled}/actions/{OURS}/comments"), "{}")
+        .start();
+    // The trigger block's raw text slot carries the gate under test.
+    let dir = dir_for_trello(&forge, "min_age 10m", GUARDED_BODY);
+
+    let child = spawn_headless(dir.path(), &[]);
+    // Wait past the ~10 s settle for the win to fire, then drain on `SIGINT`.
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(15));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        fired,
+        "the settled card never fired; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw("POST", &format!("/cards/{settled}/actions/comments")),
+        "the settled card under the fresh one was claimed in the same poll"
+    );
+    // The young head card is untouched: the gate is a skip that runs before the
+    // claim post, so it receives neither a comment nor any read of its own.
+    assert!(
+        !forge.saw("POST", &format!("/cards/{fresh}")),
+        "a card younger than `min_age` must not be written to; saw {:?}",
+        forge.captured(),
+    );
+    assert!(
+        !forge.saw("GET", &format!("/cards/{fresh}")),
+        "the card's own id dated it, so the board is never asked; saw {:?}",
+        forge.captured(),
+    );
+}
+
 /// Naming: every namespace a claimed card mints is named from the card's **short
 /// link** (the id in its `trello.com/c/<…>` URL), never from the internal
 /// `id` (`CARD`) — while `TRELLO_CARD_ID`, the handle the API and the agent skills key

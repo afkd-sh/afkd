@@ -1054,7 +1054,7 @@ mod tests {
         );
         assert_eq!(
             BuiltinSchema.trigger_duration_keys(afkd_trello::TRIGGER_KIND),
-            ["poll_interval"]
+            ["poll_interval", "min_age"]
         );
         assert!(BuiltinSchema.trigger_duration_keys(NONE_KIND).is_empty());
         assert!(BuiltinSchema

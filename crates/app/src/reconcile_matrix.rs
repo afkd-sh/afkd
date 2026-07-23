@@ -944,6 +944,21 @@ fn a_declared_duration_key_respelled_does_not_drift() {
         Vec::<String>::new(),
         "a declared `fswatch` duration respelled is not drift"
     );
+
+    // And on a key a provider declares beside another: trello declares both
+    // `poll_interval` and `min_age`, so `600s` and `10m` are the same age gate — while
+    // a *different* threshold still restarts the service.
+    let board = "service a { trigger trello { pick_from \"Up for Grabs\"; min_age \"600s\" } run { run_cmd \"x\" } }\n";
+    assert_eq!(
+        drift(board, &board.replace("min_age \"600s\"", "min_age \"10m\"")),
+        Vec::<String>::new(),
+        "a declared `trello` duration respelled is not drift"
+    );
+    assert_eq!(
+        drift(board, &board.replace("min_age \"600s\"", "min_age \"20m\"")),
+        names(&["a"]),
+        "a different age threshold is still drift"
+    );
 }
 
 #[test]

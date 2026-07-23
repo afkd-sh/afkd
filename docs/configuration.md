@@ -616,6 +616,7 @@ the provider layer.
 | `require_label` | `<name>` | only claim cards carrying the named label; default unset (no label filter) |
 | `without_label` | `<name>…` | never claim cards carrying any of these labels (deny mirror of `require_label`, deny wins); default unset |
 | `discuss_with`  | `anyone \| <member>…` | claim a card on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
+| `min_age`       | `<duration>`         | don't claim a card younger than this, measured from card creation; default `0` (no filter) |
 | `max_attempts`  | `<n>`                | retries per card; default `1`          |
 | `poll_interval` | `<duration>`         | default `10s`; a range `2m..3m` jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`      | card-lifecycle actions when work starts |
@@ -650,8 +651,13 @@ implementer building only the labelled cards. `without_label` is the negative ga
 a card carrying any of the named labels is left in place (a lighter opt-out than
 unassigning or moving lists), and it accepts one or many labels; **deny wins** over
 `require_label`, so a card carrying both a required and an excluded label is skipped.
-The gate is evaluated at claim time only, and it is not the claim lock (see
-`spec/trigger-trello.md`).
+`min_age` is the one gate about **time** rather than card content: a card younger
+than it is left alone — long enough for a human to finish typing one — and, like the
+others, it *skips* rather than blocks, so a brand-new card at the top does not hold
+up the settled ones under it. Age is measured from the card's **creation** and
+nothing else: a comment or an edit on an old card does not reset it, and `min_age`
+never delays a `discuss_with` tail. The gate is evaluated at claim time only, and it
+is not the claim lock.
 
 **Grooming.** With `discuss_with` set, a card is claimed on **first sight** — afkd
 has never commented on it, so a freshly-assigned card with a description and **no

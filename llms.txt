@@ -774,6 +774,7 @@ finishes, or fails.
 | `require_label`  | one label name           | no       | unset                  |
 | `without_label`  | one or more label names  | no       | empty                  |
 | `discuss_with`   | `anyone` or a member list | no      | unset                  |
+| `min_age`        | duration                 | no       | `0` (no filter)        |
 | `max_attempts`   | integer                  | no       | `1`                    |
 | `poll_interval`  | duration                 | no       | `10s`                  |
 | `on_claim`       | `{ <actions> }`          | no       | none                   |
@@ -810,13 +811,21 @@ it, the poll claims the **first eligible** card — the first one that member is
 already on — so an unassigned card at the top does not block the rest. `self` means
 the member the credentials authenticate as.
 
-**Intake gates.** `require_member`, `require_label`, `without_label`, and
-`discuss_with` are four independent filters over the cards in `pick_from`, and they
+**Intake gates.** `require_member`, `require_label`, `without_label`, `min_age`, and
+`discuss_with` are five independent filters over the cards in `pick_from`, and they
 **compose**: a card is claimed only if it passes every one that is set, and each of
 them turns the poll into the same first-eligible scan. `require_label` names one
 label a card must carry; `without_label` names one or more it must *not*, matched by
 label name and **deny-wins** (an excluded label skips the card even when
 `require_label` also matches).
+
+`min_age` gates on a clock rather than on card content: a card younger than it is
+skipped this poll — `min_age 10m` leaves a card alone until the human who is writing
+it has stopped — and, like every other gate, it skips rather than blocks, so a
+brand-new card at the head does not hold up the settled ones under it. Age is the
+card's **creation** age and nothing else: it is not an activity debounce (a comment
+or edit on an old card does not reset it) and it never delays the `discuss_with`
+tail, so an old card still fires on a two-second-old reply.
 
 `discuss_with` is different in kind: it gates on the card's **comment tail** rather
 than on the card itself, for a grooming loop where afkd answers and then waits. On
@@ -844,6 +853,7 @@ service board {
     require_label  "ready"
     without_label  "blocked" "needs-triage"
     discuss_with   anyone
+    min_age        10m
     max_attempts   2
     poll_interval  30s..90s
 

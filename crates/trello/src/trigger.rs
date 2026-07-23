@@ -171,6 +171,10 @@ pub struct TrelloTrigger {
     /// allowed author, and every turn ends with afkd as the last speaker (the
     /// backstop). Unset leaves the claim path byte-for-byte as it was.
     discuss_with: Option<DiscussWith>,
+    /// The age intake gate: a card younger than this is not yet settled and is
+    /// skipped this poll, so a card still being written is left alone. Measured from
+    /// the card's creation only. `Duration::ZERO` applies no filter.
+    min_age: Duration,
     /// The board poll cadence; a range spec is re-sampled each poll (jitter).
     poll_interval: DurationSpec,
     settle: Duration,
@@ -240,6 +244,7 @@ impl TrelloTrigger {
             require_label: cfg.require_label.clone(),
             without_label: cfg.without_label.clone(),
             discuss_with: cfg.discuss_with.clone(),
+            min_age: cfg.min_age,
             poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
@@ -389,6 +394,11 @@ impl TrelloTrigger {
     /// scanning rather than testing only the head, so one ineligible card at the
     /// top of the list cannot block every card under it. The gate runs strictly
     /// before the claim comment is posted, so a skipped card is never commented on.
+    ///
+    /// `min_age` joins that scan as the one gate about *time* rather than card
+    /// content: a card younger than it is skipped (not blocking the older cards
+    /// under it) until a later poll finds it old enough. It never delays the
+    /// `discuss_with` tail — an old card fires on a two-second-old reply.
     fn try_claim_next(
         &self,
         clock: &dyn Clock,
@@ -427,6 +437,23 @@ impl TrelloTrigger {
             // board traffic. Composes with the member gate by the same continue-on-miss.
             if let Some(label) = &self.require_label {
                 if !card.labels.contains(label) {
+                    continue;
+                }
+            }
+            // The only gate that reads a clock: a card younger than `min_age` is not
+            // yet settled, so it is skipped this poll. Card age only — a comment
+            // arriving on an old card does not reset it. The board usually dates the
+            // card for free (`Card::created_at`); when it did not, ask it outright,
+            // which costs a request for that card alone and only while this gate is
+            // on. Placed above the `discuss_with` arm because that one costs a
+            // `card_comments` round-trip per card, so a card held back by age here
+            // never pays for one.
+            if !self.min_age.is_zero() {
+                let created_at = match card.created_at {
+                    Some(t) => t,
+                    None => self.board.card_created_at(&card.id)?,
+                };
+                if age_of(created_at) < self.min_age {
                     continue;
                 }
             }
@@ -1412,6 +1439,21 @@ fn brief_text(card: &Card, comments: &[Comment]) -> String {
     s
 }
 
+/// How old a card is right now, saturating at zero for a creation time in the
+/// future (a board/host clock skew, never a negative age).
+///
+/// The one place this trigger reads a wall clock, and it reads
+/// [`SystemTime::now`] directly: the engine's `Clock` is monotonic (`Instant`) and
+/// `LogClock` yields civil time, so neither answers "what epoch second is it", and
+/// a fourth clock seam for one comparison is not worth it. Host-vs-Trello clock
+/// skew is real and unfixable from here; against a `min_age` measured in minutes it
+/// is noise.
+fn age_of(created_at: SystemTime) -> Duration {
+    SystemTime::now()
+        .duration_since(created_at)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1584,6 +1626,7 @@ mod tests {
             require_label: None,
             without_label: Vec::new(),
             discuss_with: None,
+            min_age: Duration::ZERO,
             max_attempts,
             poll_interval: DurationSpec::Fixed(Duration::from_secs(10)),
             on_claim,
@@ -1630,6 +1673,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         assert_eq!(task_text(&titled), "Fix");
         let full = Card {
@@ -1640,6 +1684,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         assert_eq!(task_text(&full), "Fix\n\ndo x");
     }
@@ -1916,6 +1961,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -1997,6 +2043,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         // With no comments the brief is exactly the task text — no section.
         assert_eq!(brief_text(&card, &[]), task_text(&card));
@@ -2063,6 +2110,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [
             comment("h1", "also handle empty input", 100),
@@ -2096,6 +2144,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [
             comment("h1", "old note", 100),
@@ -2134,6 +2183,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [
             comment("h1", "please use approach B", 100),
@@ -2172,6 +2222,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [
             comment("claim1", &claim_text("me"), 100),
@@ -2237,6 +2288,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let brief = brief_text(&card, &comments);
         assert!(
@@ -2948,6 +3000,274 @@ mod tests {
         assert!(h.board.comments_on("wip").is_empty());
     }
 
+    // --- The `min_age` age intake gate ---
+
+    /// The base config with the age gate set to `min_age`.
+    fn min_age_cfg(min_age: Duration) -> BoardConfig {
+        BoardConfig {
+            min_age,
+            ..cfg(1, vec![], vec![], vec![])
+        }
+    }
+
+    /// A creation time `secs` seconds before real now. The gate reads the host
+    /// clock directly (there is no seam for "what epoch second is it"), so the
+    /// tests date their *cards* against that same clock rather than fake one:
+    /// the margins are minutes against a test that runs in milliseconds, and
+    /// nothing sleeps.
+    fn born_ago(secs: u64) -> Option<SystemTime> {
+        Some(SystemTime::now() - Duration::from_secs(secs))
+    }
+
+    /// Ten minutes, the threshold every test below is judged against.
+    const TEN_MINUTES: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn min_age_unset_reads_no_creation_time() {
+        // Omitting the key leaves the poll path exactly as it was: the head card is
+        // claimed without the gate ever looking at a creation time — even for a card
+        // the board dated with nothing, which is the one case that would otherwise
+        // have to buy a `card_created_at` request.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_created_at("card1", None);
+        h.board.seed_card_created_action("card1", SystemTime::now());
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert_eq!(h.board.created_at_calls(), 0);
+    }
+
+    #[test]
+    fn a_card_younger_than_min_age_is_not_claimed_or_written_to() {
+        // The headline: a card a minute old under `min_age 10m` is left completely
+        // alone — no claim comment, no `on_claim` move, no board mutation at all,
+        // because the gate runs strictly before the claim is posted. Once it crosses
+        // the threshold the very next poll claims it, lifecycle and all.
+        let cfg = BoardConfig {
+            min_age: TEN_MINUTES,
+            ..cfg(1, vec![move_to("In Progress")], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_created_at("card1", born_ago(60));
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]); // only the firing poll waits
+
+        let claimed = h
+            .trigger
+            .try_claim_next(&clock, &StopToken::new())
+            .expect("a card that is merely young is not an error");
+        assert!(claimed.is_none());
+        assert!(h.board.comments_on("card1").is_empty(), "no claim comment");
+        assert_eq!(h.board.actions(), vec![], "no lifecycle action");
+        // The board dated the card for free, so the gate bought no extra request.
+        assert_eq!(h.board.created_at_calls(), 0);
+
+        // The same card, now past the threshold.
+        h.board.seed_card_created_at("card1", born_ago(660));
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+        assert!(h
+            .board
+            .actions()
+            .iter()
+            .any(|a| matches!(a, Action::Move { list, .. } if list == "In Progress")));
+    }
+
+    #[test]
+    fn a_card_dated_in_the_future_is_treated_as_newborn() {
+        // Board/host clock skew can date a card ahead of now. `age_of` saturates at
+        // zero rather than wrapping, so such a card reads as newborn (held back)
+        // instead of as 584 billion years old (claimed at once).
+        let h = Harness::new(min_age_cfg(TEN_MINUTES), "me");
+        seed_source_card(&h.board, "card1");
+        h.board
+            .seed_card_created_at("card1", Some(SystemTime::now() + Duration::from_secs(3600)));
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        assert!(h
+            .trigger
+            .try_claim_next(&clock, &StopToken::new())
+            .expect("not an error")
+            .is_none());
+        assert!(h.board.comments_on("card1").is_empty());
+    }
+
+    #[test]
+    fn a_young_head_card_does_not_block_an_older_one() {
+        // The gate is a *skip*, not a stop: the freshly-typed card at the head of the
+        // list is scanned past and the settled card under it is claimed in that same
+        // poll — the head-of-line-blocking shape every other intake gate scans past.
+        let h = Harness::new(min_age_cfg(TEN_MINUTES), "me");
+        seed_source_card(&h.board, "fresh");
+        h.board
+            .add_card("Up for Grabs", "settled", "Second", "Body");
+        h.board.seed_card_created_at("fresh", born_ago(5));
+        h.board.seed_card_created_at("settled", born_ago(3600));
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "settled");
+        assert!(h.board.comments_on("fresh").is_empty());
+    }
+
+    #[test]
+    fn an_old_card_with_a_fresh_comment_is_still_claimed() {
+        // `min_age` is card age, not an activity debounce, and it never delays the
+        // `discuss_with` tail: an hour-old grooming card whose newest comment landed
+        // two seconds ago is claimed at once. Activity does not reset the age.
+        let h = Harness::new(
+            BoardConfig {
+                min_age: TEN_MINUTES,
+                ..discuss_cfg(DiscussWith::Anyone)
+            },
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_created_at("card1", born_ago(3600));
+        // afkd answered ten seconds ago; the human replied two seconds ago, so the
+        // tail is open on a card whose newest activity is seconds old.
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        h.board.seed_comment_by(
+            "card1",
+            "a1",
+            &format!("{NOTE_MARKER} answered"),
+            SELF_ID,
+            now_secs - 10,
+        );
+        h.board
+            .seed_comment_by("card1", "h1", "one more thing", "human", now_secs - 2);
+        h.board.set_clock(now_secs);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "card1");
+    }
+
+    #[test]
+    fn min_age_composes_with_the_other_gates() {
+        // Every gate must pass. Four cards, each failing exactly one of them — young,
+        // unlabelled, denied, unassigned — plus the one that passes all four; only
+        // that last is claimed, and none of the others is commented on.
+        let cfg = BoardConfig {
+            require_member: Some(MemberRef::SelfMember),
+            require_label: Some("ready".into()),
+            without_label: vec!["blocked".into()],
+            min_age: TEN_MINUTES,
+            ..cfg(1, vec![], vec![], vec![])
+        };
+        let h = Harness::new(cfg, "me");
+        h.board.add_list("Up for Grabs");
+        for (id, age, labels, assigned) in [
+            ("young", 30, vec!["ready"], true),
+            ("unlabelled", 3600, vec![], true),
+            ("denied", 3600, vec!["ready", "blocked"], true),
+            ("unassigned", 3600, vec!["ready"], false),
+            ("eligible", 3600, vec!["ready"], true),
+        ] {
+            h.board.add_card("Up for Grabs", id, "Title", "Body");
+            h.board.seed_card_created_at(id, born_ago(age));
+            for label in labels {
+                h.board.seed_card_label(id, label);
+            }
+            if assigned {
+                h.board.seed_card_member(id, SELF_ID);
+            }
+        }
+        h.board.set_clock(1000);
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        assert_eq!(unit.card.id, "eligible");
+        for skipped in ["young", "unlabelled", "denied", "unassigned"] {
+            assert!(
+                h.board.comments_on(skipped).is_empty(),
+                "{skipped} must not be written to"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_held_back_by_age_costs_no_comment_read() {
+        // The gate sits above the `discuss_with` arm, which costs a `card_comments`
+        // round-trip per card. Failing that read proves the ordering: had the age gate
+        // run second, this poll would have errored instead of quietly claiming nothing.
+        let h = Harness::new(
+            BoardConfig {
+                min_age: TEN_MINUTES,
+                ..discuss_cfg(DiscussWith::Anyone)
+            },
+            "me",
+        );
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_created_at("card1", born_ago(60));
+        h.board.set_clock(1000);
+        h.board.fail("read comments");
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+        let claimed = h
+            .trigger
+            .try_claim_next(&clock, &StopToken::new())
+            .expect("the comment read must never happen");
+        assert!(claimed.is_none());
+    }
+
+    #[test]
+    fn an_undated_card_is_judged_by_asking_the_board() {
+        // Route 2: a card whose id carried no creation time is judged from the board's
+        // own record of the creation — one request, for that card, that poll — and it
+        // decides young/old exactly the way the free route does.
+        for (age, claimed) in [(60, false), (660, true)] {
+            let h = Harness::new(min_age_cfg(TEN_MINUTES), "me");
+            seed_source_card(&h.board, "card1");
+            h.board.seed_card_created_at("card1", None);
+            h.board
+                .seed_card_created_action("card1", SystemTime::now() - Duration::from_secs(age));
+            h.board.set_clock(1000);
+            let clock = StepClock::new([WaitOutcome::Elapsed]);
+
+            let picked = h
+                .trigger
+                .try_claim_next(&clock, &StopToken::new())
+                .expect("not an error")
+                .is_some();
+            assert_eq!(picked, claimed, "a {age}s-old card");
+            assert_eq!(h.board.created_at_calls(), 1, "asked once, for that card");
+        }
+    }
+
+    #[test]
+    fn a_failed_creation_read_surfaces_as_a_board_error() {
+        // The board being unreachable is not the card being odd: the fallback read's
+        // failure propagates like any other board fault — the poll logs it with its
+        // stage and claims nothing, rather than the card failing open into a claim.
+        let h = DiagHarness::new(min_age_cfg(TEN_MINUTES), "me");
+        seed_source_card(&h.board, "card1");
+        h.board.seed_card_created_at("card1", None);
+        h.board.fail("read card created");
+        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let stop = StopToken::new();
+
+        let Err(err) = h.trigger.try_claim_next(&clock, &stop) else {
+            panic!("a board fault is an error, not an eligible card");
+        };
+        assert_eq!(err.stage(), "read card created");
+        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert_eq!(
+            stderr_lines(&h),
+            ["afkd: trello read card created: no response (mock failure)"]
+        );
+        assert!(h.board.comments_on("card1").is_empty());
+    }
+
     // --- The `discuss_with` grooming gate ---
 
     /// The base config with the grooming gate set to `dw` (and no `require_member`).
@@ -3456,6 +3776,7 @@ mod tests {
                 checklists: Vec::new(),
                 members: Vec::new(),
                 labels: Vec::new(),
+                created_at: Some(UNIX_EPOCH),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -3658,6 +3979,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let line = action_line(&comment_action("a long\nmulti-line body"), &card);
         assert_eq!(line, "[trello] commenting on card \"Fix the thing\"");
@@ -3842,6 +4164,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let facts = h
             .trigger
@@ -3898,6 +4221,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let other = Card {
             id: "card2".into(),
@@ -4006,6 +4330,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], 1);
@@ -4046,6 +4371,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
         let comments = [comment("h1", "also handle empty input", 100)];
         h.trigger
@@ -4277,6 +4603,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h.trigger.apply_actions(
@@ -4313,6 +4640,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h.trigger.apply_actions(
@@ -4340,6 +4668,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h
@@ -4367,6 +4696,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h
@@ -4395,6 +4725,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h
@@ -4423,6 +4754,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h
@@ -4450,6 +4782,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h.trigger.apply_actions(
@@ -4484,6 +4817,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(h.trigger.apply_actions(
@@ -4521,6 +4855,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(!h.trigger.apply_actions(
@@ -4560,6 +4895,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         assert!(!h
@@ -4615,6 +4951,7 @@ mod tests {
                 checklists: Vec::new(),
                 members: Vec::new(),
                 labels: Vec::new(),
+                created_at: Some(UNIX_EPOCH),
             },
             claim_id: "myclaim".into(),
             comments: vec![],
@@ -4778,6 +5115,7 @@ mod tests {
             checklists: Vec::new(),
             members: Vec::new(),
             labels: Vec::new(),
+            created_at: Some(UNIX_EPOCH),
         };
 
         h.trigger

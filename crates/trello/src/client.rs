@@ -308,6 +308,22 @@ impl BoardClient for TrelloClient {
         parse_comments(stage, &body)
     }
 
+    fn card_created_at(&self, card_id: &str) -> Result<SystemTime, BoardError> {
+        let stage = "read card created";
+        // The board's own record of the card being created. Only reached for a card
+        // whose id carried no ObjectId prefix, so this costs a request for that card
+        // alone, and only while the `min_age` gate is on.
+        let req = self
+            .agent
+            .get(&format!("{}/cards/{card_id}/actions", self.base))
+            .query("filter", "createCard")
+            .query("limit", "1")
+            .query("key", &self.key)
+            .query("token", &self.token);
+        let body = body(stage, req.call())?;
+        parse_created_at(stage, &body)
+    }
+
     fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
         let stage = "post comment";
         let req = self
@@ -595,6 +611,11 @@ pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, 
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map_or_else(|| id.clone(), str::to_string),
+                // Trello dates no card field, but its id is an ObjectId whose prefix
+                // is the creation second — the same decode `posted_at` makes, kept an
+                // `Option` so the `min_age` gate can tell "the board dated it" from
+                // "the board did not" and pay for `card_created_at` only then.
+                created_at: object_id_timestamp(&id),
                 id,
                 title: c.get("name")?.as_str().unwrap_or("").to_string(),
                 description: c
@@ -608,6 +629,105 @@ pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, 
             })
         })
         .collect())
+}
+
+/// Parse a card's `createCard` action array into the card's creation time.
+///
+/// **Fails open, deliberately:** an empty array (the creation has aged out of the
+/// board's retained action history), a missing `date`, or a `date` the reader
+/// rejects all read as [`UNIX_EPOCH`] — infinitely old, therefore eligible. A card
+/// whose birth the board no longer remembers is by definition old, and a gate that
+/// cannot judge age must not silently freeze the queue. A body that is not a JSON
+/// array is a different thing — the board being broken, not the card being odd — and
+/// stays a [`BoardError::Decode`], exactly as [`parse_cards`] treats one.
+pub(crate) fn parse_created_at(stage: &'static str, body: &str) -> Result<SystemTime, BoardError> {
+    let value = decode(stage, body)?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| decode_err(stage, "expected an array of actions"))?;
+    Ok(array
+        .first()
+        .and_then(|a| a.get("date"))
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+        .unwrap_or(UNIX_EPOCH))
+}
+
+/// Read the timestamp shape Trello emits — `2026-07-23T05:37:30.000Z`, UTC only —
+/// and nothing more.
+///
+/// Deliberately not a general RFC-3339 parser and not exported: the trello crate
+/// carries no date library (the workspace's `jiff` sits behind `afkd-system`, which
+/// this crate does not depend on), and this reads one field of one action for one
+/// caller. Fixed offsets with the literal separators, a `Z` zone (any numeric offset
+/// is rejected), an optional ignored fractional part, and a year at or after 1970 so
+/// the arithmetic stays in `u64` seconds. Anything else is `None`, which
+/// [`parse_created_at`] folds into its fail-open epoch.
+fn parse_rfc3339(s: &str) -> Option<SystemTime> {
+    // Read bytes, not chars: a multi-byte input can then never slice mid-char, and
+    // every byte this shape allows is ASCII anyway.
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    // The zone is either a bare `Z` or a fractional part followed by one.
+    match &b[19..] {
+        [b'Z'] => {}
+        [b'.', frac @ .., b'Z'] if !frac.is_empty() && frac.iter().all(u8::is_ascii_digit) => {}
+        _ => return None,
+    }
+    let field = |from: usize, to: usize| -> Option<u64> {
+        let digits = b.get(from..to)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(digits).ok()?.parse().ok()
+    };
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, min, sec) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    if year < 1970 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    // A leap second (`:60`) is not a second this arithmetic can place; reject it
+    // rather than fold it into the next minute.
+    if hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let secs = days_from_epoch(year, month, day) * 86_400 + hour * 3_600 + min * 60 + sec;
+    Some(UNIX_EPOCH + Duration::from_secs(secs))
+}
+
+/// How many days a civil month holds, Gregorian leap rule included.
+fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        _ => 28,
+    }
+}
+
+/// Days from 1970-01-01 to a civil date at or after it (Howard Hinnant's
+/// `days_from_civil`, with the era arithmetic kept unsigned because the caller has
+/// already rejected a pre-1970 year).
+fn days_from_epoch(year: u64, month: u64, day: u64) -> u64 {
+    // Shift the year to start in March, so the leap day is the last day of it and
+    // the month-length pattern becomes a closed form.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    // 719_468 is the day count from 0000-03-01 (the shifted era origin) to the epoch.
+    era * 146_097 + doe - 719_468
 }
 
 /// Parse a card object's `idMembers` array into member ids. Arrives for free in
@@ -1089,6 +1209,167 @@ mod tests {
         assert!(req.has_query("memberCreator_fields", "fullName,username"));
         assert!(req.has_query("key", "k"));
         assert!(req.has_query("token", "t"));
+    }
+
+    /// The instant both creation-time routes must agree on: 2026-07-23T05:37:30Z,
+    /// the ObjectId prefix `6a61a89a` and the RFC-3339 date below alike.
+    const BORN: Duration = Duration::from_secs(1_784_785_050);
+
+    #[test]
+    fn list_cards_dates_each_card_from_its_object_id() {
+        // Route 1, for free out of the poll's own response: a real 24-hex card id
+        // carries its creation second, and an id that is not one (an API-compatible
+        // non-Trello board, a fixture) reads as `None` — the card the `min_age` gate
+        // then has to ask the board about.
+        let body = r#"[{"id":"6a61a89a0000000000000001","name":"Dated"},
+                       {"id":"not-an-object-id","name":"Undated"}]"#;
+        let stub = Stub::serve(ok_json(body));
+        let cards = stub.client("k", "t").list_cards("L9").unwrap();
+        assert_eq!(cards[0].created_at, Some(UNIX_EPOCH + BORN));
+        assert_eq!(cards[1].created_at, None);
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn card_created_at_sends_the_createcard_filter_and_reads_the_date() {
+        // Route 2: the board's own record of the creation, asked for by filter, one
+        // action deep. It must land on the same instant route 1 decodes from the id
+        // above — the two routes are one answer, not two.
+        let body = r#"[{"id":"a1","type":"createCard","date":"2026-07-23T05:37:30.000Z"}]"#;
+        let stub = Stub::serve(ok_json(body));
+        let client = stub.client("k", "t");
+
+        let born = client.card_created_at("CARD").unwrap();
+        assert_eq!(born, UNIX_EPOCH + BORN);
+        assert_eq!(
+            born,
+            object_id_timestamp("6a61a89a0000000000000001").unwrap(),
+            "the id route and the action route must date one card alike"
+        );
+
+        let req = stub.captured();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path(), "/cards/CARD/actions");
+        assert!(req.has_query("filter", "createCard"));
+        assert!(req.has_query("limit", "1"));
+        assert!(req.has_query("key", "k"));
+        assert!(req.has_query("token", "t"));
+    }
+
+    #[test]
+    fn card_created_at_falls_open_to_the_epoch() {
+        // A card the board can no longer date is by definition old, so each of these
+        // reads as the epoch — eligible — rather than freezing the card in the queue
+        // with no explanation.
+        for (body, why) in [
+            ("[]", "the creation aged out of the retained action history"),
+            (r#"[{"id":"a1"}]"#, "the action carries no date"),
+            (r#"[{"date":42}]"#, "the date is not even a string"),
+            (r#"[{"date":"whenever"}]"#, "the date does not parse"),
+        ] {
+            let stub = Stub::serve(ok_json(body));
+            let born = stub.client("k", "t").card_created_at("CARD").unwrap();
+            assert_eq!(born, UNIX_EPOCH, "{why}");
+            let _ = stub.captured();
+        }
+    }
+
+    #[test]
+    fn card_created_at_surfaces_transport_and_shape_failures() {
+        // The board being unreachable, or answering with something that is not an
+        // action array at all, is the board being broken — not the card being odd —
+        // so it propagates for the poll to log and retry rather than failing open.
+        let stub = Stub::serve("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        let err = stub.client("k", "t").card_created_at("CARD").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Status {
+                    stage: "read card created",
+                    status: 500
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured();
+
+        let stub = Stub::serve(ok_json(r#"{"message":"not an array"}"#));
+        let err = stub.client("k", "t").card_created_at("CARD").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BoardError::Decode {
+                    stage: "read card created",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    #[test]
+    fn rfc3339_reads_trellos_shape() {
+        // Trello emits a fractional part; the API documents the field without one.
+        // Both are the same instant, and it is the one the matching ObjectId decodes.
+        let with_frac = parse_rfc3339("2026-07-23T05:37:30.000Z").expect("fractional form");
+        let without = parse_rfc3339("2026-07-23T05:37:30Z").expect("bare form");
+        assert_eq!(with_frac, without);
+        assert_eq!(with_frac, UNIX_EPOCH + BORN);
+        // A longer fraction is read (and ignored) the same way.
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:30.123456Z").expect("microseconds"),
+            with_frac
+        );
+        // The boundaries of the supported range: the epoch itself, and the civil
+        // arithmetic's two traps — a leap day, and a year that is a century but not
+        // a leap year (2100-03-01 is one day past a February that has 28 days).
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(UNIX_EPOCH));
+        assert_eq!(
+            parse_rfc3339("2000-02-29T12:00:00Z"),
+            Some(UNIX_EPOCH + Duration::from_secs(951_825_600))
+        );
+        assert_eq!(
+            parse_rfc3339("2100-03-01T00:00:00Z"),
+            Some(UNIX_EPOCH + Duration::from_secs(4_107_542_400))
+        );
+        assert_eq!(
+            parse_rfc3339("2026-12-31T23:59:59Z"),
+            Some(UNIX_EPOCH + Duration::from_secs(1_798_761_599))
+        );
+    }
+
+    #[test]
+    fn rfc3339_rejects_anything_else() {
+        // Everything this reader does not claim to read is `None`, which the caller
+        // folds into its fail-open epoch. Nothing here may panic — the input is
+        // whatever a board put on the wire.
+        for (input, why) in [
+            ("", "empty"),
+            ("whenever", "not a date at all"),
+            ("2026-07-23", "a date with no time"),
+            ("2026-07-23T05:37:30", "no zone marker"),
+            ("2026-07-23T05:37:30+02:00", "a numeric offset, not UTC"),
+            ("2026-07-23T05:37:30.Z", "an empty fractional part"),
+            ("2026-07-23T05:37:30.00xZ", "a non-numeric fraction"),
+            ("2026-13-01T00:00:00Z", "month 13"),
+            ("2026-00-01T00:00:00Z", "month 0"),
+            ("2026-07-32T00:00:00Z", "day 32"),
+            ("2026-02-29T00:00:00Z", "29 February in a common year"),
+            ("2026-07-23T24:00:00Z", "hour 24"),
+            ("2026-07-23T05:60:00Z", "minute 60"),
+            ("2026-07-23T05:37:60Z", "a leap second"),
+            ("1969-12-31T23:59:59Z", "before the epoch"),
+            ("20x6-07-23T05:37:30Z", "a non-digit in a field"),
+            ("2026/07/23T05:37:30Z", "the wrong separators"),
+            ("２０２６-07-23T05:37:30Z", "wide digits (multi-byte)"),
+            (
+                "2026-07-23T05:37:30Ω",
+                "a multi-byte char where `Z` belongs",
+            ),
+        ] {
+            assert_eq!(parse_rfc3339(input), None, "{why}: {input:?}");
+        }
     }
 
     /// The id/name split the brief depends on: `author` is always the raw

@@ -41,6 +41,11 @@ pub struct Card {
     /// The card's label names, in board order. Read by the `require_label` intake
     /// gate and by nothing else.
     pub labels: Vec<String>,
+    /// When the card was created, when the board said so for free: decoded from the
+    /// card's own id, the same way [`Comment::posted_at`] is. `None` when the id
+    /// carried no such time — then the `min_age` gate pays for
+    /// [`BoardClient::card_created_at`]. Read by that gate and by nothing else.
+    pub created_at: Option<SystemTime>,
 }
 
 /// One checklist on a card: a named group of check items.
@@ -160,6 +165,11 @@ pub trait BoardClient: Send + Sync {
     /// Read the comments on card `card_id`.
     fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError>;
 
+    /// The card's creation time, from the board's own record of it. Costs a
+    /// request per call, so the `min_age` gate calls it only for a card whose
+    /// [`Card::created_at`] is `None`.
+    fn card_created_at(&self, card_id: &str) -> Result<SystemTime, BoardError>;
+
     /// Post `text` as a comment on card `card_id`, returning the created comment
     /// (its id and post time, which the claim lock needs).
     fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError>;
@@ -246,6 +256,9 @@ impl<T: BoardClient> BoardClient for std::sync::Arc<T> {
     fn card_comments(&self, card_id: &str) -> Result<Vec<Comment>, BoardError> {
         (**self).card_comments(card_id)
     }
+    fn card_created_at(&self, card_id: &str) -> Result<SystemTime, BoardError> {
+        (**self).card_created_at(card_id)
+    }
     fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
         (**self).post_comment(card_id, text)
     }
@@ -320,7 +333,6 @@ mod mock {
     }
 
     /// The mutable state of one card on the mock board.
-    #[derive(Default)]
     struct CardState {
         title: String,
         description: String,
@@ -330,6 +342,33 @@ mod mock {
         comments: Vec<Comment>,
         complete: bool,
         archived: bool,
+        /// What `list_cards` projects as [`Card::created_at`] — the board dating
+        /// the card for free.
+        created_at: Option<SystemTime>,
+        /// What `card_created_at` answers — the board's own record of the creation,
+        /// the fallback route the `min_age` gate pays for.
+        created_action: SystemTime,
+    }
+
+    /// Hand-written (not derived) so both creation times default to the epoch:
+    /// every mock card then reads as decades old *and* answers the free route, so a
+    /// test that does not care about age neither changes behaviour nor makes a
+    /// fallback request.
+    impl Default for CardState {
+        fn default() -> Self {
+            Self {
+                title: String::new(),
+                description: String::new(),
+                checklists: Vec::new(),
+                members: Vec::new(),
+                labels: Vec::new(),
+                comments: Vec::new(),
+                complete: false,
+                archived: false,
+                created_at: Some(UNIX_EPOCH),
+                created_action: UNIX_EPOCH,
+            }
+        }
     }
 
     /// The member id [`MemberRef::SelfMember`] resolves to on a mock board, so the
@@ -411,6 +450,9 @@ mod mock {
         /// How many times `resolve_member` has been called, so a test can pin the
         /// intake gate's board traffic ("once per poll", and none when unset).
         resolves: AtomicU64,
+        /// How many times `card_created_at` has been called, so a test can pin that
+        /// the `min_age` gate pays for the fallback only when the card is undated.
+        created_at_reads: AtomicU64,
     }
 
     impl MockBoard {
@@ -489,6 +531,25 @@ mod mock {
                 .push(label_name.to_string());
         }
 
+        /// Seed what the board dates a card with for free — what `list_cards`
+        /// projects as [`Card::created_at`]. `None` clears it, putting the card on
+        /// the `card_created_at` fallback route the way an unparseable id does.
+        pub(crate) fn seed_card_created_at(&self, card: &str, at: Option<SystemTime>) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .created_at = at;
+        }
+
+        /// Seed the board's own record of a card's creation — what
+        /// `card_created_at` answers, the fallback route's reply.
+        pub(crate) fn seed_card_created_action(&self, card: &str, at: SystemTime) {
+            lock(&self.cards)
+                .get_mut(card)
+                .expect("card exists")
+                .created_action = at;
+        }
+
         /// Seed a member of the *board* (not of a card), so a
         /// [`MemberRef::Username`] resolves to `id`.
         pub(crate) fn seed_board_member(&self, username: &str, id: &str) {
@@ -498,6 +559,11 @@ mod mock {
         /// How many times `resolve_member` has been called on this board.
         pub(crate) fn resolve_count(&self) -> u64 {
             self.resolves.load(Ordering::SeqCst)
+        }
+
+        /// How many times `card_created_at` has been called on this board.
+        pub(crate) fn created_at_calls(&self) -> u64 {
+            self.created_at_reads.load(Ordering::SeqCst)
         }
 
         /// Seed a pre-existing comment on a card, posted `secs` seconds after the
@@ -632,6 +698,7 @@ mod mock {
                         checklists: c.checklists.clone(),
                         members: c.members.clone(),
                         labels: c.labels.clone(),
+                        created_at: c.created_at,
                     })
                 })
                 .collect())
@@ -643,6 +710,16 @@ mod mock {
                 .get(card_id)
                 .map(|c| c.comments.clone())
                 .unwrap_or_default())
+        }
+
+        fn card_created_at(&self, card_id: &str) -> Result<SystemTime, BoardError> {
+            self.guard("read card created")?;
+            self.created_at_reads.fetch_add(1, Ordering::SeqCst);
+            // An unknown card is dated at the epoch — the same fail-open the real
+            // client applies to a board that has forgotten the creation action.
+            Ok(lock(&self.cards)
+                .get(card_id)
+                .map_or(UNIX_EPOCH, |c| c.created_action))
         }
 
         fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
@@ -906,6 +983,32 @@ mod mock {
     }
 
     #[test]
+    fn the_two_creation_routes_are_seeded_and_counted_separately() {
+        // A mock card defaults to "dated at the epoch, for free" on both routes, so
+        // an age-blind test neither changes behaviour nor pays for the fallback.
+        // Clearing the free route is what an unparseable card id looks like; the
+        // fallback then answers `created_action`, and only that route is counted.
+        let board = MockBoard::new();
+        board.add_list("src");
+        board.add_card("src", "c1", "one", "");
+        board.add_card("src", "c2", "two", "");
+        let born = UNIX_EPOCH + Duration::from_secs(1_784_785_050);
+        board.seed_card_created_at("c1", Some(born));
+        board.seed_card_created_at("c2", None);
+        board.seed_card_created_action("c2", born);
+
+        let cards = board.list_cards("src").unwrap();
+        assert_eq!(cards[0].created_at, Some(born));
+        assert_eq!(cards[1].created_at, None);
+        assert_eq!(board.created_at_calls(), 0, "listing dates nothing by hand");
+
+        assert_eq!(board.card_created_at("c2").unwrap(), born);
+        // A card the board never heard of still answers — the epoch, i.e. eligible.
+        assert_eq!(board.card_created_at("ghost").unwrap(), UNIX_EPOCH);
+        assert_eq!(board.created_at_calls(), 2);
+    }
+
+    #[test]
     fn mock_resolve_member_maps_self_and_usernames() {
         let board = MockBoard::new();
         board.seed_board_member("marisa", "m1");
@@ -1111,6 +1214,7 @@ mod mock {
         for stage in [
             "resolve list",
             "read comments",
+            "read card created",
             "post comment",
             "delete comment",
             "move card",
@@ -1129,6 +1233,7 @@ mod mock {
             let err = match stage {
                 "resolve list" => board.resolve_list("b", "src").err(),
                 "read comments" => board.card_comments("c1").err(),
+                "read card created" => board.card_created_at("c1").err(),
                 "post comment" => board.post_comment("c1", "x").err(),
                 "delete comment" => board.delete_comment("c1", "z").err(),
                 "move card" => board.move_card("c1", "src", ListPosition::Top).err(),
@@ -1205,6 +1310,7 @@ mod board_error_tests {
         assert_eq!(board.resolve_list("b", "src").unwrap(), "src");
         assert_eq!(board.list_cards("src").unwrap().len(), 1);
         assert!(board.card_comments("c1").unwrap().is_empty());
+        assert_eq!(board.card_created_at("c1").unwrap(), std::time::UNIX_EPOCH);
         assert_eq!(
             board.resolve_member("b", &MemberRef::SelfMember).unwrap(),
             SELF_ID
@@ -1227,6 +1333,7 @@ mod board_error_tests {
 
         // The Arc handle and the inner board are the same state.
         assert_eq!(board.resolve_count(), 1);
+        assert_eq!(board.created_at_calls(), 1);
         assert!(board
             .actions()
             .iter()

@@ -191,6 +191,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "require_label",
             "without_label",
             "discuss_with",
+            "min_age",
             "max_attempts",
             "poll_interval",
             "on_claim",

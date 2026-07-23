@@ -147,6 +147,11 @@ pub struct BoardConfig {
     /// was; [`Anyone`](DiscussWith::Anyone) is an explicit value, not the same as
     /// omitting the key.
     pub discuss_with: Option<DiscussWith>,
+    /// The age intake gate: a card younger than this is not eligible to claim, so a
+    /// card still being written is left alone until the human has finished typing it.
+    /// Measured from the card's **creation**, never reset by activity.
+    /// [`Duration::ZERO`] (the default) filters nothing.
+    pub min_age: Duration,
     /// How many attempts are made per task; defaults to one.
     pub max_attempts: u32,
     /// How often the board is polled; defaults to ten seconds. A `2m..3m` range is
@@ -177,6 +182,7 @@ impl std::fmt::Debug for BoardConfig {
             .field("require_label", &self.require_label)
             .field("without_label", &self.without_label)
             .field("discuss_with", &self.discuss_with)
+            .field("min_age", &self.min_age)
             .field("max_attempts", &self.max_attempts)
             .field("poll_interval", &self.poll_interval)
             .field("on_claim", &self.on_claim)
@@ -198,6 +204,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "require_label",
     "without_label",
     "discuss_with",
+    "min_age",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -210,7 +217,7 @@ const ALLOWED_KEYS: &[&str] = &[
 /// `poll_interval "60s"` and `poll_interval "1m"` are the same trigger. Every other key
 /// stays an opaque scalar whose spelling *is* its identity — a `pick_from` list named `1m`
 /// is not the list named `60s`.
-pub const DURATION_KEYS: &[&str] = &["poll_interval"];
+pub const DURATION_KEYS: &[&str] = &["poll_interval", "min_age"];
 
 /// The lifecycle actions a `on_*` block recognizes.
 const LIFECYCLE_KEYS: &[&str] = &[
@@ -259,6 +266,7 @@ pub fn board_config(settings: &SettingsTree) -> Result<BoardConfig, SettingsErro
         require_label: parse_require_label(settings)?,
         without_label: parse_without_label(settings)?,
         discuss_with: parse_discuss_with(settings)?,
+        min_age: parse_min_age(settings)?,
         max_attempts: settings.opt_u32("max_attempts", 1)?,
         poll_interval: settings.opt_duration_spec(
             "poll_interval",
@@ -555,6 +563,23 @@ fn parse_discuss_with(settings: &SettingsTree) -> Result<Option<DiscussWith>, Se
     }
 }
 
+/// Parse the optional `min_age` age intake gate: how old a card must be before it
+/// is eligible to claim. An absent key is [`Duration::ZERO`] (no filter — today's
+/// behaviour); a present but valueless one (`min_age`, or `min_age { … }`) faults on
+/// its own key/line via [`SettingsTree::duration`], rather than reading as absent —
+/// a gate the operator asked for must never silently degrade into no gate, the same
+/// doctrine [`parse_require_label`] follows.
+///
+/// A plain duration only: `duration` (not `opt_duration_spec`) is what rejects a
+/// `2m..3m` range, which would mean "resample per read" — jitter, meaningless for a
+/// threshold.
+fn parse_min_age(settings: &SettingsTree) -> Result<Duration, SettingsError> {
+    if !settings.has("min_age") {
+        return Ok(Duration::ZERO);
+    }
+    settings.duration("min_age")
+}
+
 /// The one `self`-or-username rule both `add_member` and `require_member` read
 /// operands by: the reserved operand `self` (matched case-sensitively — Trello
 /// usernames are lowercase) selects the authed member, any other scalar names a
@@ -576,7 +601,7 @@ mod tests {
     /// (ADR-0028 amendment).
     #[test]
     fn duration_keys_are_a_subset_of_the_allowed_keys() {
-        assert_eq!(DURATION_KEYS, ["poll_interval"]);
+        assert_eq!(DURATION_KEYS, ["poll_interval", "min_age"]);
         assert!(DURATION_KEYS.iter().all(|k| ALLOWED_KEYS.contains(k)));
     }
     use afkd_config::SettingsValue;
@@ -1160,6 +1185,63 @@ mod tests {
             assert_eq!(err.line, 3);
             assert!(err.problem.contains("anyone"), "{}", err.problem);
         }
+    }
+
+    #[test]
+    fn min_age_defaults_to_zero_and_parses_a_plain_duration() {
+        // The age gate reads a plain duration off the trigger block; an absent key is
+        // `Duration::ZERO` — no filter, and the poll path unchanged.
+        let gated = board_config(&SettingsTree::from_entries(
+            [creds(), vec![scalar("min_age", "10m")]].concat(),
+        ))
+        .expect("valid");
+        assert_eq!(gated.min_age, Duration::from_secs(600));
+
+        let ungated = board_config(&SettingsTree::from_entries(creds())).expect("valid");
+        assert_eq!(ungated.min_age, Duration::ZERO);
+    }
+
+    #[test]
+    fn min_age_spellings_of_one_duration_are_one_config() {
+        // `min_age` is a declared `DURATION_KEYS` member, so the ADR-0028 cold reload
+        // compares it by value: two spellings of ten minutes are the same trigger and
+        // must not force a restart. The configs themselves are equal, which is what
+        // that comparison ultimately reads.
+        let parsed = |spelling: &str| {
+            board_config(&SettingsTree::from_entries(
+                [creds(), vec![scalar("min_age", spelling)]].concat(),
+            ))
+            .expect("valid")
+        };
+        assert_eq!(parsed("600s"), parsed("10m"));
+        assert!(DURATION_KEYS.contains(&"min_age"));
+    }
+
+    #[test]
+    fn min_age_without_a_duration_faults() {
+        // A valueless `min_age` (a bare flag, or block-only) names no threshold. It
+        // must fault on its own key/line rather than read as an absent gate — the
+        // doctrine `require_label`/`without_label` follow.
+        for entry in [flag("min_age"), block("min_age", vec![])] {
+            let err = board_config(&SettingsTree::from_entries([creds(), vec![entry]].concat()))
+                .unwrap_err();
+            assert_eq!(err.key, "min_age");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("duration"), "{}", err.problem);
+        }
+    }
+
+    #[test]
+    fn min_age_rejects_a_range() {
+        // A threshold is not resampled per read, so the `poll_interval` jitter range
+        // is not a legal `min_age` — `duration` (not `opt_duration_spec`) rejects it,
+        // naming the key.
+        let err = board_config(&SettingsTree::from_entries(
+            [creds(), vec![scalar("min_age", "2m..3m")]].concat(),
+        ))
+        .expect_err("a range is not a threshold");
+        assert_eq!(err.key, "min_age");
+        assert!(err.problem.contains("not a duration"), "{}", err.problem);
     }
 
     #[test]
