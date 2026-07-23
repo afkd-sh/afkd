@@ -238,7 +238,7 @@ fn load_returning(path: impl AsRef<Path>) -> Result<(Config, Vec<ConfigWarning>)
 
 /// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
 /// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`, a
-/// [`FirstBuild::Refused`] flash). The canonical wording lives in the config layer
+/// [`FirstBuild::Refused`] refusal). The canonical wording lives in the config layer
 /// ([`ConfigWarning`]'s `Display`); the app only prints it.
 fn emit_config_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
@@ -706,17 +706,19 @@ pub fn plan_run(config: &Config) -> RunPlan {
 }
 
 /// A borrowed per-service log-sink factory (ADR-0027): given a service name, mint that
-/// service's [`LogSink`](afkd_engine::log::LogSink) (the interactive front-end's
-/// capturing `ChannelLogSink`). Threaded through the service-build path so the
-/// interactive wiring can route output off the alternate screen; `None` (the hermetic
-/// `validate`/`doctor` build) leaves every service on the console `StdioSink`, which is
-/// constructed and dropped without ever emitting.
+/// service's [`LogSink`](afkd_engine::log::LogSink) in place of the console default.
+/// Threaded through the service-build path, but **no caller passes `Some` today**: the
+/// capturing in-process front-end it was introduced for is gone (ADR-0060 [D3]), leaving
+/// the supervised headless run and the hermetic `validate`/`doctor` build, both of which
+/// pass `None` and so leave every service on the console `StdioSink` — which
+/// `validate`/`doctor` construct and drop without ever emitting.
 pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
 
 /// How a **headless** run renders each service's log line (ADR-0059). Chosen by the
-/// `--log-format` flag and threaded to the sink construction. Ignored on the two
-/// non-console builds: the interactive TUI captures into the dashboard (its
-/// `sink_for` factory wins), and the hermetic `validate`/`doctor` build never emits.
+/// `--log-format` flag and threaded to the sink construction. Inert on the hermetic
+/// `validate`/`doctor` build, which constructs its sinks and drops them without ever
+/// emitting (a `Some` [`SinkFor`] factory would also win over it, but no caller passes
+/// one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogFormat {
     /// The human-readable console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg`
@@ -730,8 +732,8 @@ pub enum LogFormat {
 }
 
 /// The first-build outcome (ADR-0028): the selected chokepoint paired with the
-/// constructed services (so the interactive front-end can retain a recipe map for cold
-/// reload), or a fail-closed refusal message.
+/// constructed services (so [`run_headless`] can retain a recipe map for cold reload),
+/// or a fail-closed refusal message.
 pub(crate) enum FirstBuild {
     /// The chokepoint and the services were built.
     Ready {
@@ -754,7 +756,7 @@ pub(crate) enum FirstBuild {
 }
 
 /// Select the chokepoint for `config` and construct its services through it
-/// (ADR-0028), returning **both** so the run front-end can keep a recipe map for
+/// (ADR-0028), returning **both** so [`run_headless`] can keep a recipe map for
 /// cold reload. This is the chokepoint-selection + `build_services` core that
 /// [`run_headless`] reaches at start-up (with a real console sink) and that the
 /// hermetic `validate`/`doctor` build reaches with a `None` sink, factored so the
@@ -795,8 +797,9 @@ pub(crate) fn build_first(
 
 /// The outcome of a cold-reload build (ADR-0028): either the freshly loaded
 /// [`Config`] paired with its confined + log-wired services (the start-up build path
-/// reused verbatim), or a **refusal** the front-end surfaces as a transient footer
-/// flash while keeping the last-good config-of-record untouched.
+/// reused verbatim), or a **refusal** the daemon narrates (`{why} - previous config
+/// still active`, also broadcast to attached clients) while keeping the last-good
+/// config-of-record untouched.
 pub(crate) enum ReloadBuild {
     /// The reload loaded and constructed: the new config-of-record plus the built
     /// services (to be reconciled against the running set and inserted/restarted).
@@ -1198,11 +1201,11 @@ fn push_unique(out: &mut Vec<String>, name: &str) {
 /// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and whose
 ///   running instance *would behave differently*: its [`EffectiveDef`] drifted in a field
 ///   the live instance can observe, i.e. its [`EffectiveDef::autostart_blind`] projection
-///   drifted. Drives the `*` marker; the cure is a restart.
+///   drifted. Drives the 🕸️ stale marker; the cure is a restart.
 /// - `changed` — the subset of `replaced ∪ adopted` whose *definition differs*: the full
 ///   [`EffectiveDef`] drifted, **regardless of run state** (`stale ⊆ changed`). Drives the
 ///   reload summary's changed count, never a marker (a stopped drift counts but earns no
-///   `*`, and so does an `autostart` flip on a running service).
+///   🕸️, and so does an `autostart` flip on a running service).
 /// - `orphan_defs` — the stash the caller must carry into the **next** config-of-record.
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
@@ -1228,7 +1231,7 @@ pub(crate) struct Reconcile {
     /// Every id whose effective definition drifted (the `stale` running subset plus the
     /// stopped/adopted ones). Drives the reload summary's `changed` count: a metadata edit
     /// on a stopped service — or a `group`/`icon` regroup on a running one — is a `changed`
-    /// drift that earns no `*` marker (that is `stale`), but the summary must still name it,
+    /// drift that earns no 🕸️ marker (that is `stale`), but the summary must still name it,
     /// so the count reads the full set here, not the running subset.
     pub changed: Vec<String>,
     /// The orphan-def stash for the config-of-record this reload is about to install:
@@ -1329,7 +1332,7 @@ pub(crate) fn reconcile(
     // effective def differs, regardless of run state (drives the summary's count); `stale`
     // is the running subset of that whose *running instance* would behave differently — so
     // it compares the autostart-blind projection, carving out the one initial-state-only
-    // field (drives the `*` marker). `effective_def` is evaluated once per replaced id; the
+    // field (drives the 🕸️ marker). `effective_def` is evaluated once per replaced id; the
     // blind clones are paid only on the changed-and-running path.
     let mut changed = Vec::new();
     let mut stale = Vec::new();
@@ -1468,14 +1471,22 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
 }
 
 /// Collect every **retuning** `run_agent` call in the config — its agent name and
-/// override — across all service step bodies and all workflows (descending into
-/// nested `repeat`/`if`/`in_worktree`/`in_sandbox`/`in_parallel` bodies).
+/// override — across **all three** of each service's bodies (`init`/`on_trigger`/
+/// `cleanup`, the same set every other reachability walk covers) and all workflows,
+/// descending into nested `repeat`/`if`/`in_worktree`/`in_sandbox`/`in_env`/`in_parallel`
+/// bodies. A call the walk misses is never registered as a variant, and the worker then
+/// resolves its unknown name to the **default** configuration at run time — silently
+/// dropping the override instead of faulting — so an under-reporting walk here is a
+/// wrong-behaviour bug, not a diagnostic one.
+///
 /// Prompt-only calls are skipped: they do not vary the agent (they reuse its base
 /// variant), so they need no separate registration ([`AgentOverride::retunes`]).
 fn retuning_calls(config: &Config) -> Vec<(String, AgentOverride)> {
     let mut calls = Vec::new();
     for service in &config.services {
-        collect_retuning(&service.on_trigger, &mut calls);
+        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+            collect_retuning(body, &mut calls);
+        }
     }
     for workflow in &config.workflows {
         collect_retuning(&workflow.steps, &mut calls);
@@ -1631,23 +1642,24 @@ struct ConfigWiring<'a> {
     /// service name across the config, so each built service's [`LinePrefix`] pads
     /// to a common width.
     name_width: usize,
-    /// The optional per-service log-sink factory (ADR-0027): `Some(f)` mints a
-    /// capturing sink per service name (the interactive front-end's `ChannelLogSink`);
-    /// `None` (the hermetic `validate`/`doctor` build, constructed and dropped) leaves
-    /// every service on the default console
-    /// [`StdioSink`](afkd_engine::log::StdioSink). This chooses only the *inner*
-    /// sink — both branches are then wrapped in the `yymmdd hh:mm:ss.sss`
-    /// stamping decorator, so on either surface the service's console stream is
-    /// timestamp-prefixed (the inner `StdioSink` bytes are unchanged; the emitted
-    /// line is not). Borrowed for the duration of the build.
+    /// The optional per-service log-sink factory (ADR-0027): `Some(f)` would mint a
+    /// sink per service name, but no caller passes one (see [`SinkFor`]); every build —
+    /// the supervised headless run and the hermetic `validate`/`doctor` construct-and-drop
+    /// alike — passes `None` and so leaves every service on the default console
+    /// [`StdioSink`](afkd_engine::log::StdioSink), wrapped in the `yymmdd hh:mm:ss.sss`
+    /// stamping decorator so the service's console stream is timestamp-prefixed (the
+    /// inner `StdioSink` bytes are unchanged; the emitted line is not). A supplied
+    /// factory's sink would instead be taken **unwrapped** — a capturing surface stamps
+    /// from its own structured time rather than a baked date string (ADR-0042). Borrowed
+    /// for the duration of the build.
     sink_for: Option<SinkFor<'a>>,
     /// Binds the **same** `Arc<dyn Reporter>` the supervisor binds, so events land on the
     /// right card with no double-counting.
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     /// The headless log format (ADR-0059): `Console` (the default `[name]`-prefixed
     /// stamped stream) or `Json` (one object per line). Consulted only on the
-    /// `None`-`sink_for` build — the TUI's capturing factory wins when present, and
-    /// the hermetic `validate`/`doctor` build never emits so the choice is inert.
+    /// `None`-`sink_for` build, i.e. every build there is (see [`SinkFor`]); on the
+    /// hermetic `validate`/`doctor` one nothing is ever emitted, so the choice is inert.
     format: LogFormat,
     /// The civil-time clock every service's log sink is stamped against (the
     /// `yymmdd hh:mm:ss.sss` log-timestamp feature). Built once at the composition
@@ -1656,11 +1668,12 @@ struct ConfigWiring<'a> {
     stamp_clock: Arc<dyn afkd_engine::logclock::LogClock>,
 }
 
-/// The per-surface line prefix (ADR-0042/0059): the **TUI** and **JSON** paths render
-/// a truly empty prefix (the `[service]` segment is dropped — the TUI card header
-/// carries the name, and JSON carries it as a field), while the plain **console** path
-/// (and the hermetic `validate`/`doctor` build) keeps the aligned `[service]` label
-/// padded to the config-wide `width`. A small pure seam so the per-surface choice is
+/// The per-surface line prefix (ADR-0042/0059): a surface that carries the service name
+/// out-of-band renders a truly empty prefix (the `[service]` segment is dropped — today
+/// the **JSON** stream, which carries it as a field, and a capturing [`SinkFor`] would
+/// too if any caller passed one), while the plain **console** path (and the hermetic
+/// `validate`/`doctor` build) keeps the aligned `[service]` label padded to the
+/// config-wide `width`. A small pure seam so the per-surface choice is
 /// unit-testable without exercising the whole `build_service`.
 fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePrefix {
     if drop_service_label {
@@ -1725,38 +1738,38 @@ fn build_service(
     // The service's log sink (ADR-0027), minted ONCE here so the same `Arc` reaches
     // every consumer: the trigger (its drive-path diagnostics, e.g. a failed watch
     // arm), the command runner, and the supervisor's init/cleanup fault path. The
-    // interactive front-end's `sink_for` builds a capturing `ChannelLogSink`; the
-    // `None`-sink build (the hermetic `validate`/`doctor` construct-and-drop) falls back
-    // to the default console `StdioSink`. Minting one sink — not one per consumer —
-    // keeps a service's whole output (child stdout/stderr, trigger faults, lifecycle
-    // faults) flowing into the one scrollback ring.
+    // `sink_for` would build a capturing sink, but no caller passes one (see `SinkFor`),
+    // so every build takes the `None` arm: the default console `StdioSink`. Minting one
+    // sink — not one per consumer — keeps a service's whole output (child stdout/stderr,
+    // trigger faults, lifecycle faults) flowing through the one seam.
     // The per-surface divergence lives here (ADR-0042 §"Where the divergence lives"):
-    //  - **Interactive** (`sink_for` is `Some`): the clock-aware `ChannelLogSink`
-    //    captures each line already stamped with a structured `StampTime`; it is **not**
-    //    wrapped in `StampingSink`, so no `yymmdd hh:mm:ss.sss` date string is baked onto
-    //    the TUI path — the pure view renders a time-only stamp from the structured value.
-    //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator,
-    //    byte-for-byte as before (the date + `[service]` label are unchanged). This
-    //    branch is constructed by `validate`/`doctor` and dropped without emitting.
+    //  - **`Some(sink_for)`** (no caller today): the minted sink is taken as-is, **not**
+    //    wrapped in `StampingSink` — a capturing surface stamps from its own structured
+    //    time rather than a baked `yymmdd hh:mm:ss.sss` string.
+    //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator (the
+    //    date + `[service]` label are unchanged), or the `JsonSink` under
+    //    `--log-format=json`. This is the supervised headless run, and the branch
+    //    `validate`/`doctor` construct and drop without emitting.
     // Three build shapes, decoupled (ADR-0059 untangled the old `interactive` bool):
-    //  - `tui`     — the interactive capturing factory (`sink_for` is `Some`).
-    //  - `running` — an actual supervised run (interactive OR headless): the reporter
-    //    is bound only then, so `reporter.is_some()` is the run-vs-hermetic signal.
-    //    Drives webhook binding and (with `tui`) the run-log tee — NOT the surface.
+    //  - `tui`     — a capturing factory was supplied (`sink_for` is `Some`); dead today.
+    //  - `running` — an actual supervised run: the reporter is bound only then, so
+    //    `reporter.is_some()` is the run-vs-hermetic signal. Drives webhook binding and
+    //    (with `tui`) the run-log tee — NOT the surface.
     //  - `json`    — the headless structured stream (`--log-format=json`).
     let tui = sink_for.is_some();
     let running = reporter.is_some();
     let json = !tui && matches!(format, LogFormat::Json);
-    // The `[service]` label is dropped on the TUI (its card header carries the name)
-    // and on JSON (the name is a field); the plain console keeps the aligned label.
+    // The `[service]` label is dropped on JSON (the name is a field) and on a capturing
+    // `sink_for` surface (which would carry it out-of-band); the plain console keeps the
+    // aligned label.
     let drop_service_label = tui || json;
-    // The per-run file-log tee (ADR-0050 §4) rides the **run path** — interactive OR
-    // headless — so every supervised run writes its `run.log` regardless of observation
-    // surface; `running` (`reporter.is_some()`) is the run-vs-hermetic signal, not the
-    // surface. On each run branch the tee's `primary` is the service's real destination
-    // (interactive: the `ChannelLogSink`; headless: the post-tap console/JSON base) and
-    // its own inner `StampingSink` stamps the raw line independently into `run.log`. The
-    // hermetic `validate`/`doctor` build runs tee-less.
+    // The per-run file-log tee (ADR-0050 §4) rides the **run path**, so every supervised
+    // run writes its `run.log` regardless of observation surface; `running`
+    // (`reporter.is_some()`) is the run-vs-hermetic signal, not the surface. On each run
+    // branch the tee's `primary` is the service's real destination (a supplied `sink_for`
+    // sink, or — today, always — the post-tap console/JSON base) and its own inner
+    // `StampingSink` stamps the raw line independently into `run.log`. The hermetic
+    // `validate`/`doctor` build runs tee-less.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
@@ -1776,7 +1789,7 @@ fn build_service(
         // `StdioSink`, byte-for-byte as before. The base sink is then wrapped once with
         // the log-broadcast tap (ADR-0063): when the headless daemon has installed its
         // registry, the same per-service line fans out to attached `afkd top` clients;
-        // otherwise (interactive `Some(make)` never reaches here, and `validate`/`doctor`
+        // otherwise (a `Some(make)` build never reaches here, and `validate`/`doctor`
         // leave the global unset) the tap returns the base sink unchanged. The tap sits
         // ABOVE the `StampingSink`/`JsonSink`, so the wire line carries the
         // `[name]`-prefixed text WITHOUT the console date stamp — the client renders its
@@ -1794,7 +1807,7 @@ fn build_service(
             };
             let tapped = crate::host::tap_log_broadcast(&service.name, base);
             // An actual headless run wraps the tapped base in the same `RunFileTee` the
-            // interactive path uses, so `run.log` is written regardless of surface: the
+            // `Some(make)` arm above uses, so `run.log` is written regardless of surface: the
             // tap still sees the raw `[name]` line first (broadcast wire, ADR-0063), then
             // the console/JSON base renders, then the tee's own `StampingSink` writes the
             // stamped copy to `run.log`. The hermetic `validate`/`doctor` build
@@ -1860,8 +1873,8 @@ fn build_service(
             // (ADR-0068): under a headless daemon the tap wraps `sink` in a
             // `BroadcastTraceSink` that forwards to the `JsonlTraceSink` first (so
             // `trace.jsonl` is byte-for-byte unchanged) and then fans each frame to every
-            // attached `afkd top` client; under `validate`/`doctor`/interactive the global
-            // registry is unset and the tap is a pass-through — the wiring is unchanged.
+            // attached `afkd top` client; under `validate`/`doctor` the global registry is
+            // unset and the tap is a pass-through — the wiring is unchanged.
             let handle_sink = crate::host::tap_trace_broadcast(
                 &service.name,
                 Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
@@ -1895,8 +1908,7 @@ fn build_service(
         // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
         // their per-run dir names and open their `run.log` with (ADR-0050): the same
         // shared clock the sink stamps with, and the run path's tee (`Some` on any
-        // supervised run — interactive or headless; `None` only on the `validate`/
-        // `doctor` build).
+        // supervised run; `None` only on the `validate`/`doctor` build).
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
         // The per-run trace sink the vendor `CallerPrepared` triggers arm each fire's
@@ -1906,8 +1918,8 @@ fn build_service(
         // whichever path fires arms/clears the one shared sink. `None` on the
         // `validate`/`doctor` build.
         trace_sink: trace_sink.clone(),
-        // A `webhook` trigger binds its shared server only on an actual run —
-        // interactive OR headless (ADR-0055/0059). `running` (`reporter.is_some()`) is
+        // A `webhook` trigger binds its shared server only on an actual run
+        // (ADR-0055/0059). `running` (`reporter.is_some()`) is
         // that signal; the hermetic `validate`/`doctor` build reaches here with no
         // reporter and must not bind. (Previously keyed off `interactive`, which wrongly
         // left a headless webhook trigger unbound.)
@@ -1984,21 +1996,20 @@ fn build_service(
         }
     }
 
-    // The service's line prefix. The `None`-sink (console) build keeps the `[name]`
-    // label aligned to the config-wide column so every service's message text starts in
-    // the same place; the interactive TUI drops the `[service]` segment entirely (its
-    // view is already per-service and the header carries the name, ADR-0042). The
-    // `[source]`/narration tags survive either way — they are appended *after* this
-    // prefix.
+    // The service's line prefix. The console build keeps the `[name]` label aligned to
+    // the config-wide column so every service's message text starts in the same place;
+    // the JSON build (like a capturing `sink_for` surface) drops the `[service]` segment
+    // entirely, carrying the name out-of-band instead (ADR-0042). The `[source]`/narration
+    // tags survive either way — they are appended *after* this prefix.
     let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
     // The per-fire captured-output payload for a `run_agent` worker (ADR-0027): the
     // **child-output** sink (`child_sink`, the verbatim branch) plus the service's
     // rendered prefix bytes, so an agent's decoded turn-by-turn output streams into the
     // very ring the `run_cmd` drains use, byte-aligned. Built **unconditionally** (both
-    // branches, like `narration` below): the interactive front-end streams it into the
-    // TUI log view, and the console (`None`-sink) run streams it to `run.log` (and, by
-    // hand, the terminal) — so a headless `run_agent` narrates its progress live instead
+    // branches, like `narration` below): the supervised run streams it to `run.log` (and,
+    // by hand, the terminal) and out to attached clients — so a headless `run_agent`
+    // narrates its progress live instead
     // of sitting silent from `[RUN]` to `[OK]` (ADR-0058), but under a daemon the
     // firehose stays off the journal (ADR-0059). The hermetic `validate`/`doctor` build
     // constructs and drops it without ever firing, so the unconditional `Some` is inert
@@ -2013,10 +2024,9 @@ fn build_service(
 
     // The per-service NARRATION channel (the service-log overhaul) — the same `Arc`
     // sink plus the service's prefix, built **unconditionally** (both branches), like
-    // `captured_output` above: the stamped sink is the console `StdioSink` on the
-    // `None`-sink build and the capturing `ChannelLogSink` interactive, so the
-    // interpreter's tagged step lines reach the console under a bare `afkd` and the
-    // scrollback under the TUI alike.
+    // `captured_output` above: the stamped sink is the console `StdioSink` (or the
+    // `JsonSink`), so the interpreter's tagged step lines reach the console under a bare
+    // `afkd`, its `run.log`, and every attached client alike.
     let narration = afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
@@ -2083,10 +2093,10 @@ fn build_service(
     // Route the command runner's prefixed `run_cmd` output through the SAME sink minted
     // above (ADR-0027). One sink per service (not one per consumer): the runner, the
     // supervisor fault path, and the trigger drive path all share this `Arc`, so a
-    // service's whole output lands in one scrollback. The `None`-sink build shares the
-    // default console `StdioSink`, but this `sink` is the stamping decorator wrapping it,
-    // so the service's `run_cmd` output is timestamp-prefixed on both surfaces (only the
-    // inner `StdioSink` bytes are unchanged).
+    // service's whole output lands in one stream. The base is the default console
+    // `StdioSink`, but this `sink` is the stamping decorator wrapping it, so the service's
+    // `run_cmd` output is timestamp-prefixed (only the inner `StdioSink` bytes are
+    // unchanged).
     let runner = runner
         .with_sink(Arc::clone(&sink))
         // Divert the runner's **verbatim** `run_cmd` child drains to the child-output
@@ -2095,15 +2105,13 @@ fn build_service(
         // riding `sink` to the journal; by hand it is the whole tee (terminal + file).
         .with_output_sink(Arc::clone(&child_sink))
         // Stamp the per-fire captured-output payload so a `run_agent` worker streams
-        // its decoded output into the same scrollback/console stream as `run_cmd`
-        // (ADR-0027/0058) — on both surfaces, so a headless agent run is not silent.
-        // The streamed lines share the same timestamp-prefixed sink (only the inner
-        // `StdioSink` bytes are unchanged).
+        // its decoded output into the same console stream as `run_cmd` (ADR-0027/0058),
+        // so a headless agent run is not silent. The streamed lines share the same
+        // timestamp-prefixed sink (only the inner `StdioSink` bytes are unchanged).
         .with_worker_capture(captured_output)
         // Stamp the per-service narration channel (the service-log overhaul), shared
         // with the worktree adapter, so the interpreter's tagged step start/result
-        // lines and the real git-command lines ride the one stamped sink — on both
-        // surfaces.
+        // lines and the real git-command lines ride the one stamped sink.
         .with_narration(Some(narration))
         // Qualify the two repo-global worktree namespaces (branch + dir) with this
         // service's name so two services sharing a `work_dir` and firing the same
@@ -2365,7 +2373,13 @@ fn collect_in_sandbox_names<'a>(
             }
             Step::Repeat { body, .. }
             | Step::InWorktree { body, .. }
-            | Step::InParallel { body } => {
+            | Step::InParallel { body }
+            // Dead post-expansion (the loop pass leaves no `foreach` in a lowered
+            // `Config`), but recurse the body so a sandbox reachable only through a
+            // loop still counts even if that invariant ever regresses — confinement
+            // selection fails *open* on an under-report (ADR-0011 §5), so this walk
+            // matches the hardening [`collect_reachable_refs`] already carries.
+            | Step::ForEach { body, .. } => {
                 collect_in_sandbox_names(body, config, names, seen_workflows);
             }
             // `in_env` is a body-bearing wrapper too: an `in_sandbox` nested inside
@@ -5357,6 +5371,54 @@ mod tests {
     }
 
     #[test]
+    fn a_retuning_call_registers_the_same_variant_from_init_and_cleanup_as_from_run() {
+        // A retuning `run_agent` override in `init` or `cleanup` is registered exactly as one
+        // in `run` is. It has to be: an unregistered variant is not a fault at run time — the
+        // worker resolves the unknown name to its **default** config
+        // (`ClaudeWorker::run`'s `configs.get(..).unwrap_or(&default)`), silently dropping
+        // the override — and its settings skip the load-time validation `resolved_agents`
+        // promises. Written as a parity assertion over one fixture rather than three
+        // hand-written expectations: the three bodies carry the *same* override (nested one
+        // level deeper each time), so the registered variant names must be one and the same.
+        let cfg = load_src(
+            r#"
+            agent coder { worker claude { effort low } }
+            service tick {
+              trigger interval { }
+              init { run_agent coder { worker { model opus } } }
+              run {
+                in_env { LOG "1" } { run_agent coder { worker { model opus } } }
+              }
+              cleanup {
+                in_parallel {
+                  in_sandbox open { run_agent coder { worker { model opus } } }
+                }
+              }
+            }
+            sandbox open { network host }
+            "#,
+        );
+        // All three calls retune the same base with the same override, so they fold to one
+        // content-named variant — collected three times, registered once.
+        let calls = retuning_calls(&cfg);
+        assert_eq!(
+            calls.len(),
+            3,
+            "init, run and cleanup each contribute their retune, got {calls:?}"
+        );
+        let variants: Vec<String> = resolved_agents(&cfg)
+            .into_iter()
+            .map(|a| a.name)
+            .filter(|n| n != "coder")
+            .collect();
+        assert_eq!(
+            variants,
+            vec![cfg.agents[0].effective_variant(&calls[0].1).name],
+            "one registered variant, the same one every body names"
+        );
+    }
+
+    #[test]
     fn sandbox_registry_pairs_each_name_with_its_opaque_policy() {
         // The registry is key-blind (ADR-0015 §2): each defined sandbox name pairs
         // with its opaque policy tree, moved whole — no intent key is read.
@@ -7023,6 +7085,83 @@ from . import helper
         assert_eq!(
             def.workflows.iter().map(|w| &w.name).collect::<Vec<_>>(),
             vec!["looper", "shared"]
+        );
+    }
+
+    /// The crate's two production step-walks — [`collect_reachable_refs`] (drift) and
+    /// [`collect_in_sandbox_names`] (confinement) — must agree on which sandboxes a
+    /// service reaches. A `foreach` body is the one place they diverged: the loop pass
+    /// expands every `foreach` away before lowering, so a loaded `Config` cannot hold
+    /// one and the arm is unreachable in practice — but the drift walk recurses it
+    /// anyway, precisely so the invariant regressing is not silent, and confinement
+    /// fails **open** (`select_confiner` ⇒ `Unconfined`, ADR-0011 §5) when it
+    /// under-reports. So the node is spliced in by hand, and the assertion is the two
+    /// walks reading the same fixture, not a hand-written expectation of either.
+    #[test]
+    fn a_sandbox_reached_only_through_a_foreach_body_is_seen_by_both_walks() {
+        let mut config = load_src(
+            r#"
+            map repos { blog x
+                        api y }
+            sandbox repo-only { network none }
+            service svc {
+              trigger interval { every 1h }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        // The body is nested — an `in_env` around the `in_sandbox` — so the recursion is
+        // exercised, not just the arm.
+        let looped = Step::ForEach {
+            vars: vec!["repo".into(), "hook".into()],
+            map: "repos".into(),
+            body: vec![Step::InEnv {
+                bindings: vec![afkd_config::EnvBinding {
+                    name: "LOG".into(),
+                    value: "1".into(),
+                    line: 0,
+                }],
+                body: vec![Step::InSandbox {
+                    name: "repo-only".into(),
+                    body: vec![Step::RunCmd {
+                        cmd: "deploy".into(),
+                        timeout: None,
+                        detached: false,
+                    }],
+                }],
+            }],
+            line: 0,
+        };
+        let svc = config
+            .services
+            .iter_mut()
+            .find(|s| s.name == "svc")
+            .expect("service svc");
+        svc.on_trigger = vec![looped];
+
+        let svc = &config.services[0];
+        let registry = sandbox_registry(&config.sandboxes);
+        assert_eq!(
+            effective_def(&config, svc)
+                .sandboxes
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>(),
+            confinable_stacks(&config, svc, &registry)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            "the drift walk and the confinement walk disagree on the reached sandboxes"
+        );
+        // And the value both read is the sandbox the loop body asks for — so the parity
+        // above is not two empties agreeing.
+        assert!(uses_in_sandbox(&config, svc, &registry));
+        assert_eq!(
+            confinable_stacks(&config, svc, &registry)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            vec!["repo-only"]
         );
     }
 }

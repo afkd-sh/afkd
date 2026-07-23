@@ -111,10 +111,12 @@ pub(crate) struct BuiltTrigger {
 /// The per-service context a trigger factory needs (the working location and the
 /// scratch root the per-run/per-attempt subdir is created beneath), plus the
 /// service's log sink (ADR-0027) so a trigger's own drive-path diagnostics route
-/// through the same capturing sink the runner and supervisor use — never raw stderr
-/// inside the TUI's alternate screen. Under the default [`StdioSink`](afkd_engine::log::StdioSink)
-/// (headless `run`) those diagnostics still reach the console, timestamp-prefixed by the
-/// wrapping `StampingSink` (only the inner `StdioSink`'s own bytes are unchanged).
+/// through the same capturing sink the runner and supervisor use — teed into the fire's
+/// `run.log` and broadcast to attached `afkd top` clients (ADR-0063) like every other
+/// line, never dropped on raw stderr. Under the default
+/// [`StdioSink`](afkd_engine::log::StdioSink) (headless `run`) those diagnostics still
+/// reach the console, timestamp-prefixed by the wrapping `StampingSink` (only the inner
+/// `StdioSink`'s own bytes are unchanged).
 pub(crate) struct ServiceCtx {
     pub(crate) root: PathBuf,
     pub(crate) scratch_root: PathBuf,
@@ -123,9 +125,10 @@ pub(crate) struct ServiceCtx {
     pub(crate) service_name: String,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
-    /// The service's report handle (ADR-0024): the no-op handle headless, the
-    /// observer-bound handle under `run -i` so a trigger's own non-fire diagnostics
-    /// reach the dashboard.
+    /// The service's report handle (ADR-0024): the observer-bound handle on a supervised
+    /// (headless) run, so a trigger's own non-fire diagnostics reach the status file and
+    /// every attached `afkd top` client; the no-op handle on the hermetic
+    /// `validate`/`doctor` build, which binds no reporter.
     pub(crate) report: afkd_engine::report::ReportHandle,
     /// The civil-time clock a vendor `CallerPrepared` trigger mints its per-run dir
     /// names against (ADR-0050 §5): the same shared [`SystemLogClock`] the sink stamps
@@ -502,11 +505,10 @@ fn fswatch_trigger_factory(
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     // Hand the lazy watcher the service's sink (ADR-0027) so its arm-time
-    // "cannot arm the file watcher" diagnostic routes through the same capturing sink
-    // as everything else in interactive mode — never raw stderr inside the TUI's
-    // alternate screen — and prints to the console under the headless default
-    // `StdioSink`, timestamp-prefixed by the wrapping `StampingSink` (only the inner
-    // `StdioSink`'s own bytes are unchanged).
+    // "cannot arm the file watcher" diagnostic routes through the same capturing sink as
+    // every other line of the service — `run.log` tee and wire broadcast included — and
+    // prints to the console under the headless default `StdioSink`, timestamp-prefixed by
+    // the wrapping `StampingSink` (only the inner `StdioSink`'s own bytes are unchanged).
     let trigger = WatchTrigger::new(
         Box::new(LazyFsWatch::with_sink(roots, Arc::clone(&ctx.sink))),
         filter,
@@ -715,10 +717,10 @@ fn trello_trigger_factory(
     )
     // Route the trigger's own diagnostics (poll/claim/lifecycle/scratch faults) to the
     // service's scrollback + a non-fire status signal (ADR-0024/ADR-0027): the same `Arc`
-    // sink the runner/supervisor share, and the observer-bound report handle. Headless
-    // both default to the console/no-op; the console line now carries the timestamp the
-    // wrapping `StampingSink` prepends (the `eprintln!`-to-`StdioSink` routing is otherwise
-    // as before).
+    // sink the runner/supervisor share, and the report handle bound to the run's observer.
+    // On the hermetic `validate`/`doctor` build both degrade to the console `StdioSink` and
+    // the no-op handle; the console line carries the timestamp the wrapping `StampingSink`
+    // prepends (the `eprintln!`-to-`StdioSink` routing is otherwise as before).
     .with_sink(Arc::clone(&ctx.sink))
     .with_report(ctx.report.clone())
     .with_naming_clock(Arc::clone(&ctx.naming_clock))

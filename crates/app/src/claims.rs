@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use afkd_engine::claimjournal::ClaimJournal;
 
 /// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
-/// interactive / `validate` / `doctor` paths, so those never journal or reap.
+/// hermetic `validate` / `doctor` build, so it never journals or reaps.
 static CLAIM_JOURNAL: OnceLock<Arc<dyn ClaimJournal>> = OnceLock::new();
 
 /// Install the process claim journal (idempotent; a second install is ignored). Called

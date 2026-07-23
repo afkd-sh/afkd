@@ -83,11 +83,12 @@ struct StatusModel {
     services: BTreeMap<String, ServiceState>,
 }
 
-/// The initial coarse state a seeded service enters with. Boot seeds every service
-/// `starting` (parked ones settle to `stopped` via the `service_paused(true)` edge
-/// `arm_all` emits); a reload-added service has no such edge, so it is seeded at its
-/// settled state directly — `starting` if autostart, else `stopped`. Shared so the
-/// boot seed and the reload seed can't drift.
+/// The initial coarse state a **reload-added** service enters with. Boot does not come
+/// through here: [`StatusModel::new`] seeds every service `starting` unconditionally,
+/// and the parked ones settle to `stopped` on the `service_paused(true)` edge `arm_all`
+/// emits. A reload-added service has no such edge, so this maps it to its settled state
+/// directly — `starting` if autostart, else `stopped`. One caller,
+/// [`StatusHandle::seed_service`].
 fn seed_state(autostart: bool) -> &'static str {
     if autostart {
         "starting"
@@ -412,9 +413,11 @@ pub fn render_status(
 
     if let Some(v) = &value {
         if let Some(services) = v["services"].as_array() {
-            // Run-wide usage clause: tokens + cost summed across services, mirroring the
-            // interactive header (`total_tokens()`/`total_cost()`). Appended to the header
-            // line whenever a snapshot is present (running or stopped-with-snapshot).
+            // Run-wide usage clause: tokens + cost summed across services, the same fold
+            // the `afkd top` client's dashboard header does over the wire snapshot
+            // (`DashboardModel::total_tokens`/`total_cost`, `crates/tui/src/model.rs`).
+            // Appended to the header line whenever a snapshot is present (running or
+            // stopped-with-snapshot).
             let tokens: u64 = services
                 .iter()
                 .map(|s| s["tokens"].as_u64().unwrap_or(0))

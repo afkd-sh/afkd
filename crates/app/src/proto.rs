@@ -3,12 +3,13 @@
 //!
 //! This is the **pure codec** half of the split — serde types plus `to_line` /
 //! `from_line` and the version-skew rule, with **no I/O and no engine coupling**.
-//! The socket listener, the broadcasting reporter, the live conversions to/from
+//! The socket listener, the broadcasting reporter and the live conversions to/from
 //! [`Reporter`](afkd_engine::report::Reporter) /
-//! [`ServiceControl`](afkd_engine::control::ServiceControl), the `bind`/`top`
-//! config blocks, and the `afkd top` CLI route are all **later changes**; keeping
-//! them out is what lets the engine stay serializer-free (ADR-0059) while the
-//! wire contract is nailed down and round-trip-tested in one place.
+//! [`ServiceControl`](afkd_engine::control::ServiceControl) live in [`crate::host`];
+//! the client that consumes these frames lives in [`crate::top`]; the `bind`/`top`
+//! config blocks live in `afkd-config`. Keeping every one of them out of *this*
+//! module is what lets the engine stay serializer-free (ADR-0059) and keeps the wire
+//! contract round-trip-tested in one place.
 //!
 //! The protocol has **two phases**, so this module has two frame families:
 //!
@@ -81,7 +82,8 @@ pub enum ProtoError {
 pub(crate) enum Handshake {
     /// Client → server: "I speak `proto`, here is my password (if any)". The
     /// password is present only when the client supplies one (§6); the codec
-    /// merely carries it — the constant-time check is a later change.
+    /// merely carries it — the constant-time comparison against the configured
+    /// secret is the server's (`host::ct_eq`, driven by `AuthPolicy::Password`).
     Hello {
         /// The protocol version the client speaks.
         proto: u32,
@@ -373,7 +375,7 @@ pub enum Command {
         service: String,
     },
     /// Ask the daemon to re-read **its own** config and reconcile — the wire
-    /// counterpart of a SIGHUP / the dashboard's `Ctrl-R` (§2). Global — no service
+    /// counterpart of a SIGHUP / the dashboard's `Ctrl+R` (§2). Global — no service
     /// field. **Not** a `ServiceControl`: it is not recipe-bearing and carries no
     /// config on the wire; the host routes it into the daemon's config-reload path,
     /// which mints every recipe from the config it re-reads itself.
@@ -388,7 +390,7 @@ pub enum Command {
 /// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
 /// drain announcement, an out-of-band [`Error`](Meta::Error), and the
 /// [`Reloaded`](Meta::Reloaded) outcome the daemon broadcasts after a `reload` so
-/// `Ctrl-R` lands in the client footer — plus the one frame addressed to a **single**
+/// `Ctrl+R` lands in the client footer — plus the one frame addressed to a **single**
 /// client, [`ControlNoOp`](Meta::ControlNoOp), the outcome of a command it issued.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
@@ -396,7 +398,8 @@ pub enum Meta {
     /// The current service set replayed on attach, each entry carrying the
     /// per-service fields the afkd-tui model seeds from — name, coarse state,
     /// trigger label/detail, and the sandbox flag (§3: a late client renders a
-    /// full dashboard immediately, mirroring the in-process config seed).
+    /// full dashboard immediately, from the same app-side seed that fills the host's
+    /// per-service registry).
     Snapshot {
         /// The attached daemon's services and their seed state.
         services: Vec<ServiceState>,
@@ -475,7 +478,7 @@ pub enum Meta {
     },
     /// The outcome of a config reload (a build fault, a sandbox refusal, a
     /// no-change, or an applied change count), broadcast to attached clients so
-    /// `Ctrl-R` flashes in the footer. The message is the finished text the
+    /// `Ctrl+R` flashes in the footer. The message is the finished text the
     /// daemon also narrates to stderr, minus the `afkd: ` log prefix.
     ///
     /// An **applied** reload also carries its per-service reconcile verdicts so
@@ -486,9 +489,10 @@ pub enum Meta {
     /// metadata of a surviving service whose wire fields drifted (so a regroup or
     /// cadence change updates its card, never freezing the boot-time seed), each
     /// `orphaned` name lights the 🪦 orphan marker, and each `adopted` name clears
-    /// it. All four are `#[serde(default, skip_serializing_if)]`, so a
-    /// no-change/failed reload (and an older daemon) omits them and an older client
-    /// ignores them — additive, no [`PROTO_VERSION`] bump.
+    /// it. Those four — and the `stale`/`dropped`/`order` verdicts below alike — are
+    /// `#[serde(default, skip_serializing_if)]`, so a no-change/failed reload (and an
+    /// older daemon) omits them and an older client ignores them — additive, no
+    /// [`PROTO_VERSION`] bump.
     ///
     /// An applied reload also carries the post-reload **config order** (`order`), so a
     /// reload-added service lands at its config position rather than appended (ADR-0066:
@@ -547,7 +551,7 @@ impl Meta {
     /// A bare [`Reloaded`](Meta::Reloaded) carrying only its outcome text and no
     /// reconcile verdicts — the shape a no-change / failed reload broadcasts (and
     /// the one every `message`-only call site wants), so those sites need not spell
-    /// the three empty verdict vecs.
+    /// out every empty verdict vec.
     pub fn reloaded(message: String) -> Self {
         Meta::Reloaded {
             message,
@@ -596,9 +600,9 @@ fn is_false(b: &bool) -> bool {
 /// [`Snapshot`](Meta::Snapshot): everything the afkd-tui model needs to render a
 /// service's card without reading the daemon config. The `state` is an opaque
 /// render label (the daemon's Badge/state string); the codec does not interpret
-/// it. The `trigger_label`/`trigger_detail`/`confined` fields mirror the
-/// in-process card seed and are `#[serde(default)]` so an older daemon's bare
-/// `{name,state}` snapshot still decodes (§3 forward-compat).
+/// it. The `trigger_label`/`trigger_detail`/`confined` fields carry the app-side card
+/// seed verbatim and are `#[serde(default)]` so an older daemon's bare `{name,state}`
+/// snapshot still decodes (§3 forward-compat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceState {
     /// The service's name.
@@ -762,8 +766,9 @@ pub enum LogStream {
 /// [`LogSink`](afkd_engine::log::LogSink) seam produces today — the owning
 /// `service`, the source `stream`, and the already-`[name]`-prefixed `line` text,
 /// its single trailing `\r?\n` trimmed to one logical line. The client folds each
-/// into its per-service `LogRing` **exactly** as the in-process `ChannelLogSink`
-/// does, so the daemon emits **no** new render vocabulary.
+/// into its per-service `LogRing` through a `ChannelLogSink` of its own
+/// ([`crate::top`] mints one via `afkd_tui::log_channel`), so the daemon emits **no**
+/// new render vocabulary.
 ///
 /// The `line` is **un-sanitized**: ANSI/control stripping is a render concern the
 /// client applies on fold (§1 keeps the daemon render-free), so a third-party

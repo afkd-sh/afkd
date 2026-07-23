@@ -13,7 +13,7 @@
 //! - **SIGINT / SIGTERM** → a graceful drain (a second forces), so `Ctrl-C` and
 //!   `systemctl stop` both wind the supervisor down cleanly.
 //! - **SIGHUP** → a cold config reload (ADR-0028), the signal-driven counterpart
-//!   to the TUI's `Ctrl-R`: re-read the config, reconcile against the running
+//!   to the dashboard client's `Ctrl+R`: re-read the config, reconcile against the running
 //!   set, and apply — add new services, drop removed ones, and **stage** changed
 //!   ones: a *running* service is marked stale so the operator adopts the new
 //!   recipe with `r` rather than a reload bouncing in-flight work, while a
@@ -132,10 +132,10 @@ pub fn run_headless(
         }
     };
 
-    // The interrupt inbox is the supervisor's `SignalSource` (the SAME device the TUI
-    // uses): a real SIGINT/SIGTERM forwards into it, and `quit_requested` raises it
-    // too — one shutdown mechanism, not several. Forward interrupts on a detached
-    // thread (the process outlives it only on exit).
+    // The interrupt inbox is the supervisor's one `SignalSource`: a real SIGINT/SIGTERM
+    // forwards into it, and `quit_requested` raises it too — one shutdown mechanism, not
+    // several. Forward interrupts on a detached thread (the process outlives it only on
+    // exit).
     let inbox = Arc::new(InterruptInbox::new());
     {
         let inbox = Arc::clone(&inbox);
@@ -174,7 +174,7 @@ pub fn run_headless(
     // home or a failed bind degrades to no socket (observability, not run state), exactly
     // like the status file below. When it starts, `observer` is a broadcasting reporter
     // that fans every engine event out to attached clients while still forwarding to the
-    // `HeadlessReporter` (status file + running set + restart latch); it is the one Arc
+    // `HeadlessReporter` (status file + running set + daemon log); it is the one Arc
     // handed to `build_first` (trigger-origin diagnostics), to `Supervisor` (the
     // fire/lifecycle events), and to every `headless_reload` build below, so no seam —
     // and no reload-added service — bypasses clients. `socket_host` is kept in
@@ -428,7 +428,7 @@ pub fn run_headless(
 }
 
 /// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
-/// wire `reload` both land on (the counterpart to the dashboard's `Ctrl-R`): rebuild
+/// wire `reload` both land on (the counterpart to the dashboard's `Ctrl+R`): rebuild
 /// against the retained chokepoint, reconcile against the running set, and apply. The single
 /// keep-last-good path: a parse failure, an unhonorable sandbox, or the
 /// confiner-presence refusal all log a notice and touch nothing running.
@@ -602,7 +602,7 @@ fn headless_reload(
                 .map(|svc| service_state(&new, svc, &added_registry))
                 .collect();
             // Surviving services whose **wire metadata** drifted: build each one's fresh
-            // `ServiceState` via the SAME path, keyed on the four wire fields differing
+            // `ServiceState` via the SAME path, keyed on the five wire fields differing
             // (not on the reconcile's `stale`/`changed` verdict), so an icon or a
             // cadence change updates the client's card while an autostart-only flip — which
             // moves `state` but no wire field — does not spuriously push. `cor.config` is
@@ -644,7 +644,7 @@ fn headless_reload(
             cor.orphan_defs.install(result.orphan_defs);
             // The applied arm broadcasts the rich reload result (verdicts carried) rather
             // than the message-only `narrate`, so the client renders the reconcile outcome —
-            // `!` for an orphan, a full card for an added service — not just a footer flash.
+            // 🪦 for an orphan, a full card for an added service — not just a footer flash.
             // (A double flash is avoided: this arm does not call `narrate`.)
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
@@ -923,11 +923,11 @@ impl SignalSource for InterruptInbox {
 }
 
 /// The headless [`Reporter`]: it does not render anything (service output flows to
-/// the console `StdioSink`, not through the reporter), but it keeps two pieces of
-/// state the run loop needs:
-///
-/// - the **running set** — updated from arm / pause / crash events — so a SIGHUP
-///   reload can reconcile the new config against what is actually running.
+/// the console `StdioSink`, not through the reporter), but it keeps the one piece of
+/// state the run loop needs — the **running set**, updated from arm / pause / crash
+/// events, so a SIGHUP reload can reconcile the new config against what is actually
+/// running. Its other fields are handles it only *feeds* (the inbox, the reload
+/// listener, the status snapshot, the daemon log), not state it reasons over.
 ///
 /// The `afkd_quit` step (ADR-0049) simply raises the interrupt inbox so the
 /// supervisor drains; the run loop then maps the graceful drain to

@@ -630,9 +630,10 @@ fn run_session(
     target: &Target,
     first: Attached,
 ) -> Session {
-    // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` sanitizes,
-    // stamps, and physical-line-splits each `log` frame's text exactly as the in-process
-    // capture does, and the shell drains `log_rx` into the model's per-service `LogRing`.
+    // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` — the same
+    // `afkd-tui` sink the fold is specified against — sanitizes, stamps, and
+    // physical-line-splits each `log` frame's text, and the shell drains `log_rx` into the
+    // model's per-service `LogRing`.
     let (log_sink_for, log_rx) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
     // The last fold state pushed to the daemon (ADR-0066 amendment), the dedupe the dispatch
     // compares each control's after-state against. Initialized from the just-seeded model —
@@ -986,7 +987,7 @@ fn event_repaint(event: &Event) -> Repaint {
 /// routes through the reused `ChannelLogSink` (drained separately into the ring), a
 /// `Trace` folds into its service's run tree (ADR-0068, the structural sibling of the
 /// log fold; unknown services ignored the same way), a
-/// meta-`Error` and a meta-`Reloaded` (the `Ctrl-R` reload outcome) both flash — and a
+/// meta-`Error` and a meta-`Reloaded` (the `Ctrl+R` reload outcome) both flash — and a
 /// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
 /// ADR-0060 split): each `added` service becomes a card with its full trigger label +
 /// sandbox flag, each `orphaned` lights the 🪦 marker, each `adopted` clears it, and each
@@ -1099,7 +1100,8 @@ where
             // Render the reconcile outcome across the split: an added service becomes a
             // card carrying its full trigger label/detail + sandbox flag (not a husk), a
             // changed one has its existing card's metadata overwritten in place (a regroup
-            // moves the row), an orphaned one lights `!`, a re-adopted one clears it.
+            // moves the row), an orphaned one lights the 🪦 marker, a re-adopted one
+            // clears it.
             // Reusing the model's `ServiceEvent` handlers keeps the mid-session-add
             // ring-capacity logic in the model; an autostart add's badge self-corrects when
             // its later `armed` `Event` folds (badge is not an AC — the trigger label + flag
@@ -1140,8 +1142,8 @@ where
             for service in adopted {
                 model.apply(ServiceEvent::Adopted { service }, now);
             }
-            // A changed running service is staged, not bounced (ADR-0028): light its `*`
-            // sigil. Stale names are the running subset of the drift, disjoint from
+            // A changed running service is staged, not bounced (ADR-0028): light its 🕸️
+            // stale marker. Stale names are the running subset of the drift, disjoint from
             // added/dropped, so loop order is immaterial.
             for service in stale {
                 model.apply(ServiceEvent::Staled { service }, now);

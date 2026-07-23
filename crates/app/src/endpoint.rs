@@ -29,7 +29,7 @@ pub(crate) const DEFAULT_TOP_PORT: u16 = 8788;
 ///   as a `SocketAddr`.
 ///
 /// Note that an unbracketed `::1:9000` is a valid IPv6 address, so it reads as a
-/// bare host and gains the default port — RFC 3986 already requires brackets to
+/// bare *address* and gains the default port — RFC 3986 already requires brackets to
 /// disambiguate a v6 address from a host:port pair. The `IpAddr` parse running
 /// *first* is what keeps that true: every bare v6 contains a `:`, so it is judged
 /// as an address, never as a portless host.

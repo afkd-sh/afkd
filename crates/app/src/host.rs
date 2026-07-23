@@ -362,9 +362,10 @@ struct Client {
 struct Inner {
     /// The currently-attached clients, in attach order.
     clients: Vec<Client>,
-    /// Each service's seed entry, in config order (a faithful mirror of the in-process
-    /// dashboard cards). The immutable trigger/sandbox fields come from the app-side
-    /// seed; only each entry's coarse `state` is folded from the events the host sees.
+    /// Each service's seed entry, in config order — the seed every attached client's
+    /// dashboard cards are drawn from. The immutable trigger/sandbox fields come from the
+    /// app-side seed; only each entry's coarse `state` is folded from the events the host
+    /// sees.
     services: Vec<ServiceState>,
     /// When each currently-firing service's fire started, keyed by name — set on
     /// `fire_started`, cleared when the fire settles (`fire_ok`/`fire_failed`/crash).
@@ -623,7 +624,7 @@ impl SocketHost {
 
     /// Wrap `inner` in a [`BroadcastReporter`] over this host's registry: it forwards
     /// every event to `inner` (so the daemon's `HeadlessReporter` — status file,
-    /// running set, restart latch — keeps working) and fans it out to every attached
+    /// running set, daemon log — keeps working) and fans it out to every attached
     /// client. This is the one `Reporter` the run wires to **both** `build_first` and
     /// the supervisor, so trigger-origin diagnostics and fire/lifecycle events alike
     /// reach clients.
@@ -645,7 +646,7 @@ impl SocketHost {
     }
 
     /// Broadcast a config-reload outcome to every attached client as a
-    /// [`Frame::Meta(Meta::Reloaded)`], so `Ctrl-R` lands in the client footer
+    /// [`Frame::Meta(Meta::Reloaded)`], so `Ctrl+R` lands in the client footer
     /// (the daemon narrates the same text to its own stderr). The host stays a
     /// pure relay: it is handed a finished `String`, never a config. Folds no
     /// per-service state (a reload message carries none), so it cannot desync a
@@ -666,8 +667,8 @@ impl SocketHost {
     /// Broadcast an **applied** reload's outcome plus its per-service reconcile
     /// verdicts (ADR-0028 across the ADR-0060 split): a [`Meta::Reloaded`] carrying
     /// the `added` services with their full seed metadata, the `changed` services
-    /// whose wire metadata drifted, the `orphaned` names (the client lights `!`), and
-    /// the `adopted` names (the client clears `!`). Unlike the message-only
+    /// whose wire metadata drifted, the `orphaned` names (the client lights the 🪦
+    /// orphan marker), and the `adopted` names (which clear it). Unlike the message-only
     /// [`broadcast_reload`](Self::broadcast_reload), an added service also **upserts**
     /// into the seed registry under the one lock, so a *late-attaching* client's
     /// `Snapshot` carries the real trigger label/detail + sandbox flag rather than the
@@ -762,7 +763,8 @@ impl SocketHost {
         // Fold the two reconcile verdicts that leave the service *running* into the
         // snapshot entry's durable `orphan` bit: an orphaned name lights it, an adopted
         // name clears it — so the daemon's replayed truth matches its broadcast truth and
-        // a late attach / reconnect draws the `!` (or clears it) from the snapshot alone.
+        // a late attach / reconnect draws the 🪦 marker (or clears it) from the snapshot
+        // alone.
         // Orphaned/adopted names are removed-but-running, hence disjoint from
         // added/changed/dropped, so this fold runs after the upserts safely.
         for name in orphaned {
@@ -776,10 +778,10 @@ impl SocketHost {
             }
         }
         // Fold the reconcile "stale" verdict into the snapshot entry's durable `stale` bit,
-        // exactly as `orphaned` folds `orphan`: a changed-but-running service lights `*` so a
-        // late attach / reconnect draws it from the snapshot alone. Cleared not by a reconcile
-        // event but by the re-arm (`BroadcastReporter::service_armed`) — adoption is a runtime
-        // act, not a reconcile verdict. Stale names are running (the changed subset), hence
+        // exactly as `orphaned` folds `orphan`: a changed-but-running service lights the 🕸️
+        // stale marker so a late attach / reconnect draws it from the snapshot alone. Cleared
+        // not by a reconcile event but by the re-arm (`BroadcastReporter::service_armed`) —
+        // adoption is a runtime act, not a reconcile verdict. Stale names are running (the changed subset), hence
         // disjoint from dropped, so this fold runs after the upserts safely.
         for name in stale {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
@@ -805,8 +807,8 @@ impl SocketHost {
     /// (ADR-0063), so the per-service sinks minted deep in the build path
     /// ([`tap_log_broadcast`]) fan their lines out to attached clients. Set **once**
     /// by the headless daemon; the `OnceLock` ignores a second call. Never set by the
-    /// interactive/`validate`/`doctor` paths, so their `build_service` stays a
-    /// transparent pass-through (see [`tap_log_broadcast`]).
+    /// hermetic `validate`/`doctor` build, so its `build_service` stays a transparent
+    /// pass-through (see [`tap_log_broadcast`]).
     pub(crate) fn install_log_broadcast(&self) {
         let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
     }
@@ -1261,8 +1263,8 @@ static LOG_BROADCAST: OnceLock<Shared> = OnceLock::new();
 /// Wrap `inner` in a [`BroadcastLogSink`] over the installed daemon registry, or return
 /// `inner` unchanged when no daemon has published one (ADR-0063). Minted per service in
 /// `build_service`, so the sink captures its `service` name for the wire frame. The
-/// `None` arm is the hermetic `validate`/`doctor` / interactive path (the global is
-/// never set there), a zero-behaviour-change pass-through.
+/// `None` arm is the hermetic `validate`/`doctor` build (the global is never set there),
+/// a zero-behaviour-change pass-through.
 pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<dyn LogSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastLogSink {
@@ -1374,8 +1376,8 @@ impl LogSink for BroadcastLogSink {
 /// The exact analogue of [`tap_log_broadcast`]: minted per service in `build_service` so the
 /// sink captures its `service` name for the wire frame, and the `inner` (the on-disk
 /// `JsonlTraceSink`) is forwarded to **first**, so `trace.jsonl` is byte-for-byte unchanged.
-/// The `None` arm is the hermetic `validate`/`doctor` / interactive path (the global is never
-/// set there), a zero-behaviour-change pass-through.
+/// The `None` arm is the hermetic `validate`/`doctor` build (the global is never set
+/// there), a zero-behaviour-change pass-through.
 pub(crate) fn tap_trace_broadcast(service: &str, inner: Arc<dyn TraceSink>) -> Arc<dyn TraceSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastTraceSink {

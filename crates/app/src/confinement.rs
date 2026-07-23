@@ -147,9 +147,6 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
 /// touching neither the OS nor `PATH`. `Refused` is returned unconditionally when
 /// a sandbox is declared but no backend exists — there is no best_effort fallback
 /// (§5).
-///
-/// Note: new private fn `decide_confiner`, the pure core of
-/// the selection seam (analogue of the trello `with_base` testability seam).
 fn decide_confiner(
     sandboxed_service: Option<String>,
     backend_available: bool,
@@ -200,9 +197,6 @@ fn unavailable_reason() -> String {
 /// `is_linux` so both arms are exercisable on a single host (the non-Linux arm is
 /// otherwise unreachable on a Linux box). On Linux the backend is present but the
 /// tool is absent from PATH; off Linux there is no backend for the OS at all.
-///
-/// Note: new private fn `unavailable_reason_for`, the pure
-/// platform-keyed wording of the selection seam.
 fn unavailable_reason_for(is_linux: bool) -> String {
     if is_linux {
         format!("the `{BWRAP}` sandbox tool is not installed (not found on PATH)")
