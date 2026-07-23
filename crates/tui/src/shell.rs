@@ -5663,17 +5663,12 @@ mod tests {
                         .contains(Modifier::DIM),
                     "receded still differs from full-weight via DIM when the fg is dropped"
                 );
-                // A stale `Last Activity` cell and a far `Next` cell resolve to the
-                // *same* byte-equal style at either selection state — one dim look for both
-                // columns, guaranteed by the shared helper (both read the same call), not two
-                // hand-written expected styles.
-                assert_eq!(
-                    recede_style(true, selected, color),
-                    recede_style(true, selected, color),
-                    "both columns' receded style is the one shared source"
-                );
             }
         }
+        // The cross-column parity (a stale `Last Activity` and a far `Next` resolve to the same
+        // look) is proven at the paint boundary by `a_stale_activity_and_a_far_next_render_the_
+        // same_recede`, which reads the two real cells — asserting it here as
+        // `recede_style(…) == recede_style(…)` would only compare a call to itself.
     }
 
     #[test]

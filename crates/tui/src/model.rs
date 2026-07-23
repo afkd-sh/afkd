@@ -6754,11 +6754,9 @@ mod tests {
             ],
             "a collapsed parent hides its descendant headers too"
         );
-        assert_eq!(
-            shape(&m.visible_rows()),
-            shape(&m.visible_rows()),
-            "a re-render is identical"
-        );
+        // `visible_rows` is a pure read of `&self`, so the shape is a function of the collapse
+        // set alone; that it does not depend on how often it was drawn is proven below by the
+        // fold→unfold round trip landing back on `open`, not by comparing a call to itself.
         m.ui.set_collapsed("afkd".to_string(), false);
         assert_eq!(shape(&m.visible_rows()), open, "expanding restores exactly");
     }
