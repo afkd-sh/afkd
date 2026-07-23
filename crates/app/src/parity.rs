@@ -38,6 +38,12 @@
 //!    [`Meta::Dropped`](crate::proto::Meta::Dropped) an orphan's stop edge broadcasts. Same
 //!    verdict, different trigger, so the two folds must leave the same card set and the same
 //!    group rollups over one shared group fixture ([`orphan_group_snapshot`]).
+//! 9. [`the_local_and_remote_activity_seeds_read_the_same_wire_value`] — `Last Activity` is one
+//!    number the daemon produces (boot-seeded from its run dirs) and both transports consume:
+//!    a remote client seeds from the snapshot alone, a local one runs that same seed and the
+//!    disk backfill on top. The local path used to hold a second opinion — the newest run dir
+//!    by mtime, un-filtered — that reported an empty arming dir's mint time as activity, so
+//!    the two disagreed by hours over one disk.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -1156,4 +1162,131 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         crate::top::Repaint::Now,
         "a drop repaints now"
     );
+}
+
+#[test]
+fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
+    // Criterion 9: `Last Activity` is one number, produced once by the daemon (which boot-seeds
+    // it from the run dirs) and consumed identically by both transports. A **remote** client
+    // seeds from the snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed
+    // and then the on-attach disk backfill on top. The local path used to hold a second opinion
+    // — the newest run dir by mtime, un-filtered — which reported an empty
+    // arming dir's mint time as activity, so the two paths disagreed by hours. Both seams here
+    // are the **real** functions, over one shared disk that carries exactly the adversarial
+    // shape the bug needed: a real run *plus* an abandoned arming dir that is the newest by
+    // mtime, under a namespaced `ns::name` service.
+    use std::time::{Duration, Instant};
+
+    const SERVICE: &str = "lunchbox::develop";
+    let target = crate::top::Target::Uds("/tmp/s".into());
+
+    // One disk: the real run (the adversarial fixture) plus the arming dir the daemon minted at
+    // its last restart, newest by mtime.
+    let home = tempfile::tempdir().expect("tempdir");
+    let real = run_dir(
+        home.path(),
+        "lunchbox__develop",
+        "260722-195851-card-OiK8vKh1-1",
+    );
+    write_trace_jsonl(&real, &parity_events());
+    std::fs::write(
+        real.join(RUN_LOG_FILE),
+        "260722 19:58:51.021 [lunchbox::develop] 🚀 部署 cargo build --release\n",
+    )
+    .expect("write log");
+    set_mtime(&real, 1_000);
+    let arming = run_dir(home.path(), "lunchbox__develop", "260723-024614");
+    std::fs::write(arming.join(RUN_LOG_FILE), b"").expect("empty run.log");
+    set_mtime(&arming, 3_000);
+
+    // The wire value the daemon crossed for this service: a modest ~2m, distinguishable from
+    // either dir's mtime and comfortably under any runner's monotonic uptime.
+    let wire = ServiceState {
+        last_activity_ms: Some(120_000),
+        ..service_state(SERVICE)
+    };
+
+    // Remote: the snapshot seed alone — a TCP client has no disk of its own.
+    let remote = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&wire),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    // Local: the same seed, then the real on-attach backfill over the disk above.
+    let mut local = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&wire),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
+
+    // The local client really did read that disk — so its agreement below is parity, not a
+    // backfill that silently did nothing.
+    assert!(
+        !card_trace(&local, SERVICE).is_empty(),
+        "the local backfill folded the planted run",
+    );
+
+    let now = Instant::now();
+    let age = |model: &DashboardModel| -> Duration {
+        now.saturating_duration_since(
+            model
+                .cards
+                .iter()
+                .find(|c| c.name == SERVICE)
+                .expect("card")
+                .last_activity_at
+                .expect("the wire's value seeds both paths"),
+        )
+    };
+    let (local_age, remote_age) = (age(&local), age(&remote));
+    assert!(
+        local_age.abs_diff(remote_age) < Duration::from_millis(500),
+        "one wire value, one age: local read {local_age:?}, remote read {remote_age:?}",
+    );
+    assert!(
+        local_age >= Duration::from_secs(115) && local_age <= Duration::from_secs(125),
+        "and it is the wire's ~2m, not either dir's mtime: {local_age:?}",
+    );
+
+    // The blank arm, over that same disk: the daemon says this service has never run, so both
+    // paths render blank. The local one must not reach for the arming dir's mtime — the very
+    // divergence this criterion removes.
+    let blank = ServiceState {
+        last_activity_ms: None,
+        ..service_state(SERVICE)
+    };
+    let remote_blank = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&blank),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    let mut local_blank = crate::top::seed_from_snapshot(
+        std::slice::from_ref(&blank),
+        "9.9.9",
+        &target,
+        None,
+        0,
+        None,
+    );
+    backfill_latest_runs(
+        &mut local_blank,
+        std::slice::from_ref(&blank),
+        Some(home.path()),
+    );
+    for (label, model) in [("local", &local_blank), ("remote", &remote_blank)] {
+        assert!(
+            model.cards[0].last_activity_at.is_none(),
+            "a blank wire value stays blank on the {label} path, over a trace-bearing disk",
+        );
+    }
 }

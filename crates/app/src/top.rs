@@ -119,8 +119,8 @@ impl Write for ClientStream {
 /// Where `afkd top` attaches: the default local UDS (path) or a TCP endpoint (address +
 /// the password to send). Resolved once by [`run_top`] from the `<ip:port>` arg / the
 /// `top { }` config; threaded through [`attach`] and the session loop so a reconnect targets
-/// the same endpoint.
-enum Target {
+/// the same endpoint. `pub(crate)` alongside [`seed_from_snapshot`], whose signature names it.
+pub(crate) enum Target {
     /// The local unix-domain socket at this path — no password (local trust, §6).
     Uds(PathBuf),
     /// A remote TCP endpoint and the password to authenticate with, if the client has
@@ -1575,7 +1575,11 @@ fn dispatch_top_control(
 /// reconnect resumes the board the operator left rather than a fully-collapsed one. The
 /// restore lives here — in the one "seed the model from the snapshot" function — so a future
 /// call site cannot silently skip it.
-fn seed_from_snapshot(
+///
+/// `pub(crate)` so [`crate::parity`] can drive the **real** remote seam in its activity-parity
+/// assertion rather than re-implementing it (the same justification `backfill_latest_runs`
+/// carries).
+pub(crate) fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
     target: &Target,
@@ -1643,13 +1647,15 @@ fn seed_from_snapshot(
                 card.in_flight_since = Some(now);
             }
             // Anchor last-activity on the client's own monotonic clock from the wire's
-            // idle-since (`now − last_activity_ms`), for **every** service — busy included,
-            // which the local file-mtime backfill skips, so a group with a busy member reads
-            // the correct rollup age immediately on attach rather than jumping once the first
-            // live frame lands. It is also the only seed a TCP attach runs (no backfill), so a
-            // remote `top` seeds all services. `checked_sub` saturates a would-be-negative
-            // anchor near process boot; `None` on the wire (never emitted / older daemon)
-            // leaves it blank, degrading to the local backfill's mtime proxy.
+            // idle-since (`now − last_activity_ms`), for **every** service — busy included, so
+            // a group with a busy member reads the correct rollup age immediately on attach
+            // rather than jumping once the first live frame lands. It is also the only seed a
+            // TCP attach runs (no backfill), so a remote `top` seeds all services — and the
+            // local backfill re-asserts this very value. `checked_sub` saturates a would-be-negative
+            // anchor near process boot; `None` on the wire — a service with no run on disk,
+            // since the daemon boot-seeds this value from its own run dirs — leaves it blank,
+            // the only remaining source on both transports (the local backfill re-asserts this
+            // very value rather than reading disk itself).
             card.last_activity_at = svc
                 .last_activity_ms
                 .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
@@ -3643,6 +3649,100 @@ mod tests {
             rollup.latest_activity,
             Some(builder_at),
             "the rollup reads the busy member's fresh time, not the stale idle one"
+        );
+    }
+
+    #[test]
+    fn a_reconnects_seeded_age_survives_the_boot_narration() {
+        // A dashboard held **open across a daemon restart**. It reconnects,
+        // `seed_from_snapshot` re-seeds the correct disk-based age the restarted daemon now
+        // sends — and then the boot lifecycle's own narration arrives *live*, on the very
+        // folds that stamp the anchor. `init`/`cleanup` and the boot sandbox narration run
+        // with no fire in flight, which is the client's gate.
+        use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent, TraceNode};
+
+        // ~8h28m. Comfortably under any runner's monotonic uptime.
+        let idle_ms = 8 * 3_600_000 + 28 * 60_000;
+        let services = vec![ServiceState {
+            name: "develop".into(),
+            state: "armed".into(),
+            busy_ms: 0,
+            last_activity_ms: Some(idle_ms),
+            state_ms: None,
+            ..uptime_seed_service()
+        }];
+        let mut model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            None,
+            0,
+            None,
+        );
+        let seeded = model.cards[0]
+            .last_activity_at
+            .expect("the restarted daemon's disk-seeded age crosses the wire");
+
+        // The restart's boot lifecycle, live: the `[sbox]` narration line and the `Sandbox`
+        // node the init run opens and closes. The card is **not** busy — no fire is in flight.
+        model.apply_log(LogLine {
+            service: "develop".into(),
+            stream: afkd_engine::log::LogStream::Stdout,
+            stamp: StampTime {
+                year: 2026,
+                month: 7,
+                day: 23,
+                hour: 2,
+                minute: 46,
+                second: 14,
+                millis: 288,
+            },
+            line: "[sbox] enter lunchbox::sandbox".into(),
+            node: None,
+        });
+        model.apply_trace(
+            "develop",
+            TraceEvent::Opened {
+                node: TraceNode {
+                    id: 1,
+                    parent: None,
+                    kind: NodeKind::Sandbox,
+                    label: "sbox".into(),
+                    detail: String::new(),
+                },
+                at: StampTime {
+                    year: 2026,
+                    month: 7,
+                    day: 23,
+                    hour: 2,
+                    minute: 46,
+                    second: 14,
+                    millis: 288,
+                },
+            },
+        );
+        model.apply_trace(
+            "develop",
+            TraceEvent::Closed {
+                id: 1,
+                status: NodeStatus::Ok,
+                elapsed_ms: 41,
+                out: None,
+                cost: None,
+                turns: None,
+                tokens: None,
+            },
+        );
+
+        assert_eq!(
+            model.cards[0].last_activity_at,
+            Some(seeded),
+            "the boot narration leaves the reseeded ~8h age exactly where it was",
+        );
+        // And the narration really did land — this is a gate on the anchor, not a dropped fold.
+        assert!(
+            !model.cards[0].trace.is_empty() && !model.cards[0].log.is_empty(),
+            "the narration still folds into the tree and the ring",
         );
     }
 

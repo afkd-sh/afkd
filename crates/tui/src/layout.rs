@@ -900,9 +900,10 @@ pub(crate) fn service_row(
 ///   freshest possible state. The badge keeps ticking `Busy {elapsed}` alongside. On the leaf
 ///   close the anchor re-stamps, so the age reappears (reading `now`, then climbing through the
 ///   gap) and grows only through the genuine inter-command gap.
-/// - **In-flight** with no anchor yet (defensive; prod stamps `last_activity_at` at arm) →
-///   blank (no anchor ⇒ nothing to age from, and no leaf output to call `now`; the elapsed shows
-///   on the badge).
+/// - **In-flight** with no anchor yet — a service's *first-ever* fire, between `FireStarted`
+///   and its first in-fire output (only output from a run stamps `last_activity_at`, so the
+///   boot lifecycle's narration leaves nothing to age from) → blank (no anchor ⇒ nothing to age
+///   from, and no leaf output to call `now`; the elapsed shows on the badge).
 /// - **Never active** (both `None`) → blank, the "never-active → blank" rule.
 ///
 /// The age renders via the shared two-unit [`format_elapsed`] (seconds below the hour, dropped
@@ -946,8 +947,8 @@ pub(crate) fn liveness_cell(
         // climbing silence age (an active command is not dead air) and not blank (blank reads as
         // "nothing" when the truth is "active right now"). The badge still ticks `Busy {elapsed}`.
         (Some(_), Some(_)) => "now".to_string(),
-        // In-flight with no anchor yet (defensive; prod stamps `last_activity_at` at arm): nothing
-        // to age from, and no leaf output to call `now` — blank.
+        // In-flight with no anchor yet (a first-ever fire before its first in-fire output):
+        // nothing to age from, and no leaf output to call `now` — blank.
         (Some(_), None) => String::new(),
         (None, Some(e)) => age_text(e),
         (None, None) => String::new(),

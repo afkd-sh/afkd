@@ -1332,17 +1332,17 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
-/// The list `Last Activity` column's last-output age end-to-end (ADR-0030): the age
-/// since a service last emitted observable output, live over the wire, both **ticking** between
-/// emissions and **refreshing** on a fresh one. A `none`-trigger `svc` (never self-fires, so its
-/// `Next` cell is blank and — while `Idle` — no `▶ Busy {elapsed}` badge shows either, leaving the
-/// bare `Ns ago` age the *only* duration token on the row) has a `run` that **echoes output**. The service's arming
-/// already counts as observable output (a persisted trace node the on-attach backfill seeds), so
-/// its age starts at `now` (a sub-second age reads `now`, never the meaningless `0s ago`) and
-/// **ticks up** off the client heartbeat as it sits quiet (`now → 1s ago → 2s ago …`). A
-/// force-fire (`t`) then echoes a fresh line, so the client folds `apply_log`/`apply_trace` and
-/// re-stamps `last_activity_at` — the age **drops back to `now`**. Observing the climb *then* the
-/// reset proves the age is a live signal folded at the real wire chokepoint, not a frozen value.
+/// The list `Last Activity` column's last-**run**-output age end-to-end (ADR-0030 as amended): the age since a service last emitted output *from a run*, live over the
+/// wire — **blank** before it has ever run, **refreshing** on a fire's output, and **ticking**
+/// between emissions. A `none`-trigger `svc` (never self-fires, so its `Next` cell is blank and
+/// — while `Idle` — no `▶ Busy {elapsed}` badge shows either, leaving the age the *only*
+/// duration token on the row) has a `run` that **echoes output**.
+///
+/// A force-fire (`t`) then echoes a fresh line, so both sides stamp and the age reads `now` (a
+/// sub-second age reads `now`, never the meaningless `0s ago`); it then **ticks up** off the
+/// client heartbeat as the svc sits quiet (`now → 1s ago → 2s ago …`) until a second fire drops
+/// it back to `now`. Observing blank → `now` → the climb → the reset proves the age is a live
+/// run signal folded at the real wire chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     let dir = dir_with_config(
@@ -1368,9 +1368,35 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         "the svc row never settled Idle under a Last Activity column; last screen:\n{}",
         tui.screen()
     );
-    // The Liveness age ticks up off the heartbeat while the svc sits quiet — a `none` service
-    // never self-fires, so it climbs monotonically from its arm-time stamp. Catch it at `3s`,
-    // a clear non-zero band that only the tick can produce.
+    // Never run ⇒ blank, and it *stays* blank: arming and the boot lifecycle's narration do not
+    // count. Held across several client heartbeats — an unblanked cell would tick up through
+    // `now`/`Ns ago` within one of them (`none` is the trigger label, and shares no substring
+    // with either token). `wait_until` returning false means the age never appeared.
+    let shows_an_age = |s: &str| {
+        s.lines()
+            .any(|l| l.contains("svc") && (l.contains("ago") || l.contains("now")))
+    };
+    assert!(
+        !tui.wait_until(Duration::from_secs(3), shows_an_age),
+        "a never-run svc must read blank, not an age off its arming/boot narration; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire it (`t` on the selected member): the `run` echoes a line from inside the fire,
+    // so both the daemon's sinks and the client's folds stamp the anchor — the cell fills with
+    // the freshest possible reading, `now`.
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, shows_an_age),
+        "the svc row's Liveness never filled after the fire's output; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The age then ticks up off the heartbeat while the svc sits quiet — a `none` service never
+    // self-fires, so it climbs monotonically from the fire's last output. Catch it at `3s`, a
+    // clear non-zero band that only the tick can produce.
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -1379,10 +1405,8 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         tui.screen()
     );
 
-    // Force-fire it (`t` on the selected member): the `run` echoes a line, so the client folds a
-    // fresh log + trace and re-stamps the anchor — the age drops back to `now` (a sub-second reset
-    // only a real emission can produce, since the quiet climb is monotonic upward).
-    tui.send(b"j");
+    // A second force-fire echoes again — the age drops back to `now` (a sub-second reset only a
+    // real emission can produce, since the quiet climb is monotonic upward).
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -1407,6 +1431,119 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         out.status.code(),
         Some(0),
         "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The `Last Activity` boot seed end-to-end: the column answers "when
+/// did this service last actually run", and that answer **survives a daemon restart**, because
+/// the durable per-run files on disk already hold it (ADR-0068 decision 5 — the daemon keeps no
+/// ring). A `none`-trigger `svc` with no sandbox and no `init` — the `afkd::update` shape from
+/// the report — fires once under daemon #1, which is the only thing that ever emits in its name.
+/// The daemon is then drained and a **second** one started over the same `HOME`: nothing has
+/// emitted since *its* boot, so before this change the snapshot crossed `last_activity_ms: None`
+/// and the cell rendered permanently blank. It must now read the age of that run's own last
+/// write, and that age must be visibly older than the fresh daemon's boot (the gap slept below),
+/// so a restart can never collapse the column onto the restart instant.
+#[test]
+fn top_last_activity_survives_a_daemon_restart() {
+    /// The seconds named by the `Ns ago` token on `line`, or `None` when the row carries no age.
+    /// A `none`-trigger row that is `Idle` has no `Next` cell and no `▶ Busy` badge, so the age
+    /// is the only duration token on it.
+    fn age_secs(line: &str) -> Option<u64> {
+        let head = line.split(" ago").next()?;
+        let token = head.split_whitespace().next_back()?;
+        token.strip_suffix('s')?.parse().ok()
+    }
+
+    let dir = dir_with_config(
+        r#"
+        service grp::svc {
+          trigger none
+          run { run_cmd "echo ALIVE''MARK" }
+        }
+        "#,
+    );
+
+    // --- Daemon #1: fire once, so the run dir on disk is the only record of any activity. ---
+    let first = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the first daemon never bound its control socket"
+    );
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Idle"))),
+        "the svc row never settled Idle under the first daemon; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("now"))),
+        "the fire's output never stamped the age under the first daemon; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+
+    // Let the run age past the restart's own boot age, so the two are told apart on sight: the
+    // seed must read *this* gap, not the ~0 the restart instant would give.
+    const GAP: Duration = Duration::from_secs(4);
+    std::thread::sleep(GAP);
+
+    signal_child(&first, libc::SIGINT);
+    let out = wait_or_kill(first, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the first daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // --- Daemon #2: same HOME, same run dirs, nothing emitted in svc's name since its boot. ---
+    let second = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the restarted daemon never bound its control socket"
+    );
+    let tui = attach_and_expand(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("svc") && l.contains("Idle") && l.contains(" ago"))),
+        "after the restart the svc row is blank — the run on disk was not read back; last \
+         screen:\n{}",
+        tui.screen()
+    );
+    let row = tui
+        .screen()
+        .lines()
+        .find(|l| l.contains("svc") && l.contains(" ago"))
+        .expect("the aged svc row")
+        .to_string();
+    let secs = age_secs(&row).unwrap_or_else(|| panic!("an `Ns ago` age on the svc row: {row:?}"));
+    assert!(
+        secs >= GAP.as_secs() - 1,
+        "the seeded age is the run's own ({}s+ after the gap), not the daemon's boot age; \
+         row: {row:?}",
+        GAP.as_secs() - 1,
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+    signal_child(&second, libc::SIGINT);
+    let out = wait_or_kill(second, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the restarted daemon drains cleanly (exit 0); stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

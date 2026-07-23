@@ -70,6 +70,7 @@ use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::config_order_rank;
 
+use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::proto::{
     self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
@@ -381,15 +382,22 @@ struct Inner {
     /// rather than a boot-time value. Storing the absolute `Instant` (not the remaining)
     /// is what keeps the stamped countdown current between reports.
     next_fire_at: HashMap<String, Instant>,
-    /// When each service last emitted a log line or trace event, keyed by name — the
-    /// daemon-side twin of the client's `apply_log`/`apply_trace` activity stamp, set at the
+    /// When each service last emitted a log line or trace event **from a run**, keyed by name —
+    /// the daemon-side twin of the client's `apply_log`/`apply_trace` activity stamp, set at the
     /// broadcasting log/trace sinks' fan-out seams. The snapshot reads it to cross each
-    /// service's `last_activity_ms` (idle-since) so a late attach seeds the card's
-    /// last-activity from the daemon's own truth — busy services included, which the local
-    /// file-mtime backfill skips. Stamped on every fanned line/event regardless of attached
-    /// clients, so a fire that finished before any client attached still leaves its last-emit
-    /// time. An entry for a reload-removed service is harmless residue (the snapshot only
-    /// reads entries for services still in `services`).
+    /// service's `last_activity_ms` (idle-since), the **only** source of that column on either
+    /// transport: the local client keeps no second opinion of its own. Stamped on every fanned
+    /// line/event regardless of attached clients, so a fire that finished before any client
+    /// attached still leaves its last-emit time — but only while [`fire_started_at`] holds the
+    /// service, so the boot lifecycle's narration and `init`/`cleanup` (which emit no
+    /// fire-boundary events) never re-anchor a service on the daemon's own boot.
+    ///
+    /// **Boot-seeded** from the run dirs ([`boot_activity_seed`], the sibling of the
+    /// `state_entered_at` seed below): a service that ran before a restart and has not fired
+    /// since reads its own last run's age, not the restart's. A live in-fire emit overwrites the
+    /// seed as usual. An entry for a reload-removed service is harmless residue (the snapshot
+    /// only reads entries for services still in `services`); a reload-*added* one has no seed
+    /// until its first fire (the seed runs once, at `start`).
     last_activity_at: HashMap<String, Instant>,
     /// When each service **entered its current coarse state**, keyed by name — stamped at
     /// boot for every seeded service (the seed's `starting`/`stopped` is entered when the
@@ -442,6 +450,46 @@ struct Inner {
 /// thread's per-connection handlers, and the [`BroadcastReporter`].
 type Shared = Arc<Mutex<Inner>>;
 
+/// The boot seed for [`Inner::last_activity_at`]: each seeded service's last **real** run's
+/// last write, re-anchored on the daemon's own monotonic clock at `boot` (ADR-0068 decision 5 —
+/// the durable run dirs *are* the record, so the daemon needs no new state to answer "when did
+/// this service last run" across a restart). Without it the map starts empty and every service
+/// that has not emitted since boot crosses `last_activity_ms: None`, blanking the column — or,
+/// for a service whose boot lifecycle happened to narrate, reporting the restart instant.
+///
+/// One bounded `read_dir` per configured service, plus two `stat`s on the dir it picks
+/// ([`backfill::newest_real_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
+/// and the same "a real run is a trace-bearing dir" filter the tree backfill uses, so local and
+/// remote cannot diverge on which dir counts). Called from [`SocketHost::start`] **before**
+/// `Inner` is built, so this I/O is structurally outside the registry lock the log/trace
+/// fan-out takes.
+///
+/// Best-effort throughout: no `runs_base` (no home anchor, `validate`/`doctor`, unit tests), no
+/// service dir, no real run dir, or unstattable files ⇒ **no key** ⇒ the snapshot crosses
+/// `None` ⇒ a blank cell, which is the honest reading for a service that has never run. Never a
+/// fault. `checked_sub` saturates an age older than this process's `CLOCK_MONOTONIC` origin
+/// back to `boot`, exactly as the client's anchor does.
+fn boot_activity_seed(
+    runs_base: Option<&Path>,
+    seed: &[ServiceState],
+    boot: Instant,
+) -> HashMap<String, Instant> {
+    let Some(runs_base) = runs_base else {
+        return HashMap::new();
+    };
+    seed.iter()
+        .filter_map(|s| {
+            // The registry name stays qualified (`ns::name`); only the lookup path is encoded,
+            // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
+            // — the same derivation the backfill reader uses.
+            let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
+            let run_dir = backfill::newest_real_run_dir(&service_runs)?;
+            let age = backfill::recorded_activity_age(&run_dir)?;
+            Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
+        })
+        .collect()
+}
+
 /// The per-home control-socket host (ADR-0060 §4): the bound listener, its accept
 /// loop, and the shared client/state registry. Constructed only inside the run
 /// wiring, so the hermetic `validate`/`doctor` build never binds a socket.
@@ -480,7 +528,10 @@ impl SocketHost {
     ///
     /// `runs_base` is the daemon's own `~/.afkd/runs` (`None` off the daemon path): the disk a
     /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
-    /// filesystem path of its own (ADR-0068 decision 5's remote amendment).
+    /// filesystem path of its own (ADR-0068 decision 5's remote amendment). It is also read
+    /// **once, here** to boot-seed [`Inner::last_activity_at`] from each seeded service's last
+    /// real run ([`boot_activity_seed`]), so `Last Activity` survives a daemon restart on both
+    /// transports instead of collapsing onto the restart instant.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
@@ -501,6 +552,10 @@ impl SocketHost {
         listener.set_nonblocking(true)?;
 
         let boot = Instant::now();
+        // Read the run dirs for the last-activity seed *here*, before `Inner` exists — so the
+        // one filesystem walk this map costs can never end up inside the registry lock the
+        // log/trace fan-out takes (the same discipline the served backfill states below).
+        let last_activity_at = boot_activity_seed(runs_base.as_deref(), seed, boot);
         // Kept for the TCP bind narration below — `daemon_log` itself moves into `Inner`.
         let tcp_log = daemon_log.clone();
         let shared: Shared = Arc::new(Mutex::new(Inner {
@@ -508,7 +563,7 @@ impl SocketHost {
             services: seed.to_vec(),
             fire_started_at: HashMap::new(),
             next_fire_at: HashMap::new(),
-            last_activity_at: HashMap::new(),
+            last_activity_at,
             // The seed states (`starting` for an autostart service that has not armed yet,
             // `stopped` for one that never will) are entered *now*, at boot — and the reporter
             // never re-emits them, so without this stamp those two states would have no entry
@@ -1321,10 +1376,15 @@ impl BroadcastLogSink {
         let mut inner = lock(&self.shared);
         // Stamp the daemon's last-emit time for this service (the twin of the client's
         // `apply_log` activity stamp), so the attach snapshot's `last_activity_ms` reflects
-        // this line even when no client is attached to receive the frame.
-        inner
-            .last_activity_at
-            .insert(self.service.clone(), Instant::now());
+        // this line even when no client is attached to receive the frame — but only while a
+        // fire is in flight (`fire_started_at` holds the service). `init`/`cleanup` and the
+        // boot lifecycle's sandbox narration emit no fire-boundary events, so they leave no
+        // entry there and their output does not re-anchor the column on the daemon's boot.
+        if inner.fire_started_at.contains_key(&self.service) {
+            inner
+                .last_activity_at
+                .insert(self.service.clone(), Instant::now());
+        }
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
             let _ = client.tx.try_send(line.clone());
@@ -1429,10 +1489,14 @@ impl TraceSink for BroadcastTraceSink {
         let mut inner = lock(&self.shared);
         // Stamp the daemon's last-emit time for this service (the twin of the client's
         // `apply_trace` activity stamp), so the attach snapshot's `last_activity_ms` reflects
-        // this event even when no client is attached to receive the frame.
-        inner
-            .last_activity_at
-            .insert(self.service.clone(), Instant::now());
+        // this event even when no client is attached to receive the frame — under the same
+        // in-flight gate the log sink applies, so an `init`/`cleanup` or boot-narration node
+        // is not mistaken for a run.
+        if inner.fire_started_at.contains_key(&self.service) {
+            inner
+                .last_activity_at
+                .insert(self.service.clone(), Instant::now());
+        }
         for client in &inner.clients {
             // Best-effort: a full or gone client drops this frame but keeps its slot.
             let _ = client.tx.try_send(line.clone());
@@ -3943,6 +4007,11 @@ mod tests {
         // fire that finished before any client connected still crosses a real idle-since at the
         // next attach, not a blank.
         let (host, _path, _rx, _dir) = started(&["web", "worker"]);
+        // Both services are firing — the stamp is gated on an in-flight fire, and the reporter
+        // is the real seam that populates `fire_started_at`.
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.fire_started("web");
+        observer.fire_started("worker");
         // No client is connected; the sinks still stamp the map under their fan-out lock.
         let log = log_sink("web", &host);
         log.write_line(EngineLogStream::Stdout, b"[web] building\n");
@@ -3959,6 +4028,379 @@ mod tests {
             "the trace sink stamped worker's last-activity even with no client attached"
         );
         drop(inner);
+        drop(host);
+    }
+
+    // --- The boot last-activity seed (the run dirs are the durable record) --------------
+
+    /// Plant a **real** (trace-bearing) run dir for `service` under `home`'s runs base and age
+    /// it: the dir's own mtime is `dir_mtime` (which orders the picker, deterministically and
+    /// without sleeping) while both output files are stamped `age_secs` in the past (which is
+    /// what [`backfill::recorded_activity_age`] reads). The body is the shared adversarial
+    /// fixture — multi-line, unicode/wide and long labels, an empty and a rich detail, a
+    /// guard/zero-output node, still-open mid-fire nodes — so the seed reads what a real run
+    /// leaves behind, not a one-node placeholder. Returns the run dir.
+    fn plant_aged_run(
+        home: &Path,
+        service: &str,
+        run: &str,
+        dir_mtime: u64,
+        age_secs: u64,
+    ) -> PathBuf {
+        let dir = crate::parity::run_dir(home, service, run);
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        std::fs::write(
+            dir.join(crate::logfile::RUN_LOG_FILE),
+            "260722 19:58:51.021 [web] 🚀 部署 cargo build --release\n",
+        )
+        .expect("write run.log");
+        // Ages are modest (seconds to a day) and always well under any runner's host uptime,
+        // so the `boot − age` re-anchor never underflows `CLOCK_MONOTONIC`.
+        let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
+        for file in [crate::logfile::RUN_LOG_FILE, crate::tracefile::TRACE_FILE] {
+            std::fs::File::open(dir.join(file))
+                .expect("open run file")
+                .set_modified(at)
+                .expect("age run file");
+        }
+        crate::parity::set_mtime(&dir, dir_mtime);
+        dir
+    }
+
+    /// Plant the **abandoned** arming dir the daemon mints when a service arms and never
+    /// fires: a 0-byte `run.log`, no `trace.jsonl`. Reporting its mtime as activity is exactly
+    /// what collapsed every row onto the daemon's boot.
+    fn plant_arming_dir(home: &Path, service: &str, run: &str, dir_mtime: u64) -> PathBuf {
+        let dir = crate::parity::run_dir(home, service, run);
+        std::fs::write(dir.join(crate::logfile::RUN_LOG_FILE), b"").expect("empty run.log");
+        crate::parity::set_mtime(&dir, dir_mtime);
+        dir
+    }
+
+    /// The seed-registry entries [`boot_activity_seed`] walks, one per name.
+    fn seed_states(names: &[&str]) -> Vec<ServiceState> {
+        names
+            .iter()
+            .map(|name| ServiceState {
+                name: (*name).to_string(),
+                state: "armed".to_string(),
+                trigger_label: "daily".to_string(),
+                trigger_detail: String::new(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                busy_ms: 0,
+                group: String::new(),
+                icon: String::new(),
+                orphan: false,
+                stale: false,
+                next_ms: None,
+                last_activity_ms: None,
+                state_ms: None,
+                is_poller: false,
+                tokens: 0,
+                cost: 0.0,
+                turns: 0,
+                poisoned: false,
+            })
+            .collect()
+    }
+
+    /// The seeded age for `service`: how far back of `boot` the seed anchored it.
+    fn seeded_age(seed: &HashMap<String, Instant>, boot: Instant, service: &str) -> Duration {
+        boot.saturating_duration_since(*seed.get(service).expect("a seeded service"))
+    }
+
+    #[test]
+    fn the_boot_seed_is_computable_without_a_host() {
+        // The seed is a free function over the run dirs — no `SocketHost`, no registry, no
+        // lock (the `Mutex` does not exist when `start` calls it, so its result is *moved*
+        // into `Inner` and a regression that moves the read under the lock is
+        // compile-visible).
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(
+            home.path(),
+            "web",
+            "260722-195851-card-OiK8vKh1-1",
+            2_000,
+            90,
+        );
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            &seed_states(&["web"]),
+            boot,
+        );
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
+            "the seed reads the run's own ~90s age, not the ~0 boot age: {age:?}",
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_picks_the_newest_real_run_not_the_newest_name() {
+        // The run grammar's optional `-<ms>` conflict segment sits *before* the kind
+        // suffix, so a same-second conflict name sorts lexically **before** the earlier natural
+        // name — name order is not chronological. The seed keys on mtime (via the tree's own
+        // `recent_run_dirs` ordering), so the newest-written run's age wins even though its
+        // name sorts earlier.
+        let home = tempfile::tempdir().unwrap();
+        // `…-405-m` (written second, aged 90s) sorts before `…-m` (written first, aged 1 day).
+        plant_aged_run(home.path(), "web", "260716-120829-m", 1_000, 86_400);
+        plant_aged_run(home.path(), "web", "260716-120829-405-m", 2_000, 90);
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            &seed_states(&["web"]),
+            boot,
+        );
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            age <= Duration::from_secs(120),
+            "the newer-by-mtime run's ~90s age wins, though its name sorts earlier: {age:?}",
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_skips_an_abandoned_dir_newer_than_the_real_run() {
+        // An abandoned arming dir (0-byte `run.log`, **no** `trace.jsonl`) is minted at
+        // arm time, so it is the newest dir by mtime for any service that armed and has not
+        // fired. It is not a run: the seed skips it and reports the older *real* run's age.
+        // This is the half of the bug that made every restarted service read "just now".
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
+        plant_arming_dir(home.path(), "web", "260723-024614", 3_000);
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            &seed_states(&["web"]),
+            boot,
+        );
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
+            "the real run's ~90s age is seeded, not the newer arming dir's: {age:?}",
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_yields_no_key_for_a_missing_or_empty_service() {
+        // Three ways to have nothing to say, all of which must yield **no key** — the
+        // snapshot then crosses `None` and the cell stays blank, the honest reading for a
+        // service that has never run. Never a fault.
+        let home = tempfile::tempdir().unwrap();
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+        // (c) a service whose only dir is an abandoned arming dir, newest by mtime.
+        plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
+        // A namespaced service, to pin that the lookup encodes `ns::name` the way the writer
+        // does (`__`), rather than landing on a path that never exists.
+        plant_aged_run(
+            home.path(),
+            "lunchbox__develop",
+            "260722-195851-m",
+            1_000,
+            90,
+        );
+        let boot = Instant::now();
+
+        // (a) No runs base at all (no home anchor, `validate`/`doctor`, unit tests).
+        assert!(
+            boot_activity_seed(None, &seed_states(&["web"]), boot).is_empty(),
+            "no runs base ⇒ an empty seed, never a fault",
+        );
+
+        let seed = boot_activity_seed(
+            Some(&runs),
+            &seed_states(&["absent", "fresh", "lunchbox::develop"]),
+            boot,
+        );
+        // (b) A service with no dir under an existing base.
+        assert!(
+            !seed.contains_key("absent"),
+            "a service with no run dir gets no key: {seed:?}",
+        );
+        // (c) A service whose only dir is the minted-but-empty arming dir.
+        assert!(
+            !seed.contains_key("fresh"),
+            "an abandoned arming dir is not a run: {seed:?}",
+        );
+        // The namespaced neighbour *is* seeded, so (b)/(c) are real absences, not a path bug.
+        assert!(
+            seed.contains_key("lunchbox::develop"),
+            "a namespaced service resolves through the `__` segment encoding: {seed:?}",
+        );
+    }
+
+    #[test]
+    fn a_snapshot_crosses_the_boot_seeded_last_activity() {
+        // The end-to-end shape of the report — an `afkd::update`-shaped service (a
+        // `daily` trigger, no sandbox, no init steps, so nothing has emitted in its name since
+        // boot) whose only evidence is a run on disk from yesterday. Today the snapshot crosses
+        // `None` and the cell is blank; with the boot seed it crosses that run's real age.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "update", "260722-024614-i", 1_000, 86_400);
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let (host, path, _rx, _dir) = started_with_runs(&["update"], Some(runs));
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                let ms = services[0]
+                    .last_activity_ms
+                    .expect("a service with only disk history still crosses an idle-since");
+                assert!(
+                    (86_000_000..=86_500_000).contains(&ms),
+                    "the wire carries yesterday's run age (~1d), not the boot age: {ms}",
+                );
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+        drop(host);
+    }
+
+    #[test]
+    fn uds_and_tcp_snapshots_agree_on_last_activity() {
+        // **One** number, identical over both transports. One host, one
+        // planted disk, one seed — attached over UDS and over TCP, asserting the two snapshots
+        // read the same value rather than two hand-written expectations. The client keeps no
+        // second opinion on either path, so this can only hold by construction.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let (host, addr, _rx, dir) = started_tcp_runs("s3cret", &["web"], runs);
+
+        let read_activity = |client: &mut TestClient| -> u64 {
+            match client.read() {
+                Frame::Meta(Meta::Snapshot { services, .. }) => services[0]
+                    .last_activity_ms
+                    .expect("both transports carry the boot-seeded idle-since"),
+                other => panic!("expected a snapshot, got {other:?}"),
+            }
+        };
+
+        let mut local = TestClient::connect(&dir.path().join("sock"));
+        local.hello(PROTO_VERSION);
+        let _welcome: Handshake = local.read();
+        let uds_ms = read_activity(&mut local);
+
+        let mut remote = TestClient::connect_tcp(addr);
+        remote.hello_with_password(PROTO_VERSION, "s3cret");
+        let _welcome: Handshake = remote.read();
+        let tcp_ms = read_activity(&mut remote);
+
+        assert!(
+            uds_ms.abs_diff(tcp_ms) < 1_000,
+            "one seed, one number: UDS read {uds_ms}ms, TCP read {tcp_ms}ms",
+        );
+        assert!(
+            (85_000..=120_000).contains(&uds_ms),
+            "and it is the run's own ~90s age, not the daemon's boot age: {uds_ms}",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn the_boot_lifecycle_narration_does_not_re_anchor_the_seed() {
+        // The decided rule (ADR-0030 amendment): `Last Activity` is the age of a service's last
+        // output **from a run**. At boot each service opens an init-lifecycle run, and a
+        // sandboxed one narrates into it — an emit, on the very sinks that stamp the map. If
+        // that counted, the disk seed would be overwritten by the restart instant for every
+        // sandboxed service and only the blank rows would be fixed, not the misreporting ones.
+        // `init`/`cleanup` emit no fire-boundary events, so `fire_started_at` is the seam.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let (host, _path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
+        let seeded = *lock(&host.shared)
+            .last_activity_at
+            .get("web")
+            .expect("the boot seed ran");
+
+        // The boot lifecycle's own shape: the `[sbox]` narration line and the `Sandbox` node
+        // the init run opens and closes — with **no fire in flight**.
+        let log = log_sink("web", &host);
+        let trace = trace_sink("web", &host);
+        log.write_line(EngineLogStream::Stdout, b"[sbox] enter afkd::sandbox\n");
+        trace.emit(EngineTraceEvent::Opened {
+            node: EngineTraceNode {
+                id: 1,
+                parent: None,
+                kind: EngineNodeKind::Sandbox,
+                label: "sbox".into(),
+                detail: String::new(),
+            },
+            at: trace_stamp(),
+        });
+        trace.emit(EngineTraceEvent::Closed {
+            id: 1,
+            status: afkd_engine::trace::NodeStatus::Ok,
+            elapsed_ms: 12,
+            out: None,
+            cost: None,
+            turns: None,
+            tokens: None,
+        });
+        log.write_line(EngineLogStream::Stdout, b"[sbox] leave afkd::sandbox\n");
+        assert_eq!(
+            lock(&host.shared).last_activity_at.get("web"),
+            Some(&seeded),
+            "boot narration leaves the disk seed untouched — it is not a run",
+        );
+
+        // The same two emits, once a fire is in flight, do move it to ~now.
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.fire_started("web");
+        log.write_line(EngineLogStream::Stdout, b"[web] cargo build --release\n");
+        let after_log = *lock(&host.shared)
+            .last_activity_at
+            .get("web")
+            .expect("still keyed");
+        assert!(after_log > seeded, "an in-fire log line overrides the seed");
+        trace.emit(trace_opened(2, "deploy web"));
+        let after_trace = *lock(&host.shared)
+            .last_activity_at
+            .get("web")
+            .expect("still keyed");
+        assert!(
+            after_trace >= after_log,
+            "an in-fire trace event overrides it too",
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn an_in_fire_emit_overrides_the_boot_seed() {
+        // A client attaching after a fire's first
+        // output reads the fresh age, so the seed only ever covers the pre-boot past.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-024614-m", 1_000, 86_400);
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+        let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
+
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.fire_started("web");
+        log_sink("web", &host).write_line(EngineLogStream::Stdout, b"[web] step 1/3\n");
+
+        let mut client = TestClient::connect(&path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                let ms = services[0]
+                    .last_activity_ms
+                    .expect("keyed by the live emit");
+                assert!(
+                    ms < 5_000,
+                    "the live in-fire emit overrode yesterday's seed: {ms}",
+                );
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
         drop(host);
     }
 

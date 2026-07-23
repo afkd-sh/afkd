@@ -432,13 +432,16 @@ pub struct CardModel {
     /// `false` and stays re-armable.
     pub poisoned: bool,
     /// The heartbeat-ticked last-output anchor for the list `Liveness` cell (ADR-0030): when
-    /// this service last emitted **observable output** — a child/log line (`Frame::Log`) or a
-    /// trace event (`Frame::Trace`), the liveness signal an operator watches to tell a
-    /// still-chugging fire from a wedged one. Stamped `Some(Instant::now())` on every
-    /// [`apply_log`](DashboardModel::apply_log)/[`apply_trace`](DashboardModel::apply_trace)
-    /// fold (the live mechanism, no wire change), or seeded to a **recorded** time by the
-    /// on-attach backfill ([`seed_activity`](DashboardModel::seed_activity)) so a replayed
-    /// run does not read `0s`. `None` = never active → the layout renders a blank cell. A
+    /// this service last emitted **observable output from a run** — a child/log line
+    /// (`Frame::Log`) or a trace event (`Frame::Trace`), the liveness signal an operator
+    /// watches to tell a still-chugging fire from a wedged one. Stamped `Some(Instant::now())`
+    /// on every [`apply_log`](DashboardModel::apply_log)/[`apply_trace`](DashboardModel::apply_trace)
+    /// fold **while a fire is in flight** ([`in_flight_since`](Self::in_flight_since) is
+    /// `Some`) — output outside a fire (the boot lifecycle's narration, `init`/`cleanup`) is
+    /// not a run and does not move it, the client twin of the daemon's own gate. Otherwise
+    /// seeded to the daemon's **recorded** time by the on-attach backfill
+    /// ([`seed_activity`](DashboardModel::seed_activity)) so a replayed run does not read
+    /// `0s`. `None` = never active → the layout renders a blank cell. A
     /// clock-free `Instant`, so the layout owns the clock (the ADR-0025 boundary), mirroring
     /// [`in_flight_since`](Self::in_flight_since).
     pub last_activity_at: Option<Instant>,
@@ -563,7 +566,7 @@ impl CardModel {
             // A fresh card is never poisoned; the `Crashed { poisoned }` fold and the
             // snapshot re-seed (`top.rs`) set it when a service is force-abandoned.
             poisoned: false,
-            // Never active until the first `apply_log`/`apply_trace` fold (live) or a
+            // Never active until the first in-fire `apply_log`/`apply_trace` fold (live) or a
             // backfill `seed_activity` — a bare seed renders a blank `Liveness` cell.
             last_activity_at: None,
             // No keypress has bet on this card yet.
@@ -3498,10 +3501,17 @@ impl DashboardModel {
         // Scope the `&mut card` borrow to the push so it ends before we touch `self.ui`.
         if let Some(card) = self.card_mut(&line.service) {
             card.log.push(incoming);
-            // A log line is observable output — stamp the list `Liveness` last-output anchor to
-            // now (the live mechanism, ADR-0030). The backfill's replayed folds also land here
-            // stamping `now`, then `seed_activity` overrides them with the recorded time.
-            card.last_activity_at = Some(Instant::now());
+            // A log line emitted **from a run** is observable activity — stamp the list
+            // `Liveness` last-output anchor to now (the live mechanism, ADR-0030). Output with
+            // no fire in flight (the boot lifecycle's sandbox narration, `init`/`cleanup`) is
+            // not a run, so it does not move the column: this is the client twin of the
+            // daemon's `fire_started_at` gate on its broadcast sinks, and without it a
+            // dashboard held open across a daemon restart re-anchors every card on the restart
+            // instant. The backfill's replayed folds also land here, and `seed_activity`
+            // overrides whatever they left with the daemon's recorded time.
+            if card.in_flight_since.is_some() {
+                card.last_activity_at = Some(Instant::now());
+            }
         }
         if viewed {
             if let Some(n) = evicted_rows {
@@ -3530,8 +3540,8 @@ impl DashboardModel {
     /// stamp is skipped, because a replay of minutes-old history is not output *now*: stamping it
     /// would make every remote card read `0s ago` on attach and tick up from there, discarding
     /// the daemon's authoritative `last_activity_ms` the snapshot just seeded. (The *local*
-    /// backfill folds through `apply_trace` instead and overrides the stamp afterwards with
-    /// `seed_activity`, whose file-mtime fallback needs the `now` stamp to degrade onto.)
+    /// backfill folds through `apply_trace` instead and re-asserts the wire's value afterwards
+    /// with `seed_activity`, blank included.)
     pub fn apply_replayed_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
         self.fold_trace(service, event, false);
     }
@@ -3543,10 +3553,12 @@ impl DashboardModel {
     fn fold_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent, stamp: bool) {
         if let Some(card) = self.card_mut(service) {
             card.trace.apply(event);
-            // A trace event (node open/close) is observable output — stamp the list
-            // `Liveness` last-output anchor to now, exactly as [`apply_log`](Self::apply_log) does; the
-            // backfill's replayed folds are later overridden by `seed_activity`.
-            if stamp {
+            // A trace event (node open/close) emitted **from a run** is observable activity —
+            // stamp the list `Liveness` last-output anchor to now, exactly as
+            // [`apply_log`](Self::apply_log) does, and under the same in-flight gate (an
+            // `init`/`cleanup` or boot-narration node is not a run). The backfill's replayed
+            // folds are later overridden by `seed_activity`.
+            if stamp && card.in_flight_since.is_some() {
                 card.last_activity_at = Some(Instant::now());
             }
         }
@@ -3566,15 +3578,18 @@ impl DashboardModel {
         }
     }
 
-    /// Seed a service's list `Liveness` last-output anchor to a **recorded** time (ADR-0030), the
-    /// on-attach backfill's override of the `now` stamp its replayed
+    /// Seed a service's list `Liveness` last-output anchor to the **recorded** time the daemon
+    /// crossed (ADR-0030), the on-attach backfill's override of the `now` stamp its replayed
     /// [`apply_log`](Self::apply_log)/[`apply_trace`](Self::apply_trace) folds left behind.
     /// Called once per backfilled service **after** its folds, so the last write wins and the
-    /// cell reads an honest last-output age rather than `0s`. A never-run service is never
-    /// seeded, so its anchor stays `None` (blank). No-op for an unknown service name.
-    pub fn seed_activity(&mut self, service: &str, at: Instant) {
+    /// cell reads an honest last-output age rather than `0s`. `at` is `None` when the daemon
+    /// reports no activity at all (a service with no run on disk), which **blanks** the anchor
+    /// rather than leaving a replayed fold's `now` behind — the wire is the single source, so
+    /// "the daemon says blank" is as authoritative as "the daemon says *t*". No-op for an
+    /// unknown service name.
+    pub fn seed_activity(&mut self, service: &str, at: Option<Instant>) {
         if let Some(card) = self.card_mut(service) {
-            card.last_activity_at = Some(at);
+            card.last_activity_at = at;
         }
     }
 
@@ -7554,6 +7569,15 @@ mod tests {
         // the assertion.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
+        // A fire is in flight, as it is whenever a peeked service's tree is actually growing —
+        // the anchor only moves for output *from a run*, so the "both cells move together"
+        // subject needs the card busy.
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            Instant::now(),
+        );
         topen_kind(
             &mut m,
             "svc",
@@ -9593,43 +9617,84 @@ mod tests {
     }
 
     #[test]
-    fn apply_log_and_apply_trace_stamp_the_activity_anchor() {
-        // AC (ADR-0030): a log line or a trace event is observable output, so each fold stamps
-        // the list `Activity` anchor to now — the live liveness mechanism. A freshly-seeded
-        // card carries `None` (never active → blank) until the first such fold.
+    fn folds_stamp_activity_only_while_a_fire_is_in_flight() {
+        // ADR-0030 as amended: the list `Activity` anchor is the age of a service's last output
+        // **from a run**. So the `apply_log`/`apply_trace` folds stamp it only while a fire is
+        // in flight (`in_flight_since.is_some()`) — the client twin of the daemon's own
+        // `fire_started_at` gate on its broadcast sinks. Output outside a fire is real (the boot
+        // lifecycle's sandbox narration, `init`/`cleanup`), and it still reaches the ring and
+        // the tree; it just is not a run, so it must not re-anchor the column.
+        use afkd_engine::trace::{NodeKind, NodeStatus};
         let mut m = five();
+
+        // --- Not in flight: the boot lifecycle's own narration, on both fold paths. ---
+        // A seeded-from-the-wire card holds the daemon's disk-derived age (here ~8h, a `daily`
+        // service that fired last night and has not fired since the restart).
+        let seeded = Instant::now() - Duration::from_secs(8 * 3600 + 28 * 60);
+        m.seed_activity("poll_inbox", Some(seeded));
         assert!(
-            card(&m, "poll_inbox").last_activity_at.is_none(),
-            "a seeded card is never active"
+            card(&m, "deploy_stage").last_activity_at.is_none(),
+            "a bare seeded card is never active"
         );
 
-        // A log line stamps it.
-        m.apply_log(log_line("poll_inbox", "hello"));
-        let after_log = card(&m, "poll_inbox").last_activity_at;
-        assert!(after_log.is_some(), "a log line stamps the activity anchor");
+        // The exact shape a boot sandbox enter/leave takes: the `[sbox]` narration line, and
+        // the `Sandbox` node the lifecycle opens and closes under id 1.
+        m.apply_log(log_line("poll_inbox", "[sbox] enter lunchbox::sandbox"));
+        topen_kind(&mut m, "poll_inbox", 1, None, NodeKind::Sandbox, "sbox");
+        tclose(&mut m, "poll_inbox", 1, NodeStatus::Ok);
+        m.apply_log(log_line("poll_inbox", "[sbox] leave lunchbox::sandbox"));
+        assert_eq!(
+            card(&m, "poll_inbox").last_activity_at,
+            Some(seeded),
+            "boot narration leaves the seeded age untouched — it is not a run",
+        );
+        assert!(
+            !card(&m, "poll_inbox").log.is_empty() && !card(&m, "poll_inbox").trace.is_empty(),
+            "the narration still lands in the ring and the tree; only the anchor is gated",
+        );
 
-        // A trace event stamps a different (idle) service too — the structural sibling path.
-        assert!(card(&m, "deploy_stage").last_activity_at.is_none());
-        m.apply_trace(
-            "deploy_stage",
-            afkd_engine::trace::TraceEvent::Opened {
-                node: afkd_engine::trace::TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: afkd_engine::trace::NodeKind::Cmd,
-                    label: "true".into(),
-                    detail: String::new(),
-                },
-                at: tstamp(),
+        // The same narration on a never-seeded card leaves it blank, not `0s ago`.
+        m.apply_log(log_line("deploy_stage", "[sbox] enter afkd::sandbox"));
+        topen_kind(&mut m, "deploy_stage", 1, None, NodeKind::Sandbox, "sbox");
+        assert!(
+            card(&m, "deploy_stage").last_activity_at.is_none(),
+            "a service whose only output is boot narration reads blank, not the boot age",
+        );
+
+        // --- In flight: the same two folds stamp. ---
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "poll_inbox".into(),
             },
+            Instant::now(),
+        );
+        m.apply_log(log_line("poll_inbox", "🚀 部署 build --release"));
+        let after_log = card(&m, "poll_inbox").last_activity_at;
+        assert!(
+            after_log.is_some_and(|at| at > seeded),
+            "an in-fire log line moves the anchor to now",
+        );
+
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
+        topen(
+            &mut m,
+            "deploy_stage",
+            2,
+            None,
+            "set -e; \\\n    git pull --ff-only",
         );
         assert!(
             card(&m, "deploy_stage").last_activity_at.is_some(),
-            "a trace event stamps the activity anchor"
+            "an in-fire trace event stamps the anchor — the structural sibling path",
         );
 
         // An unknown service is ignored by the trace fold too (no panic, no stray stamp).
-        tclose(&mut m, "ghost", 1, afkd_engine::trace::NodeStatus::Ok);
+        tclose(&mut m, "ghost", 1, NodeStatus::Ok);
     }
 
     #[test]
@@ -9642,7 +9707,7 @@ mod tests {
         // the attach instant.
         let mut m = five();
         let seeded = Instant::now() - Duration::from_secs(1312);
-        m.seed_activity("deploy_stage", seeded);
+        m.seed_activity("deploy_stage", Some(seeded));
 
         // A replayed subtree: an ancestor and the child that hangs off it, as the wire serves
         // them, plus the close that settles the child.
@@ -9707,7 +9772,15 @@ mod tests {
             "replayed history must not restamp the activity anchor",
         );
 
-        // The live fold, by contrast, does stamp — the two differ only there.
+        // The live fold, by contrast, does stamp — the two differ only there. (Live output is
+        // output *from a run*, so put a fire in flight first, as production does before any
+        // step speaks.)
+        m.apply(
+            ServiceEvent::FireStarted {
+                service: "deploy_stage".into(),
+            },
+            Instant::now(),
+        );
         topen(&mut m, "deploy_stage", 3, Some(1), "cat wedge.fifo");
         assert_ne!(
             card(&m, "deploy_stage").last_activity_at,

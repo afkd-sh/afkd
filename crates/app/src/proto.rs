@@ -676,13 +676,15 @@ pub struct ServiceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
     /// The **idle-since milliseconds** — how long ago this service last emitted a log line
-    /// or trace event (the daemon's own last-output stamp), recomputed fresh at snapshot
-    /// time so a late attach reads the true age, not a boot-time freeze. Lets
-    /// `seed_from_snapshot` anchor the card's last-activity for **every** service — busy
-    /// ones included, which the local file-mtime backfill skips — so a group with a busy
-    /// member reads the correct rollup age immediately on attach rather than jumping once
-    /// the first live frame lands. `None` — omitted from the wire — for a service that has
-    /// never emitted (or an older daemon with no field), leaving the card's activity blank.
+    /// or trace event **from a run** (the daemon's own last-output stamp, boot-seeded from
+    /// its run dirs so it survives a restart), recomputed fresh at snapshot time so a late
+    /// attach reads the true age, not a boot-time freeze. Lets `seed_from_snapshot` anchor
+    /// the card's last-activity for **every** service — so a group with a busy member reads
+    /// the correct rollup age immediately on attach rather than jumping once the first live
+    /// frame lands. The **only** source of that column on either transport: the local client
+    /// keeps no disk-derived second opinion. `None` — omitted from the wire — for a service
+    /// with no run on disk that has not run since boot (or an older daemon with no field),
+    /// leaving the card's activity blank.
     /// Carried as a remaining-style duration, not an absolute instant (the `next_ms`
     /// posture), so `afkd top <ip:port>` never imports the daemon's clock skew — the client
     /// re-anchors it on its own monotonic clock. `#[serde(default, skip_serializing_if)]` so

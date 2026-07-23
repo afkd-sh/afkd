@@ -159,34 +159,24 @@ pub(crate) fn backfill_latest_runs(
                 model.arm_log_seam(&svc.name, texts);
             }
         }
-        // Seed the list `Liveness` last-output anchor, overriding the `now` stamp the replayed
-        // folds above left behind (ADR-0030) — else a just-attached client's backfilled services
-        // all read `0s`. The daemon's wire `last_activity_ms` (its own last-emit stamp) wins when
-        // present, so an idle service seeds from the authoritative source; the run's **recorded**
-        // last-output mtime is the fallback only when the wire omits it (an older daemon). The last
-        // write on disk is the latest of the run's `run.log`/`trace.jsonl` mtimes; age it against
-        // `now` on this one local machine (the whole backfill is local-disk-only, so a `now − mtime`
-        // subtraction is legitimate, not the ADR-0060 §3 cross-machine hazard). `Instant::now() −
-        // age` re-anchors on the client's own monotonic clock; `checked_sub` saturates a
-        // would-be-negative anchor (an age that predates this process's boot on `CLOCK_MONOTONIC`)
-        // back toward now. Neither source available degrades to skipping the seed, leaving the
-        // fold's `now` stamp. As the last writer for a local idle service, this keeps the daemon
-        // authoritative over the file-mtime proxy the two matched in practice. The fallback reads
-        // [`latest_run_dir`] — the newest dir by mtime, un-filtered — *not* the real-run list the
-        // log uses: a just-armed service that has fired nothing has only its abandoned arming dir
-        // on disk, and that dir's mtime is the arm time this seed reports (the daemon stamps its
-        // wire `last_activity_ms` only on a log/trace emit, never on arming). A fired service
-        // seeds from the wire, so this lazy fallback isn't reached — the abandoned dir never
-        // masks a real run there.
-        let age = svc.last_activity_ms.map(Duration::from_millis).or_else(|| {
-            latest_run_dir(&service_runs)
-                .as_deref()
-                .and_then(recorded_activity_age)
-        });
-        if let Some(age) = age {
-            let anchor = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-            model.seed_activity(&svc.name, anchor);
-        }
+        // Re-assert the list `Liveness` last-output anchor from the **wire**, overriding whatever
+        // the replayed folds above left behind (ADR-0030) — else a just-attached client's
+        // backfilled services could read `0s`. The daemon's `last_activity_ms` is the *only*
+        // source on either transport: it is itself boot-seeded from these same run dirs
+        // ([`host::boot_activity_seed`]), so a local client re-reading the disk here could only
+        // add a second opinion — and the one it used to hold (the newest dir by mtime,
+        // un-filtered) reported a minted-but-empty arming dir as activity. `Instant::now() − age`
+        // re-anchors the wire's duration on the client's own monotonic clock — the *same*
+        // expression `top::seed_from_snapshot` runs for a remote attach, so the two paths cannot
+        // disagree by construction. A wire `None` — a service with no run on disk — is passed
+        // through as a **blank**, not skipped: skipping it would leave the replayed folds' `now`
+        // stamp and render `0s` for a service whose only run dir is this boot's still-empty
+        // init run.
+        model.seed_activity(
+            &svc.name,
+            svc.last_activity_ms
+                .and_then(|ms| Instant::now().checked_sub(Duration::from_millis(ms))),
+        );
     }
 }
 
@@ -194,9 +184,10 @@ pub(crate) fn backfill_latest_runs(
 /// `run.log`/`trace.jsonl` modification times (ADR-0030). A faithful proxy for "when did this
 /// service last emit", far simpler than parsing the last log line's civil `StampTime` back to an
 /// epoch (no epoch helper on `StampTime`, timezone-fiddly). Best-effort: `None` when neither file
-/// can be stat'd (the caller then leaves the replayed fold's `now` stamp). Same-machine `now −
-/// mtime`, safe because the backfill reads only the local daemon's own disk.
-fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
+/// can be stat'd (the caller then seeds no anchor at all). Same-machine `now − mtime`, safe
+/// because its one production caller — the daemon's boot seed
+/// ([`host::boot_activity_seed`](crate::host)) — reads the daemon's own disk.
+pub(crate) fn recorded_activity_age(run_dir: &Path) -> Option<Duration> {
     let mtime = [RUN_LOG_FILE, TRACE_FILE]
         .iter()
         .filter_map(|f| std::fs::metadata(run_dir.join(f)).ok()?.modified().ok())
@@ -223,9 +214,10 @@ fn is_real_run_dir(path: &Path) -> bool {
 
 /// A service's **recent** run sub-directories under `~/.afkd/runs/<service>/`, ordered
 /// oldest→newest by the dir's modification time and capped to the newest `n`. Keys on mtime
-/// (tie-broken by name), *not* the run-name string, for the same reason [`latest_run_dir`]
-/// does: the run grammar's optional `-<ms>` conflict segment sits *before* the kind suffix, so
-/// lexical order is not chronological. A dir with no readable `trace.jsonl` (an **abandoned**
+/// (tie-broken by name), *not* the run-name string: the run grammar's optional `-<ms>` conflict
+/// segment sits *before* the kind suffix (`afkd_engine::runname`), so within one second a
+/// conflict name (`…-128-m`) sorts *before* the earlier natural name (`…-m`) — lexical order is
+/// not chronological there. A dir with no readable `trace.jsonl` (an **abandoned**
 /// empty run dir, minted but never written) is skipped so it never consumes one of the `n`
 /// slots. Best-effort: a missing / unreadable service dir or entry yields fewer dirs, never a
 /// fault. Only the newest `n` dirs' traces are ever read — a service with hundreds of
@@ -253,38 +245,19 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, _, path)| path).collect()
 }
 
-/// The newest run sub-directory under a service's `~/.afkd/runs/<service>/` **by mtime**, or
-/// `None` when the dir is missing / empty / holds no sub-directory — the **activity-seed**
-/// anchor (the log tail uses the tree's real-run list instead, see [`backfill_latest_runs`]).
-/// Ordered by the dir's modification time (newest wins), tie-broken by name — *not* by the
-/// run-name string, because the run grammar's optional `-<ms>` conflict segment sits *before*
-/// the kind suffix (`crate::engine::runname`), so within one second a conflict name (`…-128-m`)
-/// sorts *before* the earlier natural name (`…-m`): lexical order is not chronological there.
-/// **Deliberately un-filtered** (any dir, not just a real trace-bearing one): a just-armed
-/// service that has fired nothing has only its **abandoned** arming dir on disk (a minted,
-/// `run.log`-only dir, no `trace.jsonl`), and *that dir's mtime is the legitimate arm time* the
-/// activity seed reports — the daemon stamps its live `last_activity_ms` only on a log/trace
-/// emit, never on arming, so this file-mtime proxy is the sole on-disk evidence. A fired
-/// service seeds from the wire instead (this fallback isn't reached), so the abandoned dir here
-/// never masks a real run's log. Best-effort: an unreadable dir or entry is skipped, never a
-/// fault.
-fn latest_run_dir(service_runs: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = None;
-    for entry in std::fs::read_dir(service_runs).ok()?.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_dir() {
-            continue;
-        }
-        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        let name = entry.file_name();
-        let newer = best
-            .as_ref()
-            .is_none_or(|(bt, bn, _)| (mtime, &name) > (*bt, bn));
-        if newer {
-            best = Some((mtime, name, entry.path()));
-        }
-    }
-    best.map(|(_, _, path)| path)
+/// The newest **real** (trace-bearing) run sub-directory under a service's
+/// `~/.afkd/runs/<service>/`, or `None` when the dir is missing / holds no real run — the
+/// daemon's boot **activity seed** anchor ([`host::boot_activity_seed`](crate::host)), whose
+/// [`recorded_activity_age`] it feeds. Literally [`recent_run_dirs`] with `n == 1`, so the seed
+/// shares the tree fold's *one* definition of "a real run" ([`is_real_run_dir`]) and its
+/// (mtime, name) ordering rather than growing a second reader — the same "one bound, both
+/// paths" discipline [`tree_backfill_run_dirs`] applies to the tree. Filtering matters here:
+/// a just-armed service that has fired nothing has only its **abandoned** arming dir on disk
+/// (minted, `run.log`-only, no `trace.jsonl`), and that dir's mtime is the *arm* instant —
+/// reporting it as activity is what made every service's `Last Activity` collapse onto the
+/// daemon's boot. Best-effort: an unreadable dir or entry is skipped, never a fault.
+pub(crate) fn newest_real_run_dir(service_runs: &Path) -> Option<PathBuf> {
+    recent_run_dirs(service_runs, 1).pop()
 }
 
 #[cfg(test)]
@@ -499,10 +472,12 @@ mod tests {
     #[test]
     fn backfilled_activity_is_recorded_time_not_zero() {
         // ADR-0030: after a client restart, a backfilled service's `Liveness` reads an
-        // honest recorded-time age — the run's last-output (file mtime) age — not `0s`. Two
-        // guards, per the CLOCK_MONOTONIC hazard: (b) assert directly on the computed `age`
-        // Duration (independent of the monotonic clock's boot slack), and (a) assert the
-        // rendered cell reads a coarse minute-band token, not `0s`.
+        // honest recorded-time age — not `0s` from the replayed folds. Two guards, per the
+        // CLOCK_MONOTONIC hazard: (b) assert directly on `recorded_activity_age`'s computed
+        // `Duration` (the reader the *daemon's* boot seed now runs over this same disk shape,
+        // independent of the monotonic clock's boot slack), and (a) assert the rendered cell
+        // reads a coarse minute-band token, not `0s`, driven off the wire value the daemon
+        // derives from exactly that age.
         use afkd_config::Keymap;
         use afkd_tui::{list_view, Keys};
 
@@ -524,19 +499,21 @@ mod tests {
             "the age is recorded-time-based (~90s), not now: {age:?}",
         );
 
+        // The two-unit `format_elapsed` shows a seconds field (`1m 30s ago`), so match the
+        // band + suffix, not an exact string. A one-card top-level model puts the service at
+        // row 0.
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        let svc = ServiceState {
+            last_activity_ms: Some(age.as_millis() as u64),
+            ..service_state("web", 0)
+        };
+        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert!(
             card.last_activity_at.is_some(),
             "the backfill seeded the activity anchor"
         );
-
-        // Guard (a): the rendered `Liveness` cell reads the minute band ("1m …", idle so the
-        // bare `… ago` age), not "0s" — observed through the real list render. The two-unit
-        // `format_elapsed` shows a seconds field (`1m 30s ago`), so match the band + suffix, not
-        // an exact string. A one-card top-level model puts the service at row 0.
         let keymap = Keymap::default();
         let v = list_view(&model, Instant::now(), Keys::from(&keymap));
         let cell = &v.rows[0].liveness;
@@ -547,13 +524,17 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_idle_since_wins_over_the_file_mtime_and_falls_back_to_it() {
-        // The daemon's own `last_activity_ms` is authoritative for an idle local
-        // service. When the wire carries it, the seed reads it over the run's file mtime; when
-        // the wire omits it (`None`, an older daemon) the seed degrades to the mtime proxy — no
-        // regression. The mtime is set to ~90s but the wire says ~10s, so the two are
-        // distinguishable *and* the wire value is comfortably under any runner's host uptime (no
-        // monotonic underflow, unlike a large idle-since near boot).
+    fn the_wire_idle_since_is_the_only_activity_source() {
+        // The daemon's `last_activity_ms` is the **sole** source of the column, on
+        // both transports — it is itself seeded from these run dirs, so the local client no
+        // longer keeps a file-mtime opinion of its own. Two halves over one disk whose files
+        // say ~90s:
+        //   (a) the wire's ~10s wins outright — the rendered cell reads the seconds band, not
+        //       the minute band the mtime would have produced;
+        //   (b) a wire `None` over that same trace-bearing disk renders **blank**, not the
+        //       mtime's ~90s and not the replayed folds' `0s`. That is the arm the deleted
+        //       fallback got wrong: it reported a minted-but-empty arming
+        //       dir's mtime as activity.
         use afkd_config::Keymap;
         use afkd_tui::{list_view, Keys};
 
@@ -566,8 +547,9 @@ mod tests {
         set_mtime(&run_dir.join(RUN_LOG_FILE), now_epoch - 90);
         set_mtime(&run_dir.join(TRACE_FILE), now_epoch - 90);
 
-        // Wire present: the ~10s wire value wins over the ~90s mtime — the rendered `Liveness`
-        // reads the seconds band, not the minute band the mtime would have produced.
+        // (a) Wire present: the ~10s wire value is what renders. Distinguishable from the
+        // ~90s mtime *and* comfortably under any runner's host uptime (no monotonic underflow,
+        // unlike a large idle-since near boot).
         let mut model = model_with_card("web");
         let svc = ServiceState {
             last_activity_ms: Some(10_000),
@@ -579,17 +561,26 @@ mod tests {
         let cell = &list_view(&model, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
         assert!(
             cell.ends_with("ago") && !cell.starts_with("1m"),
-            "the wire's ~10s idle-since wins over the mtime's ~90s minute band: {cell:?}",
+            "the wire's ~10s idle-since renders, not the mtime's ~90s minute band: {cell:?}",
         );
 
-        // Wire absent (older daemon): the seed degrades to the ~90s mtime — today's behaviour,
-        // the older-daemon fallback.
-        let mut older = model_with_card("web");
-        backfill_latest_runs(&mut older, &[service_state("web", 0)], Some(home.path()));
-        let cell = &list_view(&older, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
+        // (b) Wire absent: blank, over a disk the tree half of the very same backfill just
+        // folded — so this is not "nothing on disk", it is "the daemon says this service has
+        // not run".
+        let mut blank = model_with_card("web");
+        backfill_latest_runs(&mut blank, &[service_state("web", 0)], Some(home.path()));
         assert!(
-            cell.starts_with("1m") && cell.ends_with("ago"),
-            "with no wire value, the mtime fallback (~90s) still seeds: {cell:?}",
+            !blank.cards[0].trace.is_empty(),
+            "the fixture's disk really is foldable — the tree half read it",
+        );
+        assert!(
+            blank.cards[0].last_activity_at.is_none(),
+            "a wire `None` blanks the anchor rather than leaving the folds' `now`",
+        );
+        let cell = &list_view(&blank, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
+        assert_eq!(
+            cell, "",
+            "a blank wire activity renders blank over a trace-bearing disk, not 0s",
         );
     }
 
@@ -636,12 +627,17 @@ mod tests {
         // The fix: a service firing at attach (busy_ms != 0) now has its in-progress run
         // tree backfilled — a client attaching mid-fire recovers the pre-attach nodes
         // instead of an empty (then post-attach-only) tree. The activity anchor is seeded
-        // too (it now runs for busy services).
+        // too (it now runs for busy services) — from the wire, which a busy service always
+        // carries in production (its fire's own output stamped the daemon's map).
         let home = tempfile::tempdir().expect("tempdir");
         write_trace_run(home.path(), "web", "260714-093015-m", &in_progress_events());
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+        let svc = ServiceState {
+            last_activity_ms: Some(3_000),
+            ..service_state("web", 4200)
+        };
+        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert_eq!(card.trace.len(), 3, "the whole in-progress tree is folded");
@@ -852,7 +848,7 @@ mod tests {
 
     /// Stamp `dir`'s modification time (Linux `futimens` on the dir fd) so the mtime-ordered
     /// selection is deterministic without sleeping — the run grammar's optional `-<ms>` makes
-    /// name order non-chronological, so [`latest_run_dir`] keys on mtime instead.
+    /// name order non-chronological, so [`recent_run_dirs`] keys on mtime instead.
     fn set_mtime(dir: &Path, secs_since_epoch: u64) {
         let f = std::fs::File::open(dir).expect("open dir");
         f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
@@ -860,35 +856,51 @@ mod tests {
     }
 
     #[test]
-    fn latest_run_dir_picks_the_newest_by_mtime_not_name() {
-        // The run grammar's `-<ms>` conflict segment sits before the kind suffix, so a
-        // same-second conflict name sorts *before* the earlier natural name — name order is
-        // not chronological. `latest_run_dir` keys on mtime, so the newest-written run wins
-        // even when its name sorts earlier. Here `…-405-m` (the real run) sorts before `…-m`
-        // lexically, yet is the newer by mtime and must be the one chosen.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = dir.path().join("web");
-        let natural = base.join("260716-120829-m"); // minted first, abandoned empty
-        let conflict = base.join("260716-120829-405-m"); // minted second, the real run
-        std::fs::create_dir_all(&natural).expect("mkdir natural");
-        std::fs::create_dir_all(&conflict).expect("mkdir conflict");
-        set_mtime(&natural, 1_000);
-        set_mtime(&conflict, 2_000);
-        // A stray file is not a run dir and never wins.
+    fn newest_real_run_dir_picks_the_newest_real_dir() {
+        // `newest_real_run_dir` is `recent_run_dirs(_, 1)`
+        // — one bounded listing, the tree's own real-run filter, the tree's own (mtime, name)
+        // order. So over a base holding several real runs, a stray file, and an abandoned
+        // trace-less dir that is the **newest** by mtime, it returns exactly the newest *real*
+        // run — never the abandoned dir (reporting that dir's arm instant as activity is bug B),
+        // and never the lexically-last name (the run grammar's `-<ms>` conflict segment sits
+        // before the kind suffix, so `…-120829-405-m` sorts *before* the earlier `…-120829-m`:
+        // name order is not chronological).
+        let home = tempfile::tempdir().expect("tempdir");
+        let base = home.path().join(RUNS_SUBDIR).join("web");
+        let oldest = write_run(home.path(), "web", "260716-093015-m");
+        let natural = write_run(home.path(), "web", "260716-120829-m");
+        let conflict = write_run(home.path(), "web", "260716-120829-405-m");
+        let abandoned = write_abandoned_dir(home.path(), "web", "260716-120830");
+        set_mtime(&oldest, 1_000);
+        set_mtime(&natural, 2_000);
+        set_mtime(&conflict, 3_000); // the newest *real* run, though its name sorts earlier
+        set_mtime(&abandoned, 4_000); // newest by mtime, yet trace-less
+                                      // A stray file is not a run dir and never wins.
         std::fs::write(base.join("stray"), "").expect("touch file");
 
-        let latest = latest_run_dir(&base).expect("a run dir");
         assert_eq!(
-            latest.file_name().unwrap(),
-            "260716-120829-405-m",
-            "the newer-by-mtime run wins, though its name sorts earlier"
+            newest_real_run_dir(&base).as_ref(),
+            Some(&conflict),
+            "the newest trace-bearing run wins over the abandoned newest and the later name",
+        );
+        // Literally the tail of the list the tree folds — one definition of "a real run".
+        assert_eq!(
+            newest_real_run_dir(&base).as_ref(),
+            recent_run_dirs(&base, TREE_BACKFILL_RUNS).last(),
+            "the picker is the tree's real-run list's newest entry, not a second reader",
         );
 
-        // Missing / empty dirs yield None.
-        assert!(latest_run_dir(&dir.path().join("absent")).is_none());
-        let empty = dir.path().join("empty");
+        // Missing / empty / abandoned-only dirs yield None → the seed writes no key → blank.
+        assert!(newest_real_run_dir(&home.path().join("absent")).is_none());
+        let empty = home.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
-        assert!(latest_run_dir(&empty).is_none());
+        assert!(newest_real_run_dir(&empty).is_none());
+        let arming = tempfile::tempdir().expect("tempdir");
+        write_abandoned_dir(arming.path(), "fresh", "260716-120830");
+        assert!(
+            newest_real_run_dir(&arming.path().join(RUNS_SUBDIR).join("fresh")).is_none(),
+            "a service whose only dir is a minted arming dir has no real run",
+        );
     }
 
     #[test]
@@ -1129,12 +1141,12 @@ mod tests {
             "the log anchors on the newest *real* run, not the abandoned newest",
         );
 
-        // The activity anchor is deliberately the raw newest dir (arming counts as activity), so
-        // it *does* return the abandoned dir here — the role split the log deliberately avoids.
+        // The daemon's activity seed reads that same list's newest entry too, so the abandoned
+        // dir can no longer be reported as activity on either path.
         assert_eq!(
-            latest_run_dir(&base).as_ref(),
-            Some(&abandoned),
-            "latest_run_dir (the activity anchor) stays un-filtered by design",
+            newest_real_run_dir(&base).as_ref(),
+            Some(&real_new),
+            "the activity seed anchors on the newest *real* run, like the log",
         );
     }
 

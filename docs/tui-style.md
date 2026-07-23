@@ -72,9 +72,10 @@ the help overlay (`help.rs`), so coverage is total.
 verb **fire** (a trigger fires) vs. noun **run** (the execution it starts);
 **Fails** / **Failures** (fire failures) vs. **errors** (swallowed
 diagnostics); **orphan** vs. **stale** (the two reconcile markers, 🪦/🕸️);
-**Activity** / **Last Activity** (the last-output age signal — the run elapsed
-rides the `▶ Busy` badge, not this column, ADR-0030). One concept is
-never spelled two ways across surfaces.
+**Activity** / **Last Activity** (the last-**run**-output age signal — output
+outside a fire, such as the boot lifecycle's narration or `init`/`cleanup`, does
+not count; the run elapsed rides the `▶ Busy` badge, not this column, ADR-0030).
+One concept is never spelled two ways across surfaces.
 
 *Enforced by* the info-view `!header.contains("Errors")` guard (`shell.rs`) plus
 the shared render fixtures; the info view says `Failures` (`infoview.rs`) and
