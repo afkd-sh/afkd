@@ -22,7 +22,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::Trigger;
 
-use afkd_gitea::{Gitea, GiteaConfig, GiteaIssueTrigger, LifecycleAction};
+use afkd_gitea::{DiscussWith, Gitea, GiteaConfig, GiteaIssueTrigger, LifecycleAction};
 
 use common::{Forge, RecordingReporter, ScriptClock, ScriptRunner};
 
@@ -71,6 +71,7 @@ fn cfg(
         on_done,
         on_fail,
         on_needs_input: Vec::new(),
+        discuss_with: None,
     }
 }
 
@@ -369,5 +370,90 @@ fn max_attempts_retries_a_faulting_run_then_finishes() {
     assert!(
         forge.saw_body("PATCH", "/issues/1", "closed"),
         "the clean retry closed the issue on_done"
+    );
+}
+
+// --- The `discuss_with` reply gate, over the wire ---
+
+/// A comment thread on issue #1 as Gitea serves it. `updated_at` is what the tail
+/// boundary compares, so the times are the whole fixture.
+const THREAD_BOT_LAST: &str = r#"[
+  {"id":6742,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"robertreviewer"},"updated_at":"2026-07-20T09:00:00Z"},
+  {"id":6743,"body":"Proposed fix: cap the backoff at 30s.\n\n    max_backoff = 30\n","user":{"login":"bot"},"updated_at":"2026-07-20T09:05:00Z"}
+]"#;
+
+/// The same thread before afkd ever spoke: first sight.
+const THREAD_FIRST_SIGHT: &str = r#"[
+  {"id":6742,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"robertreviewer"},"updated_at":"2026-07-20T09:00:00Z"}
+]"#;
+
+/// `forge_with` plus a comments endpoint and a comment POST route — the two calls
+/// the gate and its backstop add.
+fn forge_with_comments(thread: &str) -> Forge {
+    Forge::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
+        .get("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .get("/api/v1/repos/acme/widgets/issues/1/comments", thread)
+        .get(
+            "/api/v1/repos/acme/widgets/labels",
+            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+        )
+        .patch("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", "{}")
+        .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
+        .start()
+}
+
+#[test]
+fn discuss_with_does_not_reclaim_an_issue_the_bot_answered_last() {
+    // The wild bug, over the wire: an eligible, NOT parked issue whose newest
+    // comment is the bot's own. With the gate set the poll reads the thread and
+    // claims nothing — no assign PATCH, no run — so the bot cannot answer itself.
+    let forge = forge_with_comments(THREAD_BOT_LAST);
+    let config = GiteaConfig {
+        discuss_with: Some(DiscussWith::Anyone),
+        ..cfg(&forge, vec![], vec![], vec![], 1)
+    };
+    let runner = ScriptRunner::proceeding();
+    let rec = RecordingReporter::new();
+
+    drive(&forge, &config, &runner, &rec);
+
+    assert!(
+        forge.saw("GET", "/issues/1/comments"),
+        "the gate read the comment tail"
+    );
+    assert!(
+        runner.seen().is_empty(),
+        "the answered issue did not re-fire"
+    );
+    assert!(
+        !forge.saw_body("PATCH", "/issues/1", "bot"),
+        "nothing was claimed; captured={:?}",
+        forge.captured()
+    );
+}
+
+#[test]
+fn a_silent_discuss_turn_posts_the_backstop_over_the_wire() {
+    // First sight (afkd never commented) fires unconditionally; the turn posts
+    // nothing itself, so the backstop reclaims last-speaker with a real POST.
+    let forge = forge_with_comments(THREAD_FIRST_SIGHT);
+    let config = GiteaConfig {
+        discuss_with: Some(DiscussWith::Logins(vec!["robertreviewer".into()])),
+        ..cfg(&forge, vec![], vec![], vec![], 1)
+    };
+    let runner = ScriptRunner::proceeding();
+    let rec = RecordingReporter::new();
+
+    drive(&forge, &config, &runner, &rec);
+
+    assert_eq!(runner.seen().len(), 1, "first sight fires");
+    assert!(
+        forge.saw_body("POST", "/issues/1/comments", "reviewed, nothing to add"),
+        "the silent turn posted one backstop comment; captured={:?}",
+        forge.captured()
     );
 }

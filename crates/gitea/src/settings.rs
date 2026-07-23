@@ -34,6 +34,19 @@ pub enum LifecycleAction {
     Comment(String),
 }
 
+/// Whose comment counts as a reply on the issue trigger's `discuss_with` tail
+/// gate. Unlike Trello's member refs these are plain Gitea **logins** — a comment
+/// author *is* a login string, so nothing resolves over the network and there is no
+/// `self` operand: the bot's own login is struck from the list at gate time however
+/// it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscussWith {
+    /// The reserved sole operand `anyone`: any author but the bot itself.
+    Anyone,
+    /// Only these logins count as a reply (the bot's own never does).
+    Logins(Vec<String>),
+}
+
 /// A validated Gitea trigger configuration, parsed from the generic settings tree
 /// the grammar built for the `trigger gitea { … }` / `trigger gitea_pr_review { … }`
 /// block. One struct covers the union of both kinds' keys.
@@ -69,6 +82,11 @@ pub struct GiteaConfig {
     /// clarification gate; issue trigger only). The trigger manages the
     /// `afkd/awaiting-reply` label itself; these are optional extras.
     pub on_needs_input: Vec<LifecycleAction>,
+    /// The comment-tail claim gate (issue trigger only): whose reply re-fires an
+    /// issue afkd has already spoken on. `None` is the unset key — the claim path
+    /// reads no comments at all; [`Anyone`](DiscussWith::Anyone) is an explicit
+    /// value, not the same as omitting it.
+    pub discuss_with: Option<DiscussWith>,
 }
 
 /// Redact `token` so a `{:?}` of a [`GiteaConfig`] can never spill it into a log
@@ -89,6 +107,7 @@ impl std::fmt::Debug for GiteaConfig {
             .field("on_done", &self.on_done)
             .field("on_fail", &self.on_fail)
             .field("on_needs_input", &self.on_needs_input)
+            .field("discuss_with", &self.discuss_with)
             .finish()
     }
 }
@@ -100,6 +119,7 @@ const ALLOWED_ISSUE_KEYS: &[&str] = &[
     "org",
     "token",
     "source_label",
+    "discuss_with",
     "max_attempts",
     "poll_interval",
     "on_claim",
@@ -166,7 +186,36 @@ pub fn issue_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsErro
         .to_string();
     // `on_needs_input` fires after a run that needs input, so its facts are available.
     cfg.on_needs_input = parse_actions(settings.block("on_needs_input"), true)?;
+    cfg.discuss_with = parse_discuss_with(settings)?;
     Ok(cfg)
+}
+
+/// Parse the optional `discuss_with` tail gate off the issue trigger's block. An
+/// absent key is `None` — today's claim path, which reads no comments at all. The
+/// sole reserved operand `anyone` yields [`DiscussWith::Anyone`]; any other operand
+/// list yields [`DiscussWith::Logins`], each operand a plain Gitea login. A present
+/// but valueless key (`discuss_with`, or `discuss_with { … }`) names no author and
+/// faults on its own key/line, rather than reading as absent — a gate the operator
+/// asked for must never silently degrade into no gate.
+fn parse_discuss_with(settings: &SettingsTree) -> Result<Option<DiscussWith>, SettingsError> {
+    if !settings.has("discuss_with") {
+        return Ok(None);
+    }
+    // `list` normalizes a single operand (Scalar) and many (List) alike; a
+    // valueless key yields an empty list, which is the fault below.
+    let ops = settings.list("discuss_with");
+    if ops.is_empty() {
+        return Err(SettingsError {
+            key: "discuss_with".to_string(),
+            line: settings.line_of("discuss_with"),
+            problem: "`discuss_with` expects `anyone` or a login list".to_string(),
+        });
+    }
+    if ops == ["anyone"] {
+        Ok(Some(DiscussWith::Anyone))
+    } else {
+        Ok(Some(DiscussWith::Logins(ops)))
+    }
 }
 
 /// Validate `settings` into a [`GiteaConfig`] for the **PR-review** trigger, or
@@ -205,8 +254,9 @@ fn shared_config(settings: &SettingsTree) -> Result<GiteaConfig, SettingsError> 
         on_claim: parse_actions(settings.block("on_claim"), false)?,
         on_done: parse_actions(settings.block("on_done"), true)?,
         on_fail: parse_actions(settings.block("on_fail"), true)?,
-        // Issue-only; `issue_config` fills it. The PR allow-list rejects the key.
+        // Issue-only; `issue_config` fills them. The PR allow-list rejects both keys.
         on_needs_input: Vec::new(),
+        discuss_with: None,
     };
     // The forge `token` is required in the config (it flows config → child env with no
     // process-env fallback — an omitted token authenticates as `""`). Checked LAST, so
@@ -427,6 +477,94 @@ mod tests {
         ]))
         .unwrap_err();
         assert_eq!(err.key, "source_label");
+    }
+
+    /// A multi-operand entry (`discuss_with alice bob`): the grammar yields a
+    /// [`SettingsValue::List`] for two or more operands.
+    fn list(key: &str, items: &[&str]) -> SettingsEntry {
+        SettingsEntry {
+            key: key.into(),
+            line: 3,
+            value: Some(SettingsValue::List(
+                items.iter().map(|s| s.to_string()).collect(),
+            )),
+            block: None,
+        }
+    }
+
+    #[test]
+    fn discuss_with_parses_anyone_and_logins() {
+        // `anyone` (a lone reserved operand) ⇒ Anyone; any other operand list ⇒ the
+        // logins themselves — no member refs to resolve, a Gitea author *is* a login.
+        let parsed = |entry: SettingsEntry| {
+            issue_config(&tree(vec![
+                scalar("repo", "acme/widgets"),
+                scalar("token", "PAT"),
+                entry,
+            ]))
+            .expect("valid")
+            .discuss_with
+        };
+        assert_eq!(
+            parsed(scalar("discuss_with", "anyone")),
+            Some(DiscussWith::Anyone)
+        );
+        assert_eq!(
+            parsed(list("discuss_with", &["alice", "robertreviewer"])),
+            Some(DiscussWith::Logins(vec![
+                "alice".into(),
+                "robertreviewer".into(),
+            ]))
+        );
+        // A lone non-`anyone` operand is still a one-login allow-list.
+        assert_eq!(
+            parsed(scalar("discuss_with", "alice")),
+            Some(DiscussWith::Logins(vec!["alice".into()]))
+        );
+        // The key joins `ALLOWED_ISSUE_KEYS`, so the provider's queryable vocabulary
+        // (what the VS Code grammar drift guard reads) carries it too.
+        assert!(settings_keys().contains(&"discuss_with"));
+    }
+
+    #[test]
+    fn discuss_with_absent_is_none() {
+        // Omitting the key leaves the gate unset — today's claim path, byte-for-byte.
+        let cfg = issue_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("token", "PAT"),
+        ]))
+        .expect("valid");
+        assert_eq!(cfg.discuss_with, None);
+    }
+
+    #[test]
+    fn discuss_with_valueless_faults() {
+        // A valueless `discuss_with` (a bare flag, or block-only) names no author. It
+        // must fault on its own key/line rather than read as an absent gate — a gate
+        // the operator asked for never silently degrades into no gate.
+        for entry in [flag("discuss_with"), block("discuss_with", vec![])] {
+            let err = issue_config(&tree(vec![
+                scalar("repo", "acme/widgets"),
+                scalar("token", "PAT"),
+                entry,
+            ]))
+            .unwrap_err();
+            assert_eq!(err.key, "discuss_with");
+            assert_eq!(err.line, 3);
+            assert!(err.problem.contains("anyone"), "{}", err.problem);
+        }
+    }
+
+    #[test]
+    fn pr_review_rejects_discuss_with() {
+        // The tail gate is issue-only: the PR-review loop runs off `pr_watermark`, a
+        // different signal, so under its allow-list the key is unknown.
+        let err = pr_review_config(&tree(vec![
+            scalar("repo", "acme/widgets"),
+            scalar("discuss_with", "anyone"),
+        ]))
+        .unwrap_err();
+        assert_eq!(err.key, "discuss_with");
     }
 
     #[test]

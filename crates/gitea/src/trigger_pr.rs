@@ -617,6 +617,7 @@ mod tests {
             on_done: vec![],
             on_fail: vec![LifecycleAction::Unassign],
             on_needs_input: vec![],
+            discuss_with: None,
         }
     }
 

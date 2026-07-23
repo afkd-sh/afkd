@@ -15,8 +15,15 @@
 //! Work is only ever claimed from the assigned-or-labelled, unclaimed set; an
 //! issue already carrying `afkd/claimed` is never re-picked (a human's or a
 //! crashed run's). To retry such an issue, a human removes the label / re-opens it.
+//!
+//! The optional `discuss_with` key turns that intake into a **conversation**: the
+//! candidate must additionally pass the comment-tail gate ([`tail_decision`]) — it
+//! fires on first sight, then goes quiet once afkd has spoken, and re-fires only on
+//! an allowed author's reply — and every turn ends with a backstop comment so afkd
+//! is always the last speaker. Unset, none of that machinery runs and the claim path
+//! reads no comments at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,14 +40,14 @@ use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
 
-use crate::client::{GiteaClient, GiteaError, Issue, Repo};
+use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, new_human_comments, panic_message, park_issue,
-    release_claim, render_feedback_section, unit_key, unit_run_name, FeedbackItem, RunFileLog,
-    AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE,
-    NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, comment_watermark, creds_env, new_reply_comments, panic_message,
+    park_issue, release_claim, render_feedback_section, unit_key, unit_run_name, FeedbackItem,
+    RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR,
+    NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
-use crate::settings::{GiteaConfig, LifecycleAction};
+use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
 /// Where the trigger draws issues from: one repo, or every repo of an org.
 enum Target {
@@ -60,6 +67,44 @@ struct Unit {
     /// regenerated brief shows the answer to the question the run parked on. Empty
     /// for a first claim, which reads no comments at all.
     feedback: Vec<FeedbackItem>,
+    /// The ids of every comment on the issue at claim time — the "before" half of
+    /// the `discuss_with` backstop's last-speaker diff. Empty when the claim read no
+    /// comments (the default path), where no backstop runs either.
+    before_comments: Vec<u64>,
+}
+
+/// The `discuss_with` gate resolved for one poll: afkd's own login (the tail
+/// boundary and the never-allowed author), whether any author is allowed, and —
+/// when not — the allow-list of logins. Resolution is **pure**: a Gitea comment
+/// author *is* a login, so unlike Trello's member ids nothing resolves over the
+/// network. Resolved once per poll and reused across the candidate scan.
+struct DiscussGate {
+    self_login: String,
+    anyone: bool,
+    allowed: HashSet<String>,
+}
+
+impl DiscussGate {
+    /// Resolve `dw` against the claim identity `me`.
+    fn resolve(dw: &DiscussWith, me: &str) -> Self {
+        let (anyone, mut allowed) = match dw {
+            DiscussWith::Anyone => (true, HashSet::new()),
+            DiscussWith::Logins(logins) => (false, logins.iter().cloned().collect()),
+        };
+        // Self is never an allowed author, however it was named — afkd must not
+        // answer itself.
+        allowed.remove(me);
+        Self {
+            self_login: me.to_string(),
+            anyone,
+            allowed,
+        }
+    }
+
+    /// Whether a comment by `login` counts as a reply.
+    fn allows(&self, login: &str) -> bool {
+        login != self.self_login && (self.anyone || self.allowed.contains(login))
+    }
 }
 
 /// The terminal disposition of a unit's attempts. The clarification gate adds a
@@ -88,6 +133,10 @@ pub struct GiteaIssueTrigger {
     /// Actions run when a unit **parks** awaiting human input (the clarification
     /// gate). Optional extras; the trigger manages the `afkd/awaiting-reply` label.
     on_needs_input: Vec<LifecycleAction>,
+    /// The comment-tail claim gate (`discuss_with`): whose reply re-fires an issue
+    /// afkd has already spoken on. `None` leaves the claim path reading no comments
+    /// outside the awaiting-reply re-arm.
+    discuss_with: Option<DiscussWith>,
     /// Root the per-unit-attempt scratch directories are created under.
     scratch_root: PathBuf,
     /// Working directory each run uses (the service root).
@@ -152,6 +201,7 @@ impl GiteaIssueTrigger {
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
             on_needs_input: cfg.on_needs_input.clone(),
+            discuss_with: cfg.discuss_with.clone(),
             scratch_root: scratch_root.into(),
             working_dir: working_dir.into(),
             creds_env: creds_env(cfg),
@@ -305,25 +355,36 @@ impl GiteaIssueTrigger {
 
     /// Find the first eligible issue across the polled repos and claim it.
     fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GiteaError> {
+        // Resolve the `discuss_with` gate once per poll, never per issue. `None`
+        // (the unset key) reads no comments outside the awaiting-reply re-arm.
+        let gate = self
+            .discuss_with
+            .as_ref()
+            .map(|dw| DiscussGate::resolve(dw, me));
         for repo in self.repos()? {
             for issue in self.candidates(&repo, me)? {
                 if !self.eligible(&issue) {
                     continue;
                 }
-                // A parked (awaiting-reply) issue is the back half of the
-                // clarification gate: re-claim it only once a human has replied
-                // newer than the bot's last word. Non-awaiting issues skip the
-                // (per-issue) comment read entirely.
+                // The tail check, last among the predicates because it is the one
+                // that costs a per-issue read. Two gates share it: a parked
+                // (awaiting-reply) issue is the back half of the clarification gate
+                // — re-claim it only once a human replied newer than the bot's last
+                // word — and `discuss_with` applies that same rule to *every*
+                // candidate, so an issue afkd already answered does not re-fire.
+                // The unparking replies are retained, not just counted: they are
+                // what the regenerated brief delivers back to the agent.
                 let parked = issue.has_label(AWAITING_LABEL);
-                // The unparking reply is retained, not just counted: it is what the
-                // regenerated brief delivers back to the agent.
                 let mut feedback = Vec::new();
-                if parked {
+                let mut before_comments = Vec::new();
+                if gate.is_some() || parked {
                     let comments = self.client.list_issue_comments(&repo, issue.number)?;
-                    feedback = new_human_comments(&comments, me);
-                    if feedback.is_empty() {
+                    let (fires, replies) = tail_decision(&comments, me, gate.as_ref());
+                    if !fires {
                         continue;
                     }
+                    feedback = replies;
+                    before_comments = comments.iter().map(|c| c.id).collect();
                 }
                 if claim_issue(&*self.client, &repo, issue.number, me)? {
                     // Re-claim of a parked issue: drop the awaiting-reply marker so
@@ -351,6 +412,7 @@ impl GiteaIssueTrigger {
                         title: issue.title,
                         body: issue.body,
                         feedback,
+                        before_comments,
                     }));
                 }
                 // Lost the race for this issue; try the next one.
@@ -451,8 +513,46 @@ impl GiteaIssueTrigger {
                 self.apply(&unit.repo, unit.number, &self.on_needs_input, me, &facts);
             }
         }
+        // Last, after the terminal lifecycle: a `comment` action there counts as afkd
+        // speaking, so a configured on_done/on_fail/on_needs_input comment suppresses
+        // the backstop (afkd *is* then the last speaker).
+        if self.discuss_with.is_some() {
+            self.post_backstop_if_silent(unit, me, outcome, &facts);
+        }
         // A clean run or a park did work (re-poll now); an exhausted failure did not.
         matches!(outcome, Outcome::Clean | Outcome::NeedsInput)
+    }
+
+    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
+    /// Re-read the issue's comments (the "after") and compare against the claim-time
+    /// snapshot (the "before"): if no comment authored by afkd is new, the agent said
+    /// nothing, so post one backstop comment to reclaim last-speaker — without it a
+    /// silent turn leaves the human's reply newest and the issue re-fires every poll.
+    /// The diff keys on comment **id + author**, never a timestamp, so a lifecycle
+    /// comment afkd posted counts as speaking and a human straggler that landed during
+    /// the run does not. If the after-read fails, post anyway: a rare redundant comment
+    /// beats risking the re-fire loop.
+    fn post_backstop_if_silent(&self, unit: &Unit, me: &str, outcome: Outcome, facts: &RunFacts) {
+        let spoke = match self.client.list_issue_comments(&unit.repo, unit.number) {
+            Ok(after) => {
+                let before: HashSet<u64> = unit.before_comments.iter().copied().collect();
+                after
+                    .iter()
+                    .any(|c| c.user.login == me && !before.contains(&c.id))
+            }
+            Err(e) => {
+                self.log_err(&e);
+                false
+            }
+        };
+        if !spoke {
+            if let Err(e) =
+                self.client
+                    .post_comment(&unit.repo, unit.number, &backstop_text(outcome, facts))
+            {
+                self.log_err(&e);
+            }
+        }
     }
 
     /// Run up to `max_attempts` attempts, stopping on the first terminal outcome
@@ -606,6 +706,49 @@ impl Trigger for GiteaIssueTrigger {
 
     fn fire(&self) {
         self.gate.request();
+    }
+}
+
+/// The tail decision for one candidate issue: whether it fires, and the replies to
+/// retain for the brief — computed together so the fire rule and the delivered
+/// delta cannot drift apart.
+///
+/// `gate` `None` is the awaiting-reply re-arm path: today's rule, fire iff a human
+/// replied newer than the bot's last word. `Some` is `discuss_with`: the boundary is
+/// afkd's own last comment (keyed on **author**, so any comment afkd wrote bounds
+/// it), and on **first sight** — afkd never commented — the issue fires
+/// unconditionally, because the assignment or the source label *is* the opt-in, even
+/// if the only comment so far is from a disallowed author. Once afkd has spoken it
+/// fires iff some comment after that boundary is from an allowed, non-self author.
+/// The **whole tail** is scanned, not just the newest comment, so a disallowed author
+/// commenting after an allowed one cannot mask the still-unanswered allowed one.
+fn tail_decision(
+    comments: &[IssueComment],
+    me: &str,
+    gate: Option<&DiscussGate>,
+) -> (bool, Vec<FeedbackItem>) {
+    let replies = new_reply_comments(comments, me, |login| gate.is_none_or(|g| g.allows(login)));
+    let fires = match gate {
+        Some(_) => comment_watermark(comments, me).is_none() || !replies.is_empty(),
+        None => !replies.is_empty(),
+    };
+    (fires, replies)
+}
+
+/// The backstop comment posted at the end of a silent `discuss_with` turn. It
+/// carries no marker: afkd posts it, so it is author=self, which is what the tail
+/// boundary and the feedback delta key on — it counts as afkd speaking and is never
+/// fed back as a human reply. Each outcome states what happened: a clean turn that
+/// added nothing, a park that asked nothing, or a run that did not finish (with the
+/// last attempt's fault reason when it carries one).
+fn backstop_text(outcome: Outcome, facts: &RunFacts) -> String {
+    match outcome {
+        Outcome::Clean => "reviewed, nothing to add".to_string(),
+        Outcome::NeedsInput => "awaiting a human reply".to_string(),
+        Outcome::Failed => match &facts.outcome {
+            Signal::Fault(reason) => format!("run did not complete: {reason}"),
+            _ => "run did not complete".to_string(),
+        },
     }
 }
 
@@ -822,6 +965,7 @@ mod tests {
             on_done,
             on_fail,
             on_needs_input: Vec::new(),
+            discuss_with: None,
         }
     }
 
@@ -884,6 +1028,7 @@ mod tests {
             title: "T".into(),
             body: "B".into(),
             feedback: Vec::new(),
+            before_comments: Vec::new(),
         }
     }
 
@@ -1430,6 +1575,322 @@ mod tests {
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
     }
 
+    // --- The `discuss_with` tail gate (the grooming loop) ---
+
+    /// The base config with the tail gate set, and the claim's own label add as
+    /// `on_claim` so a claim is visible in the recorded actions.
+    fn discuss_cfg(dw: DiscussWith) -> GiteaConfig {
+        GiteaConfig {
+            discuss_with: Some(dw),
+            ..cfg("acme/widgets", 1, vec![], vec![], vec![])
+        }
+    }
+
+    /// A real reply: multi-line, non-ASCII, and carrying an indented code block —
+    /// what the retained delta actually renders into the brief.
+    const REPLY: &str = "Exponential, please — see §4 of the RFC 🙏\n\n    max_backoff = 30\n";
+
+    /// The bot's own last word, the tail boundary every re-fire is measured from.
+    const ASKED: &str = "Which backoff should I use?";
+
+    #[test]
+    fn discuss_with_fires_on_first_sight() {
+        // afkd has never commented, so assignment IS the opt-in: the issue fires
+        // unconditionally — with no comments at all…
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client.add_issue_assigned(
+            1,
+            "Retry storm on token expiry",
+            "It retries forever.",
+            &[],
+            &["me"],
+        );
+        let unit = h.trigger.poll("me").expect("first sight fires");
+        assert_eq!(unit.number, 1);
+        assert!(unit.feedback.is_empty(), "no comments, no delta");
+
+        // …and even when the only comment so far is from an author the allow-list
+        // does not accept (the allow-list gates re-firing, not first sight).
+        let h = Harness::new(discuss_cfg(DiscussWith::Logins(vec!["alice".into()])), "me");
+        h.client
+            .add_issue_assigned(2, "Flag is misspelled", "", &[], &["me"]);
+        h.client.add_comment_body(2, 20, "mallory", "bump", 100);
+        let unit = h.trigger.poll("me").expect("first sight fires regardless");
+        assert_eq!(unit.number, 2);
+        assert!(
+            unit.feedback.is_empty(),
+            "the disallowed author is not briefed either: {:?}",
+            unit.feedback
+        );
+    }
+
+    #[test]
+    fn discuss_with_does_not_refire_when_the_bot_spoke_last() {
+        // An assigned, NOT parked issue whose last word is the bot's. The ungated path
+        // re-claims it every poll and the bot answers itself.
+        let seed = |h: &Harness| {
+            h.client.add_issue_assigned(
+                1,
+                "Retry storm on token expiry",
+                "It retries forever.",
+                &[],
+                &["me"],
+            );
+            h.client.add_comment_body(1, 10, "álvaro", "Any idea?", 100);
+            h.client.add_comment_body(1, 11, "me", ASKED, 200);
+        };
+
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        seed(&h);
+        assert!(
+            h.trigger.poll("me").is_none(),
+            "afkd had the last word — it must not answer itself"
+        );
+
+        // The contrast: the same fixture with the gate unset is claimed on the spot, no
+        // last-speaker test at all.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        seed(&h);
+        assert!(h.trigger.poll("me").is_some(), "unset = today's behaviour");
+    }
+
+    #[test]
+    fn discuss_with_refires_on_an_allowed_reply() {
+        // afkd asked; an allowed author answered after it. The issue re-fires, and
+        // the answer — not a re-derivation of the question — is what the brief gets.
+        let h = Harness::new(discuss_cfg(DiscussWith::Logins(vec!["alice".into()])), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "me", ASKED, 100);
+        h.client.add_comment_body(1, 11, "alice", REPLY, 200);
+
+        let unit = h.trigger.poll("me").expect("the allowed reply re-fires it");
+        assert_eq!(
+            unit.feedback,
+            vec![FeedbackItem {
+                author: "alice".into(),
+                body: REPLY.into(),
+            }]
+        );
+        // The claim landed, and afkd's own question is never fed back as new input.
+        assert!(h.client.has_label(1, "afkd/claimed"));
+    }
+
+    #[test]
+    fn discuss_with_ignores_a_disallowed_reply() {
+        // A reply from outside the allow-list is not an answer: the issue stays quiet.
+        let h = Harness::new(discuss_cfg(DiscussWith::Logins(vec!["alice".into()])), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "me", ASKED, 100);
+        h.client.add_comment_body(1, 11, "mallory", REPLY, 200);
+
+        assert!(h.trigger.poll("me").is_none());
+        assert!(
+            !h.client.has_label(1, "afkd/claimed"),
+            "nothing was claimed"
+        );
+    }
+
+    #[test]
+    fn discuss_with_scans_the_whole_tail() {
+        // The WHOLE tail is scanned, not just the newest comment: a disallowed
+        // author commenting after an allowed one cannot mask the still-unanswered
+        // allowed one — and only the allowed reply reaches the brief.
+        let h = Harness::new(discuss_cfg(DiscussWith::Logins(vec!["alice".into()])), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "me", ASKED, 100);
+        h.client.add_comment_body(1, 11, "alice", REPLY, 200);
+        h.client
+            .add_comment_body(1, 12, "mallory", "+1 (drive-by)", 300);
+
+        let unit = h
+            .trigger
+            .poll("me")
+            .expect("the buried allowed reply fires");
+        assert_eq!(
+            unit.feedback,
+            vec![FeedbackItem {
+                author: "alice".into(),
+                body: REPLY.into(),
+            }],
+            "the allow-list filters the delta, not only the fire decision"
+        );
+    }
+
+    #[test]
+    fn discuss_with_never_allows_the_bot_itself() {
+        // Self is struck from the allow-list however it is named, so naming the bot
+        // allows nobody — afkd must not answer itself. Its own comment is the tail
+        // boundary, never a reply on it.
+        let h = Harness::new(
+            discuss_cfg(DiscussWith::Logins(vec!["me".into(), "alice".into()])),
+            "me",
+        );
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "me", ASKED, 100);
+        h.client
+            .add_comment_body(1, 11, "me", "…still thinking about it.", 200);
+
+        assert!(h.trigger.poll("me").is_none(), "`me` allows nobody");
+
+        // The other named login still counts.
+        h.client.add_comment_body(1, 12, "alice", REPLY, 300);
+        assert!(h.trigger.poll("me").is_some());
+    }
+
+    #[test]
+    fn discuss_with_still_clears_the_awaiting_label_on_reclaim() {
+        // The park mechanism is untouched by the gate: a parked issue whose question
+        // an allowed author answered is re-claimed AND un-parked, so the awaiting
+        // marker never survives into the next round.
+        let h = Harness::new(discuss_cfg(DiscussWith::Logins(vec!["alice".into()])), "me");
+        h.client.add_issue(
+            1,
+            "Retry storm",
+            "It retries forever.",
+            &["afkd/ready", "afkd/awaiting-reply"],
+        );
+        h.client.add_comment_body(1, 10, "me", ASKED, 100);
+        h.client.add_comment_body(1, 11, "alice", REPLY, 200);
+
+        h.trigger.poll("me").expect("re-claimed");
+        assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
+        assert!(h.client.has_label(1, "afkd/claimed"));
+    }
+
+    #[test]
+    fn an_unset_discuss_with_reads_no_comments() {
+        // The default path's forge traffic is pinned: with the gate unset, a
+        // non-parked candidate is claimed without a single comment read.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client
+            .add_issue_assigned(1, "Fix the flag", "It is spelled wrong.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "alice", REPLY, 100);
+
+        assert!(h.trigger.poll("me").is_some());
+        assert_eq!(
+            h.client.comment_reads(),
+            0,
+            "the default path reads nothing"
+        );
+
+        // Not a vacuous counter: the awaiting-reply re-arm path still costs one read.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(
+            2,
+            "Fix the flag",
+            "It is spelled wrong.",
+            &["afkd/awaiting-reply"],
+        );
+        h.client.add_comment_body(2, 20, "alice", REPLY, 100);
+
+        assert!(h.trigger.poll("me").is_some());
+        assert_eq!(h.client.comment_reads(), 1);
+    }
+
+    // --- The backstop: every gated turn ends with afkd as the last speaker ---
+
+    /// The comment bodies posted on `index`, in order.
+    fn comments_posted(h: &Harness, index: u64) -> Vec<String> {
+        h.client
+            .actions()
+            .iter()
+            .filter_map(|a| match a {
+                Action::Comment { index: i, body } if *i == index => Some(body.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_silent_turn_posts_exactly_one_backstop() {
+        // A turn where the agent posts nothing would leave the human's reply newest
+        // and re-fire every poll. One terse backstop reclaims last-speaker.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+
+        let unit = h.trigger.poll("me").expect("claimed");
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            "me",
+        );
+
+        assert_eq!(comments_posted(&h, 1), vec!["reviewed, nothing to add"]);
+        // And the issue is quiet on the next poll: afkd now has the last word.
+        assert!(h.trigger.poll("me").is_none());
+    }
+
+    #[test]
+    fn a_speaking_turn_posts_no_backstop() {
+        // The diff really keys on a NEW self-authored comment: a lifecycle `comment`
+        // is afkd speaking, so the backstop stands down and the turn posts once.
+        let config = GiteaConfig {
+            on_done: vec![LifecycleAction::Comment("Fixed in @{run:duration}.".into())],
+            ..discuss_cfg(DiscussWith::Anyone)
+        };
+        let h = Harness::new(config, "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+
+        let unit = h.trigger.poll("me").expect("claimed");
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            "me",
+        );
+
+        assert_eq!(comments_posted(&h, 1), vec!["Fixed in 0ms."]);
+    }
+
+    #[test]
+    fn a_silent_park_posts_a_backstop() {
+        // A park that asked nothing must still leave afkd as the last speaker, or the
+        // awaiting issue re-fires every poll. The park itself is unchanged.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+
+        let unit = h.trigger.poll("me").expect("claimed");
+        h.trigger
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit, "me");
+
+        assert!(h.client.has_label(1, "afkd/awaiting-reply"), "still parked");
+        assert_eq!(comments_posted(&h, 1), vec!["awaiting a human reply"]);
+    }
+
+    #[test]
+    fn an_exhausted_turn_backstops_with_the_fault_reason() {
+        // A failing turn is the loop the gate exists to stop: without a last word the
+        // issue re-fires forever. The backstop states why the run did not finish.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+
+        let unit = h.trigger.poll("me").expect("claimed");
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
+            &StopToken::new(),
+            &unit,
+            "me",
+        );
+
+        assert_eq!(
+            comments_posted(&h, 1),
+            vec!["run did not complete: cargo test: 3 failed"]
+        );
+    }
+
     // --- Unit panic is swallowed + diagnosed, the serial loop survives ---
 
     #[test]
@@ -1815,6 +2276,7 @@ mod tests {
             title: "Just a title".into(),
             body: "   ".into(),
             feedback: Vec::new(),
+            before_comments: Vec::new(),
         };
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &bare, 1);

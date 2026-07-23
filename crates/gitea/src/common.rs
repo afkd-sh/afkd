@@ -208,17 +208,30 @@ pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<S
         .max()
 }
 
-/// The human comments newer than the bot's last word, **oldest-first** and each
-/// carrying its author — the signal that a parked issue's question has been
-/// answered and it may be re-claimed (non-empty), *and* the answer itself, so the
-/// regenerated brief can show the agent what it parked on rather than making it
-/// re-derive it. Mirrors the PR trigger's `pr_feedback_delta` over issue comments
-/// only (no reviews).
-pub(crate) fn new_human_comments(comments: &[IssueComment], me: &str) -> Vec<FeedbackItem> {
+/// The comments newer than the bot's last word whose author `allows` accepts,
+/// **oldest-first** and each carrying its author — the signal that a parked issue's
+/// question has been answered and it may be re-claimed (non-empty), *and* the answer
+/// itself, so the regenerated brief can show the agent what it parked on rather than
+/// making it re-derive it. Mirrors the PR trigger's `pr_feedback_delta` over issue
+/// comments only (no reviews).
+///
+/// `allows` is the `discuss_with` allow-list (`|_| true` on the awaiting-reply
+/// re-arm path, which takes any author). It filters the retained delta, not only the
+/// fire decision, so the brief cannot name an author the gate did not count as a
+/// reply.
+pub(crate) fn new_reply_comments(
+    comments: &[IssueComment],
+    me: &str,
+    allows: impl Fn(&str) -> bool,
+) -> Vec<FeedbackItem> {
     let watermark = comment_watermark(comments, me);
     let mut items: Vec<&IssueComment> = comments
         .iter()
-        .filter(|c| c.user.login != me && watermark.is_none_or(|w| c.updated_at > w))
+        .filter(|c| {
+            c.user.login != me
+                && watermark.is_none_or(|w| c.updated_at > w)
+                && allows(&c.user.login)
+        })
         .collect();
     items.sort_by_key(|c| c.updated_at);
     items
@@ -491,6 +504,12 @@ mod tests {
         assert_eq!(comment_watermark(&[comment(1, "human", 100)], "me"), None);
     }
 
+    /// The delta with no allow-list — the awaiting-reply re-arm path, which takes
+    /// any author.
+    fn new_human_comments(comments: &[IssueComment], me: &str) -> Vec<FeedbackItem> {
+        new_reply_comments(comments, me, |_| true)
+    }
+
     #[test]
     fn new_human_comment_only_when_one_postdates_the_bots_last_word() {
         // Human spoke after the bot's question → answered, re-claimable.
@@ -506,6 +525,31 @@ mod tests {
         assert!(!new_human_comments(&[comment(1, "human", 100)], "me").is_empty());
         // Silence is not an answer.
         assert!(new_human_comments(&[comment(1, "me", 100)], "me").is_empty());
+    }
+
+    /// The allow-list filters the retained delta, not only the fire decision: a
+    /// disallowed author's reply in the tail is neither counted nor briefed, and a
+    /// disallowed comment landing *after* an allowed one does not mask it.
+    #[test]
+    fn new_reply_comments_drop_a_disallowed_author() {
+        let comments = [
+            comment(1, "me", 100),
+            comment(2, "alice", 200),
+            comment(3, "mallory", 300),
+        ];
+        let delta = new_reply_comments(&comments, "me", |l| l == "alice");
+        assert_eq!(
+            delta,
+            vec![FeedbackItem {
+                author: "alice".into(),
+                body: "comment 2".into(),
+            }],
+            "only the allowed author's reply is retained"
+        );
+        assert!(
+            new_reply_comments(&comments, "me", |l| l == "bob").is_empty(),
+            "nobody allowed in the tail is an empty delta"
+        );
     }
 
     /// The delta the bool never carried: who answered and what they said, in

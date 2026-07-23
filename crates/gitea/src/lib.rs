@@ -37,7 +37,8 @@ pub use client::{
     Gitea, GiteaClient, GiteaError, Issue, IssueComment, Label, PullRequest, Repo, Review, User,
 };
 pub use settings::{
-    issue_config, pr_review_config, settings_keys, GiteaConfig, LifecycleAction, DURATION_KEYS,
+    issue_config, pr_review_config, settings_keys, DiscussWith, GiteaConfig, LifecycleAction,
+    DURATION_KEYS,
 };
 pub use trigger_issue::GiteaIssueTrigger;
 pub use trigger_pr::GiteaPrReviewTrigger;

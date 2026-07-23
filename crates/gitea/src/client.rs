@@ -961,12 +961,22 @@ mod mock {
         comments: Mutex<HashMap<u64, Vec<IssueComment>>>,
         reviews: Mutex<HashMap<u64, Vec<Review>>>,
         actions: Mutex<Vec<Action>>,
+        /// How many `list_issue_comments` calls were attempted — the seam a test
+        /// reads to pin the default claim path's comment traffic at zero.
+        comment_reads: Mutex<u32>,
         fail_stage: Mutex<Option<&'static str>>,
         panic_stage: Mutex<Option<&'static str>>,
+        /// How many comments have been posted through `post_comment`, so each gets a
+        /// distinct id and a strictly newer timestamp than any seeded one.
+        posted: Mutex<u64>,
         /// When set, the next `patch_assignees` lands but is immediately overwritten
         /// by this rival login (the concurrent-claim race).
         rival_on_patch: Mutex<Option<String>>,
     }
+
+    /// The id/timestamp base a `post_comment` mints from: far above the small ids and
+    /// epoch-relative seconds tests seed, so a posted comment is always the newest.
+    const POSTED_ID_BASE: u64 = 1_000_000;
 
     impl MockClient {
         /// A fresh forge whose authenticated user is `me`.
@@ -1100,6 +1110,11 @@ mod mock {
         /// The recorded mutations, in order.
         pub fn actions(&self) -> Vec<Action> {
             lock(&self.actions).clone()
+        }
+
+        /// How many comment reads the driver attempted (see `comment_reads`).
+        pub(crate) fn comment_reads(&self) -> u32 {
+            *lock(&self.comment_reads)
         }
 
         /// The current assignees on an issue/PR (for assertions).
@@ -1284,6 +1299,9 @@ mod mock {
             _repo: &Repo,
             index: u64,
         ) -> Result<Vec<IssueComment>, GiteaError> {
+            // Counted before the guard: an attempted read is traffic even when the
+            // stage is failed.
+            *lock(&self.comment_reads) += 1;
             self.guard("list comments")?;
             Ok(lock(&self.comments)
                 .get(&index)
@@ -1293,6 +1311,24 @@ mod mock {
 
         fn post_comment(&self, _repo: &Repo, index: u64, text: &str) -> Result<(), GiteaError> {
             self.guard("post comment")?;
+            // A posted comment joins the thread, authored by the authenticated user
+            // and newest — as the forge does. A later read must see it, or the
+            // last-speaker logic could never observe afkd's own word.
+            let me = lock(&self.me).clone();
+            let n = {
+                let mut posted = lock(&self.posted);
+                *posted += 1;
+                *posted
+            };
+            lock(&self.comments)
+                .entry(index)
+                .or_default()
+                .push(IssueComment {
+                    id: POSTED_ID_BASE + n,
+                    body: text.to_string(),
+                    user: User { login: me },
+                    updated_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
+                });
             lock(&self.actions).push(Action::Comment {
                 index,
                 body: text.to_string(),

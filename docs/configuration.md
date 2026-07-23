@@ -711,6 +711,7 @@ signal suffices.
 | `org`           | `"<org>"`         | every repository of an org; **exactly one** of `repo`/`org` |
 | `token`         | `"<token>"`       | personal access token                              |
 | `source_label`  | `"<label>"`       | optional label gate; alternative to assigning bot  |
+| `discuss_with`  | `anyone \| <login>…` | claim an issue on first sight (afkd never commented) or when an allowed author comments after afkd last did; default unset (today's behavior) |
 | `max_attempts`  | `<n>`             | retries per issue; default `1`                      |
 | `poll_interval` | `<duration>`      | default `30s` (note: *not* trello's `10s`); a range jitters (see [Durations](#durations)) |
 | `on_claim`       | `{ <actions> }`   | issue-lifecycle actions when work starts           |
@@ -788,6 +789,32 @@ it. One requirement remains:
   The `fail` aborts the run; the trigger reclassifies that fault into the park. A
   single-step workflow (the ask is the last thing) needs no guard — the run simply
   ends.
+
+**Grooming.** Without `discuss_with`, an issue that stays assigned to the bot (or
+keeps its `source_label`) is a candidate on **every** poll — so a run that finished
+cleanly re-fires, and the bot ends up answering itself. `discuss_with` is the reply
+gate that stops that. With it set, an issue is claimed on **first sight** — afkd has
+never commented on it, so a freshly-assigned issue with a description and **no
+comments** is picked up on the next poll (assignment is the opt-in) — or, once afkd
+has spoken, when its **tail** (the comments posted after afkd's own last comment)
+carries a comment from an allowed author. `discuss_with anyone` allows any author but
+the bot itself; `discuss_with alice bob` allows only those Gitea logins (the bot's own
+login is struck from the list however it is written, so it can never answer itself);
+on first sight the allow-list does not apply. The tail boundary is decided by comment
+**author**, not marker text, so any comment posted as the bot bounds it, and the whole
+tail is scanned — a drive-by comment from a disallowed author cannot mask a
+still-unanswered allowed one. The retained replies are what the regenerated brief
+hands the agent, filtered by the same allow-list.
+
+Every gated turn ends with afkd as the last speaker: if the agent posts nothing, the
+trigger posts one terse backstop comment (`reviewed, nothing to add`, `awaiting a
+human reply`, or `run did not complete: …`) so the issue does not re-fire on the next
+poll. A `comment` in `on_done`/`on_fail`/`on_needs_input` counts as afkd speaking and
+suppresses it. Omitting the key leaves the claim path unchanged — no comments are read
+at all outside the `afkd/awaiting-reply` re-arm above; `anyone` is an explicit value,
+not the same as omitting it. `discuss_with` is an **issue-trigger** key:
+`gitea_pr_review` rejects it, because a review loop already re-fires off its own
+feedback watermark.
 
 ### `gitea_pr_review` (pull-request review)
 

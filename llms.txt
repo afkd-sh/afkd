@@ -891,10 +891,30 @@ only `gitea` has `org`.
 | Key            | `gitea` / `github` / `gitlab` | `gitea_pr_review` / `github_pr_review` / `gitlab_mr_review` |
 |----------------|-------------------------------|-------------------------------------------------------------|
 | `source_label` | optional label gate           | **rejected** — not a key here                               |
+| `discuss_with` | `gitea` only: the comment-tail gate | **rejected** — not a key here                         |
 | `author_me`    | **rejected** — not a key here | optional flag: only the bot's own PRs/MRs                   |
 
 `on_needs_input` is a fourth lifecycle block that **only `gitea` has**. It is
-rejected by every other trigger, including `gitea_pr_review`.
+rejected by every other trigger, including `gitea_pr_review`. `discuss_with` is
+likewise `gitea`-issue-only: `github`, `gitlab`, and all three review kinds reject
+it.
+
+**`gitea`'s `discuss_with` reply gate.** Without it, an issue that stays assigned to
+the bot is a candidate on *every* poll, so a finished run re-fires and the bot answers
+itself. `discuss_with` gates on the issue's **comment tail** instead. On **first
+sight** — afkd has never commented — the issue is eligible unconditionally:
+assignment is the opt-in, so a freshly-assigned issue with no comments at all, or with
+only a disallowed author's, is claimed on the next poll. **Once afkd has spoken**, its
+own last comment is the boundary and the issue is eligible only when a comment posted
+*after* it is from an allowed, non-self author; the whole tail is scanned, so a
+drive-by comment cannot mask an unanswered allowed one. The sole reserved operand
+`anyone` accepts any author but afkd itself; otherwise it takes a list of Gitea logins
+(`discuss_with alice bob`) — these are plain logins, not trello's member refs, and
+there is no `self` operand: afkd's own login is struck from the list however it is
+written. Those same allowed replies are what the regenerated task brief hands the
+agent. Every gated turn ends with afkd as the last speaker: if the agent posts
+nothing, the trigger posts one terse backstop comment, which a `comment` in
+`on_done`/`on_fail`/`on_needs_input` suppresses.
 
 **Forge lifecycle actions are mostly not trello's.** All six forge triggers take
 the same six, and — apart from `comment` — they share no spelling with the trello
@@ -920,6 +940,7 @@ service gitea_issues {
     repo         "acme/widgets"
     token        "REPLACE_ME"
     source_label "afkd/ready"
+    discuss_with anyone
 
     on_claim       { assign_me; label_add "afkd/working" }
     on_done        { label_remove "afkd/working"; close }

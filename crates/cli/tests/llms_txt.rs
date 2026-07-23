@@ -212,8 +212,9 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // `ALLOWED_PR_KEYS`/`ALLOWED_MR_KEYS`, and the (identical) `LIFECYCLE_KEYS`.
     // The three vendors' target keys differ — `base_url`+`repo`|`org` (gitea),
     // `host`+`repo` (github), `base_url`+`project` (gitlab) — and `source_label`
-    // is issue-only while `author_me` is review-only; `on_needs_input` is gitea's
-    // alone. The doc must make all three asymmetries explicit.
+    // is issue-only while `author_me` is review-only; `on_needs_input` and
+    // `discuss_with` are gitea's alone (and `discuss_with` is issue-only even there —
+    // `gitea_pr_review` rejects it). The doc must make all four asymmetries explicit.
     (
         "gitea|github|gitlab/settings.rs: trigger + lifecycle keys",
         &[
@@ -224,6 +225,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "project",
             "token",
             "source_label",
+            "discuss_with",
             "author_me",
             "max_attempts",
             "poll_interval",
