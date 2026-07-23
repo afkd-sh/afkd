@@ -416,7 +416,16 @@ pub(crate) const FORCE_ABANDON_REASON: &str =
 /// the recipe and the state into one entry removes the keep-two-name-keyed-maps-in-sync
 /// hazard (m6): a single `HashMap<String, Service>` is the one source of truth.
 struct Service {
+    /// The generation the armed thread is **actually driving** — and therefore the
+    /// [`FireGate`](crate::fire::FireGate) its drive loop is parked on. Never swapped
+    /// under a live thread, so a [`Fire`](ServiceControl::Fire) can only ever address the
+    /// gate someone is waiting on.
     spec: Arc<RetainedSpec>,
+    /// The next recipe, built and parked **beside** the live one by a
+    /// [`Restage`](ServiceControl::Restage) (ADR-0028 cold reload) rather than over it.
+    /// Inert until the next [`rearm`] consumes it — that arm is the single adoption
+    /// point, so a staged recipe's `init` never runs before the operator's `Restart`.
+    staged: Option<Arc<RetainedSpec>>,
     state: ServiceState,
 }
 
@@ -627,7 +636,14 @@ fn arm_all(
             spec.report.service_paused(true);
             ServiceState::Stopped
         };
-        table.insert(name, Service { spec, state });
+        table.insert(
+            name,
+            Service {
+                spec,
+                staged: None,
+                state,
+            },
+        );
     }
     table
 }
@@ -1053,15 +1069,24 @@ fn resolve_acks(acks: Vec<AckSender>, outcome: LifecycleOutcome) {
     }
 }
 
-/// Re-arm `service` from its retained spec: report the un-pause first (the badge leaves
-/// `stop`), then spawn a fresh thread with a fresh stop, which re-runs `init` and arms the
-/// trigger (emitting `service_armed` on a successful init, ADR-0026).
+/// Re-arm `service` from its retained spec: **adopt** a staged recipe if one is parked,
+/// report the un-pause (the badge leaves `stop`), then spawn a fresh thread with a fresh
+/// stop, which re-runs `init` and arms the trigger (emitting `service_armed` on a
+/// successful init, ADR-0026).
 ///
 /// Shared by the [`Start`](ServiceControl::Start) arm, a [`Restart`](ServiceControl::Restart)
 /// landing on an already-`Stopped` service, and the `Restarting` settle in [`finish_stop`],
 /// so all three arm identically. Note a `Restart` therefore emits `paused(false)` then
 /// `armed` and **never** `paused(true)`: it never parks, so a front-end sees no stop flicker.
+///
+/// This is also the **one** ADR-0028 adoption point: a [`Restage`](ServiceControl::Restage)
+/// only parks the new recipe in `staged`, so the live `spec` (and the gate its thread is
+/// parked on) survives until an arm swaps it here — never before, which is what keeps a
+/// staged recipe's `init` waiting for the operator's `Restart`.
 fn rearm(service: &mut Service) {
+    if let Some(next) = service.staged.take() {
+        service.spec = next;
+    }
     service.spec.report.service_paused(false);
     let (handle, stop) = service.spec.arm();
     service.state = ServiceState::Running { stop, handle };
@@ -1104,8 +1129,9 @@ fn spawn_join_notifier(
 /// - `Start { name, recipe }`: only from a fully `Stopped` state, re-arm on a fresh
 ///   thread with a fresh stop (which re-runs `init`, ADR-0026 decision). With
 ///   `recipe: Some(_)` the retained spec is **replaced** by the supplied recipe before
-///   arming (ADR-0028 cold reload — a reloaded service arms onto the current config);
-///   with `None` it re-arms from the retained spec (today's behaviour). A `Start` on a
+///   arming — discarding any staged one, which is necessarily older (ADR-0028 cold reload
+///   — a reloaded service arms onto the current config); with `None` it arms from the
+///   staged spec if one is parked, else from the retained one. A `Start` on a
 ///   `Running`, still-`Stopping`, or unknown service is a no-op — guarding against a
 ///   double-spawn and against racing a thread whose `cleanup` has not yet finished.
 /// - `Fire { name }`: route an operator fire signal to a `Running` service's retained
@@ -1129,11 +1155,11 @@ fn spawn_join_notifier(
 /// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
 ///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
 ///   that name already exists (defensive).
-/// - `Restage { name, recipe }`: replace an existing service's retained spec in place with
-///   `recipe`, leaving its live `state` untouched (ADR-0028 cold reload — a changed running
-///   service is *staged*, not bounced). The running thread holds its own arm-time clones, so
-///   swapping the retained spec is safe; the next `Restart` re-arms from the staged spec. A
-///   no-op on an unknown name.
+/// - `Restage { name, recipe }`: park `recipe` **beside** an existing service's retained
+///   spec, leaving both the live spec and the live `state` untouched (ADR-0028 cold reload —
+///   a changed running service is *staged*, not bounced). The running thread keeps driving
+///   the old recipe **and its live fire gate**, so an operator `Fire` still lands while
+///   staged; the next re-arm ([`rearm`]) adopts the staged spec. A no-op on an unknown name.
 ///
 /// **Every request acks** (ADR-0052 §5a). Not one dispatch *decision* above changes; each
 /// arm additionally resolves the request's completion handle — immediately for a guard
@@ -1291,6 +1317,9 @@ fn dispatch_control(
             // The fire never touches lifecycle state — it just wakes the blocked drive.
             // `Completed` means **delivered** to the gate, not that the forced run
             // finished (ADR-0052 §5a: `wait` on a trigger is a weak barrier).
+            // `spec` always names the generation the thread is driving (a `Restage` stages
+            // beside it, never over it), so the gate fired here is the one the drive loop is
+            // parked on — a staged service's `[t]` reaches it, no `Restart` in between.
             let outcome = match services.get(&name) {
                 Some(service) if matches!(service.state, ServiceState::Running { .. }) => {
                     service.spec.trigger.fire();
@@ -1396,9 +1425,12 @@ fn dispatch_control(
             // retained spec before arming (so a reloaded service arms onto the current
             // config); `None` re-arms from the retained spec (today's behaviour). The
             // replacement spec is built through the one `build_retained` home, so it is
-            // observer-wired identically to the first boot.
+            // observer-wired identically to the first boot. A supplied recipe is the newest
+            // generation, so it also discards any staged one — otherwise `rearm`'s adoption
+            // would immediately put the staler staged spec back over it.
             if let Some(recipe) = recipe {
                 service.spec = build_retained(*recipe, reporter, sender);
+                service.staged = None;
             }
             // `Completed` means **armed** — the fresh thread is spawned and its `init` has
             // begun — not that `init` finished (ADR-0052 §5a).
@@ -1418,6 +1450,7 @@ fn dispatch_control(
                     name,
                     Service {
                         spec,
+                        staged: None,
                         state: ServiceState::Stopped,
                     },
                 );
@@ -1426,13 +1459,17 @@ fn dispatch_control(
         }
         ServiceControl::Restage { name, recipe } => {
             // ADR-0028 cold reload: a changed **running** service keeps running on its old
-            // recipe; the new one is staged here so the operator's next `Restart` adopts it.
-            // Replace the retained spec in place (through the one `build_retained` home, so a
-            // restaged service is observer-wired identically to a boot/insert) and leave the
-            // live `state` alone — the running thread holds its own arm-time clones, so the
-            // swap never disturbs the in-flight fire. An unknown name is a defensive no-op.
+            // recipe; the new one is parked in `staged` (through the one `build_retained`
+            // home, so a restaged service is observer-wired identically to a boot/insert) so
+            // the next re-arm adopts it. Staging **beside** the live spec rather than over it
+            // is load-bearing: `build_retained` mints a fresh trigger, hence a fresh
+            // `FireGate`, and the running thread is parked on the *old* one — overwriting
+            // `spec` would leave an operator `Fire` requesting a gate nobody waits on, so the
+            // `[t]` would be silently dropped until a restart. The live `state` is untouched
+            // either way. A second stage overwrites the first (last writer wins), and an
+            // unknown name is a defensive no-op.
             if let Some(service) = services.get_mut(&name) {
-                service.spec = build_retained(*recipe, reporter, sender);
+                service.staged = Some(build_retained(*recipe, reporter, sender));
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
@@ -1677,6 +1714,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         handle.join().unwrap()
+    }
+
+    /// A `none`-triggered service over `runner`: it never self-fires, so every run it
+    /// records came from an operator [`Fire`](ServiceControl::Fire) routed through the real
+    /// [`NoneTrigger`]'s gate. The `[t]`-path sibling of [`service`]/[`parking_service`].
+    fn none_service(name: &str, runner: &Arc<CountingRunner>) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            trigger: Arc::new(NoneTrigger::new(base())),
+            runner: Arc::clone(runner) as Arc<dyn StepsRunner + Send + Sync>,
+            // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
+            // which the fire (or the shutdown) wakes at once.
+            clock: Arc::new(FakeClock::new(Vec::new())),
+            init: Vec::new(),
+            cleanup: Vec::new(),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+        }
     }
 
     /// Like [`service`] but its clock parks the [`Tick::Park`] worker on `switch`,
@@ -3012,25 +3070,10 @@ mod tests {
         // nothing (it has no live drive to wake). The trigger is a real NoneTrigger over a
         // real FireGate, so this exercises the whole gate → drive path.
         let runner = Arc::new(CountingRunner::new());
-        let svc = SupervisedService {
-            name: "svc".to_string(),
-            autostart: true,
-            trigger: Arc::new(NoneTrigger::new(base())),
-            runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
-            // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
-            // which the fire (or the shutdown) wakes at once.
-            clock: Arc::new(FakeClock::new(Vec::new())),
-            init: Vec::new(),
-            cleanup: Vec::new(),
-            lifecycle_base: base(),
-            host_requirements: Vec::new(),
-            sink: SupervisedService::stdio_sink(),
-            trace: SupervisedService::noop_trace(),
-        };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
-        let supervisor = Supervisor::new(vec![svc])
+        let supervisor = Supervisor::new(vec![none_service("svc", &runner)])
             .with_reporter(reporter)
             .with_control(Some(inbox));
 
@@ -3589,6 +3632,96 @@ mod tests {
         signals.release();
         let outcome = run.join().unwrap();
         assert_eq!(outcome, Shutdown::Graceful);
+    }
+
+    #[test]
+    fn fire_on_a_restaged_running_service_runs_its_live_recipe_once() {
+        // A `Restage` stages the new recipe BESIDE the live one, so the running thread keeps
+        // the fire gate it is parked on: an operator `[t]` on a staged running service forces
+        // one run of the recipe it is ACTUALLY driving (the old one), with no `Restart` in
+        // between. Pre-fix the restage swapped `spec`, so the fire requested the replacement's
+        // brand-new gate — which nobody waits on — and was silently dropped.
+        let staged_runner = Arc::new(CountingRunner::new());
+        let plain_runner = Arc::new(CountingRunner::new());
+        let replacement_runner = Arc::new(CountingRunner::new());
+        let replacement = none_service("afkd::discuss", &replacement_runner);
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![
+            none_service("afkd::discuss", &staged_runner),
+            none_service("afkd::triage", &plain_runner),
+        ])
+        .with_reporter(reporter)
+        .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:afkd::discuss");
+        wait_for(&events, "armed:afkd::triage");
+
+        // The reload's staging edge: the changed running service is staged, not bounced.
+        sender.send(ServiceControl::Restage {
+            name: "afkd::discuss".into(),
+            recipe: Box::new(replacement),
+        });
+
+        // `[t]` while staged: exactly one run lands, and it is the LIVE recipe's — the staged
+        // one stays inert until an adoption.
+        sender.send(ServiceControl::Fire {
+            name: "afkd::discuss".into(),
+        });
+        wait_for_runs(&staged_runner, 1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            staged_runner.runs(),
+            1,
+            "one Fire while staged forces exactly one run of the recipe on the thread"
+        );
+        assert_eq!(
+            replacement_runner.runs(),
+            0,
+            "the staged recipe stays inert: the fire drove the OLD recipe, not it"
+        );
+
+        // The unstaged sibling is unaffected — the restage leaked into nothing.
+        sender.send(ServiceControl::Fire {
+            name: "afkd::triage".into(),
+        });
+        wait_for_runs(&plain_runner, 1);
+        assert_eq!(
+            staged_runner.runs(),
+            1,
+            "a Fire for another service does not reach the staged one"
+        );
+
+        // The staged fire neither consumed nor invalidated the staging: the operator's
+        // `Restart` still adopts it, and the adopted generation's gate is then the live one.
+        sender.send(ServiceControl::Restart {
+            name: "afkd::discuss".into(),
+        });
+        wait_for_count(&events, "armed:afkd::discuss", 2);
+        sender.send(ServiceControl::Fire {
+            name: "afkd::discuss".into(),
+        });
+        wait_for_runs(&replacement_runner, 1);
+        assert_eq!(
+            staged_runner.runs(),
+            1,
+            "after adoption the fire drives the new recipe, not the retired one"
+        );
+
+        signals.release();
+        let outcome = run.join().unwrap();
+        assert_eq!(outcome, Shutdown::Graceful);
+        assert!(!groups.killed());
     }
 
     #[test]
@@ -5533,6 +5666,7 @@ mod tests {
             "lunchbox::develop".to_string(),
             Service {
                 spec,
+                staged: None,
                 state: ServiceState::Running { stop, handle },
             },
         );
@@ -5624,6 +5758,7 @@ mod tests {
             "lunchbox::develop".to_string(),
             Service {
                 spec,
+                staged: None,
                 state: ServiceState::Running { stop, handle },
             },
         );
@@ -5697,6 +5832,7 @@ mod tests {
             "svc".to_string(),
             Service {
                 spec,
+                staged: None,
                 state: ServiceState::Abandoned,
             },
         );

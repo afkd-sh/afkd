@@ -82,13 +82,21 @@ fn wait_for_further_fires(path: &std::path::Path, baseline: usize, fires: usize)
 /// applied" — and [`wait_for_further_fires`] then pins "long enough for an armed service to
 /// have fired", which is the half that makes the negative assertions bite.
 fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
+    wait_for_daemon_log(dir, &format!("added service `{name}` (parked"), 1)
+}
+
+/// Poll the daemon's **own** transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until `needle`
+/// has been recorded at least `count` times, returning whether it was inside the budget — a
+/// daemon-side barrier for the edges that leave no marker file (a staged reload, a re-arm).
+fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> bool {
     let log = dir.join(".afkd").join("daemon.log");
-    let needle = format!("added service `{name}` (parked");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         if std::fs::read_to_string(&log)
             .unwrap_or_default()
-            .contains(&needle)
+            .matches(needle)
+            .count()
+            >= count
         {
             return true;
         }
@@ -632,6 +640,143 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
     assert!(
         log.contains("Service `b` config changed; applied (takes effect on next start)"),
         "the non-running detail line says the change was applied, not staged for an `r`: {log}"
+    );
+}
+
+#[test]
+fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
+    // The live-daemon repro, end to end: after a reload **stages** a changed running
+    // service (ADR-0028 — it keeps its old recipe until an `r`/restart adopts the new one),
+    // the operator's `[t]` must still force a run. Before the fix the restage swapped the
+    // retained spec, so `Fire` requested the *replacement*'s brand-new gate while the drive
+    // loop stayed parked on the old one — the key looked live, the badge stayed `Idle`, and
+    // nothing ran until a restart.
+    //
+    // `trigger none` makes the fires countable: the service never runs on its own, so every
+    // line in `discuss.fires` is one `[t]`, tagged with the recipe generation that wrote it.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let fires = "discuss.fires";
+    let v1 = format!(
+        r#"service afkd::discuss {{
+             trigger none
+             run {{ run_cmd "echo v1 >> {fires}" }}
+           }}"#
+    );
+    let v2 = format!(
+        r#"service afkd::discuss {{
+             trigger none
+             run {{ run_cmd "echo v2 >> {fires}" }}
+           }}"#
+    );
+
+    let dir = dir_with_config(&v1);
+    let child = spawn_headless(dir.path(), &[]);
+    let fires_path = dir.path().join(fires);
+
+    assert!(
+        wait_for_daemon_log(dir.path(), "service afkd::discuss: armed", 1),
+        "the service must arm before the reload"
+    );
+
+    let socket = dir.path().join(".afkd").join("sock");
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds the control socket"
+    );
+    let stream = UnixStream::connect(&socket).expect("attach to the control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    writer
+        .write_all(b"{\"afkd\":\"hello\",\"proto\":1}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let mut welcome = String::new();
+    reader.read_line(&mut welcome).unwrap();
+    assert!(
+        welcome.contains(r#""afkd":"welcome""#),
+        "welcomed: {welcome}"
+    );
+
+    let fire = b"{\"type\":\"command\",\"command\":\"fire\",\"service\":\"afkd::discuss\"}\n";
+
+    // Baseline: `[t]` works on an unstaged service (the control of the experiment).
+    writer.write_all(fire).unwrap();
+    writer.flush().unwrap();
+    let fired_before = wait_for_further_fires(&fires_path, 0, 1);
+
+    // Stage a change onto the RUNNING service and sync on the daemon's own staging line —
+    // the reload leaves no marker of its own, and nothing must have been bounced.
+    write_sibling(dir.path(), "afkd.conf", &v2);
+    writer
+        .write_all(b"{\"type\":\"command\",\"command\":\"reload\"}\n")
+        .unwrap();
+    writer.flush().unwrap();
+    let staged = wait_for_daemon_log(
+        dir.path(),
+        "Service `afkd::discuss` config changed; staged (restart to adopt)",
+        1,
+    );
+
+    // THE REGRESSION: `[t]` while staged forces one run, no restart in between — and it is
+    // the recipe on the thread (v1) that runs, not the staged one.
+    writer.write_all(fire).unwrap();
+    writer.flush().unwrap();
+    let fired_while_staged = wait_for_further_fires(&fires_path, 1, 1);
+    let after_staged_fire = std::fs::read_to_string(&fires_path).unwrap_or_default();
+
+    // Adoption still works after a staged fire: `restart` re-arms onto v2, and the newly
+    // adopted generation's gate is then the live one.
+    writer
+        .write_all(
+            b"{\"type\":\"command\",\"command\":\"restart\",\"service\":\"afkd::discuss\"}\n",
+        )
+        .unwrap();
+    writer.flush().unwrap();
+    let readopted = wait_for_daemon_log(dir.path(), "service afkd::discuss: armed", 2);
+    writer.write_all(fire).unwrap();
+    writer.flush().unwrap();
+    let fired_after_adopt = wait_for_further_fires(&fires_path, 2, 1);
+    let final_fires = std::fs::read_to_string(&fires_path).unwrap_or_default();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(fired_before, "a fire on an unstaged service runs; {stderr}");
+    assert!(
+        staged,
+        "the reload must stage the changed running service; {stderr}"
+    );
+    assert!(
+        fired_while_staged,
+        "a fire on a STAGED running service must run once, with no restart; {stderr}"
+    );
+    assert_eq!(
+        after_staged_fire.lines().collect::<Vec<_>>(),
+        vec!["v1", "v1"],
+        "the staged fire drives the recipe on the thread, and the staged one stays inert"
+    );
+    assert!(
+        readopted,
+        "the restart must re-arm onto the staged recipe; {stderr}"
+    );
+    assert!(
+        fired_after_adopt,
+        "a fire after adoption must reach the newly armed generation's gate; {stderr}"
+    );
+    assert_eq!(
+        final_fires.lines().collect::<Vec<_>>(),
+        vec!["v1", "v1", "v2"],
+        "only the post-restart fire runs the adopted recipe"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon still drains cleanly on SIGINT"
     );
 }
 
