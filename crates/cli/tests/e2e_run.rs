@@ -229,14 +229,19 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
         r#"
         service worker {
           trigger interval { every 100ms }
-          run { sleep 3600s }
+          run { run_cmd "touch parked.marker"; sleep 3600s }
         }
         "#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // Let the first fire begin and park in the long sleep.
-    std::thread::sleep(Duration::from_millis(500));
+    // Wait until the fire has genuinely begun and parked in the long sleep (the marker is
+    // touched by the step just before it), so the single interrupt lands on a fire *in* the
+    // sleep — an on-disk barrier, not a blind timing sleep.
+    assert!(
+        wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10)),
+        "the fire began and parked in the long sleep"
+    );
 
     let start = Instant::now();
     signal_child(&child, libc::SIGINT);

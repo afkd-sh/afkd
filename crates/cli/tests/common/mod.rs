@@ -47,6 +47,7 @@
 
 pub(crate) mod loopback;
 
+use std::io::Read;
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -644,6 +645,128 @@ pub(crate) fn spawn_headless_with_env(
     arm_pdeathsig(&mut cmd);
     Daemon::new(cmd.spawn().expect("spawn afkd (headless)"))
 }
+
+/// A headless daemon whose **stderr is streamed** line-by-line into a shared buffer while
+/// it runs, so a test can block on an emitted **line** as an ordering barrier instead of a
+/// fixed sleep. Two orderings need this — neither leaves an on-disk sentinel to
+/// [`wait_for`]:
+///
+/// - **Handler installed.** The daemon prints `supervising N service(s)` only *after* its
+///   SIGINT/SIGTERM handler is installed; a test whose service never fires (so has no
+///   marker to wait on) blocks on that line before its first signal, so the signal is
+///   caught by the handler rather than taking SIGINT's default (terminate) disposition.
+/// - **Draining.** On the first interrupt the supervisor prints `Press interrupt again to
+///   force quit.`; a double-interrupt test blocks on it before the second signal, so the
+///   two arrive as *distinct* interrupt events — a fixed inter-signal gap only papers over
+///   the OS/`signal-hook` coalescing this barrier removes.
+///
+/// stdout stays piped and is folded back together with the streamed stderr at exit by
+/// [`reap`](StreamingDaemon::reap). The inner [`Daemon`] still guards the child on drop, so
+/// a panicking test before `reap` does not leak the daemon.
+pub(crate) struct StreamingDaemon {
+    child: Daemon,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl StreamingDaemon {
+    /// Send `signum` to the daemon (the [`signal_child`] shape, for a streaming spawn).
+    pub(crate) fn signal(&self, signum: libc::c_int) {
+        signal_child(&self.child, signum);
+    }
+
+    /// Block until the daemon's streamed stderr contains `needle`, up to `budget` — the
+    /// ordering barrier that replaces a fixed sequencing sleep. Returns whether it
+    /// appeared. The 20 ms cadence is only how often the shared buffer is re-inspected,
+    /// never a settle delay (the reader thread fills it independently).
+    pub(crate) fn wait_for_stderr_line(&self, needle: &str, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        loop {
+            if String::from_utf8_lossy(&self.stderr.lock().expect("stderr buffer")).contains(needle)
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Wait for the daemon to exit within `budget`, collecting its output — the
+    /// [`wait_or_kill`] shape for a streaming spawn. stderr was streamed out of the child
+    /// (so `wait_with_output` sees none), so the streamed bytes are folded back into the
+    /// returned [`Output`] and its callers' `stderr` diagnostics still read.
+    pub(crate) fn reap(mut self, budget: Duration) -> Output {
+        let child = self.child.into_child();
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        let mut out = match rx.recv_timeout(budget) {
+            Ok(res) => res.expect("collect child output"),
+            Err(_) => {
+                let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+                panic!("afkd (pid {pid}) did not exit within {budget:?}");
+            }
+        };
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        out.stderr = self.stderr.lock().expect("stderr buffer").clone();
+        out
+    }
+}
+
+/// [`spawn_headless`], but streaming the daemon's stderr into a [`StreamingDaemon`] so a
+/// test can block on an emitted line (the graceful-stop notice / the supervising banner)
+/// as an ordering barrier instead of a fixed sleep.
+pub(crate) fn spawn_headless_streaming(dir: &Path, args: &[&str]) -> StreamingDaemon {
+    spawn_headless_streaming_with_env(dir, args, &[])
+}
+
+/// [`spawn_headless_streaming`] with `extra_env`, the streaming counterpart of
+/// [`spawn_headless_with_env`].
+pub(crate) fn spawn_headless_streaming_with_env(
+    dir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> StreamingDaemon {
+    let mut daemon = spawn_headless_with_env(dir, args, extra_env);
+    // Take the child's stderr pipe so a reader thread can drain it live; `reap` folds the
+    // accumulated bytes back into the collected `Output`.
+    let mut pipe = daemon.stderr.take().expect("headless stderr is piped");
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let reader_buf = Arc::clone(&stderr);
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break, // EOF (child exited) or a read error: end the thread.
+                Ok(n) => reader_buf
+                    .lock()
+                    .expect("stderr buffer")
+                    .extend_from_slice(&buf[..n]),
+            }
+        }
+    });
+    StreamingDaemon {
+        child: daemon,
+        stderr,
+        reader: Some(reader),
+    }
+}
+
+/// The graceful-stop notice the headless supervisor prints to stderr on the **first**
+/// interrupt (`supervisor.rs`), the barrier a double-interrupt test blocks on before its
+/// second signal so the two arrive as distinct interrupt events.
+pub(crate) const DRAIN_NOTICE: &str = "Press interrupt again to force quit.";
+
+/// The banner the headless daemon prints to stderr **after** its signal handler is
+/// installed (`headless.rs`), the barrier a never-firing test blocks on before its first
+/// signal so the signal is caught rather than taking SIGINT's default disposition.
+pub(crate) const SUPERVISING_BANNER: &str = "supervising";
 
 /// The headless run/observe/signal cycle: spawn a bare `afkd args…` (the console
 /// supervisor), wait until `sentinel` appears — proving a fire completed its

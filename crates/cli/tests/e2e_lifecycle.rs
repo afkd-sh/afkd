@@ -136,18 +136,23 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
         "#,
     );
 
-    let child = spawn_headless(dir.path(), &[]);
+    let child = spawn_headless_streaming(dir.path(), &[]);
     // Once `started.marker` exists, the fire is inside the 30 s sleep.
     assert!(
         wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
         "the wedged fire started"
     );
-    // First `SIGINT`: graceful drain begins but blocks on the in-flight sleep.
-    signal_child(&child, libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(400));
+    // First `SIGINT`: graceful drain begins but blocks on the in-flight sleep. Block on the
+    // daemon's own graceful-stop notice (not a fixed gap) so the first interrupt is *consumed*
+    // before the second is sent — otherwise the two can coalesce into one at the signal seam.
+    child.signal(libc::SIGINT);
+    assert!(
+        child.wait_for_stderr_line(DRAIN_NOTICE, Duration::from_secs(10)),
+        "the first interrupt began the graceful drain"
+    );
     // Second `SIGINT` escalates to `kill_all`, tearing the sleep's group down (exit 130).
-    signal_child(&child, libc::SIGINT);
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    child.signal(libc::SIGINT);
+    let out = child.reap(Duration::from_secs(10));
 
     assert_eq!(
         out.status.code(),
@@ -177,11 +182,16 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
         "#,
     );
 
-    let child = spawn_headless(dir.path(), &[]);
-    // Give the loop a beat to arm and park on its hour-long wait, then quit.
-    std::thread::sleep(Duration::from_millis(300));
-    signal_child(&child, libc::SIGINT);
-    let out = wait_or_kill(child, Duration::from_secs(10));
+    let child = spawn_headless_streaming(dir.path(), &[]);
+    // This service never fires, so there is no marker to wait on. Block on the daemon's
+    // supervising banner instead — it prints only *after* the SIGINT handler is installed,
+    // so the interrupt is caught and drained rather than taking SIGINT's default (terminate).
+    assert!(
+        child.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(10)),
+        "the daemon armed and installed its signal handler"
+    );
+    child.signal(libc::SIGINT);
+    let out = child.reap(Duration::from_secs(10));
 
     assert_eq!(
         out.status.code(),
@@ -335,8 +345,10 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
     // dispatched, drained the service, and parked it.
     let parked = wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10));
 
-    // A parked service does not re-fire. Sample the tick count across several
-    // interval periods; it must not grow.
+    // A parked service does not re-fire. Sample the tick count across several interval
+    // periods (the 100ms trigger would tick ~5× per window if it re-armed); the sleep here
+    // is the *sampling window itself* — a semantic wall-clock duration proving an absence
+    // over time, not a sequencing barrier — so it is retained, not converted.
     let ticks = || std::fs::read_to_string(dir.path().join("ticks.log")).unwrap_or_default();
     std::thread::sleep(Duration::from_millis(500));
     let settled = ticks();

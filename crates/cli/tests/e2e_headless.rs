@@ -792,7 +792,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
         r#"agent fixer { worker claude }
            service demo {
              trigger interval { every 150ms }
-             run { run_agent fixer { prompt "fix the bug" } }
+             run { run_agent fixer { prompt "fix the bug" }; run_cmd "touch fired.marker" }
            }"#,
     );
     // The stub `claude`: a `--version` answer for the readiness probe, then one streamed
@@ -821,10 +821,17 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     );
     let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
 
-    // The stub writes no on-disk marker; give the fire a moment, then drain.
-    std::thread::sleep(Duration::from_secs(2));
+    // The `run_agent` streams its output to `run.log` before the trailing `run_cmd` touches
+    // `fired.marker`, so the marker's appearance is the barrier that the agent line has
+    // already been recorded — an on-disk sentinel, not a blind "give the fire a moment" sleep.
+    let fired = wait_for(&dir.path().join("fired.marker"), Duration::from_secs(10));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        fired,
+        "the agent fire completed and wrote run.log; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     // The verbatim agent output stays OFF the daemon console (the journal firehose)...
     assert!(
@@ -1024,10 +1031,11 @@ fn log_format_json_emits_one_json_object_per_line() {
            }"#,
     );
     let child = spawn_headless(dir.path(), &["--log-format=json"]);
-    // Wait for a real fire (a marker) rather than a blind sleep — first-run bootstrap
-    // makes timing unreliable — then let a few more lines flush before draining.
+    // Wait for a real fire (`fired.marker`, touched by the step *after* `echo hello`) rather
+    // than a blind sleep. That ordering means the `[RUN] run_cmd: echo hello` narration has
+    // already been emitted to the daemon's stdout by the time the marker appears, so no flush
+    // sleep is needed before draining — the collected stdout carries the narration line.
     let fired = wait_for(&dir.path().join("fired.marker"), Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(200));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(

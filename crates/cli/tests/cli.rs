@@ -1664,11 +1664,13 @@ fn second_interrupt_forces_exit_130() {
     let home = home_with_config(
         r#"service slow { trigger interval { every 1s } run { run_cmd "touch inflight.marker; sleep 30" } }"#,
     );
-    let child = spawn_bare(&home, &[]);
+    let child = common::spawn_headless_streaming(home.path(), &[]);
 
     // Wait until the first run is in flight (blocked in the sleep), then drive the forced
-    // quit: the first SIGINT begins the drain (blocks on the sleep), a beat lets it
-    // settle, the second SIGINT forces → kill_all + exit 130.
+    // quit: the first SIGINT begins the drain (blocks on the sleep), and the second forces →
+    // kill_all + exit 130. The two are ordered on the daemon's own graceful-stop notice, not
+    // a fixed gap, so the first interrupt is consumed before the second — otherwise the two
+    // can coalesce into one at the signal seam and the drain would never be forced.
     assert!(
         wait_path(
             &home.path().join("inflight.marker"),
@@ -1676,11 +1678,14 @@ fn second_interrupt_forces_exit_130() {
         ),
         "the first fire never started"
     );
-    kill_with(&child, libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(500));
-    kill_with(&child, libc::SIGINT);
+    child.signal(libc::SIGINT);
+    assert!(
+        child.wait_for_stderr_line(common::DRAIN_NOTICE, Duration::from_secs(10)),
+        "the first interrupt began the graceful drain"
+    );
+    child.signal(libc::SIGINT);
 
-    let out = reap(child, Duration::from_secs(10));
+    let out = child.reap(Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
         Some(130),
@@ -1756,7 +1761,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
         }
         "#,
     );
-    let child = spawn_bare(&home, &[]);
+    let child = common::spawn_headless_streaming(home.path(), &[]);
 
     // Wait until the child has recorded its pid (it is now in the `exec sleep`).
     let pidfile = home.path().join("child.pid");
@@ -1775,12 +1780,17 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     );
 
     // First SIGINT → graceful drain begins (waits on the child, which ignores the stop).
-    // Second SIGINT forces → kill_all SIGKILLs the child's process group (exit-130 path).
-    kill_with(&child, libc::SIGINT);
-    std::thread::sleep(Duration::from_millis(300));
-    kill_with(&child, libc::SIGINT);
+    // Second SIGINT forces → kill_all SIGKILLs the child's process group (exit-130 path). The
+    // second is gated on the daemon's graceful-stop notice, not a fixed gap, so the two
+    // interrupts arrive as distinct events rather than coalescing at the signal seam.
+    child.signal(libc::SIGINT);
+    assert!(
+        child.wait_for_stderr_line(common::DRAIN_NOTICE, Duration::from_secs(10)),
+        "the first interrupt began the graceful drain"
+    );
+    child.signal(libc::SIGINT);
 
-    let out = reap(child, Duration::from_secs(10));
+    let out = child.reap(Duration::from_secs(10));
     assert_eq!(
         out.status.code(),
         Some(130),

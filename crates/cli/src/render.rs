@@ -2061,6 +2061,53 @@ mod tests {
         assert!(unbundled_skill_lines(&[widen("a.conf", 1)]).is_empty());
     }
 
+    #[test]
+    fn unknown_model_lines_renders_the_variant() {
+        // An `UnknownModel` renders as one self-contained `  ⚠ …` line — the render
+        // contract is the glyph prefix plus the warning's own `Display`, so the line is
+        // pinned as `format!("  ⚠ {w}")` (sourced from the variant, not a hand-copied
+        // string that a config-core rewording would falsely red), and the model name is
+        // its discriminator. The sibling of `warning_lines`, which had no dedicated test.
+        let w = unknown_model("coder", "fable");
+        assert_eq!(
+            unknown_model_lines(std::slice::from_ref(&w)),
+            vec![format!("  ⚠ {w}")]
+        );
+        assert!(
+            unknown_model_lines(std::slice::from_ref(&w))[0].contains("fable"),
+            "the unrecognized model is named on the line"
+        );
+        // Filter contract: an unrelated warning contributes nothing here.
+        assert!(unknown_model_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
+    #[test]
+    fn weak_webhook_id_lines_renders_the_variant() {
+        // A `WeakWebhookId` (ADR-0055) renders as one self-contained `  ⚠ …` line on the
+        // warnings-only `✓` path — the only `*_lines` renderer that lacked a dedicated
+        // test. As with its siblings the render contract is the glyph prefix plus the
+        // variant's own `Display`, so the line is pinned as `format!("  ⚠ {w}")` and the
+        // short-id length is its discriminator; an unrelated warning contributes nothing.
+        let w = ConfigWarning::WeakWebhookId {
+            service: "deploy".to_string(),
+            id_len: 6,
+            line: 8,
+            file: std::path::PathBuf::from("afkd.conf"),
+        };
+        assert_eq!(
+            weak_webhook_id_lines(std::slice::from_ref(&w)),
+            vec![format!("  ⚠ {w}")]
+        );
+        let rendered = weak_webhook_id_lines(std::slice::from_ref(&w));
+        let line = &rendered[0];
+        assert!(
+            line.starts_with("  ⚠ afkd.conf:8  ") && line.contains("(6 chars)"),
+            "the location and short-id length are on the line: {line}"
+        );
+        // Filter contract: an unrelated warning is inert here.
+        assert!(weak_webhook_id_lines(&[widen("a.conf", 1)]).is_empty());
+    }
+
     /// One fixture per [`ConfigWarning`] variant, in declaration order — the corpus the
     /// `✓`-path drift guard folds. Adding a variant without an arm in
     /// [`write_warning_notices`] makes `every_warning_variant_renders_on_the_valid_path`
