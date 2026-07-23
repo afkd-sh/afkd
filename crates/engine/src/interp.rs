@@ -219,10 +219,10 @@ fn opt_cost(cost: f64) -> Option<f64> {
     }
 }
 
-/// Late-bind a step's own run-time **value** operands against `ctx`'s environment: every
-/// `@{env:AFKD_SCRATCH_DIR}` / `@{env:AFKD_INSTANCE}` / `@{env:AFKD_INSTANCE_COUNT}` the
-/// config const pass deferred is resolved here, at the moment the step is dispatched,
-/// against that run's actual values.
+/// Late-bind a step's own run-time **value** operands against `ctx`'s run context: every
+/// `@{run:scratch_dir}` / `@{run:name}` the config const pass left literal is resolved
+/// here, at the moment the step is dispatched, against that run's actual context map
+/// (`RunContext::run_context_map`).
 ///
 /// Rewriting the operands **in the step** — rather than at each seam call — is what makes
 /// this exhaustive rather than a game of whack-a-mole: everything downstream (the
@@ -245,14 +245,15 @@ fn opt_cost(cost: f64) -> Option<f64> {
 ///
 /// # Errors
 ///
-/// A message naming the variable when an operand references a run-injected var with no
-/// value in this run's environment. The caller faults the step: a reference that
-/// validated but cannot be resolved never falls through to its own literal text.
+/// A message naming the key when an operand references a run-context key
+/// (`@{run:scratch_dir}`/`@{run:name}`) with no value for this run. The caller faults the
+/// step: a reference that validated but cannot be resolved never falls through to its own
+/// literal text.
 fn bind_step<'a>(step: &'a Step, ctx: &RunContext) -> Result<Cow<'a, Step>, String> {
     if !step_has_ref(step) {
         return Ok(Cow::Borrowed(step));
     }
-    let bind = |raw: &String| ctx.bind_run_env(raw);
+    let bind = |raw: &String| ctx.bind_run_context(raw);
     Ok(Cow::Owned(match step {
         Step::RunCmd {
             cmd,
@@ -318,11 +319,12 @@ fn bind_step<'a>(step: &'a Step, ctx: &RunContext) -> Result<Cow<'a, Step>, Stri
     }))
 }
 
-/// Whether `step` carries a run-injected reference in one of its own bound operands —
-/// the cheap filter [`bind_step`] answers `Cow::Borrowed` on, and the same enumeration
-/// of value positions, kept beside it so the two cannot fall out of step.
+/// Whether `step` carries a run-context reference (`@{run:scratch_dir}`/`@{run:name}`) in
+/// one of its own bound operands — the cheap filter [`bind_step`] answers `Cow::Borrowed`
+/// on, and the same enumeration of value positions, kept beside it so the two cannot fall
+/// out of step.
 fn step_has_ref(step: &Step) -> bool {
-    let has = afkd_config::has_run_injected_ref;
+    let has = afkd_config::has_context_ref;
     match step {
         Step::RunCmd { cmd, .. } => has(cmd),
         Step::PathExists { path }
@@ -339,7 +341,7 @@ fn step_has_ref(step: &Step) -> bool {
 }
 
 /// Late-bind every leaf of a guard expression, so `if is_file
-/// "@{env:AFKD_SCRATCH_DIR}/design.ok"` both **evaluates** the resolved path and
+/// "@{run:scratch_dir}/design.ok"` both **evaluates** the resolved path and
 /// **renders** it (the `[if]` decision line and the `Guard` node's label are built off
 /// the guard itself, not off the leaf's dispatch).
 ///
@@ -364,7 +366,7 @@ fn bind_guard(guard: &Guard, ctx: &RunContext) -> Result<Guard, String> {
     })
 }
 
-/// Whether any leaf of `guard` carries a run-injected reference — [`step_has_ref`]'s
+/// Whether any leaf of `guard` carries a run-context reference — [`step_has_ref`]'s
 /// `if` arm, so an expression with none is never rebuilt.
 fn guard_has_ref(guard: &Guard) -> bool {
     match guard {
@@ -374,11 +376,11 @@ fn guard_has_ref(guard: &Guard) -> bool {
     }
 }
 
-/// Whether a [`Prompt`]'s text or path carries a run-injected reference — the
+/// Whether a [`Prompt`]'s text or path carries a run-context reference — the
 /// [`bind_step`] guard for the `run_agent` arm.
 fn prompt_has_ref(prompt: &Prompt) -> bool {
     match prompt {
-        Prompt::Inline(text) | Prompt::File(text) => afkd_config::has_run_injected_ref(text),
+        Prompt::Inline(text) | Prompt::File(text) => afkd_config::has_context_ref(text),
         Prompt::Empty => false,
     }
 }
@@ -749,7 +751,7 @@ impl<'a> Interpreter<'a> {
             // spurious, and AC#4's "no child node" would fail).
             // The leaf's operands are already late-bound: `bind_step` binds the whole
             // guard expression when the enclosing `if` is dispatched, so a leaf reaching
-            // here stats a resolved path, not a `@{env:…}` literal.
+            // here stats a resolved path, not a `@{run:…}` literal.
             Guard::Cmd(step) => matches!(self.step_flow_inner(step, ctx).signal, Signal::Proceed),
             Guard::Not(inner) => !self.eval_guard(inner, ctx),
             Guard::And(lhs, rhs) => self.eval_guard(lhs, ctx) && self.eval_guard(rhs, ctx),
@@ -770,7 +772,7 @@ impl<'a> Interpreter<'a> {
     /// (`node_elapsed`), else the bracket's `Clock` span; the status is the leaf's
     /// override (`node_status`) when set, else [`status_of`] the terminal signal.
     fn step_flow(&self, step: &Step, ctx: &RunContext) -> Flow {
-        // Late-bind the step's own run-injected `@{env:…}` operands FIRST — before the
+        // Late-bind the step's own run-context `@{run:…}` operands FIRST — before the
         // trace descriptor and the narration are built off them, so the node label and
         // every log line show the resolved value. An unresolvable reference faults the
         // step and opens no node: there is nothing to render for a step that cannot be.
@@ -811,7 +813,7 @@ impl<'a> Interpreter<'a> {
     ///
     /// The step's value operands arrive already late-bound ([`bind_step`], run by both
     /// callers), so every arm here reads a resolved path/command, never a surviving
-    /// `@{env:…}` literal.
+    /// `@{run:…}` literal.
     fn step_flow_inner(&self, step: &Step, ctx: &RunContext) -> Flow {
         match step {
             Step::RunAgent { name, over } => {
@@ -862,7 +864,7 @@ impl<'a> Interpreter<'a> {
                 // is empty and nothing but `working_dir` is bound structurally.
                 //
                 // The scratch dir is NOT granted (ADR-0011 §4.3): a sandbox reaches it
-                // only by naming it `read_write "@{env:AFKD_SCRATCH_DIR}"`, resolved at
+                // only by naming it `read_write "@{run:scratch_dir}"`, resolved at
                 // spawn. It travels on the task as the agent-reachability fact instead
                 // (`with_scratch_dir`), which is what the provider's reachability flag
                 // is built from. Skills inherit that (ADR-0062 amendment): they are
@@ -891,6 +893,10 @@ impl<'a> Interpreter<'a> {
                 // other structural facts, so the worker spawn reaches the same
                 // chokepoint the `run_cmd` path does (ADR-0011 §7).
                 .with_sandbox(ctx.sandbox.clone())
+                // …and the run-context map beside it, so a policy naming
+                // `read_write "@{run:scratch_dir}"` late-binds to this fire's scratch dir
+                // at the agent spawn exactly as it does at the shell spawn (ADR-0011 §4.3).
+                .with_sandbox_context(ctx.run_context_map())
                 // Carry the per-fire captured-output payload (ADR-0027): in
                 // interactive mode the wiring stamped a capturing sink + prefix
                 // onto the context, so the worker streams its child pipes into the
@@ -5633,14 +5639,17 @@ mod tests {
         );
     }
 
-    // ---- late-binding run-injected `@{env:…}` (card: everywhere, not just sandbox) ----
+    // ---- late-binding run-context `@{run:…}` (card: everywhere, not just sandbox) ----
 
     /// A realistic per-run scratch dir: the stamped, namespaced run directory afkd
     /// actually mints (`afkd::selfdev` — note the `::` in the service name).
     const RUN_DIR: &str = "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1";
 
-    /// A context shaped like a real instanced fire's: the three run-injected vars in
-    /// `extra_env`, exactly as `context_for` leaves them.
+    /// A context shaped like a real fire's: `scratch_dir` set to a stamped run dir, so
+    /// `run_context_map` yields `scratch_dir`=`RUN_DIR` and `name`=its leaf. The
+    /// `AFKD_SCRATCH_DIR` env var still rides in `extra_env` (the child-env value afkd
+    /// injects, exactly as `context_for` leaves it), but the late bind reads
+    /// `scratch_dir` — so no `env` value can move it.
     fn run_ctx() -> RunContext {
         let mut c = RunContext::new(
             "/work",
@@ -5648,22 +5657,20 @@ mod tests {
             RunToken::new("260721-073711-card-RpIanT60-1"),
         );
         c.extra_env.insert(ENV_SCRATCH_DIR.into(), RUN_DIR.into());
-        c.extra_env.insert("AFKD_INSTANCE".into(), "2".into());
-        c.extra_env.insert("AFKD_INSTANCE_COUNT".into(), "3".into());
         c
     }
 
     #[test]
     fn a_guard_late_binds_the_scratch_ref_and_sees_the_file() {
         // Before the late bind the guard stat'd the literal
-        // `@{env:AFKD_SCRATCH_DIR}/design.ok` and silently read false.
+        // `@{run:scratch_dir}/design.ok` and silently read false.
         let p = Parts::new();
         p.fs.put(format!("{RUN_DIR}/design.ok"), "");
         p.commands.push(CommandStatus::ok());
         let signal = p.run_in(
             &[Step::If {
                 guard: leaf(Step::IsFile {
-                    path: "@{env:AFKD_SCRATCH_DIR}/design.ok".into(),
+                    path: "@{run:scratch_dir}/design.ok".into(),
                 }),
                 body: vec![Step::RunCmd {
                     cmd: "echo YES".into(),
@@ -5693,28 +5700,28 @@ mod tests {
             (
                 "path_exists",
                 Step::PathExists {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                    path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
                 },
                 Signal::Proceed,
             ),
             (
                 "is_file",
                 Step::IsFile {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                    path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
                 },
                 Signal::Proceed,
             ),
             (
                 "is_dir",
                 Step::IsDir {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                    path: "@{run:scratch_dir}/résumé dir".into(),
                 },
                 Signal::Proceed,
             ),
             (
                 "create_dir",
                 Step::CreateDir {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/new".into(),
+                    path: "@{run:scratch_dir}/résumé dir/new".into(),
                     props: SettingsTree::default(),
                 },
                 Signal::Proceed,
@@ -5722,7 +5729,7 @@ mod tests {
             (
                 "delete_file",
                 Step::DeleteFile {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                    path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
                     props: SettingsTree::default(),
                 },
                 Signal::Proceed,
@@ -5730,7 +5737,7 @@ mod tests {
             (
                 "delete_dir",
                 Step::DeleteDir {
-                    path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                    path: "@{run:scratch_dir}/résumé dir".into(),
                     props: SettingsTree::default(),
                 },
                 Signal::Proceed,
@@ -5772,12 +5779,12 @@ mod tests {
         let signal = p.run_in(
             &[
                 Step::RunCmd {
-                    cmd: "tar -czf @{env:AFKD_SCRATCH_DIR}/out.tgz -C /srv . && echo done".into(),
+                    cmd: "tar -czf @{run:scratch_dir}/out.tgz -C /srv . && echo done".into(),
                     timeout: None,
                     detached: false,
                 },
                 Step::RunCmd {
-                    cmd: "tail -F @{env:AFKD_SCRATCH_DIR}/run.log".into(),
+                    cmd: "tail -F @{run:scratch_dir}/run.log".into(),
                     timeout: None,
                     detached: true,
                 },
@@ -5839,13 +5846,10 @@ mod tests {
                 run_agent(
                     "planner",
                     Prompt::Inline(
-                        "Write your plan to @{env:AFKD_SCRATCH_DIR}/plan.md,\nthen stop.".into(),
+                        "Write your plan to @{run:scratch_dir}/plan.md,\nthen stop.".into(),
                     ),
                 ),
-                run_agent(
-                    "planner",
-                    Prompt::File("@{env:AFKD_SCRATCH_DIR}/plan.md".into()),
-                ),
+                run_agent("planner", Prompt::File("@{run:scratch_dir}/plan.md".into())),
             ],
             &run_ctx(),
         );
@@ -5866,7 +5870,7 @@ mod tests {
         p.commands.push(CommandStatus::ok());
         let signal = p.run_in(
             &[Step::InEnv {
-                bindings: vec![env_literal("OUT_DIR", "@{env:AFKD_SCRATCH_DIR}/out")],
+                bindings: vec![env_literal("OUT_DIR", "@{run:scratch_dir}/out")],
                 body: vec![Step::RunCmd {
                     cmd: "mkdir -p $OUT_DIR".into(),
                     timeout: None,
@@ -5885,54 +5889,41 @@ mod tests {
     }
 
     #[test]
-    fn the_instance_vars_late_bind_wherever_they_are_referenced() {
-        // `AFKD_INSTANCE`/`AFKD_INSTANCE_COUNT` bind by the same rule and in the
-        // same positions as the scratch dir — the instanced-service shape, where a
-        // per-copy path and a per-copy command are the whole point.
+    fn run_name_late_binds_during_a_run_from_the_scratch_leaf() {
+        // `@{run:name}` resolves throughout `init`/`run`/`cleanup`,
+        // not just in a post-run comment — the leaf of `ctx.scratch_dir`, the SAME string
+        // `RunFacts::run_name` reads back off the run dir. `write_file "@{run:name}.md"`
+        // therefore names a file after the fire's own run name.
         let p = Parts::new();
-        p.fs.mkdir("/srv/shard-2-of-3");
         p.commands.push(CommandStatus::ok());
         let signal = p.run_in(
-            &[Step::InEnv {
-                bindings: vec![env_literal("SHARD", "@{env:AFKD_INSTANCE}")],
-                body: vec![
-                    Step::IsDir {
-                        path: "/srv/shard-@{env:AFKD_INSTANCE}-of-@{env:AFKD_INSTANCE_COUNT}"
-                            .into(),
-                    },
-                    Step::RunCmd {
-                        cmd: "worker --shard @{env:AFKD_INSTANCE} --of @{env:AFKD_INSTANCE_COUNT}"
-                            .into(),
-                        timeout: None,
-                        detached: false,
-                    },
-                ],
+            &[Step::RunCmd {
+                cmd: "printf plan > @{run:name}.md".into(),
+                timeout: None,
+                detached: false,
             }],
             &run_ctx(),
         );
         assert_eq!(signal, Signal::Proceed);
         assert_eq!(
             p.commands.seen(),
-            vec!["worker --shard 2 --of 3".to_string()]
-        );
-        assert_eq!(
-            p.commands.extra_envs()[0].get("SHARD").map(String::as_str),
-            Some("2")
+            vec!["printf plan > 260721-073711-card-RpIanT60-1.md".to_string()],
+            "the run name (the scratch leaf) is bound during the run"
         );
     }
 
     #[test]
     fn an_unresolvable_ref_faults_the_step_and_never_reaches_a_seam() {
-        // A run-injected ref with no value in THIS run's environment
-        // fails the step naming the variable — it is never used as its own literal text
-        // and no seam is touched with it.
+        // A context ref with no value in THIS run's context fails the
+        // step naming the key — it is never used as its own literal text and no seam is
+        // touched with it. A scratch dir with no final component (`/`) has no `name`, so
+        // `@{run:name}` fails closed.
         let p = Parts::new();
-        let mut c = run_ctx();
-        c.extra_env.remove("AFKD_INSTANCE");
+        let c = RunContext::new("/work", "/", RunToken::new("root"));
         let signal = p.run_in(
             &[
                 Step::DeleteFile {
-                    path: "/srv/shard-@{env:AFKD_INSTANCE}/lock".into(),
+                    path: "/srv/@{run:name}/lock".into(),
                     props: SettingsTree::default(),
                 },
                 Step::RunCmd {
@@ -5946,9 +5937,9 @@ mod tests {
         let Signal::Fault(msg) = signal else {
             panic!("expected a fault, got {signal:?}");
         };
-        assert!(msg.contains("AFKD_INSTANCE"), "{msg}");
+        assert!(msg.contains("name"), "{msg}");
         assert!(
-            !msg.contains("@{env:"),
+            !msg.contains("@{run:"),
             "the literal must not be echoed: {msg}"
         );
         assert!(p.fs.deleted().is_empty(), "no delete may be attempted");
@@ -5957,14 +5948,14 @@ mod tests {
 
     #[test]
     fn an_unresolvable_guard_ref_faults_rather_than_reading_false() {
-        // So the enclosing `if` faults, naming the variable, and neither branch runs.
+        // So the enclosing `if` faults, naming the key, and neither branch runs. An
+        // empty `scratch_dir` reads as unset, so `@{run:scratch_dir}` fails closed.
         let p = Parts::new();
-        let mut c = run_ctx();
-        c.extra_env.remove(ENV_SCRATCH_DIR);
+        let c = RunContext::new("/work", "", RunToken::new("root"));
         let signal = p.run_in(
             &[Step::If {
                 guard: leaf(Step::IsFile {
-                    path: "@{env:AFKD_SCRATCH_DIR}/design.ok".into(),
+                    path: "@{run:scratch_dir}/design.ok".into(),
                 }),
                 body: vec![Step::RunCmd {
                     cmd: "echo YES".into(),
@@ -5982,23 +5973,24 @@ mod tests {
         let Signal::Fault(msg) = signal else {
             panic!("expected a fault, got {signal:?}");
         };
-        assert!(msg.contains("AFKD_SCRATCH_DIR"), "{msg}");
+        assert!(msg.contains("scratch_dir"), "{msg}");
         assert!(p.commands.seen().is_empty(), "neither branch may run");
     }
 
     #[test]
-    fn no_construct_leaves_a_literal_env_ref_at_run_time() {
+    fn no_construct_leaves_a_literal_context_ref_at_run_time() {
         // One body exercising EVERY late-bound
-        // construct — the six fs verbs, an awaited and a detached `run_cmd`, both
-        // `run_agent` prompt forms, an `in_env` value, and a guard — asserts over the
-        // union of every observable surface (the command log, the child env, the worker
-        // task's prompt, the recorded fs paths, every narration line, every trace node
-        // label) that no `@{env:` literal survives and each carries the real run dir.
+        // construct — the six fs verbs (one composing `@{run:scratch_dir}` with the
+        // `@{run:name}` leaf), an awaited and a detached `run_cmd`, both `run_agent`
+        // prompt forms, an `in_env` value, and a guard — asserts over the union of every
+        // observable surface (the command log, the child env, the worker task's prompt,
+        // the recorded fs paths, every narration line, every trace node label) that no
+        // `@{run:` literal survives and each carries the real run dir.
         //
         // The boundary this deliberately does NOT cover: **identifier** positions (a
         // `run_workflow`/`run_agent`/`in_sandbox` name, an `in_worktree` revision, a
         // binding's name) are resolved against config registries at load, so a run-time
-        // env value there is meaningless and is left alone by design.
+        // context value there is meaningless and is left alone by design.
         use std::sync::Mutex;
         struct CapturingWorker(Mutex<Vec<WorkerTask>>);
         impl Worker for CapturingWorker {
@@ -6020,52 +6012,52 @@ mod tests {
         p.commands.push_spawn(true);
         let body = vec![
             Step::PathExists {
-                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
             },
             Step::IsFile {
-                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
             },
             Step::IsDir {
-                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                path: "@{run:scratch_dir}/résumé dir".into(),
             },
             Step::CreateDir {
-                path: "@{env:AFKD_SCRATCH_DIR}/out-@{env:AFKD_INSTANCE}".into(),
+                path: "@{run:scratch_dir}/out-@{run:name}".into(),
                 props: SettingsTree::default(),
             },
             Step::DeleteFile {
-                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir/design.ok".into(),
+                path: "@{run:scratch_dir}/résumé dir/design.ok".into(),
                 props: SettingsTree::default(),
             },
             Step::DeleteDir {
-                path: "@{env:AFKD_SCRATCH_DIR}/résumé dir".into(),
+                path: "@{run:scratch_dir}/résumé dir".into(),
                 props: SettingsTree::default(),
             },
             run_agent(
                 "planner",
-                Prompt::Inline("write to @{env:AFKD_SCRATCH_DIR}/plan.md".into()),
+                Prompt::Inline("write to @{run:scratch_dir}/plan.md".into()),
             ),
             run_agent(
                 "planner",
-                Prompt::File("@{env:AFKD_SCRATCH_DIR}/prompt.md".into()),
+                Prompt::File("@{run:scratch_dir}/prompt.md".into()),
             ),
             Step::RunCmd {
-                cmd: "tail -F @{env:AFKD_SCRATCH_DIR}/run.log".into(),
+                cmd: "tail -F @{run:scratch_dir}/run.log".into(),
                 timeout: None,
                 detached: true,
             },
         ];
         let steps = vec![Step::InEnv {
-            bindings: vec![env_literal("OUT_DIR", "@{env:AFKD_SCRATCH_DIR}/out")],
+            bindings: vec![env_literal("OUT_DIR", "@{run:scratch_dir}/out")],
             body: vec![Step::If {
                 guard: leaf(Step::RunCmd {
-                    cmd: "test -d @{env:AFKD_SCRATCH_DIR}".into(),
+                    cmd: "test -d @{run:scratch_dir}".into(),
                     timeout: None,
                     detached: false,
                 }),
                 body: {
                     let mut b = body;
                     b.push(Step::RunCmd {
-                        cmd: "cp @{env:AFKD_SCRATCH_DIR}/plan.md $OUT_DIR/".into(),
+                        cmd: "cp @{run:scratch_dir}/plan.md $OUT_DIR/".into(),
                         timeout: None,
                         detached: false,
                     });
@@ -6131,8 +6123,8 @@ mod tests {
         );
         for line in &observed {
             assert!(
-                !line.contains("@{env:"),
-                "a literal env ref survived to run time: {line:?}"
+                !line.contains("@{run:"),
+                "a literal run-context ref survived to run time: {line:?}"
             );
         }
     }

@@ -488,26 +488,24 @@ impl ServiceRunner {
         // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
         // step lines land on every trigger, not just the caller-prepared one.
         ctx.narration.clone_from(&self.narration);
-        // Late-bind the run-injected `@{env:…}` references the config const pass left
-        // literal, now that all three names are in `extra_env` — the context-level half
-        // of the rule the interpreter applies to a step's operands. Bound against a
-        // snapshot taken here, in one pass: afkd's own injected values never carry a
-        // reference themselves, so there is nothing to reach a fixpoint over.
-        let injected = ctx.extra_env.clone();
+        // Late-bind the `@{run:KEY}` context references the config const pass left
+        // literal in the service `env` baseline — the context-level half of the rule the
+        // interpreter applies to a step's operands. Bound against the fire's context map
+        // (`scratch_dir`/`name`), built from `ctx.scratch_dir` alone: a user's
+        // `env { AFKD_SCRATCH_DIR "…" }` binding therefore cannot repoint `@{run:…}`.
+        let context = ctx.run_context_map();
         for value in ctx.extra_env.values_mut() {
-            if afkd_config::has_run_injected_ref(value) {
-                *value = afkd_config::late_bind_run_env(value, &injected)?;
+            if afkd_config::has_context_ref(value) {
+                *value = afkd_config::bind_run_context(value, &context)?;
             }
         }
         // …and the same for `work_dir`, which is both the spawn cwd and the anchor every
         // relative step path resolves against, so a literal here would misdirect the
         // whole fire rather than one step.
         let raw_working_dir = ctx.working_dir.to_string_lossy().into_owned();
-        if afkd_config::has_run_injected_ref(&raw_working_dir) {
-            ctx.working_dir = PathBuf::from(afkd_config::late_bind_run_env(
-                &raw_working_dir,
-                &ctx.extra_env,
-            )?);
+        if afkd_config::has_context_ref(&raw_working_dir) {
+            ctx.working_dir =
+                PathBuf::from(afkd_config::bind_run_context(&raw_working_dir, &context)?);
         }
         Ok(ctx)
     }
@@ -1728,10 +1726,7 @@ mod tests {
     fn context_for_late_binds_work_dir_and_the_service_env_baseline() {
         let dir = TempDir::new().unwrap();
         let mut base = base_in(&dir);
-        base.working_dir = PathBuf::from("@{env:AFKD_SCRATCH_DIR}/work-@{env:AFKD_INSTANCE}");
-        base.extra_env.insert("AFKD_INSTANCE".into(), "2".into());
-        base.extra_env
-            .insert("AFKD_INSTANCE_COUNT".into(), "3".into());
+        base.working_dir = PathBuf::from("@{run:scratch_dir}/work-@{run:name}");
         let runner = ServiceRunner::with_scratch_policy(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -1743,12 +1738,12 @@ mod tests {
                 env: vec![
                     EnvBinding {
                         name: "OUT".into(),
-                        value: "@{env:AFKD_SCRATCH_DIR}/out".into(),
+                        value: "@{run:scratch_dir}/out".into(),
                         line: 0,
                     },
                     EnvBinding {
-                        name: "SHARD".into(),
-                        value: "shard-@{env:AFKD_INSTANCE}-of-@{env:AFKD_INSTANCE_COUNT}".into(),
+                        name: "RUN_NAME".into(),
+                        value: "@{run:name}".into(),
                         line: 0,
                     },
                 ],
@@ -1758,29 +1753,40 @@ mod tests {
         );
         let ctx = runner.context_for(&base).unwrap();
         let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
-        assert_eq!(ctx.working_dir, PathBuf::from(format!("{scratch}/work-2")));
+        let name = ctx
+            .scratch_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            ctx.working_dir,
+            PathBuf::from(format!("{scratch}/work-{name}"))
+        );
         assert_eq!(
             ctx.extra_env.get("OUT").map(String::as_str),
             Some(format!("{scratch}/out").as_str())
         );
         assert_eq!(
-            ctx.extra_env.get("SHARD").map(String::as_str),
-            Some("shard-2-of-3")
+            ctx.extra_env.get("RUN_NAME").map(String::as_str),
+            Some(&*name)
         );
         // Nothing anywhere in the fire's environment still wears the literal.
         for value in ctx.extra_env.values() {
-            assert!(!value.contains("@{env:"), "literal survived: {value}");
+            assert!(!value.contains("@{run:"), "literal survived: {value}");
         }
     }
 
     #[test]
-    fn an_unresolvable_context_ref_faults_the_fire_before_any_step_runs() {
-        // A `work_dir` naming a run-injected var this fire has
-        // no value for fails the whole fire with a diagnostic naming the variable —
-        // never silently spawning in a directory called `@{env:AFKD_INSTANCE}`.
+    fn an_env_binding_cannot_move_the_run_scratch_dir() {
+        // A user's `env { AFKD_SCRATCH_DIR "/tmp/bogus" }` cannot repoint
+        // `@{run:scratch_dir}`. The context map is built from `ctx.scratch_dir`, not the
+        // child env, so `work_dir "@{run:scratch_dir}/checkout"` resolves under the dir
+        // afkd actually minted — never the bogus override, which afkd's own authoritative
+        // `AFKD_SCRATCH_DIR` insert also overwrites in the child env.
         let dir = TempDir::new().unwrap();
         let mut base = base_in(&dir);
-        base.working_dir = PathBuf::from("/srv/w-@{env:AFKD_INSTANCE}");
+        base.working_dir = PathBuf::from("@{run:scratch_dir}/checkout");
         let runner = ServiceRunner::with_scratch_policy(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -1789,19 +1795,31 @@ mod tests {
                 on_trigger: Vec::new(),
                 workflows: Vec::new(),
                 agents: Vec::new(),
-                env: Vec::new(),
+                env: vec![EnvBinding {
+                    name: ENV_SCRATCH_DIR.into(),
+                    value: "/tmp/bogus".into(),
+                    line: 0,
+                }],
             },
             ScratchPolicy::PerRunSubdir { manual: false },
             LinePrefix::plain("svc"),
         );
-        let err = runner.context_for(&base).unwrap_err();
-        assert!(err.contains("AFKD_INSTANCE"), "{err}");
-        // …and the fire itself faults with that same message, through both entries.
-        let Signal::Fault(msg) = runner.run_body(&base, &[]) else {
-            panic!("an unresolvable work_dir must fault the body");
-        };
-        assert_eq!(msg, err);
-        assert_eq!(runner.run_once_facts(&base).outcome, Signal::Fault(err));
+        let ctx = runner.context_for(&base).unwrap();
+        let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
+        assert!(
+            scratch.starts_with(&*dir.path().to_string_lossy()),
+            "scratch is afkd's minted dir, not the override: {scratch}"
+        );
+        assert_eq!(
+            ctx.working_dir,
+            PathBuf::from(format!("{scratch}/checkout")),
+            "work_dir resolves under the real scratch, not /tmp/bogus"
+        );
+        // afkd's own scratch insert is authoritative in the child env, too.
+        assert_eq!(
+            ctx.extra_env.get(ENV_SCRATCH_DIR).map(String::as_str),
+            Some(&*scratch)
+        );
     }
 
     #[test]

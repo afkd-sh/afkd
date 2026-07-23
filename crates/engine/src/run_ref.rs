@@ -20,8 +20,17 @@
 //! `@@{` → `@{` before a vendor ever sees the comment, so by here every
 //! `@{run:KEY}` is a genuine reference (ADR-0064, the accepted limitation).
 
+use crate::context::RunContext;
 use crate::narrate;
 use crate::step::RunFacts;
+
+/// The **run-context** keys a `@{run:KEY}` reference may name at a late-binding position
+/// — re-exported from its single home in `afkd-config` (`scratch_dir`, `name`). This is
+/// the set the config load-time gate accepts in every config-owned value that late-binds,
+/// and the set [`render_context`] renders live from a [`RunContext`] throughout
+/// `init`/`run`/`cleanup`. `name` is shared with the post-run [`KEYS`] fact set (below)
+/// and renders identically.
+pub use afkd_config::CONTEXT_KEYS;
 
 /// The run facts a `@{run:KEY}` reference may name — the single source of truth the
 /// legality check, the substitution, and each vendor's "valid: …" fault message all
@@ -40,13 +49,25 @@ pub const KEYS: [&str; 4] = ["duration", "cost", "turns", "name"];
 /// `.afkd/runs/@{service}/@{run:name}/run.log` idiom into a `//` path.
 const UNSTAMPED_RUN_NAME: &str = "unknown";
 
-/// The **pre-run** run facts a `@{run:KEY}` reference may name — the fact set legal
-/// *before* a run, in a unit-bearing (claim-bearing) context, deliberately **disjoint**
-/// from [`KEYS`] (the post-run set for lifecycle comments). One `@{run:…}` namespace,
-/// two fact sets, two legality rules (ADR-0067): folding `thread` into [`KEYS`] would
-/// legalize `@{run:thread}` inside an `on_claim` comment and `@{run:cost}` inside a
-/// session key, so the two lists are kept apart. Consumed by the app's load-time
-/// keyless-gate check via [`mentions_pre_run`].
+/// The **pre-run** run facts a `@{run:KEY}` reference may name in a session `key` — the
+/// one-key set legal *before* a run, in a claim-bearing context. Consumed by the app's
+/// load-time keyless-gate check via [`mentions_pre_run`].
+///
+/// One `@{run:…}` namespace, three fact sets split by **where the value lives**, each
+/// with its own position and legality (ADR-0064/0067):
+///
+/// - the **context** set ([`CONTEXT_KEYS`]: `scratch_dir`, `name`) — live throughout
+///   `init`/`run`/`cleanup`, legal at every position that late-binds (a step operand, a
+///   sandbox path, `work_dir`, an `env` value), rendered by [`render_context`];
+/// - the **post-run** set ([`KEYS`]: `duration`, `cost`, `turns`, `name`) — the run's
+///   *output* [`RunFacts`], legal only in a lifecycle **comment**, rendered by [`render`];
+/// - the **pre-run** set (`thread`, here) — legal only in a session `key`.
+///
+/// The sets are kept apart because position gates them: folding `thread` into [`KEYS`]
+/// would legalize `@{run:thread}` in an `on_claim` comment and `@{run:cost}` in a session
+/// key. `name` sits in **both** the context and post-run sets and renders identically
+/// (the run dir's leaf, read from the same string), so a `@{run:name}` during a run and
+/// in a post-run comment agree by construction.
 pub(crate) const PRE_RUN_KEYS: [&str; 1] = ["thread"];
 
 /// The `@{run:` opener a genuine reference starts with (the `run:` namespace inside
@@ -146,6 +167,25 @@ fn render(key: &str, facts: &RunFacts) -> Option<String> {
                 .clone()
                 .unwrap_or_else(|| UNSTAMPED_RUN_NAME.to_string()),
         ),
+        _ => None,
+    }
+}
+
+/// Render one **context** key ([`CONTEXT_KEYS`]) live from a [`RunContext`], for the
+/// late bind that runs throughout `init`/`run`/`cleanup`: `scratch_dir` → the per-run
+/// scratch directory at full resolution, `name` → its last path component (the run's
+/// name, the SAME leaf `RunFacts::run_name` reads back off the run dir — so
+/// `@{run:name}` renders identically here and in a post-run comment). An unknown key,
+/// or a scratch dir with no final component (`/`, `..`), is `None`. This is the single
+/// per-key renderer [`RunContext::run_context_map`] builds its bind map from.
+pub fn render_context(key: &str, ctx: &RunContext) -> Option<String> {
+    match key {
+        "scratch_dir" => Some(ctx.scratch_dir.to_string_lossy().into_owned()),
+        "name" => ctx
+            .scratch_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string),
         _ => None,
     }
 }
@@ -326,5 +366,31 @@ mod tests {
             substitute("dangling @{run:dur", &facts()),
             "dangling @{run:dur"
         );
+    }
+
+    #[test]
+    fn run_name_renders_identically_from_facts_and_from_the_context() {
+        // `name` sits in BOTH the post-run facts set and the live context
+        // set, and must render the same string over one fire — the run dir's leaf. The
+        // fixture pins the invariant `RunFacts::run_name` and `ctx.scratch_dir`'s leaf are
+        // the same by construction: the runner stamps the fact FROM the dir the context
+        // carries. Over one realistic namespaced, stamped run dir, the two renderers agree.
+        use crate::context::{RunContext, RunToken};
+        let run_dir = "/home/u/.afkd/runs/afkd::selfdev/260722-141802-card-IZBI0GeQ-1";
+        let leaf = "260722-141802-card-IZBI0GeQ-1";
+        let ctx = RunContext::new("/work", run_dir, RunToken::new(leaf));
+        let facts = RunFacts {
+            run_name: Some(leaf.to_string()),
+            ..RunFacts::none()
+        };
+        assert_eq!(render("name", &facts), render_context("name", &ctx));
+        assert_eq!(render("name", &facts).as_deref(), Some(leaf));
+        // And `scratch_dir` is context-only (the facts set has no such key), rendering
+        // the dir at full resolution.
+        assert_eq!(
+            render_context("scratch_dir", &ctx).as_deref(),
+            Some(run_dir)
+        );
+        assert_eq!(render("scratch_dir", &facts), None);
     }
 }

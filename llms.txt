@@ -222,7 +222,7 @@ const TRUST "/usr" "/etc/ssl"
 sandbox repo_only {
   network    none
   read_write @REPO
-  read_write "@{env:AFKD_SCRATCH_DIR}"
+  read_write "@{run:scratch_dir}"
   read_only  @TRUST "/etc/resolv.conf"
 }
 
@@ -259,26 +259,30 @@ service home_backup {
 }
 ```
 
-### Run-injected variables late-bind everywhere
+### Run-context references late-bind everywhere
 
-Three variables are set by afkd itself, per fire, in the environment of every child it
-spawns: `AFKD_SCRATCH_DIR` (the run's own scratch directory), and `AFKD_INSTANCE` /
-`AFKD_INSTANCE_COUNT` (this copy's index and the total, for a service with `instances`).
+The per-run scratch directory is minted fresh per fire, so afkd exposes it (and its last
+component) as a **run-context** reference in the `@{run:…}` namespace: `@{run:scratch_dir}`
+(the run's own scratch directory) and `@{run:name}` (that directory's last component — the
+fire's run name).
 
-They are not in the daemon's environment at load, so a `@{env:…}` reference to one is
-**deferred**: left literal at load, then resolved at the moment the construct is used,
-against that run's actual values. This happens **wherever the reference sits** — a
-filesystem verb's path (`is_file`, `path_exists`, `is_dir`, `create_dir`, `delete_file`,
-`delete_dir`), a `run_cmd` command line, a `run_agent` `prompt`/`prompt_file`, an `env`
-binding's value, a service's `work_dir`, and a sandbox `read_only`/`read_write` path
-(§8). A reference with no value at the moment it is used **fails the step**, naming the
-variable — it is never used as its own literal text.
+A `@{run:…}` reference is **deferred**: left literal at load, then resolved at the moment
+the construct is used, against that run's actual context. This happens **wherever the
+reference sits** — a filesystem verb's path (`is_file`, `path_exists`, `is_dir`,
+`create_dir`, `delete_file`, `delete_dir`), a `run_cmd` command line, a `run_agent`
+`prompt`/`prompt_file`, an `env` binding's value, a service's `work_dir`, and a sandbox
+`read_only`/`read_write` path (§8). A `@{run:…}` naming a key **not legal at that position**
+is a **load-time error** naming the keys that are; at run time, a reference that resolves
+nowhere **fails the step**, naming the key — never read as its own literal text.
 
-Every *other* `@{env:NAME}` is unchanged: resolved against the daemon's environment at
-load, an unset one a load-time error. And the `$VAR` contrast above still holds:
-`$AFKD_SCRATCH_DIR` works inside a `run_cmd` only because the shell expands it, and is a
-literal filename in a step's path operand — config-side,
-`@{env:AFKD_SCRATCH_DIR}` is the spelling that works everywhere.
+The scratch dir is *also* injected into every child's **environment** as
+`$AFKD_SCRATCH_DIR` (with `$AFKD_INSTANCE` / `$AFKD_INSTANCE_COUNT` for an `instances`
+service). That `$`-form is the **shell's**, not afkd's: `run_cmd "cat $AFKD_SCRATCH_DIR/x"`
+works because `/bin/sh` expands it. So — **in a config value** write `@{run:scratch_dir}`
+(afkd resolves it; `@{env:AFKD_SCRATCH_DIR}` there is an unset-variable error); **inside a
+`run_cmd` body or a prompt** write `$AFKD_SCRATCH_DIR` (the shell/agent expands it). Every
+`@{env:NAME}` is single-layer and load-time: resolved against the daemon's environment at
+load, an unset one a load-time error.
 
 ### Maps and `foreach`
 
@@ -565,13 +569,13 @@ The only worker kind is `claude`. See §9.
 A sandbox that declares none of the three is rejected as empty. See §8.
 
 Paths must be absolute, with one exception: a `read_only`/`read_write` value that
-references a **run-injected** env var (§3) is **deferred** — left literal at load
-(exempt from the absolute-path rule) and resolved to the fire's real value when the
-spawn is composed. Name the per-run scratch dir this way with
-`read_write "@{env:AFKD_SCRATCH_DIR}"` — that is the only way a confined step reaches it.
+references a **run-context** key (§3) — `@{run:scratch_dir}` or `@{run:name}` — is
+**deferred**: left literal at load (exempt from the absolute-path rule) and resolved to
+the fire's real value when the spawn is composed. Name the per-run scratch dir this way
+with `read_write "@{run:scratch_dir}"` — that is the only way a confined step reaches it.
 Omit it and scratch is unreachable like any unnamed path, so a step writing its run
-artifacts there fails at run time; `afkd validate` warns (non-fatally). Any *other*
-`@{env:NAME}` in a sandbox path resolves at load as usual (an unset one is an error).
+artifacts there fails at run time; `afkd validate` warns (non-fatally). A `@{run:…}`
+naming any other key in a sandbox path is a load-time error.
 
 ### `workflow`
 
@@ -1462,9 +1466,9 @@ workflow card {
         Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       """
     }
-    if is_file "@{env:AFKD_SCRATCH_DIR}/review.ok" { break }
+    if is_file "@{run:scratch_dir}/review.ok" { break }
   }
-  if not is_file "@{env:AFKD_SCRATCH_DIR}/review.ok" {
+  if not is_file "@{run:scratch_dir}/review.ok" {
     fail "the critic never signed off"
   }
   run_cmd "git commit -am 'automated change'"
@@ -1495,7 +1499,7 @@ service roadmap {
 Note the two spellings above. Inside a **prompt** (or a `run_cmd`),
 `$AFKD_SCRATCH_DIR` is fine — the agent reads it, or the shell expands it; the DSL never
 does. In the `is_file` **step operand** it would be a literal filename, so that position
-uses the config-side `@{env:AFKD_SCRATCH_DIR}`, which afkd late-binds to the fire's real
+uses the config-side `@{run:scratch_dir}`, which afkd late-binds to the fire's real
 scratch dir (§3).
 
 ---

@@ -419,6 +419,9 @@ impl ClaudeWorker {
             // read-only so a confined agent cannot plant a sandbox-escape vector.
             .read_only_carveouts(task.read_only_carveouts.clone())
             .envs(task.extra_env.clone())
+            // The run context the composer late-binds a `@{run:scratch_dir}` policy path
+            // against (ADR-0011 §4.3), built from the fire's `RunContext`, not this env.
+            .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedCapture);
 
         // Spawn through the one shared chokepoint (ADR-0008 §7): the adapter

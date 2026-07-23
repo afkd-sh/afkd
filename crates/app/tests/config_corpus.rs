@@ -374,6 +374,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::DuplicateConst { .. } => "DuplicateConst",
         ConfigError::UndefinedConst { .. } => "UndefinedConst",
         ConfigError::UndefinedEnv { .. } => "UndefinedEnv",
+        ConfigError::IllegalRunRef { .. } => "IllegalRunRef",
         ConfigError::ConstCycle { .. } => "ConstCycle",
         ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
         ConfigError::ConstReferencedBeforeDeclared { .. } => "ConstReferencedBeforeDeclared",

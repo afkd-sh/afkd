@@ -353,16 +353,6 @@ enum Lookup {
     /// vendor settings parser owns its legality (a claim-time reference, an unknown
     /// key). This pass is vendor-blind (ADR-0006) and cannot judge either.
     Reserved,
-    /// An `@{env:NAME}` reference to a run-injected variable
-    /// ([`RUN_INJECTED_ENV`](crate::env::RUN_INJECTED_ENV)) — left **literal** exactly
-    /// like [`Lookup::Reserved`], never faulted here, because afkd sets these vars in
-    /// the child env at spawn, not in the daemon env at load. The pass is
-    /// location-blind, so the deferral is scoped by variable **name**, not by where the
-    /// reference sits — and every construct that carries the literal to run time
-    /// late-binds it through [`crate::env::late_bind_run_env`]: the sandbox composer at
-    /// spawn (ADR-0011 §4.3), the interpreter at step dispatch, the runner at
-    /// per-fire context construction.
-    Deferred,
     /// A **body** reference (usage surface) to a `const` declared later in merged order
     /// — a forward reference and a hard [`ConfigError::ConstReferencedBeforeDeclared`]
     /// (ADR-0051). Only ever raised for a `Some`-order site; a definition-side
@@ -384,15 +374,12 @@ enum Lookup {
 /// whole-atom reference (`as_ref_name` rejects the `:`).
 fn env_lookup(name: &str, env: &dyn EnvLookup) -> Option<Lookup> {
     let var = name.strip_prefix(ENV_PREFIX)?;
-    // A run-injected var (`AFKD_SCRATCH_DIR`, …) is set in the child env at spawn, not
-    // in the daemon env at load — so defer it (leave the ref literal) rather than
-    // resolve or fault against the wrong environment. Whoever carries the literal to
-    // run time late-binds it there. This runs *before* `env.get`, so a run-injected
-    // name never touches the daemon env; every other `@{env:…}` keeps today's
-    // load-time resolve/fault.
-    if crate::env::RUN_INJECTED_ENV.contains(&var) {
-        return Some(Lookup::Deferred);
-    }
+    // ADR-0056's one rule, single-layer and load-time: every `@{env:NAME}` resolves
+    // against the daemon env here, or faults `UndefinedEnv`. No name is exempt — the
+    // run-injected vars (`AFKD_SCRATCH_DIR`, …) are named in a config *value* through
+    // `@{run:scratch_dir}` (a `run:` reference the pass leaves literal below), never
+    // through `@{env:…}`. A `$AFKD_SCRATCH_DIR` in a `run_cmd` body is the shell's to
+    // expand; afkd expands nothing there.
     Some(match env.get(var) {
         Some(value) => Lookup::Found(vec![value]),
         None => Lookup::UndefinedEnv(var.to_string()),
@@ -1059,7 +1046,7 @@ fn splice_atoms(
                 Lookup::Cycle => out.push(atom.clone()),
                 // Unreachable for a whole atom (a `run:`/`env:` name carries a `:`, so
                 // `as_ref_name` rejects it); left literal for exhaustiveness (ADR-0064).
-                Lookup::Reserved | Lookup::Deferred => out.push(atom.clone()),
+                Lookup::Reserved => out.push(atom.clone()),
             },
             None => out.push(interpolate(atom, resolver, names, site, errors)),
         }
@@ -1126,7 +1113,7 @@ fn subst_scalar(
             Lookup::Cycle => {}
             // Unreachable for a whole atom (a `run:`/`env:` name carries a `:`); left
             // literal for exhaustiveness — `*s` keeps its verbatim text (ADR-0064).
-            Lookup::Reserved | Lookup::Deferred => {}
+            Lookup::Reserved => {}
         }
         return;
     }
@@ -1207,11 +1194,12 @@ fn interpolate(
                         }
                         Lookup::Cycle => push_literal_ref(&mut out, &name),
                         // The real `@{run:KEY}` path (ADR-0064): reserved, left
-                        // literal and **not** faulted, so the vendor sees it intact and
-                        // resolves it at run end against the run's facts. A `@{env:NAME}`
-                        // to a run-injected var (`AFKD_SCRATCH_DIR`, …) survives the same
-                        // way, for the sandbox composer to late-bind at spawn.
-                        Lookup::Reserved | Lookup::Deferred => push_literal_ref(&mut out, &name),
+                        // literal and **not** faulted here, so it survives the const pass
+                        // for its run-time surface to resolve — the vendor's comment
+                        // substitution at run end, or the late-bind of a context key
+                        // (`@{run:scratch_dir}`) at spawn. Illegal keys are the load-time
+                        // gate's to fault ([`crate::validate`]), not this pass's.
+                        Lookup::Reserved => push_literal_ref(&mut out, &name),
                     }
                     i += 2 + rel + 1; // past the closing `}`
                 }
@@ -1906,22 +1894,36 @@ mod tests {
     }
 
     #[test]
-    fn a_run_injected_env_ref_defers_at_load_and_survives_literal() {
-        // `@{env:AFKD_SCRATCH_DIR}` names a var afkd injects into the child at
-        // spawn, not the daemon env at load — so the const pass DEFERS it, leaving the
-        // ref literal (no `UndefinedEnv`, no absolute-path fault) for the sandbox
-        // composer to late-bind. `load` pins nothing, so this holds whether or not the
-        // runner happens to export the var: deferral is unconditional, by name.
-        let cfg = load(
+    fn a_run_injected_env_ref_now_faults_undefined_at_load() {
+        // The lazy env is reversed — `@{env:AFKD_SCRATCH_DIR}` has ADR-0056's one
+        // rule back, resolved against the daemon env or a hard `UndefinedEnv`, no name
+        // exempt. With an empty `EnvLookup` it faults at load rather than deferring; the
+        // config-value spelling for the scratch dir is now `@{run:scratch_dir}` (below).
+        // Pinned to an empty env so the ambient `AFKD_SCRATCH_DIR` (this suite may itself
+        // run under afkd) cannot resolve it — the fault is unconditional at load.
+        let err = load_env(
             "sandbox box { network none; read_write \"@{env:AFKD_SCRATCH_DIR}\" }\n\
+             service s { sandbox box; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+            &[],
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UndefinedEnv { name, .. } => assert_eq!(name, "AFKD_SCRATCH_DIR"),
+            other => panic!("expected UndefinedEnv, got {other:?}"),
+        }
+        // The replacement spelling is a `@{run:…}` reference the const pass leaves
+        // literal (`Reserved`), for the composer to late-bind at spawn.
+        let cfg = load(
+            "sandbox box { network none; read_write \"@{run:scratch_dir}\" }\n\
              service s { sandbox box; trigger interval { every 1h } \
              run { run_cmd \"true\" } }",
         )
         .unwrap();
         assert_eq!(
             cfg.sandboxes[0].policy.list("read_write"),
-            vec!["@{env:AFKD_SCRATCH_DIR}"],
-            "the run-injected ref is left literal for the composer, not resolved at load"
+            vec!["@{run:scratch_dir}"],
+            "the context ref is left literal for the composer, not resolved at load"
         );
     }
 
@@ -1970,27 +1972,26 @@ mod tests {
     }
 
     #[test]
-    fn a_run_injected_ref_survives_the_const_pass_in_every_position() {
-        // (Before this change `work_dir` did not even load:
-        // `reject_relative_service_work_dir` measured the literal for absoluteness and
-        // faulted `RelativeServiceWorkDir`.)
+    fn a_context_ref_survives_the_const_pass_in_every_position() {
+        // (`work_dir` also carries the literal past `reject_relative_service_work_dir`,
+        // which exempts the deferred ref.)
         let cfg = load_env(
-            "service s { work_dir \"@{env:AFKD_SCRATCH_DIR}/wd\"; \
-             env { OUT \"@{env:AFKD_SCRATCH_DIR}/out\" } \
+            "service s { work_dir \"@{run:scratch_dir}/wd\"; \
+             env { OUT \"@{run:scratch_dir}/out\" } \
              trigger interval { every 1h } \
              run { \
-             if is_file \"@{env:AFKD_SCRATCH_DIR}/design.ok\" { \
-             run_cmd \"cat @{env:AFKD_SCRATCH_DIR}/design.ok\" } } }",
+             if is_file \"@{run:scratch_dir}/design.ok\" { \
+             run_cmd \"cat @{run:scratch_dir}/design.ok\" } } }",
             &[],
         )
         .unwrap();
         let svc = &cfg.services[0];
         assert_eq!(
             svc.root.to_string_lossy(),
-            "@{env:AFKD_SCRATCH_DIR}/wd",
+            "@{run:scratch_dir}/wd",
             "work_dir must load, carrying the literal"
         );
-        assert_eq!(svc.env[0].value, "@{env:AFKD_SCRATCH_DIR}/out");
+        assert_eq!(svc.env[0].value, "@{run:scratch_dir}/out");
         let Step::If { guard, body, .. } = &svc.on_trigger[0] else {
             panic!("expected the `if`, got {:?}", svc.on_trigger[0]);
         };
@@ -2000,13 +2001,13 @@ mod tests {
         assert_eq!(
             **leaf,
             Step::IsFile {
-                path: "@{env:AFKD_SCRATCH_DIR}/design.ok".into()
+                path: "@{run:scratch_dir}/design.ok".into()
             }
         );
         assert_eq!(
             body[0],
             Step::RunCmd {
-                cmd: "cat @{env:AFKD_SCRATCH_DIR}/design.ok".into(),
+                cmd: "cat @{run:scratch_dir}/design.ok".into(),
                 timeout: None,
                 detached: false,
             }
@@ -2685,11 +2686,11 @@ mod tests {
              const env::TOKEN abc\n\
              map COLORS { primary \"#fff\" }\n\
              service s { trigger interval { every 1h } \
-             run { run_cmd \"@{env:HOME}|@{run:duration}|@{COLORS:primary}|@{foo::TAG}|@{env::TOKEN}\" } }",
+             run { run_cmd \"@{env:HOME}|@{run:scratch_dir}|@{COLORS:primary}|@{foo::TAG}|@{env::TOKEN}\" } }",
             &[("HOME", "/home/me")],
         )
         .unwrap();
-        assert_eq!(run_cmd(&cfg), "/home/me|@{run:duration}|#fff|v2|abc");
+        assert_eq!(run_cmd(&cfg), "/home/me|@{run:scratch_dir}|#fff|v2|abc");
     }
 
     #[test]
@@ -3124,13 +3125,13 @@ mod tests {
              map GLYPH { a::b \"★\" }\n\
              map foo::env { OTHER \"shadowed ★\" }\n\
              service foo::s { trigger interval { every 1h } run { run_cmd \
-             \"@{env:HOME}|@{run:duration}|@{GLYPH:a::b}|@{env::TOKEN}|@{env:OTHER}\" } }",
+             \"@{env:HOME}|@{run:scratch_dir}|@{GLYPH:a::b}|@{env::TOKEN}|@{env:OTHER}\" } }",
             &[("HOME", "/home/me"), ("OTHER", "from-the-environment")],
         )
         .unwrap();
         assert_eq!(
             svc_cmd(&cfg, 0),
-            "/home/me|@{run:duration}|★|abc|shadowed ★",
+            "/home/me|@{run:scratch_dir}|★|abc|shadowed ★",
         );
     }
 

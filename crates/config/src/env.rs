@@ -11,68 +11,102 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-/// The environment variables afkd itself injects into **every** child it spawns
-/// (`AFKD_SCRATCH_DIR` = the per-run scratch dir, `AFKD_INSTANCE` /
-/// `AFKD_INSTANCE_COUNT` = the fire's copy index and total). A `@{env:NAME}`
-/// reference to one of these is **deferred** by the const pass (left literal, never
-/// faulted — see [`crate::consts`]) and late-bound at run time by
-/// [`late_bind_run_env`], against the run's own child environment.
+/// The environment variable naming the per-run scratch directory, injected into
+/// **every** child afkd spawns (ADR-0050 §5). A config *value* names the scratch dir
+/// not through this env var but through the `@{run:scratch_dir}` run-context reference
+/// (below); the env var is what a `run_cmd` body's `$AFKD_SCRATCH_DIR` reads, expanded
+/// by `/bin/sh`, not by afkd. The single workspace definition — [`crate::validate`] and
+/// `afkd_engine::context` both read it from here.
+pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+
+/// The keys of the **run context** — the fire's live state a `@{run:KEY}` reference may
+/// name at a late-binding position: `scratch_dir` (the per-run scratch directory) and
+/// `name` (its last path component). This is the one list read by both the load-time
+/// gate ([`crate::validate`]'s `reject_illegal_run_refs`, which faults any other key in
+/// a config-owned value) and the run-time resolver ([`bind_run_context`], which binds
+/// these two against a `key → value` map every late-bind caller builds from its
+/// `RunContext`). `afkd_engine::run_ref` re-exports it and renders each key.
 ///
-/// It lives here, beside [`EnvLookup`], rather than in `consts`: the deferral is a
-/// cross-crate contract now — the interpreter binds a step's operands, the runner
-/// binds `work_dir` and the `env` baseline, and the sandbox composer binds a policy
-/// path — all through the one primitive below.
-pub(crate) const RUN_INJECTED_ENV: [&str; 3] =
-    ["AFKD_SCRATCH_DIR", "AFKD_INSTANCE", "AFKD_INSTANCE_COUNT"];
+/// It lives here, beside [`EnvLookup`], because the late bind is a cross-crate contract:
+/// the interpreter binds a step's operands, the runner binds `work_dir` and the `env`
+/// baseline, and the sandbox composer binds a policy path — all through the one
+/// primitive below.
+pub const CONTEXT_KEYS: [&str; 2] = ["scratch_dir", "name"];
 
-/// The opening token of an `@{env:NAME}` reference as it survives the const pass.
-const ENV_REF_OPEN: &str = "@{env:";
+/// The opening token of a `@{run:KEY}` reference as it survives the const pass
+/// (the `run:` namespace stays literal — `Lookup::Reserved`, `crate::consts`).
+const RUN_REF_OPEN: &str = "@{run:";
 
-/// Whether `s` carries a reference to a [`RUN_INJECTED_ENV`] variable. Matched by
-/// substring so a composite like `@{env:AFKD_SCRATCH_DIR}/design.ok` counts too.
-/// Callers use it as the cheap "is there anything to bind here" filter, so the
-/// overwhelmingly common no-ref value is never rewritten or cloned.
-pub fn has_run_injected_ref(s: &str) -> bool {
-    RUN_INJECTED_ENV
+/// Whether `s` carries a reference to a [`CONTEXT_KEYS`] key. Matched by substring so a
+/// composite like `@{run:scratch_dir}/design.ok` counts too. Callers use it as the cheap
+/// "is there anything to bind here" filter, so the overwhelmingly common no-ref value is
+/// never rewritten or cloned. A non-context `@{run:…}` (a `@{run:cost}` reaching a step
+/// operand as an `@@{`-escaped literal) is not bindable and reads `false` here — the
+/// load-time gate already faulted any genuine one.
+pub fn has_context_ref(s: &str) -> bool {
+    CONTEXT_KEYS
         .iter()
-        .any(|var| s.contains(&format!("{ENV_REF_OPEN}{var}}}")))
+        .any(|k| s.contains(&format!("{RUN_REF_OPEN}{k}}}")))
 }
 
-/// Late-bind every [`RUN_INJECTED_ENV`] reference in `raw` against `env` — the run's
-/// child environment — returning the resolved string.
+/// Yield the key of every genuine `@{run:KEY}` reference in `s`, in order — the
+/// position-blind scan the load-time gate ([`crate::validate`]) runs to judge each key
+/// against its position's legal set. Unlike [`has_context_ref`] this yields **every**
+/// key, context or not, so an illegal `@{run:cost}` is seen and faulted. An unterminated
+/// `@{run:` opener yields nothing (it is literal text). Kept beside `has_context_ref` so
+/// the gate and the binder scan the same reference form.
+pub fn run_ref_keys(s: &str) -> Vec<&str> {
+    let mut keys = Vec::new();
+    let mut rest = s;
+    while let Some(at) = rest.find(RUN_REF_OPEN) {
+        let after = &rest[at + RUN_REF_OPEN.len()..];
+        match after.find('}') {
+            Some(end) => {
+                keys.push(&after[..end]);
+                rest = &after[end + 1..];
+            }
+            None => break,
+        }
+    }
+    keys
+}
+
+/// Late-bind every [`CONTEXT_KEYS`] reference in `raw` against `map` — the run context's
+/// `key → value` map — returning the resolved string.
 ///
 /// This is the **one** implementation of the late bind, shared by every surface that
 /// carries such a literal to run time (the interpreter's step operands, the runner's
 /// `work_dir` / `env` baseline, the sandbox composer's policy paths), so the surfaces
-/// cannot drift. Only the run-injected names are bound: any *other* `@{env:…}` reaching
-/// run time can only be an `@@{`-escaped literal (a typo already faulted `UndefinedEnv`
-/// at load), so it is left verbatim, as is an unterminated `@{env:`.
+/// cannot drift. `map` is keyed by **context key** (`scratch_dir`, `name`), not by env-var
+/// name: the value comes from the fire's `RunContext`, never from its child environment,
+/// so an `env { AFKD_SCRATCH_DIR "…" }` binding cannot move it. Only the context keys are
+/// bound: any *other* `@{run:…}` reaching run time can only be an `@@{`-escaped literal (a
+/// genuine one already faulted at load, [`crate::validate`]'s gate), so it is left
+/// verbatim, as is an unterminated `@{run:`.
 ///
 /// # Errors
 ///
-/// A message naming the variable when a run-injected reference has no value in `env` —
-/// the fail-closed contract: a reference that cannot be resolved never falls through to
-/// its own literal text. An **empty** value counts as absent, matching [`EnvLookup::get`].
-pub fn late_bind_run_env(raw: &str, env: &BTreeMap<String, String>) -> Result<String, String> {
+/// A message naming the key when a context reference has no value in `map` — the
+/// fail-closed contract: a reference that cannot be resolved never falls through to its
+/// own literal text. An **empty** value counts as absent, matching [`EnvLookup::get`].
+pub fn bind_run_context(raw: &str, map: &BTreeMap<String, String>) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
-    while let Some(at) = rest.find(ENV_REF_OPEN) {
-        let after = &rest[at + ENV_REF_OPEN.len()..];
+    while let Some(at) = rest.find(RUN_REF_OPEN) {
+        let after = &rest[at + RUN_REF_OPEN.len()..];
         let Some(end) = after.find('}') else {
-            // Unterminated `@{env:` — leave it verbatim and stop (no more refs).
+            // Unterminated `@{run:` — leave it verbatim and stop (no more refs).
             break;
         };
-        let var = &after[..end];
-        if !RUN_INJECTED_ENV.contains(&var) {
+        let key = &after[..end];
+        if !CONTEXT_KEYS.contains(&key) {
             // Not ours to bind: copy through the whole reference and keep scanning.
-            out.push_str(&rest[..at + ENV_REF_OPEN.len() + end + 1]);
+            out.push_str(&rest[..at + RUN_REF_OPEN.len() + end + 1]);
             rest = &after[end + 1..];
             continue;
         }
-        let Some(value) = env.get(var).filter(|v| !v.is_empty()) else {
-            return Err(format!(
-                "run-injected variable `{var}` is not set in this run's environment"
-            ));
+        let Some(value) = map.get(key).filter(|v| !v.is_empty()) else {
+            return Err(format!("run-context key `{key}` has no value for this run"));
         };
         out.push_str(&rest[..at]);
         out.push_str(value);
@@ -134,55 +168,70 @@ mod tests {
         assert_eq!(lookup.get("ABSENT"), None);
     }
 
-    /// A run's child env, shaped like a real one: a stamped run dir under a
-    /// namespaced service, and an instanced fire's copy index.
-    fn run_env() -> BTreeMap<String, String> {
+    /// A run's context map, shaped like a real one: a stamped run dir under a
+    /// namespaced service, and its last-component `name`, the two keys a late-bind
+    /// position may reference.
+    fn run_context() -> BTreeMap<String, String> {
         [
             (
-                "AFKD_SCRATCH_DIR".to_string(),
+                "scratch_dir".to_string(),
                 "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1".to_string(),
             ),
-            ("AFKD_INSTANCE".to_string(), "2".to_string()),
-            ("AFKD_INSTANCE_COUNT".to_string(), "3".to_string()),
+            (
+                "name".to_string(),
+                "260721-073711-card-RpIanT60-1".to_string(),
+            ),
         ]
         .into_iter()
         .collect()
     }
 
     #[test]
-    fn a_composite_string_binds_every_run_injected_ref() {
-        let raw = "@{env:AFKD_SCRATCH_DIR}/résumé-@{env:AFKD_INSTANCE}\
-                   -of-@{env:AFKD_INSTANCE_COUNT}/design.ok";
+    fn a_composite_string_binds_every_context_ref() {
+        let raw = "@{run:scratch_dir}/résumé-of-@{run:name}/design.ok";
         assert_eq!(
-            late_bind_run_env(raw, &run_env()).unwrap(),
-            "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1/résumé-2-of-3/design.ok"
+            bind_run_context(raw, &run_context()).unwrap(),
+            "/home/u/.afkd/runs/afkd::selfdev/260721-073711-card-RpIanT60-1/\
+             résumé-of-260721-073711-card-RpIanT60-1/design.ok"
         );
     }
 
     #[test]
-    fn a_non_injected_ref_and_an_unterminated_one_survive_verbatim() {
-        // The `@@{`-escape survivor: a literal `@{env:OTHER}` reaching run time is
-        // text, not a reference, and is left exactly as written — while a
-        // run-injected ref in the same string still binds.
-        let raw = "@{env:OTHER}/x/@{env:AFKD_INSTANCE}/@{env:UNTERMINATED";
+    fn a_non_context_ref_and_an_unterminated_one_survive_verbatim() {
+        // The `@@{`-escape survivor: a literal `@{run:cost}` reaching run time is
+        // text, not a reference (the load-time gate faulted any genuine one), and is
+        // left exactly as written — while a context ref in the same string still binds.
+        let raw = "@{run:cost}/x/@{run:name}/@{run:scratch_dir";
         assert_eq!(
-            late_bind_run_env(raw, &run_env()).unwrap(),
-            "@{env:OTHER}/x/2/@{env:UNTERMINATED"
+            bind_run_context(raw, &run_context()).unwrap(),
+            "@{run:cost}/x/260721-073711-card-RpIanT60-1/@{run:scratch_dir"
         );
-        assert!(!has_run_injected_ref("@{env:OTHER}/x"));
-        assert!(has_run_injected_ref(raw));
+        assert!(!has_context_ref("@{run:cost}/x"));
+        assert!(has_context_ref(raw));
     }
 
     #[test]
-    fn an_absent_or_empty_run_injected_value_fails_naming_the_variable() {
+    fn run_ref_keys_yields_every_key_context_or_not() {
+        // The gate's position-blind scan: every `@{run:KEY}`, so an illegal key is seen.
+        assert_eq!(
+            run_ref_keys("@{run:scratch_dir}/x/@{run:cost}/@{run:name}"),
+            ["scratch_dir", "cost", "name"]
+        );
+        // An unterminated opener is literal text and yields nothing past it.
+        assert_eq!(run_ref_keys("ok @{run:name} then @{run:dangl"), ["name"]);
+        assert!(run_ref_keys("no refs at all").is_empty());
+    }
+
+    #[test]
+    fn an_absent_or_empty_context_value_fails_naming_the_key() {
         // Fail-closed (never the literal), and empty reads as unset — the same rule
         // `EnvLookup::get` holds at load.
-        let mut env = run_env();
-        env.remove("AFKD_INSTANCE");
-        let err = late_bind_run_env("/srv/w-@{env:AFKD_INSTANCE}", &env).unwrap_err();
-        assert!(err.contains("AFKD_INSTANCE"), "{err}");
-        env.insert("AFKD_INSTANCE".to_string(), String::new());
-        assert!(late_bind_run_env("/srv/w-@{env:AFKD_INSTANCE}", &env).is_err());
+        let mut map = run_context();
+        map.remove("name");
+        let err = bind_run_context("/srv/w-@{run:name}", &map).unwrap_err();
+        assert!(err.contains("name"), "{err}");
+        map.insert("name".to_string(), String::new());
+        assert!(bind_run_context("/srv/w-@{run:name}", &map).is_err());
     }
 
     #[test]

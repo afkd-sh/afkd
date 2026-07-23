@@ -654,6 +654,26 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A `@{run:KEY}` reference in a **config-owned value** named a key that is not
+    /// legal at that position (ADR-0064 as amended). The `run:` namespace stays literal
+    /// through the const pass and is otherwise never resolved outside a vendor comment,
+    /// so an unknown key would reach a child as literal text — a map access to a
+    /// nonexistent key, hence a hard load fault. Raised by [`crate::validate`]'s
+    /// `reject_illegal_run_refs`, which carries the keys `legal` for the position (the
+    /// late-bind set `scratch_dir`/`name`, or the empty set where no `@{run:…}` binds)
+    /// so the fault can name them, plus a `suggest::nearest` did-you-mean.
+    #[error("`@{{run:{key}}}` is not a valid run reference here (line {line})")]
+    IllegalRunRef {
+        /// The referenced key, written inside `@{run:…}`.
+        key: String,
+        /// The keys legal at this position — empty where no `@{run:…}` reference binds.
+        legal: Vec<String>,
+        /// Line on which the reference appears.
+        line: usize,
+        /// The nearest legal key, when `key` is a plausible typo of one.
+        suggestion: Option<String>,
+    },
+
     /// A set of `const`s reference each other (or one references itself) with no
     /// fixpoint (ADR-0051). Reported once — naming the cycle members — rather
     /// than looping forever. Raised by [`crate::consts`].
@@ -1075,6 +1095,7 @@ impl ConfigError {
             | ConfigError::UndefinedConst { suggestion, .. }
             | ConfigError::UndefinedForeachMap { suggestion, .. }
             | ConfigError::UndefinedMapKey { suggestion, .. }
+            | ConfigError::IllegalRunRef { suggestion, .. }
             | ConfigError::MissingLifecycleOperand { suggestion, .. }
             | ConfigError::UnknownService { suggestion, .. }
             | ConfigError::UnknownNamespace { suggestion, .. }
@@ -1161,6 +1182,7 @@ impl ConfigError {
             }
             | ConfigError::UndefinedConst { line, .. }
             | ConfigError::UndefinedEnv { line, .. }
+            | ConfigError::IllegalRunRef { line, .. }
             | ConfigError::ConstCycle { line, .. }
             | ConfigError::ConstNotScalar { line, .. }
             | ConfigError::ConstReferencedBeforeDeclared { line, .. }
@@ -1353,6 +1375,9 @@ impl ConfigError {
             ConfigError::UndefinedConst { name, .. } => format!("undefined const `{name}`"),
             ConfigError::UndefinedEnv { name, .. } => {
                 format!("environment variable `{name}` is not set")
+            }
+            ConfigError::IllegalRunRef { key, .. } => {
+                format!("`@{{run:{key}}}` is not a valid run reference here")
             }
             ConfigError::ConstCycle { names, .. } => {
                 format!("const cycle: {}", names.join(" -> "))
@@ -1570,7 +1595,41 @@ impl ConfigError {
             ConfigError::DuplicateConst { .. } => "rename or remove one".to_string(),
             ConfigError::UndefinedConst { .. } => did_you_mean(),
             ConfigError::UndefinedEnv { name, .. } => {
-                format!("export `{name}`, or run afkd under e.g. `sops exec-env`")
+                // The three names afkd injects per run land in the child env at spawn,
+                // never in the daemon env at load — so `@{env:…}` to one of them is now a
+                // plain `UndefinedEnv`, and the fix redirects to the right mechanism (the
+                // migration hint of ADR-0056, riding the existing fix column, not an
+                // alias). A config *value* names scratch
+                // with `@{run:scratch_dir}`; the instance vars have no config-value
+                // spelling and read from a body with `$AFKD_INSTANCE`.
+                if name == crate::env::ENV_SCRATCH_DIR {
+                    "afkd injects this per run; write `@{run:scratch_dir}` in a config \
+                     value, or `$AFKD_SCRATCH_DIR` in a run_cmd/prompt body"
+                        .to_string()
+                } else if name == "AFKD_INSTANCE" || name == "AFKD_INSTANCE_COUNT" {
+                    format!(
+                        "afkd injects this per run; use `${name}` in a run_cmd/prompt \
+                         body (it has no config-value spelling)"
+                    )
+                } else {
+                    format!("export `{name}`, or run afkd under e.g. `sops exec-env`")
+                }
+            }
+            ConfigError::IllegalRunRef { legal, .. } => {
+                // Name the keys legal *here* (the position's set), leading with a "did you
+                // mean …?" when the typo is close to one — mirroring `UnknownDefinitionKind`.
+                // An empty set is a position where no `@{run:…}` reference binds at all.
+                if legal.is_empty() {
+                    "no `@{run:…}` reference is legal here".to_string()
+                } else {
+                    let hint = did_you_mean();
+                    let valid = format!("valid: {}", legal.join(", "));
+                    if hint.is_empty() {
+                        valid
+                    } else {
+                        format!("{hint} {valid}")
+                    }
+                }
             }
             ConfigError::ConstCycle { .. } => "break the loop".to_string(),
             ConfigError::ConstNotScalar { .. } => {
@@ -2460,6 +2519,58 @@ mod tests {
         assert_eq!(undef_bare.suggestion(), None);
         assert_eq!(undef_bare.fix_note(), "");
 
+        // The three run-injected `AFKD_*` names carry the migration hint on the fix
+        // column (pointing a config value at `@{run:scratch_dir}`), while the `problem`
+        // line stays the ordinary "not set" and every other name keeps the `sops` fix.
+        let scratch = ConfigError::UndefinedEnv {
+            name: "AFKD_SCRATCH_DIR".into(),
+            line: 3,
+        };
+        assert_eq!(
+            scratch.card_message(),
+            "environment variable `AFKD_SCRATCH_DIR` is not set"
+        );
+        assert!(
+            scratch.fix_note().contains("@{run:scratch_dir}"),
+            "{}",
+            scratch.fix_note()
+        );
+        let ordinary = ConfigError::UndefinedEnv {
+            name: "GITEA_TOKEN".into(),
+            line: 3,
+        };
+        assert_eq!(
+            ordinary.fix_note(),
+            "export `GITEA_TOKEN`, or run afkd under e.g. `sops exec-env`"
+        );
+
+        // An `IllegalRunRef` names the legal set with a did-you-mean; the empty-set
+        // position reads "no `@{run:…}` reference is legal here".
+        let illegal = ConfigError::IllegalRunRef {
+            key: "scratch_dirr".into(),
+            legal: vec!["scratch_dir".into(), "name".into()],
+            line: 4,
+            suggestion: Some("scratch_dir".into()),
+        };
+        assert_eq!(
+            illegal.card_message(),
+            "`@{run:scratch_dirr}` is not a valid run reference here"
+        );
+        assert_eq!(
+            illegal.fix_note(),
+            "did you mean `scratch_dir`? valid: scratch_dir, name"
+        );
+        let none_legal = ConfigError::IllegalRunRef {
+            key: "cost".into(),
+            legal: vec![],
+            line: 4,
+            suggestion: None,
+        };
+        assert_eq!(
+            none_legal.fix_note(),
+            "no `@{run:…}` reference is legal here"
+        );
+
         let cycle = ConfigError::ConstCycle {
             names: vec!["A".into(), "B".into()],
             line: 2,
@@ -2569,6 +2680,7 @@ mod tests {
             ConfigError::DuplicateConst { .. } => "DuplicateConst",
             ConfigError::UndefinedConst { .. } => "UndefinedConst",
             ConfigError::UndefinedEnv { .. } => "UndefinedEnv",
+            ConfigError::IllegalRunRef { .. } => "IllegalRunRef",
             ConfigError::ConstCycle { .. } => "ConstCycle",
             ConfigError::ConstNotScalar { .. } => "ConstNotScalar",
             ConfigError::ConstReferencedBeforeDeclared { .. } => "ConstReferencedBeforeDeclared",
@@ -2602,7 +2714,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 71;
+    const VARIANT_COUNT: usize = 72;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -2884,6 +2996,25 @@ mod tests {
             ConfigError::UndefinedEnv {
                 name: "MEDIA_ROOT".into(),
                 line: 32,
+            },
+            // The scratch-dir migration branch, worded apart from the plain unset one.
+            ConfigError::UndefinedEnv {
+                name: "AFKD_SCRATCH_DIR".into(),
+                line: 32,
+            },
+            // A late-bind position: a typo of a legal context key, with a candidate.
+            ConfigError::IllegalRunRef {
+                key: "scratch_dirr".into(),
+                legal: vec!["scratch_dir".into(), "name".into()],
+                line: 32,
+                suggestion: Some("scratch_dir".into()),
+            },
+            // An empty-set position (a `runs_dir`/trigger value): no key is legal here.
+            ConfigError::IllegalRunRef {
+                key: "cost".into(),
+                legal: vec![],
+                line: 33,
+                suggestion: None,
             },
             ConfigError::ConstCycle {
                 names: vec![

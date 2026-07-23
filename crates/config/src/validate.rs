@@ -20,13 +20,13 @@ use crate::error::ConfigError;
 use crate::grammar::{RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
-    BindSetting, Config, EnvBinding, LifecycleAction, LifecycleTarget, RunsDirSetting, Sandbox,
-    Service, Step, TopSetting, Workflow,
+    BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
+    RunsDirSetting, Sandbox, Service, Step, TopSetting, Workflow,
 };
 use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
 use crate::raw::{Located, RawConfig};
 use crate::report::{Finding, LoadOutcome};
-use crate::settings::SettingsValue;
+use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};
 
 /// The inclusive upper bound on a service's `instances N` count (ADR-0047 decision
@@ -55,12 +55,15 @@ pub(crate) const MAX_ICON_WIDTH: usize = 8;
 const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
-/// The env var naming the per-run scratch dir, injected into every child at spawn
-/// (`crates/engine/src/context.rs`). A sandbox names the scratch dir by referencing it
-/// as `read_write "@{env:AFKD_SCRATCH_DIR}"` — a deferred ref the composer late-binds
-/// (ADR-0011 §4.3). Naming it is the ONLY way a confined step reaches it;
-/// [`warn_unnamed_scratch_sandbox`] nudges a sandbox that omits it.
-const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+/// The `@{run:scratch_dir}` run-context reference a sandbox names the per-run scratch
+/// dir with — a legal-but-not-yet-a-path token the composer late-binds at spawn
+/// (ADR-0011 §4.3, `afkd_config::bind_run_context`). Naming it is the ONLY way a
+/// confined step reaches scratch; [`warn_unnamed_scratch_sandbox`] nudges a sandbox that
+/// omits it. Built from the shared [`crate::env::CONTEXT_KEYS`] `scratch_dir` key so the
+/// nudge and the binder cannot drift on the spelling.
+fn scratch_dir_ref() -> String {
+    format!("@{{run:{}}}", crate::env::CONTEXT_KEYS[0])
+}
 
 /// Validate the merged configuration and lower it into a [`Config`], returning it
 /// paired with any non-fatal [`ConfigWarning`]s (currently deprecated `service`-key
@@ -218,6 +221,19 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // and no block may bind one name twice. Checked over the service `env` baselines
     // and every reachable body (workflows + each service lifecycle list).
     reject_bad_env_bindings(&raw.workflows, &services, &mut errors);
+    // ADR-0064 (as amended): a `@{run:KEY}` in a config-owned value must name a key legal
+    // at that position — the late-bind set (`scratch_dir`/`name`) where a context ref
+    // resolves, nothing anywhere else. Runs before `collapse_*` moves the top-level
+    // directives (it borrows `raw.runs_dirs`/`binds`/`tops`).
+    reject_illegal_run_refs(
+        &raw.workflows,
+        &services,
+        &raw.sandboxes,
+        &raw.runs_dirs,
+        &raw.binds,
+        &raw.tops,
+        &mut errors,
+    );
     let runs_dir = collapse_runs_dir(raw.runs_dirs, &mut errors);
     // Computed before `collapse_bind` moves `raw.binds` — the `Located` wrapper is where
     // the warning's source file comes from.
@@ -1120,14 +1136,13 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
         for key in ["read_only", "read_write"] {
             for entry in sb.policy.entries().iter().filter(|e| e.key == key) {
                 for path in entry_atoms(entry.value.as_ref()) {
-                    // A deferred `@{env:AFKD_SCRATCH_DIR}` ref (a run-injected var the
-                    // composer late-binds at spawn) is legal-but-not-yet-a-path: it
-                    // survives the const pass as a literal, so measuring its
-                    // absoluteness here would spuriously fault it (ADR-0011 §4.3). A
-                    // non-deferred `@{env:TYPO}` never reaches here as a value — it
-                    // already faulted `UndefinedEnv` in the const pass — so skipping
-                    // only the deferred tokens leaves the shape rule otherwise intact.
-                    if is_deferred_env_ref(path) {
+                    // A `@{run:…}` ref survives the const pass as a literal, so measuring
+                    // its absoluteness here would spuriously fault it (ADR-0011 §4.3):
+                    // a context key (`@{run:scratch_dir}`) late-binds to a real path at
+                    // spawn, and an illegal key gets its own precise `IllegalRunRef` from
+                    // [`reject_illegal_run_refs`] — so the shape rule skips run refs
+                    // entirely rather than double-faulting one as "relative".
+                    if carries_run_ref(path) {
                         continue;
                     }
                     if !Path::new(path).is_absolute() {
@@ -1147,14 +1162,15 @@ fn reject_relative_sandbox_paths(sandboxes: &[Sandbox], errors: &mut Vec<Finding
     }
 }
 
-/// Whether `atom` carries a **deferred** `@{env:NAME}` reference — one to a
-/// run-injected var ([`crate::env::RUN_INJECTED_ENV`]) the const pass leaves literal for
-/// the run path to late-bind. Any other `@{env:…}` already resolved-or-faulted at load,
-/// so this recognises only the tokens that legitimately survive as literals. A thin
-/// alias over the shared predicate, so this shape rule and the late bind agree on what
-/// a deferred reference *is*.
-fn is_deferred_env_ref(atom: &str) -> bool {
-    crate::env::has_run_injected_ref(atom)
+/// Whether `atom` carries a genuine `@{run:KEY}` reference of any kind — the tokens the
+/// const pass leaves literal (`Reserved`). The **shape** rules (absolute-vs-relative)
+/// skip these: their legality is [`reject_illegal_run_refs`]'s job, which either accepts
+/// a context key (`@{run:scratch_dir}`, late-bound to a real path at spawn) or faults an
+/// illegal one (`@{run:cost}`) with a precise `IllegalRunRef` — so the shape rule never
+/// double-faults a run ref as merely "relative". An unterminated `@{run:` is literal text
+/// (no key), so it is *not* skipped and stays subject to the shape rule.
+fn carries_run_ref(atom: &str) -> bool {
+    !crate::env::run_ref_keys(atom).is_empty()
 }
 
 /// Emit one [`ConfigWarning::SandboxOmitsScratch`] per top-level `sandbox` that does
@@ -1172,19 +1188,23 @@ fn is_deferred_env_ref(atom: &str) -> bool {
 /// an empty `sandbox { }` is already a fatal [`ConfigError::EmptySandbox`], and a
 /// network-only sandbox binds no paths — nudging either to name a path is noise.
 fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<ConfigWarning>) {
-    let token = format!("@{{env:{ENV_SCRATCH_DIR}}}");
     for sb in sandboxes {
         let confines_fs = sb.policy.has("read_only") || sb.policy.has("read_write");
         if !confines_fs {
             continue;
         }
+        // A **substring** match, not exact equality: a composite
+        // `read_write "@{run:scratch_dir}/sub"` names scratch just as `"@{run:scratch_dir}"`
+        // does, since the composer late-binds the whole atom (ADR-0011 §4.3). Only the
+        // `scratch_dir` key counts — a `@{run:name}` grant is the leaf, not the dir.
+        let token = scratch_dir_ref();
         let names_scratch = sb
             .policy
             .entries()
             .iter()
             .filter(|e| e.key == "read_write")
             .flat_map(|e| entry_atoms(e.value.as_ref()))
-            .any(|atom| atom == token);
+            .any(|atom| atom.contains(&token));
         if !names_scratch {
             warnings.push(ConfigWarning::SandboxOmitsScratch {
                 sandbox: sb.name.clone(),
@@ -1210,13 +1230,12 @@ fn warn_unnamed_scratch_sandbox(sandboxes: &[Sandbox], warnings: &mut Vec<Config
 fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Finding>) {
     for svc in services {
         if let Some(line) = svc.work_dir_line {
-            // A deferred `@{env:AFKD_SCRATCH_DIR}` ref is legal-but-not-yet-a-path, for
-            // the same reason a sandbox path carrying one is (see
-            // [`reject_relative_sandbox_paths`]): it survives the const pass as a
-            // literal and the runner late-binds it per fire, so measuring its
-            // absoluteness here would spuriously fault it. A non-deferred relative
-            // `work_dir` still faults.
-            if is_deferred_env_ref(&svc.root.to_string_lossy()) {
+            // A `@{run:…}` ref is skipped for the same reason a sandbox path carrying one
+            // is (see [`reject_relative_sandbox_paths`]): it survives the const pass as a
+            // literal and the runner late-binds it per fire, so measuring its absoluteness
+            // here would spuriously fault it — and an illegal key gets its own precise
+            // `IllegalRunRef`. A non-ref relative `work_dir` still faults.
+            if carries_run_ref(&svc.root.to_string_lossy()) {
                 continue;
             }
             if !svc.root.is_absolute() {
@@ -1306,6 +1325,214 @@ fn entry_atoms(value: Option<&SettingsValue>) -> Vec<&str> {
         Some(SettingsValue::Scalar(s)) => vec![s.as_str()],
         Some(SettingsValue::List(items)) => items.iter().map(String::as_str).collect(),
         None => Vec::new(),
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// The `@{run:…}` legality gate (ADR-0064 as amended).
+//
+// `run_lookup` (`crate::consts`) leaves **every** `@{run:KEY}` literal past the const
+// pass, and the only per-key legality check is `afkd_engine::run_ref::check` on a vendor
+// **comment**. Everywhere else an unknown `@{run:…}` would reach a child as literal text
+// — a map access to a nonexistent key, which is a hard fault. This gate
+// closes that hole over every **config-owned** value position, carrying per position the
+// keys legal there: the **late-bind set** ([`crate::env::CONTEXT_KEYS`] —
+// `scratch_dir`/`name`) where a context reference resolves, and the **empty set**
+// everywhere else (a `runs_dir`, a trigger/bind/top value: nothing late-binds there).
+//
+// It deliberately does **not** walk agent/worker settings (claude-owned): the session
+// `key` position keeps its own `@{run:thread}` gate (`app::lib`), and a comment keeps
+// `run_ref::check`. So config never learns the facts/thread vocabulary (ADR-0006), yet
+// every config-owned position is covered. The step recursion mirrors the interpreter's
+// `bind_step`/`step_has_ref` value enumeration (a `run_cmd` cmd, the path steps, an
+// `in_env` value, a guard leaf, a `run_agent` prompt) so the gate and the binder cannot
+// drift on *which* operands late-bind.
+
+/// The keys legal at a **late-binding** position — the run-context set, read as a slice
+/// so it composes with the empty set `&[]` an empty-set position passes.
+const LATE_BIND_KEYS: &[&str] = &crate::env::CONTEXT_KEYS;
+
+/// Push an [`ConfigError::IllegalRunRef`] for every `@{run:KEY}` in `atom` whose key is
+/// not in `legal` (the position's legal set — `LATE_BIND_KEYS`, or `&[]`). A context
+/// key at a late-bind position, and any key at all at an empty-set position, faults; the
+/// fault names the legal set and offers a `suggest::nearest` did-you-mean against it.
+fn check_run_refs(atom: &str, legal: &[&str], line: usize, out: &mut Vec<ConfigError>) {
+    for key in crate::env::run_ref_keys(atom) {
+        if !legal.contains(&key) {
+            out.push(ConfigError::IllegalRunRef {
+                key: key.to_string(),
+                legal: legal.iter().map(|k| (*k).to_string()).collect(),
+                line,
+                suggestion: crate::suggest::nearest(key, legal),
+            });
+        }
+    }
+}
+
+/// Check every value atom in an **opaque settings tree** (a trigger/bind/top body)
+/// against `legal`, recursing into nested blocks. These positions bind nothing, so the
+/// gate passes `&[]` — any `@{run:…}` there is illegal.
+fn check_settings_run_refs(tree: &SettingsTree, legal: &[&str], out: &mut Vec<ConfigError>) {
+    for entry in tree.entries() {
+        for atom in entry_atoms(entry.value.as_ref()) {
+            check_run_refs(atom, legal, entry.line, out);
+        }
+        if let Some(block) = &entry.block {
+            check_settings_run_refs(block, legal, out);
+        }
+    }
+}
+
+/// Check a sandbox policy: a `read_only`/`read_write` **path** late-binds
+/// (`LATE_BIND_KEYS`), so `@{run:scratch_dir}` is legal there; every other value (the
+/// `network` axis, any nested block) binds nothing.
+fn check_sandbox_run_refs(sb: &Sandbox, out: &mut Vec<ConfigError>) {
+    for entry in sb.policy.entries() {
+        let legal: &[&str] = if entry.key == "read_only" || entry.key == "read_write" {
+            LATE_BIND_KEYS
+        } else {
+            &[]
+        };
+        for atom in entry_atoms(entry.value.as_ref()) {
+            check_run_refs(atom, legal, entry.line, out);
+        }
+        if let Some(block) = &entry.block {
+            check_settings_run_refs(block, &[], out);
+        }
+    }
+}
+
+/// Walk a body's steps, checking every **operand** that late-binds against the run
+/// context (`LATE_BIND_KEYS`) — the interpreter's `bind_step` enumeration. Identifier
+/// positions (a `run_workflow`/`in_sandbox` name, an `in_worktree` rev) are deliberately
+/// skipped, exactly as `bind_step` skips them: no run value late-binds there. The steps
+/// carry no source line of their own, so an operand fault locates at `def_line` (the
+/// enclosing definition header) — except an `in_env` value, which carries its binding's
+/// own line.
+fn walk_steps_for_run_refs(steps: &[Step], def_line: usize, out: &mut Vec<ConfigError>) {
+    for step in steps {
+        match step {
+            Step::RunCmd { cmd, .. } => check_run_refs(cmd, LATE_BIND_KEYS, def_line, out),
+            Step::PathExists { path }
+            | Step::IsFile { path }
+            | Step::IsDir { path }
+            | Step::DeleteFile { path, .. }
+            | Step::DeleteDir { path, .. }
+            | Step::CreateDir { path, .. } => check_run_refs(path, LATE_BIND_KEYS, def_line, out),
+            Step::RunAgent { over, .. } => {
+                if let Prompt::Inline(text) | Prompt::File(text) = &over.prompt {
+                    check_run_refs(text, LATE_BIND_KEYS, def_line, out);
+                }
+            }
+            Step::InEnv { bindings, body } => {
+                for b in bindings {
+                    check_run_refs(&b.value, LATE_BIND_KEYS, b.line, out);
+                }
+                walk_steps_for_run_refs(body, def_line, out);
+            }
+            Step::If {
+                guard,
+                body,
+                else_body,
+            } => {
+                walk_guard_for_run_refs(guard, def_line, out);
+                walk_steps_for_run_refs(body, def_line, out);
+                walk_steps_for_run_refs(else_body, def_line, out);
+            }
+            Step::Repeat { body, .. }
+            | Step::InWorktree { body, .. }
+            | Step::InSandbox { body, .. }
+            | Step::InParallel { body }
+            | Step::ForEach { body, .. } => walk_steps_for_run_refs(body, def_line, out),
+            _ => {}
+        }
+    }
+}
+
+/// Check every command leaf of a guard expression — the `if` arm of
+/// [`walk_steps_for_run_refs`], mirroring the interpreter's `bind_guard`.
+fn walk_guard_for_run_refs(guard: &Guard, def_line: usize, out: &mut Vec<ConfigError>) {
+    match guard {
+        Guard::Cmd(step) => {
+            walk_steps_for_run_refs(std::slice::from_ref(step.as_ref()), def_line, out)
+        }
+        Guard::Not(inner) => walk_guard_for_run_refs(inner, def_line, out),
+        Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
+            walk_guard_for_run_refs(lhs, def_line, out);
+            walk_guard_for_run_refs(rhs, def_line, out);
+        }
+    }
+}
+
+/// Reject every `@{run:KEY}` reference illegal for its **config-owned** value position
+/// (the coherence gate — see the module note above). Walks every late-binding position
+/// (workflow/service bodies, service `env` baseline and `work_dir`, sandbox
+/// `read_only`/`read_write` paths) against [`LATE_BIND_KEYS`], and every empty-set
+/// position (`runs_dir`, `bind`/`top` bodies, trigger settings, a sandbox's non-path
+/// values) against `&[]`. Located per construct's origin file, exactly like the other
+/// body walks.
+#[allow(clippy::too_many_arguments)]
+fn reject_illegal_run_refs(
+    workflows: &[Located<Workflow>],
+    services: &[Located<Service>],
+    sandboxes: &[Sandbox],
+    runs_dirs: &[Located<RunsDirSetting>],
+    binds: &[Located<BindSetting>],
+    tops: &[Located<TopSetting>],
+    errors: &mut Vec<Finding>,
+) {
+    for wf in workflows {
+        let mut batch = Vec::new();
+        walk_steps_for_run_refs(&wf.item.steps, wf.item.line, &mut batch);
+        extend_located(errors, &wf.file, batch);
+    }
+    for svc in services {
+        let s = &svc.item;
+        let mut batch = Vec::new();
+        walk_steps_for_run_refs(&s.init, s.line, &mut batch);
+        walk_steps_for_run_refs(&s.on_trigger, s.line, &mut batch);
+        walk_steps_for_run_refs(&s.cleanup, s.line, &mut batch);
+        // The service `env` baseline late-binds (`service.rs`'s `context_for`); each
+        // binding carries its own line.
+        for b in &s.env {
+            check_run_refs(&b.value, LATE_BIND_KEYS, b.line, &mut batch);
+        }
+        // `work_dir` late-binds too (the runner's `context_for`); a declared
+        // `@{run:…}` lands in `root`, the absent-key default `.` carries none.
+        check_run_refs(
+            &s.root.to_string_lossy(),
+            LATE_BIND_KEYS,
+            s.line,
+            &mut batch,
+        );
+        // A trigger's settings are **vendor-owned** and deliberately NOT walked here: a
+        // lifecycle `comment` inside them is the one position where the post-run facts
+        // (`@{run:duration}`, …) are legal, and the vendor's own `run_ref::check` (its
+        // settings parser) owns that legality. Config is vendor-blind (ADR-0006) and
+        // cannot tell a `comment` from another key, so walking triggers would spuriously
+        // fault a legitimate `on_done` comment — exactly as the gate skips claude-owned
+        // agent/worker settings to leave `session "@{run:thread}"` alone.
+        extend_located(errors, &svc.file, batch);
+    }
+    for sb in sandboxes {
+        let mut batch = Vec::new();
+        check_sandbox_run_refs(sb, &mut batch);
+        extend_located(errors, &sb.file, batch);
+    }
+    for rd in runs_dirs {
+        let mut batch = Vec::new();
+        check_run_refs(&rd.item.value, &[], rd.item.line, &mut batch);
+        extend_located(errors, &rd.file, batch);
+    }
+    for b in binds {
+        let mut batch = Vec::new();
+        check_settings_run_refs(&b.item.settings, &[], &mut batch);
+        extend_located(errors, &b.file, batch);
+    }
+    for t in tops {
+        let mut batch = Vec::new();
+        check_settings_run_refs(&t.item.settings, &[], &mut batch);
+        extend_located(errors, &t.file, batch);
     }
 }
 
@@ -2854,13 +3081,13 @@ mod tests {
 
     #[test]
     fn a_deferred_scratch_ref_is_not_measured_as_a_relative_path() {
-        // `read_write "@{env:AFKD_SCRATCH_DIR}"` survives the const pass as a
-        // literal (a run-injected var, late-bound at spawn), so the §4 absolute-path
+        // `read_write "@{run:scratch_dir}"` survives the const pass as a
+        // literal (a run-context key, late-bound at spawn), so the §4 absolute-path
         // check must SKIP it — it is legal-but-deferred, not a relative path. The load
-        // succeeds; a composite `@{env:…}/sub` form is tolerated the same way.
+        // succeeds; a composite `@{run:scratch_dir}/sub` form is tolerated the same way.
         let cfg = load(
             r#"
-            sandbox scratch-rw { network none; read_write "@{env:AFKD_SCRATCH_DIR}" "@{env:AFKD_SCRATCH_DIR}/cache" }
+            sandbox scratch-rw { network none; read_write "@{run:scratch_dir}" "@{run:scratch_dir}/cache" }
             workflow w { in_sandbox scratch-rw { run_cmd "true" } }
             "#,
         )
@@ -2922,12 +3149,13 @@ mod tests {
     #[test]
     fn a_deferred_work_dir_is_not_measured_as_a_relative_path() {
         // The `work_dir` twin of `a_deferred_scratch_ref_is_not_measured_as_a_relative_path`:
-        // a run-injected `@{env:…}` survives the const pass as a literal and the runner
-        // late-binds it per fire, so measuring its absoluteness here would spuriously
-        // fault a config that is legal. The bare and composite forms both load.
+        // a `@{run:scratch_dir}`/`@{run:name}` context ref survives the const pass as a
+        // literal and the runner late-binds it per fire, so measuring its absoluteness
+        // here would spuriously fault a config that is legal. The bare and composite
+        // forms both load.
         let cfg = load(
-            "service a { work_dir \"@{env:AFKD_SCRATCH_DIR}\"; trigger interval { } }\n\
-             service b { work_dir \"/srv/w-@{env:AFKD_INSTANCE}\"; trigger interval { } }",
+            "service a { work_dir \"@{run:scratch_dir}\"; trigger interval { } }\n\
+             service b { work_dir \"/srv/w-@{run:name}\"; trigger interval { } }",
         )
         .unwrap();
         assert_eq!(cfg.services.len(), 2);
@@ -3895,7 +4123,7 @@ mod tests {
         );
 
         let naming = collect(
-            "sandbox repo-only { network none; read_write \"/repo\" \"@{env:AFKD_SCRATCH_DIR}\" }\n\
+            "sandbox repo-only { network none; read_write \"/repo\" \"@{run:scratch_dir}\" }\n\
              workflow w { in_sandbox repo-only { run_cmd \"true\" } }\n",
         );
         assert!(naming.config.is_some());
@@ -3976,6 +4204,187 @@ mod tests {
         assert!(outcome.errors.is_empty());
         assert!(outcome.warnings.is_empty());
         assert!(outcome.config.is_some());
+    }
+
+    // --- ADR-0064 (amended): the `@{run:…}` legality gate ------------------------
+
+    /// Load pinned to an **empty** environment, so an `@{env:…}` reference cannot
+    /// resolve against whatever the test host happens to export (this suite itself may
+    /// run under afkd, which exports `AFKD_SCRATCH_DIR`).
+    fn load_empty_env(src: &str) -> Result<Config, ConfigError> {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .env(std::collections::HashMap::new())
+            .load()
+    }
+
+    #[test]
+    fn an_unknown_run_ref_in_a_step_operand_faults_naming_the_legal_keys() {
+        // A `@{run:scratch_dirr}` typo in a `run_cmd` faults `IllegalRunRef` naming
+        // the late-bind set legal there (`scratch_dir`, `name`) and offering the
+        // did-you-mean — never sliding through to `/bin/sh` as literal text.
+        let err = load(
+            "service s { trigger interval { every 1h } \
+             run { run_cmd \"echo @{run:scratch_dirr}\" } }",
+        )
+        .unwrap_err();
+        // The fix column names the legal set, led by the did-you-mean.
+        assert!(err.fix_note().contains("scratch_dir"), "{}", err.fix_note());
+        match err {
+            ConfigError::IllegalRunRef {
+                key,
+                legal,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "scratch_dirr");
+                assert_eq!(legal, vec!["scratch_dir".to_string(), "name".to_string()]);
+                assert_eq!(suggestion.as_deref(), Some("scratch_dir"));
+            }
+            other => panic!("expected IllegalRunRef, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_set_position_faults_any_run_ref_none_legal() {
+        // A `runs_dir "@{run:cost}"` — a position where NOTHING late-binds — faults
+        // with the empty legal set (fix: "no `@{run:…}` reference is legal here").
+        let err = load(
+            "runs_dir \"@{run:cost}\"\n\
+             service s { trigger interval { every 1h } run { run_cmd \"true\" } }",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::IllegalRunRef {
+                key,
+                legal,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "cost");
+                assert!(legal.is_empty(), "no key is legal in a runs_dir value");
+                assert_eq!(suggestion, None);
+            }
+            other => panic!("expected IllegalRunRef, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_key_legal_elsewhere_faults_naming_the_keys_legal_here() {
+        // `@{run:cost}` is legal in a lifecycle comment, but a sandbox `read_write`
+        // path is a late-bind position — so it faults there naming the late-bind set, not
+        // the comment facts. The absolute-path shape rule does NOT also fire (the gate
+        // owns run-ref legality), so this is the ONE fault.
+        let outcome = collect(
+            "sandbox b { network none; read_write \"@{run:cost}\" }\n\
+             workflow w { in_sandbox b { run_cmd \"true\" } }\n",
+        );
+        let illegal: Vec<_> = outcome
+            .errors
+            .iter()
+            .filter(|f| matches!(f.error, ConfigError::IllegalRunRef { .. }))
+            .collect();
+        assert_eq!(illegal.len(), 1, "exactly one fault: {:?}", outcome.errors);
+        assert!(
+            !outcome
+                .errors
+                .iter()
+                .any(|f| matches!(f.error, ConfigError::RelativeSandboxPath { .. })),
+            "the shape rule must not double-fault a run ref: {:?}",
+            outcome.errors
+        );
+        match &illegal[0].error {
+            ConfigError::IllegalRunRef { key, legal, .. } => {
+                assert_eq!(key, "cost");
+                assert_eq!(legal, &vec!["scratch_dir".to_string(), "name".to_string()]);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_legal_context_ref_validates_clean_at_every_late_bind_position() {
+        // The two context keys are legal in a sandbox path, a
+        // `work_dir`, an `env` value, and a step operand — a config using each loads clean.
+        load(
+            "sandbox b { network none; read_write \"@{run:scratch_dir}\" }\n\
+             service s { sandbox b; work_dir \"@{run:name}/x\"; \
+             env { NOTES \"@{run:scratch_dir}/notes.md\" } \
+             trigger interval { every 1h } \
+             run { create_dir \"@{run:scratch_dir}/@{run:name}\"; \
+             run_cmd \"cat @{run:scratch_dir}/notes.md\" } }",
+        )
+        .expect("legal context refs load clean");
+    }
+
+    #[test]
+    fn the_injected_env_vars_stayed_but_left_config_values() {
+        // `@{env:AFKD_INSTANCE}` in a config VALUE is now a plain load fault (the
+        // lazy env is reversed), while `$AFKD_INSTANCE` in a `run_cmd` BODY is left
+        // verbatim for the shell — proof the env vars still exist, only the config-value
+        // spelling changed.
+        let err = load_empty_env(
+            "service s { trigger interval { every 1h } \
+             run { run_cmd \"echo @{env:AFKD_INSTANCE}\" } }",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UndefinedEnv { ref name, .. } if name == "AFKD_INSTANCE"),
+            "{err:?}"
+        );
+        // The `$`-body form is not afkd's to expand — it loads clean, carried verbatim.
+        let cfg = load_empty_env(
+            "service s { trigger interval { every 1h } \
+             run { run_cmd \"worker --shard $AFKD_INSTANCE\" } }",
+        )
+        .expect("a $VAR body validates clean");
+        let Step::RunCmd { cmd, .. } = &cfg.services[0].on_trigger[0] else {
+            panic!("expected a run_cmd");
+        };
+        assert_eq!(cmd, "worker --shard $AFKD_INSTANCE");
+    }
+
+    #[test]
+    fn env_scratch_dir_is_defined_once_and_re_exported() {
+        // The env-var name lives in exactly one `pub const` (config's `env`), and
+        // the engine re-exports that same definition — so the two can never disagree.
+        assert_eq!(crate::env::ENV_SCRATCH_DIR, "AFKD_SCRATCH_DIR");
+        assert_eq!(crate::ENV_SCRATCH_DIR, crate::env::ENV_SCRATCH_DIR);
+    }
+
+    #[test]
+    fn warn_unnamed_scratch_counts_a_composite_scratch_path() {
+        // A sandbox naming scratch only through a COMPOSITE `@{run:scratch_dir}/sub`
+        // still counts as naming it (the substring predicate), so no nudge — while a
+        // sandbox naming neither scratch nor a leaf still warns.
+        let composite = collect(
+            "sandbox s { network none; read_write \"@{run:scratch_dir}/sub\" }\n\
+             workflow w { in_sandbox s { run_cmd \"true\" } }\n",
+        );
+        assert!(composite.errors.is_empty(), "{:?}", composite.errors);
+        assert!(
+            !composite
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "a composite scratch path suppresses the nudge: {:?}",
+            composite.warnings
+        );
+        // A `@{run:name}` grant is the leaf, not the dir — it does NOT count as naming
+        // scratch, so that sandbox still warns.
+        let leaf_only = collect(
+            "sandbox s { network none; read_write \"@{run:name}\" }\n\
+             workflow w { in_sandbox s { run_cmd \"true\" } }\n",
+        );
+        assert!(
+            leaf_only
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. })),
+            "naming only the leaf still nudges: {:?}",
+            leaf_only.warnings
+        );
     }
 
     // --- ADR-0047 service `instances N` property --------------------------------

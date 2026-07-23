@@ -137,12 +137,12 @@ const SCRATCH: &str = "/home/u/.afkd/runs/afkd::selfdev/260721-024129-card-5rFcF
 
 /// The spawn dirs a `run_cmd` builds post-ADR-0011 §4.3: a bound working dir, **no**
 /// structural grants (outside a worktree body the backing store is empty — and the
-/// scratch dir is no longer pushed in by anyone), and `AFKD_SCRATCH_DIR` in the child
-/// env so a policy naming it can late-bind. One fixture, so the two tests below differ
-/// only in whether the policy names scratch.
+/// scratch dir is no longer pushed in by anyone), and the run **context** (`scratch_dir`
+/// → value) so a policy naming `@{run:scratch_dir}` can late-bind. One fixture, so the
+/// two tests below differ only in whether the policy names scratch.
 fn run_cmd_dirs() -> SpawnDirs {
-    SpawnDirs::new(Some("/work".into()), Vec::new()).with_env(
-        [("AFKD_SCRATCH_DIR".to_string(), SCRATCH.to_string())]
+    SpawnDirs::new(Some("/work".into()), Vec::new()).with_context(
+        [("scratch_dir".to_string(), SCRATCH.to_string())]
             .into_iter()
             .collect(),
     )
@@ -150,14 +150,14 @@ fn run_cmd_dirs() -> SpawnDirs {
 
 #[test]
 fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
-    // ADR-0011 §4.3 amendment: a `read_write "@{env:AFKD_SCRATCH_DIR}"` grant survives
-    // config load as a literal ref; the composer late-binds it against the fire's child
-    // env, so it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — not
-    // the literal `@{env:…}` text. Observed all the way through the compose→argv seam.
+    // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
+    // load as a literal ref; the composer late-binds it against the fire's run context,
+    // so it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — not the
+    // literal `@{run:…}` text. Observed all the way through the compose→argv seam.
     let argv = argv(
         &stack(&[
             ("network", scalar("none")),
-            ("read_write", scalar("@{env:AFKD_SCRATCH_DIR}")),
+            ("read_write", scalar("@{run:scratch_dir}")),
         ]),
         &run_cmd_dirs(),
     );
@@ -166,8 +166,8 @@ fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
         "the named scratch dir binds read-write at its resolved path; argv={argv:?}"
     );
     assert!(
-        !argv.iter().any(|a| a.contains("@{env:")),
-        "no literal `@{{env:…}}` ref leaks into the argv; argv={argv:?}"
+        !argv.iter().any(|a| a.contains("@{run:")),
+        "no literal `@{{run:…}}` ref leaks into the argv; argv={argv:?}"
     );
 }
 
@@ -175,7 +175,7 @@ fn a_named_scratch_dir_resolves_to_a_real_bind_at_spawn() {
 fn an_unnamed_scratch_dir_never_reaches_the_argv() {
     // With the auto-bind removed, a
     // policy that does not name scratch produces NO bwrap bind for it — even though
-    // `AFKD_SCRATCH_DIR` is right there in the child env — while the structural
+    // `scratch_dir` is right there in the run context — while the structural
     // working dir is still forced read-write. Same fixture as the named test
     // above; only the policy differs.
     let argv = argv(

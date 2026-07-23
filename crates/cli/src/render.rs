@@ -744,7 +744,7 @@ pub(crate) fn open_bind_lines(warnings: &[ConfigWarning]) -> Vec<String> {
 
 /// Render each unnamed-scratch nudge ([`ConfigWarning::SandboxOmitsScratch`], ADR-0011
 /// §4.3) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
-/// sandbox that omits `read_write "@{env:AFKD_SCRATCH_DIR}"` validates *and* says out
+/// sandbox that omits `read_write "@{run:scratch_dir}"` validates *and* says out
 /// loud that a step writing scratch under it will fail. Non-fatal by design: a tight
 /// sandbox around steps that never touch scratch is legitimate, and afkd cannot tell
 /// statically whether an opaque `run_cmd` body writes there. Mirrors
@@ -2025,7 +2025,7 @@ mod tests {
             vec![
                 "  ⚠ /home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run \
                  scratch dir — writes to it will fail  → add `read_write \
-                 \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly"
+                 \"@{run:scratch_dir}\"` to name it explicitly"
                     .to_string()
             ]
         );

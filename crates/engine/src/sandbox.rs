@@ -75,13 +75,15 @@ pub struct SpawnDirs {
     /// subpaths of a backing store to carve out and why (ADR-0015 §6); the engine
     /// and the policy algebra stay blind to that decision.
     pub read_only_carveouts: Vec<PathBuf>,
-    /// The **child environment** the composer late-binds any deferred `@{env:NAME}`
-    /// sandbox path against (ADR-0011 §4.3): a `read_only`/`read_write` path that names
-    /// a run-injected var (`AFKD_SCRATCH_DIR`, …) resolves against this map at spawn,
-    /// not at config load. Plain carried data like the dirs above — the composer reads
-    /// it, the engine interprets nothing. **Empty ⇒ no deferral**: a path carrying no
-    /// deferred ref is untouched, so the default/no-policy spawn path is unchanged.
-    pub env: BTreeMap<String, String>,
+    /// The **run context** the composer late-binds any deferred `@{run:KEY}` sandbox
+    /// path against (ADR-0011 §4.3): a `read_only`/`read_write` path naming a context key
+    /// (`@{run:scratch_dir}`, …) resolves against this `key → value` map at spawn, not at
+    /// config load. It is built from the fire's `RunContext` (`run_context_map`), **not**
+    /// its child env, so a user's `env { AFKD_SCRATCH_DIR "…" }` cannot move the boundary.
+    /// Plain carried data like the dirs above — the composer reads it, the engine
+    /// interprets nothing. **Empty ⇒ no deferral**: a path carrying no deferred ref is
+    /// untouched, so the default/no-policy spawn path is unchanged.
+    pub context: BTreeMap<String, String>,
 }
 
 impl SpawnDirs {
@@ -93,7 +95,7 @@ impl SpawnDirs {
             working_dir,
             granted_dirs,
             read_only_carveouts: Vec::new(),
-            env: BTreeMap::new(),
+            context: BTreeMap::new(),
         }
     }
 
@@ -106,12 +108,13 @@ impl SpawnDirs {
         self
     }
 
-    /// A copy of these structural dirs carrying `env` — the child environment the
-    /// composer late-binds a deferred `@{env:NAME}` sandbox path against (ADR-0011
-    /// §4.3). The spawn chokepoint hands the actual child env here so a named scratch
-    /// dir resolves to the current fire's path. Empty (the default) ⇒ no deferral.
-    pub fn with_env(mut self, env: BTreeMap<String, String>) -> Self {
-        self.env = env;
+    /// A copy of these structural dirs carrying `context` — the run-context map the
+    /// composer late-binds a deferred `@{run:KEY}` sandbox path against (ADR-0011 §4.3).
+    /// The spawn chokepoint hands the fire's `run_context_map` here so a named scratch
+    /// dir resolves to the current fire's path (never a child-env override). Empty (the
+    /// default) ⇒ no deferral.
+    pub fn with_context(mut self, context: BTreeMap<String, String>) -> Self {
+        self.context = context;
         self
     }
 }

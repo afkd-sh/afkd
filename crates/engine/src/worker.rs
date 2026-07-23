@@ -85,6 +85,14 @@ pub struct WorkerTask {
     /// composes it) and a backend (which applies the result). An **empty** stack
     /// means unsandboxed (the deliberate default, ADR-0011 §2).
     pub sandbox: SandboxStack,
+    /// The **run context** map (`scratch_dir`/`name` → value) the sandbox composer
+    /// late-binds a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3) — carried
+    /// from the fire's
+    /// [`RunContext::run_context_map`](crate::context::RunContext::run_context_map). It
+    /// rides beside `sandbox` and apart from `extra_env`: a policy that names
+    /// `read_write "@{run:scratch_dir}"` resolves to this fire's scratch dir from the
+    /// context, never from a child-env override. Empty ⇒ no deferral.
+    pub sandbox_context: BTreeMap<String, String>,
     /// Where this fire's captured stdout/stderr is streamed, plus the rendered
     /// `[name]` prefix to stamp on each line (ADR-0027). `Some` only in the
     /// interactive front-end (the wiring mints the capturing sink); `None` headless,
@@ -141,6 +149,7 @@ impl WorkerTask {
             read_only_carveouts: Vec::new(),
             skill_staging_dir: None,
             sandbox: SandboxStack::default(),
+            sandbox_context: BTreeMap::new(),
             log_capture: None,
             trace: None,
             trace_parent: None,
@@ -212,6 +221,14 @@ impl WorkerTask {
     /// Left empty (unsandboxed) unless the wiring assembled one for the run.
     pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
         self.sandbox = sandbox;
+        self
+    }
+
+    /// Set the run-context map the sandbox composer late-binds a `@{run:KEY}` policy path
+    /// against (ADR-0011 §4.3). Left empty unless the interpreter's `run_agent` arm
+    /// stamped `ctx.run_context_map()` onto the task.
+    pub fn with_sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
+        self.sandbox_context = context;
         self
     }
 

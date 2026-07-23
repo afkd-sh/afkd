@@ -206,7 +206,7 @@ fn first_word(cmd: &str) -> &str {
 /// Outside a worktree body the store is empty, so nothing but `working_dir` is bound.
 /// The run's own scratch dir is **not** granted (ADR-0011 §4.3): it lives under the
 /// central `runs_dir`, outside the bound `working_dir`, and a confined `run_cmd`
-/// reaches it only if its sandbox names it `read_write "@{env:AFKD_SCRATCH_DIR}"` —
+/// reaches it only if its sandbox names it `read_write "@{run:scratch_dir}"` —
 /// otherwise the write fails like any other unnamed path. The chokepoint forces every
 /// granted dir read-write (`afkd_sandbox::force_structural_dirs`), and unconfined runs
 /// ignore the set.
@@ -238,6 +238,10 @@ impl CommandRunner for ShellCommandRunner {
             .granted_dirs(granted_dirs(ctx))
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
+            // The sandbox composer late-binds a `@{run:scratch_dir}` policy path against
+            // the run context (ADR-0011 §4.3), built from the `RunContext` itself — so no
+            // `env { AFKD_SCRATCH_DIR "…" }` binding can move the boundary.
+            .sandbox_context(ctx.run_context_map())
             .stdio(SpawnStdio::PipedStreaming);
 
         // Narrate the step's `[RUN]` start once, before the spawn — so it lands even
@@ -406,6 +410,7 @@ impl CommandRunner for ShellCommandRunner {
             .granted_dirs(granted_dirs(ctx))
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
+            .sandbox_context(ctx.run_context_map())
             .stdio(SpawnStdio::Inherit);
 
         // The identical chokepoint `run` uses (`setpgid` + `(run token, pgid)`

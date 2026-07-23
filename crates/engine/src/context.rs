@@ -53,10 +53,11 @@ impl std::fmt::Display for RunToken {
 /// The environment variable naming the per-run scratch directory
 /// ([`RunContext::scratch_dir`]) for every child a step spawns. Exported by the
 /// supervisor for **every** trigger kind (ADR-0050 §5), so a prompt or `run_cmd`
-/// can anchor a path at the run's scratch dir regardless of how the run fired.
-/// The single workspace definition — vendor triggers used to each carry their
-/// own copy.
-pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
+/// body's `$AFKD_SCRATCH_DIR` (shell-expanded, not by afkd) can anchor a path at the
+/// run's scratch dir regardless of how the run fired. Re-exported from its single home
+/// in `afkd-config` (beside [`afkd_config::CONTEXT_KEYS`]) — the config `validate` pass
+/// and this crate read the one definition, so they cannot disagree.
+pub use afkd_config::ENV_SCRATCH_DIR;
 
 /// The small context every step threads through: where the steps run, the
 /// per-run scratch directory, the run's token, and environment values added to
@@ -392,23 +393,35 @@ impl RunContext {
         }
     }
 
-    /// Late-bind the run-injected `@{env:NAME}` references in `raw` against **this
-    /// run's** environment — the run-side entry point to
-    /// [`afkd_config::late_bind_run_env`], and the one place "which environment" is
-    /// decided.
+    /// The run **context** as a `key → value` map ([`afkd_config::CONTEXT_KEYS`]:
+    /// `scratch_dir`, `name`) — the **one** builder every late-bind surface derives its
+    /// bind map from (the interpreter's step operands, the sandbox composer's policy
+    /// paths, the runner's `work_dir`/`env` baseline), so `scratch_dir` and `name` can
+    /// never disagree. Each key renders through [`crate::run_ref::render_context`], the
+    /// single per-key renderer where `name`'s leaf logic lives — and the same leaf
+    /// `RunFacts::run_name` reads back off the run dir, so a `@{run:name}` in a run body
+    /// and in a post-run comment render identically.
     ///
-    /// The source of truth is [`extra_env`](Self::extra_env) alone: it is the map the
-    /// child spawn is built from (and the one the sandbox composer binds its policy
-    /// paths against), so the operand a step acts on and the confinement around it
-    /// cannot read different values. There is deliberately no fallback to
-    /// [`scratch_dir`](Self::scratch_dir) — one source, one law.
+    /// Built from [`scratch_dir`](Self::scratch_dir) alone, **not** from
+    /// [`extra_env`](Self::extra_env): a user's `env { AFKD_SCRATCH_DIR "…" }` binding
+    /// therefore cannot move `@{run:scratch_dir}` or the sandbox boundary it draws.
+    pub fn run_context_map(&self) -> BTreeMap<String, String> {
+        afkd_config::CONTEXT_KEYS
+            .iter()
+            .filter_map(|k| crate::run_ref::render_context(k, self).map(|v| ((*k).to_string(), v)))
+            .collect()
+    }
+
+    /// Late-bind the `@{run:KEY}` context references in `raw` against **this run's**
+    /// context map — the run-side entry point to [`afkd_config::bind_run_context`], and
+    /// the one place "which context" is decided (always [`Self::run_context_map`]).
     ///
     /// # Errors
     ///
-    /// A message naming the variable when a referenced run-injected var has no value
-    /// in this run's environment: fail-closed, never the literal.
-    pub(crate) fn bind_run_env(&self, raw: &str) -> Result<String, String> {
-        afkd_config::late_bind_run_env(raw, &self.extra_env)
+    /// A message naming the key when a referenced context key has no value for this run:
+    /// fail-closed, never the literal.
+    pub(crate) fn bind_run_context(&self, raw: &str) -> Result<String, String> {
+        afkd_config::bind_run_context(raw, &self.run_context_map())
     }
 
     /// Resolve a path reference: a path is taken **literally** — kept as-is if
@@ -416,7 +429,7 @@ impl RunContext {
     /// rewriting; `.afkd` (afkd's own runtime dir name) is a plain literal
     /// like any other path component, never substituted for the scratch dir.
     ///
-    /// It stays **infallible**: a `@{env:…}` operand is already late-bound by the time
+    /// It stays **infallible**: a `@{run:…}` operand is already late-bound by the time
     /// it reaches here (the interpreter binds a step's operands at dispatch), so this
     /// only ever anchors a real path.
     pub(crate) fn resolve_path(&self, raw: &str) -> PathBuf {

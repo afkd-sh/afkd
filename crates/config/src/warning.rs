@@ -202,7 +202,7 @@ pub enum ConfigWarning {
     /// artifacts fails at run time. **Non-fatal** all the same — a tight sandbox around
     /// steps that never touch scratch is legitimate, and a `run_cmd` body is opaque
     /// shell, so afkd cannot know statically — it points at
-    /// `read_write "@{env:AFKD_SCRATCH_DIR}"` instead of refusing the config. Emitted
+    /// `read_write "@{run:scratch_dir}"` instead of refusing the config. Emitted
     /// statically off `raw.sandboxes` by [`crate::validate`], reported against the
     /// `sandbox` block line.
     SandboxOmitsScratch {
@@ -509,7 +509,7 @@ impl ConfigWarning {
                     .to_string()
             }
             ConfigWarning::SandboxOmitsScratch { .. } => {
-                "add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly".to_string()
+                "add `read_write \"@{run:scratch_dir}\"` to name it explicitly".to_string()
             }
             // A namespaced name is the near-miss worth spelling out: it reads like a
             // child of the skill named by its first segment, and it is not one — it is
@@ -693,7 +693,7 @@ impl std::fmt::Display for ConfigWarning {
             ),
             // An unnamed-scratch nudge reads `<file>:<line>  sandbox `s` does not name
             // the run scratch dir — writes to it will fail  → add `read_write
-            // "@{env:AFKD_SCRATCH_DIR}"` to name it explicitly` — the same body→fix shape
+            // "@{run:scratch_dir}"` to name it explicitly` — the same body→fix shape
             // as the other single-line warnings.
             ConfigWarning::SandboxOmitsScratch { .. } => write!(
                 f,
@@ -1104,12 +1104,12 @@ mod tests {
         );
         assert_eq!(
             w.card_fix(),
-            "add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name it explicitly"
+            "add `read_write \"@{run:scratch_dir}\"` to name it explicitly"
         );
         assert_eq!(
             w.to_string(),
             "/home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run scratch dir \
-             — writes to it will fail  → add `read_write \"@{env:AFKD_SCRATCH_DIR}\"` to name \
+             — writes to it will fail  → add `read_write \"@{run:scratch_dir}\"` to name \
              it explicitly",
         );
         let restamped = w.with_source_file(PathBuf::from("other.conf"));

@@ -267,8 +267,8 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
 /// Run [`scratch_probe_script`] under `stack` through the production chokepoint, with
 /// the spawn shaped exactly as `command.rs` builds a `run_cmd` post-ADR-0011 §4.3:
 /// cwd = the working dir and **no** structural `granted_dirs` (outside a worktree body
-/// the backing store is empty), with `AFKD_SCRATCH_DIR` in the child env so a policy
-/// naming `@{env:AFKD_SCRATCH_DIR}` late-binds against this fire's dir. Returns the
+/// the backing store is empty), with the run **context** (`scratch_dir` → value) so a
+/// policy naming `@{run:scratch_dir}` late-binds against this fire's dir. Returns the
 /// child's stdout.
 fn run_scratch_probe(
     work: &Path,
@@ -283,7 +283,10 @@ fn run_scratch_probe(
         .arg(scratch_probe_script(scratch, ungranted))
         .current_dir(work)
         .granted_dirs(Vec::new())
-        .envs([("AFKD_SCRATCH_DIR", scratch.to_string_lossy().into_owned())])
+        .sandbox_context(std::collections::BTreeMap::from([(
+            "scratch_dir".to_string(),
+            scratch.to_string_lossy().into_owned(),
+        )]))
         .stdio(SpawnStdio::PipedCapture);
     let output = groups
         .output_tracked(label, &spec, stack)
@@ -342,10 +345,10 @@ fn confined_run_cannot_write_an_unnamed_scratch_dir() {
     );
 }
 
-/// Same spawn, same probe; the policy adds `read_write "@{env:AFKD_SCRATCH_DIR}"`,
-/// which the composer late-binds against the child env at spawn — so the run writes
-/// its `run.log` exactly as it did under the old auto-bind, and the file really
-/// lands in the host scratch dir.
+/// Same spawn, same probe; the policy adds `read_write "@{run:scratch_dir}"`, which
+/// the composer late-binds against the run context at spawn — so the run writes its
+/// `run.log` exactly as it did under the old auto-bind, and the file really lands in
+/// the host scratch dir.
 #[test]
 fn confined_run_writes_a_named_scratch_dir() {
     if !can_run_live() {
@@ -358,7 +361,7 @@ fn confined_run_writes_a_named_scratch_dir() {
     let stack = stack_of(vec![
         ("network", scalar("none")),
         ("read_only", list(&["/usr", "/etc/ssl"])),
-        ("read_write", scalar("@{env:AFKD_SCRATCH_DIR}")),
+        ("read_write", scalar("@{run:scratch_dir}")),
     ]);
     let stdout = run_scratch_probe(
         work.path(),

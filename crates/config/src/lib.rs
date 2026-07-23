@@ -66,7 +66,10 @@ mod warning;
 
 pub use canon::{canonicalize_durations, SettingsSchema};
 pub use duration::DurationSpec;
-pub use env::{has_run_injected_ref, late_bind_run_env, EnvLookup, ProcessEnv};
+pub use env::{
+    bind_run_context, has_context_ref, run_ref_keys, EnvLookup, ProcessEnv, CONTEXT_KEYS,
+    ENV_SCRATCH_DIR,
+};
 pub use error::{ConfigError, GuardLead};
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
