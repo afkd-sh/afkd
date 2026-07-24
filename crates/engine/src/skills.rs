@@ -1120,23 +1120,15 @@ mod tests {
         // flatten collision) must route through the run context's LogSink — so in
         // interactive mode they land in the service's scrollback, never the alternate
         // screen — not a raw `eprintln!`. A capturing sink on the context proves it.
-        use crate::log::{LogSink, LogStream};
-        use std::sync::{Arc, Mutex};
+        use crate::log::LogSink;
+        use crate::testutil::RecordingSink;
+        use std::sync::Arc;
 
-        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        struct Capture(Arc<Mutex<Vec<String>>>);
-        impl LogSink for Capture {
-            fn write_line(&self, _stream: LogStream, line: &[u8]) {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(line).into_owned());
-            }
-        }
+        let captured = RecordingSink::shared();
         let fs = MockFs::new();
         plant(&fs, "/root1", "a/b");
         plant(&fs, "/root1", "a\\b"); // both flatten to `a-b` → a collision warning
-        let ctx = ctx().with_log(Arc::new(Capture(Arc::clone(&captured))));
+        let ctx = ctx().with_log(Arc::clone(&captured) as Arc<dyn LogSink>);
         let _ = prepare_skills(
             &prep(&["/root1"]),
             "w",
@@ -1144,7 +1136,7 @@ mod tests {
             &ctx,
             &fs,
         );
-        let seen = captured.lock().unwrap();
+        let seen = captured.texts();
         assert_eq!(seen.len(), 1, "exactly one collision diagnostic captured");
         assert!(
             seen[0].contains("flattens to the same staged name"),

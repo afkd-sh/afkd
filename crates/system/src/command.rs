@@ -441,6 +441,7 @@ mod tests {
     use afkd_engine::context::RunToken;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
+    use afkd_engine::testutil::RecordingSink;
     use afkd_sandbox::{ConfinementError, Confiner, ResolvedPolicy};
     use nix::sys::signal::{killpg, Signal};
     use nix::sys::wait::waitpid;
@@ -521,26 +522,14 @@ mod tests {
         ]))])
     }
 
-    /// A minimal capturing sink: every prefixed line lands in a shared `Vec` so a
-    /// test can assert the runner routed output through it instead of the console.
-    struct CapturingSink(Arc<Mutex<Vec<(LogStream, String)>>>);
-    impl LogSink for CapturingSink {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push((stream, String::from_utf8_lossy(line).into_owned()));
-        }
-    }
-
     #[test]
     fn with_sink_routes_prefixed_output_off_the_console() {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         assert!(runner.run("echo hello", &ctx_in(&dir)).status.succeeded());
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.stream_texts();
         assert!(
             lines
                 .iter()
@@ -552,16 +541,16 @@ mod tests {
     #[test]
     fn set_sink_swaps_the_destination_in_place() {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let mut runner =
             ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
-        runner.set_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+        runner.set_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         // stderr is captured too (both drains share the one sink).
         assert!(runner
             .run("echo oops 1>&2", &ctx_in(&dir))
             .status
             .succeeded());
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.stream_texts();
         assert!(
             lines
                 .iter()
@@ -576,18 +565,18 @@ mod tests {
         // separate sink while the `[RUN]`/`[OK]` narration stays on the narrate sink —
         // the firehose lands in `run.log` only while narration keeps reaching the journal.
         let dir = TempDir::new().unwrap();
-        let narrate = Arc::new(Mutex::new(Vec::new()));
-        let output = Arc::new(Mutex::new(Vec::new()));
+        let narrate = RecordingSink::shared();
+        let output = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&narrate))))
-            .with_output_sink(Arc::new(CapturingSink(Arc::clone(&output))));
+            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
         assert!(runner
             .run("echo hello; echo boom 1>&2", &ctx_in(&dir))
             .status
             .succeeded());
 
-        let narrate = narrate.lock().unwrap_or_else(|p| p.into_inner());
-        let output = output.lock().unwrap_or_else(|p| p.into_inner());
+        let narrate = narrate.stream_texts();
+        let output = output.stream_texts();
         // Child stdout AND stderr landed on the output sink...
         assert!(
             output
@@ -644,12 +633,11 @@ mod tests {
     /// `(stream, line)` so a narration test can assert over the per-service ring.
     fn capture_run(prefix: LinePrefix, cmd: &str) -> Vec<(LogStream, String)> {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), prefix)
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         runner.run(cmd, &ctx_in(&dir));
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
-        lines.clone()
+        captured.stream_texts()
     }
 
     #[test]
@@ -775,14 +763,13 @@ mod tests {
         mutate: impl FnOnce(&mut RunContext),
     ) -> (Vec<(LogStream, String)>, CommandOutcome) {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         let mut ctx = ctx_in(&dir);
         mutate(&mut ctx);
         let outcome = runner.run(cmd, &ctx);
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        (lines, outcome)
+        (captured.stream_texts(), outcome)
     }
 
     /// Each result line must name the launch stage AND its own OS error, and must
@@ -1105,11 +1092,11 @@ mod tests {
     #[test]
     fn detached_narrates_one_bg_line_and_no_awaited_tags() {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         assert!(runner.spawn_detached("true", &ctx_in(&dir)));
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.stream_texts();
         assert_eq!(lines.len(), 1, "one BG line only: {lines:?}");
         assert!(
             lines[0].1.contains("[BG]") && lines[0].1.contains("run_cmd: true"),
@@ -1129,14 +1116,14 @@ mod tests {
     #[test]
     fn detached_spawn_failure_narrates_one_err_and_returns_false() {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         // A non-empty stack with no confiner installed ⇒ the chokepoint fails closed.
         let mut ctx = ctx_in(&dir);
         ctx.sandbox = sandboxed_stack();
         assert!(!runner.spawn_detached("true", &ctx));
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.stream_texts();
         assert_eq!(lines.len(), 1, "one ERR line only: {lines:?}");
         assert!(
             lines[0].1.contains("[ERR]") && lines[0].1.contains("run_cmd: true"),

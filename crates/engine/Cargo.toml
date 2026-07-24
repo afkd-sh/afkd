@@ -9,6 +9,11 @@ description = "afkd agentic engine: pure control flow (step interpreter, trigger
 [lints]
 workspace = true
 
+[features]
+# Compiles `engine::testutil` into a non-test build so a downstream crate can reach
+# the shared test doubles from its own `[dev-dependencies]`. Never a default.
+testutil = []
+
 [dependencies]
 afkd-config.workspace = true
 thiserror.workspace = true

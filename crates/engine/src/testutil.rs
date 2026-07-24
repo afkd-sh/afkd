@@ -1,15 +1,43 @@
-//! Deterministic test doubles for the concept seams, shared by the module tests.
+//! Deterministic test doubles for the concept seams, shared by the module tests
+//! **and — behind the `testutil` feature — by every crate downstream of a seam
+//! defined here**.
 //!
 //! None of these touch the real world: the filesystem is an in-memory map, the
 //! command runner replays scripted statuses, the clock returns scripted
 //! outcomes (or blocks on a stop token), and the signal source replays a fixed
 //! number of interrupts. This is what lets the interpreter, triggers, and
 //! supervisor be tested with zero processes, files, or sleeps.
+//!
+//! ## Reaching these from another crate
+//!
+//! `engine::testutil` compiles under `cfg(test)` (for the engine's own tests) *or*
+//! under `feature = "testutil"`. A downstream crate opts in from its dev-dependencies:
+//!
+//! ```toml
+//! [dev-dependencies]
+//! afkd-engine = { workspace = true, features = ["testutil"] }
+//! ```
+//!
+//! The feature is never a default, so no release artifact compiles this module.
+//!
+//! ## Override only what you exercise
+//!
+//! Each of the four seam doubles — [`ScriptRunner`] ([`StepsRunner`]),
+//! [`RecordingSink`] ([`LogSink`]), [`FakeClock`] ([`Clock`]) and
+//! [`RecordingReporter`] ([`Reporter`]) — implements the **whole** trait once, so a
+//! test that cares about a single event reads it back through an accessor
+//! ([`RecordingReporter::saw`], [`RecordingSink::texts`], [`ScriptRunner::seen`]…)
+//! rather than restating twenty empty method bodies. Anything a double records but a
+//! test does not read is inert; anything that would *perturb* an exact-match vector
+//! is off by default and opted into by name (see [`RecordingReporter`]).
+//!
+//! A double that would have to grow a special case to fit one call site stays local
+//! to that site instead, with a comment naming what is special about it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,10 +47,11 @@ use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
 use crate::interrupt::{Interrupt, SignalSource};
+use crate::log::{LogSink, LogStream};
 use crate::process::ProcessGroups;
-use crate::report::Reporter;
+use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
-use crate::step::StepsRunner;
+use crate::step::{RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::wallclock::{CivilTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookSource};
@@ -71,11 +100,11 @@ fn block_until<T>(
 ///
 /// Cloning shares the latch, so a double keeps one half and hands the test the other.
 #[derive(Clone, Default)]
-pub(crate) struct Handshake(Arc<(Mutex<bool>, Condvar)>);
+pub struct Handshake(Arc<(Mutex<bool>, Condvar)>);
 
 impl Handshake {
     /// An un-flipped latch.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
@@ -87,7 +116,7 @@ impl Handshake {
     }
 
     /// Block until the latch is flipped (returning at once if it already is).
-    pub(crate) fn wait(&self) {
+    pub fn wait(&self) {
         let (flag, woken) = &*self.0;
         block_until(
             lock(flag),
@@ -103,7 +132,7 @@ impl Handshake {
 /// yet", this answers "has it got there *again*" — the shape needed to order a
 /// re-park after a wake.
 #[derive(Default)]
-pub(crate) struct Counter {
+pub struct Counter {
     count: Mutex<usize>,
     changed: Condvar,
 }
@@ -133,7 +162,7 @@ impl Counter {
 /// `Sync` — an `in_parallel` branch borrows the interpreter's seams across scoped
 /// threads (ADR-0009 §4), so every seam (real or fake) must be `Sync`.
 #[derive(Default)]
-pub(crate) struct MockFs {
+pub struct MockFs {
     present: Mutex<HashSet<PathBuf>>,
     /// The subset of `present` paths that are directories (ADR-0033 §6): tracked
     /// so `is_dir`, strict `create_dir`/`remove_dir`, and `remove_dir_all` model
@@ -151,44 +180,44 @@ pub(crate) struct MockFs {
 
 impl MockFs {
     /// An empty filesystem.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// A filesystem whose [`FileSystem::link_skill`] always fails (records the
     /// attempt, returns an error) — for the non-fatal link-failure path.
-    pub(crate) fn failing_links(mut self) -> Self {
+    pub fn failing_links(mut self) -> Self {
         self.fail_links = true;
         self
     }
 
     /// Make `path` exist with `contents` (readable and present).
-    pub(crate) fn put(&self, path: impl Into<PathBuf>, contents: impl Into<String>) {
+    pub fn put(&self, path: impl Into<PathBuf>, contents: impl Into<String>) {
         let path = path.into();
         lock(&self.present).insert(path.clone());
         lock(&self.contents).insert(path, contents.into());
     }
 
     /// Make `path` exist with no readable contents.
-    pub(crate) fn touch(&self, path: impl Into<PathBuf>) {
+    pub fn touch(&self, path: impl Into<PathBuf>) {
         lock(&self.present).insert(path.into());
     }
 
     /// Make `path` exist as a directory (ADR-0033 §6) — the dir-seeding companion
     /// to [`Self::touch`].
-    pub(crate) fn mkdir(&self, path: impl Into<PathBuf>) {
+    pub fn mkdir(&self, path: impl Into<PathBuf>) {
         let path = path.into();
         lock(&self.present).insert(path.clone());
         lock(&self.dirs).insert(path);
     }
 
     /// Paths passed to [`FileSystem::delete`], in order.
-    pub(crate) fn deleted(&self) -> Vec<PathBuf> {
+    pub fn deleted(&self) -> Vec<PathBuf> {
         lock(&self.deleted).clone()
     }
 
     /// The `(src, dst)` link-skill calls, in order (ADR-0017 §6).
-    pub(crate) fn linked(&self) -> Vec<(PathBuf, PathBuf)> {
+    pub fn linked(&self) -> Vec<(PathBuf, PathBuf)> {
         lock(&self.linked).clone()
     }
 }
@@ -321,7 +350,7 @@ impl FileSystem for MockFs {
 /// command lines it was asked to run. `Mutex`-backed so the mock
 /// is `Sync` for the `in_parallel` scoped-thread fan-out (ADR-0009 §4).
 #[derive(Default)]
-pub(crate) struct MockCommands {
+pub struct MockCommands {
     scripted: Mutex<VecDeque<CommandOutcome>>,
     seen: Mutex<Vec<String>>,
     /// The confinement stack (`ctx.sandbox`) each `run` call carried, in order.
@@ -347,14 +376,14 @@ pub(crate) struct MockCommands {
 
 impl MockCommands {
     /// A runner with no scripted statuses (defaults to success).
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Queue the status a later [`CommandRunner::run`] call returns, wrapped in a
     /// neutral [`CommandOutcome`] (zero duration, no output) — so the ~80 existing
     /// `push(CommandStatus::…)` call sites are unchanged after the seam widening.
-    pub(crate) fn push(&self, status: CommandStatus) {
+    pub fn push(&self, status: CommandStatus) {
         lock(&self.scripted).push_back(CommandOutcome {
             status,
             ..CommandOutcome::ok()
@@ -363,47 +392,47 @@ impl MockCommands {
 
     /// Queue a full [`CommandOutcome`] a later [`CommandRunner::run`] call returns —
     /// for the tests that script a specific measured duration or output line count.
-    pub(crate) fn push_outcome(&self, outcome: CommandOutcome) {
+    pub fn push_outcome(&self, outcome: CommandOutcome) {
         lock(&self.scripted).push_back(outcome);
     }
 
     /// The command lines run, in order (verbatim).
-    pub(crate) fn seen(&self) -> Vec<String> {
+    pub fn seen(&self) -> Vec<String> {
         lock(&self.seen).clone()
     }
 
     /// The confinement attachment lists each `run` call carried on its context,
     /// in call order (ADR-0015 §2) — used to assert an `in_sandbox` scope pushed
     /// its policy for the body's dynamic extent and popped it after.
-    pub(crate) fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
+    pub fn sandbox_stacks(&self) -> Vec<Vec<crate::sandbox::SandboxPolicy>> {
         lock(&self.sandbox_stacks).clone()
     }
 
     /// The backing stores each `run` call carried on its context, in call order
     /// (ADR-0015 §5/§6) — used to assert `in_worktree` stamped the copy's store
     /// onto the body's spawns and left the surrounding context's store empty.
-    pub(crate) fn backing_stores(&self) -> Vec<crate::worktree::BackingStore> {
+    pub fn backing_stores(&self) -> Vec<crate::worktree::BackingStore> {
         lock(&self.backing_stores).clone()
     }
 
     /// The environment additions each `run` call carried on its context, in call
     /// order (ADR-0023) — used to assert an `in_env` scope merged its bindings onto
     /// the spawn and left the surrounding context's env unchanged.
-    pub(crate) fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
+    pub fn extra_envs(&self) -> Vec<std::collections::BTreeMap<String, String>> {
         lock(&self.extra_envs).clone()
     }
 
     /// Queue the launch outcome a later [`CommandRunner::spawn_detached`] call
     /// returns (ADR-0040): `false` scripts a forced spawn failure. Mirrors
     /// [`Self::push`] for the awaited path.
-    pub(crate) fn push_spawn(&self, launched: bool) {
+    pub fn push_spawn(&self, launched: bool) {
         lock(&self.detached_scripted).push_back(launched);
     }
 
     /// The command lines a detached spawn was asked to launch, in order (verbatim)
     /// — separate from [`Self::seen`] so a test can prove the detached path was
     /// taken (ADR-0040).
-    pub(crate) fn detached_seen(&self) -> Vec<String> {
+    pub fn detached_seen(&self) -> Vec<String> {
         lock(&self.detached_seen).clone()
     }
 }
@@ -435,7 +464,7 @@ impl CommandRunner for MockCommands {
 /// A [`Worktrees`] double: succeeds (or fails) creation and records lifecycle.
 /// `Mutex`-backed so the mock is `Sync` for the `in_parallel` fan-out.
 #[derive(Default)]
-pub(crate) struct MockWorktrees {
+pub struct MockWorktrees {
     fail: bool,
     /// The backing store the created copy carries (ADR-0015 §5/§6) — empty by
     /// default (the pre-Slice-2 shape); set via [`MockWorktrees::with_backing_store`]
@@ -447,12 +476,12 @@ pub(crate) struct MockWorktrees {
 
 impl MockWorktrees {
     /// A double whose `create` always succeeds.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// A double whose `create` always fails.
-    pub(crate) fn failing() -> Self {
+    pub fn failing() -> Self {
         Self {
             fail: true,
             ..Self::default()
@@ -461,7 +490,7 @@ impl MockWorktrees {
 
     /// A double whose created copies carry `backing_store` (ADR-0015 §5/§6), so a
     /// test can prove `in_worktree` stamps it onto the body's context.
-    pub(crate) fn with_backing_store(backing_store: crate::worktree::BackingStore) -> Self {
+    pub fn with_backing_store(backing_store: crate::worktree::BackingStore) -> Self {
         Self {
             backing_store,
             ..Self::default()
@@ -469,12 +498,12 @@ impl MockWorktrees {
     }
 
     /// The base revisions `create` was asked for, in order.
-    pub(crate) fn created(&self) -> Vec<String> {
+    pub fn created(&self) -> Vec<String> {
         lock(&self.created).clone()
     }
 
     /// How many worktrees were torn down.
-    pub(crate) fn teardown_count(&self) -> usize {
+    pub fn teardown_count(&self) -> usize {
         lock(&self.torn_down).len()
     }
 }
@@ -503,7 +532,7 @@ impl Worktrees for MockWorktrees {
 
 /// One scripted reply from [`FakeClock::wait`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Tick {
+pub enum Tick {
     /// Return [`WaitOutcome::Elapsed`].
     Elapsed,
     /// Return [`WaitOutcome::Interrupted`].
@@ -530,7 +559,7 @@ pub(crate) enum Tick {
 /// behind that accumulated across the one-process test binary. A `ParkSwitch` makes
 /// each such worker *releasable* while keeping it "never drains under the graceful
 /// stop" (it still ignores the service stop token).
-pub(crate) struct ParkSwitch {
+pub struct ParkSwitch {
     cancelled: Mutex<bool>,
     woken: Condvar,
     /// How many times a worker has parked on this switch — bumped **under the
@@ -546,7 +575,7 @@ pub(crate) struct ParkSwitch {
 impl ParkSwitch {
     /// A fresh, un-cancelled switch.
     #[allow(clippy::new_ret_no_self)] // shared by a test and its clock(s), so always Arc-wrapped
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: Mutex::new(false),
             woken: Condvar::new(),
@@ -556,7 +585,7 @@ impl ParkSwitch {
     }
 
     /// Release every worker parked on this switch: set the flag and wake all waiters.
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         let mut cancelled = lock(&self.cancelled);
         *cancelled = true;
         self.woken.notify_all();
@@ -565,7 +594,7 @@ impl ParkSwitch {
     /// Wake every parked worker **without** cancelling — so a test can prove a worker
     /// re-evaluated its exit condition and chose to park again. Nothing in production
     /// does this; it exists to turn "it is still parked" into an observed re-park.
-    pub(crate) fn poke(&self) {
+    pub fn poke(&self) {
         // Taking the lock first is what closes the race: a worker that has bumped
         // `waiters` still holds it until `wait` atomically releases it.
         let _cancelled = lock(&self.cancelled);
@@ -573,13 +602,13 @@ impl ParkSwitch {
     }
 
     /// Block until at least `n` workers have parked on this switch.
-    pub(crate) fn await_waiters(&self, n: usize) {
+    pub fn await_waiters(&self, n: usize) {
         self.waiters.await_at_least(n);
     }
 
     /// Block until parked workers have re-evaluated their exit condition at least
     /// `n` times (a [`Self::poke`] or a [`Self::cancel`] each cause one).
-    pub(crate) fn await_wakes(&self, n: usize) {
+    pub fn await_wakes(&self, n: usize) {
         self.wakes.await_at_least(n);
     }
 
@@ -599,10 +628,17 @@ impl ParkSwitch {
 }
 
 /// A [`Clock`] that returns scripted [`Tick`]s. Exhausted scripts behave like
-/// [`Tick::UntilStop`] so a loop never busy-spins past its script.
-pub(crate) struct FakeClock {
+/// [`Tick::UntilStop`] so a loop never busy-spins past its script — or, for a drive
+/// loop that exits on an interrupt rather than on the stop token, like
+/// [`Tick::Interrupted`] (see [`FakeClock::interrupting`]).
+pub struct FakeClock {
     start: Instant,
     script: Mutex<VecDeque<Tick>>,
+    /// What [`Clock::wait`] replies once the script runs dry. `UntilStop` (the
+    /// supervisor's shape: a service keeps running until it is asked to drain);
+    /// `Interrupted` for the vendor drive loops, whose exit condition *is* an
+    /// interrupted wait — see [`FakeClock::interrupting`].
+    exhausted: Tick,
     /// Every duration handed to [`Clock::wait`], in call order — the seam a
     /// re-sampling test reads back to check a jittered interval varies. Since
     /// [`Self::now`] is constant, the gap `IntervalTrigger` hands `wait` equals the
@@ -624,38 +660,50 @@ impl FakeClock {
     /// [`Tick::Park`] parks on a private switch — harmless for the non-`Park` tests,
     /// which never reach that arm. Use [`FakeClock::parkable`] when a test needs to
     /// release its parked workers.
-    pub(crate) fn new(ticks: impl IntoIterator<Item = Tick>) -> Self {
+    pub fn new(ticks: impl IntoIterator<Item = Tick>) -> Self {
         Self {
             start: Instant::now(),
             script: Mutex::new(ticks.into_iter().collect()),
+            exhausted: Tick::UntilStop,
             waits: Mutex::new(Vec::new()),
             park: ParkSwitch::new(),
             entered: Handshake::new(),
         }
     }
 
+    /// A clock driven by `ticks` that replies [`Tick::Interrupted`] **forever** once
+    /// the script runs dry, instead of blocking on the stop token.
+    ///
+    /// This is the shape a vendor drive loop needs: it leaves the loop when a wait
+    /// comes back interrupted, and it is never handed a flipped stop token, so a
+    /// [`FakeClock::new`] under the same script would **hang** rather than fail.
+    /// Reach for this one whenever the test drives `Trigger::drive` directly.
+    pub fn interrupting(ticks: impl IntoIterator<Item = Tick>) -> Self {
+        Self {
+            exhausted: Tick::Interrupted,
+            ..Self::new(ticks)
+        }
+    }
+
     /// A clock whose [`Tick::Park`] workers block on `switch`, so the test that
     /// armed them can release every one at teardown (no leaked threads). All of a
     /// test's parked workers can share one switch.
-    pub(crate) fn parkable(ticks: impl IntoIterator<Item = Tick>, switch: Arc<ParkSwitch>) -> Self {
+    pub fn parkable(ticks: impl IntoIterator<Item = Tick>, switch: Arc<ParkSwitch>) -> Self {
         Self {
-            start: Instant::now(),
-            script: Mutex::new(ticks.into_iter().collect()),
-            waits: Mutex::new(Vec::new()),
             park: switch,
-            entered: Handshake::new(),
+            ..Self::new(ticks)
         }
     }
 
     /// The durations handed to [`Clock::wait`] so far, in call order (see the
     /// `waits` field).
-    pub(crate) fn waits(&self) -> Vec<Duration> {
+    pub fn waits(&self) -> Vec<Duration> {
         self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The latch a [`Tick::UntilStop`] wait flips as it enters its spin — block on it
     /// to know the wait is parked before flipping the stop from another thread.
-    pub(crate) fn entered(&self) -> Handshake {
+    pub fn entered(&self) -> Handshake {
         self.entered.clone()
     }
 }
@@ -672,7 +720,7 @@ impl Clock for FakeClock {
             .push(dur);
         let tick = {
             let mut script = self.script.lock().unwrap_or_else(|p| p.into_inner());
-            script.pop_front().unwrap_or(Tick::UntilStop)
+            script.pop_front().unwrap_or(self.exhausted)
         };
         match tick {
             Tick::Elapsed => WaitOutcome::Elapsed,
@@ -706,7 +754,7 @@ impl Clock for FakeClock {
 /// so a test can prove the schedule's zone was threaded through.
 ///
 /// [`civil_now`]: WallClock::civil_now
-pub(crate) struct FakeWallClock {
+pub struct FakeWallClock {
     times: Mutex<VecDeque<CivilTime>>,
     last: Mutex<CivilTime>,
     seen_tz: Mutex<Vec<String>>,
@@ -715,7 +763,7 @@ pub(crate) struct FakeWallClock {
 impl FakeWallClock {
     /// A wall clock driven by `times`, returned one per `civil_now` call (the last
     /// repeating once the script is exhausted). `times` must be non-empty.
-    pub(crate) fn new(times: impl IntoIterator<Item = CivilTime>) -> Self {
+    pub fn new(times: impl IntoIterator<Item = CivilTime>) -> Self {
         let queue: VecDeque<CivilTime> = times.into_iter().collect();
         let last = *queue.back().unwrap_or(&CivilTime {
             year: 2026,
@@ -735,7 +783,7 @@ impl FakeWallClock {
 
     /// The zone names `civil_now` was asked for, in order — proof the schedule's
     /// `tz` was threaded through.
-    pub(crate) fn seen_zones(&self) -> Vec<String> {
+    pub fn seen_zones(&self) -> Vec<String> {
         lock(&self.seen_tz).clone()
     }
 }
@@ -783,7 +831,7 @@ enum WatchStep {
 /// `next_events` a fire-scoped *child* of the run stop (the `[t]` gate wake), so the
 /// arg can no longer be scraped for the run stop — flipping a child never cascades
 /// back up to its parent, so the real stop must be injected here.
-pub(crate) struct FakeFsWatch {
+pub struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
     run_stop: StopToken,
     /// Flipped as a blocking step ([`WatchStep::Quiet`]) parks, so a test firing from
@@ -794,18 +842,18 @@ pub(crate) struct FakeFsWatch {
 /// A builder for a [`FakeFsWatch`]'s scripted [`WatchStep`] sequence — reads in test
 /// order (`.events(..).quiet().interrupted()`), one step consumed per `next_events`.
 #[derive(Default)]
-pub(crate) struct WatchScript {
+pub struct WatchScript {
     steps: Vec<WatchStep>,
 }
 
 impl WatchScript {
     /// An empty script.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_events` returns this batch of events immediately.
-    pub(crate) fn events(mut self, events: Vec<PathEvent>) -> Self {
+    pub fn events(mut self, events: Vec<PathEvent>) -> Self {
         self.steps.push(WatchStep::Events(events));
         self
     }
@@ -813,21 +861,21 @@ impl WatchScript {
     /// The next (armed) `next_events` blocks until the debounce child is flipped,
     /// then returns `Interrupted` — i.e. the quiet window elapsed and the trigger
     /// fires.
-    pub(crate) fn quiet(mut self) -> Self {
+    pub fn quiet(mut self) -> Self {
         self.steps.push(WatchStep::Quiet);
         self
     }
 
     /// The next `next_events` returns `Interrupted` immediately (the real stop is
     /// flipped during an idle block).
-    pub(crate) fn interrupted(mut self) -> Self {
+    pub fn interrupted(mut self) -> Self {
         self.steps.push(WatchStep::Interrupted);
         self
     }
 
     /// The next (armed) `next_events` flips the real run stop, then returns
     /// `Interrupted` — a graceful shutdown arriving while a debounce window is open.
-    pub(crate) fn stop_then_interrupted(mut self) -> Self {
+    pub fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(WatchStep::StopThenInterrupted);
         self
     }
@@ -837,7 +885,7 @@ impl FakeFsWatch {
     /// A fake source replaying `script`, one step per `next_events` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip
     /// it). An exhausted script behaves like an idle block that ends on stop.
-    pub(crate) fn new(script: WatchScript, run_stop: StopToken) -> Self {
+    pub fn new(script: WatchScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
@@ -847,7 +895,7 @@ impl FakeFsWatch {
 
     /// The latch a blocking `next_events` flips as it parks — block on it to know the
     /// source read is genuinely blocked before firing from another thread.
-    pub(crate) fn entered(&self) -> Handshake {
+    pub fn entered(&self) -> Handshake {
         self.entered.clone()
     }
 }
@@ -921,7 +969,7 @@ enum DeliveryStep {
 /// fire-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
 /// scraped for the run stop — flipping a child never cascades back up to its parent, so
 /// the real stop must be injected here.
-pub(crate) struct FakeWebhookSource {
+pub struct FakeWebhookSource {
     steps: Mutex<VecDeque<DeliveryStep>>,
     run_stop: StopToken,
     /// Flipped as a blocking step ([`DeliveryStep::Blocked`]) parks, so a test firing
@@ -932,38 +980,38 @@ pub(crate) struct FakeWebhookSource {
 /// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
 /// test order (`.fired().interrupted()`), one step consumed per `next_delivery`.
 #[derive(Default)]
-pub(crate) struct DeliveryScript {
+pub struct DeliveryScript {
     steps: Vec<DeliveryStep>,
 }
 
 impl DeliveryScript {
     /// An empty script.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_delivery` returns `Fired` immediately (an authenticated request).
-    pub(crate) fn fired(mut self) -> Self {
+    pub fn fired(mut self) -> Self {
         self.steps.push(DeliveryStep::Fired);
         self
     }
 
     /// The next `next_delivery` returns `Interrupted` immediately (the source drains).
-    pub(crate) fn interrupted(mut self) -> Self {
+    pub fn interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::Interrupted);
         self
     }
 
     /// The next `next_delivery` blocks until the wake child is flipped, then returns
     /// `Interrupted` — the idle block a `[t]` force-fire wakes.
-    pub(crate) fn blocked(mut self) -> Self {
+    pub fn blocked(mut self) -> Self {
         self.steps.push(DeliveryStep::Blocked);
         self
     }
 
     /// The next `next_delivery` flips the real run stop, then returns `Interrupted` — a
     /// graceful shutdown arriving while the trigger is blocked on the source.
-    pub(crate) fn stop_then_interrupted(mut self) -> Self {
+    pub fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::StopThenInterrupted);
         self
     }
@@ -973,7 +1021,7 @@ impl FakeWebhookSource {
     /// A fake source replaying `script`, one step per `next_delivery` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip it).
     /// An exhausted script behaves like an idle block that ends on stop.
-    pub(crate) fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
+    pub fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
             run_stop,
@@ -983,7 +1031,7 @@ impl FakeWebhookSource {
 
     /// The latch a blocking `next_delivery` flips as it parks — block on it to know the
     /// source read is genuinely blocked before firing from another thread.
-    pub(crate) fn entered(&self) -> Handshake {
+    pub fn entered(&self) -> Handshake {
         self.entered.clone()
     }
 }
@@ -1017,7 +1065,7 @@ impl WebhookSource for FakeWebhookSource {
 
 /// A [`SignalSource`] that hands out a fixed number of interrupts, then blocks
 /// forever (so a watcher's extra read parks rather than panicking).
-pub(crate) struct ScriptedSignals {
+pub struct ScriptedSignals {
     remaining: Mutex<usize>,
     idle: Condvar,
     /// How many exhausted reads have parked on `idle` — bumped under the `remaining`
@@ -1027,7 +1075,7 @@ pub(crate) struct ScriptedSignals {
 
 impl ScriptedSignals {
     /// A source that yields `count` interrupts, then blocks.
-    pub(crate) fn new(count: usize) -> Self {
+    pub fn new(count: usize) -> Self {
         Self {
             remaining: Mutex::new(count),
             idle: Condvar::new(),
@@ -1036,7 +1084,7 @@ impl ScriptedSignals {
     }
 
     /// Block until at least `n` exhausted reads have parked on the idle wait.
-    pub(crate) fn await_waiters(&self, n: usize) {
+    pub fn await_waiters(&self, n: usize) {
         self.waiters.await_at_least(n);
     }
 }
@@ -1058,24 +1106,24 @@ impl SignalSource for ScriptedSignals {
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
 /// run tokens `kill_group`/`kill_group_now` were asked to cut short.
 #[derive(Default)]
-pub(crate) struct MockProcessGroups {
+pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
 }
 
 impl MockProcessGroups {
     /// A double that has not yet been asked to kill anything.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Whether `kill_all` was called at least once.
-    pub(crate) fn killed(&self) -> bool {
+    pub fn killed(&self) -> bool {
         self.kills.load(Ordering::SeqCst) > 0
     }
 
     /// The run tokens `kill_group` was called with, in order.
-    pub(crate) fn killed_groups(&self) -> Vec<String> {
+    pub fn killed_groups(&self) -> Vec<String> {
         self.killed_groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1107,14 +1155,14 @@ impl ProcessGroups for MockProcessGroups {
 }
 
 /// A [`StepsRunner`] that counts fires and returns a fixed [`Signal`].
-pub(crate) struct CountingRunner {
+pub struct CountingRunner {
     runs: AtomicUsize,
     reply: Signal,
 }
 
 impl CountingRunner {
     /// A runner that returns [`Signal::Proceed`] on each fire.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             runs: AtomicUsize::new(0),
             reply: Signal::Proceed,
@@ -1122,8 +1170,14 @@ impl CountingRunner {
     }
 
     /// How many times [`StepsRunner::run_once`] was called.
-    pub(crate) fn runs(&self) -> usize {
+    pub fn runs(&self) -> usize {
         self.runs.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for CountingRunner {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1154,7 +1208,7 @@ impl StepsRunner for CountingRunner {
 /// It also lets a body be marked to **fault** (an `init` fault gates the drive,
 /// §5) by planting a sentinel step, and records the per-run sandbox stack so a
 /// test can confirm `init`/`cleanup` ran under the service sandbox (§7).
-pub(crate) struct RecordingRunner {
+pub struct RecordingRunner {
     /// The tag of each body run, in call order (e.g. `"init"`, `"fire"`, `"cleanup"`).
     seen: Arc<Mutex<Vec<String>>>,
     /// Tags whose run must return [`Signal::Fault`] (e.g. a faulting `init`).
@@ -1169,7 +1223,7 @@ pub(crate) struct RecordingRunner {
 
 impl RecordingRunner {
     /// A runner that records every body and never faults.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             seen: Arc::new(Mutex::new(Vec::new())),
             faulting: HashSet::new(),
@@ -1179,7 +1233,7 @@ impl RecordingRunner {
     }
 
     /// A runner where any body tagged `tag` faults when run.
-    pub(crate) fn faulting_on(tag: &str) -> Self {
+    pub fn faulting_on(tag: &str) -> Self {
         let mut faulting = HashSet::new();
         faulting.insert(tag.to_string());
         Self {
@@ -1191,7 +1245,7 @@ impl RecordingRunner {
     /// A runner where the **first** run of a body tagged `tag` faults and every later
     /// one proceeds — the operator's "the dependency was down, now it is fixed" shape,
     /// so a re-arm after an `init` crash can be observed *succeeding*.
-    pub(crate) fn faulting_once_on(tag: &str) -> Self {
+    pub fn faulting_once_on(tag: &str) -> Self {
         let this = Self::new();
         lock(&this.faulting_once).insert(tag.to_string());
         this
@@ -1199,19 +1253,19 @@ impl RecordingRunner {
 
     /// A handle to the ordered tag log (shared with the runner so a test reads it
     /// after the supervisor consumed the runner).
-    pub(crate) fn log(&self) -> Arc<Mutex<Vec<String>>> {
+    pub fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.seen)
     }
 
     /// A handle to the ordered per-run sandbox log.
-    pub(crate) fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
+    pub fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
         Arc::clone(&self.sandboxes)
     }
 
     /// Build a one-step body tagged `tag` (a `run_cmd` whose text is the tag): the
     /// runner reads the tag back from the body so a test can label each lifecycle
     /// block and later assert the order they ran in.
-    pub(crate) fn body(tag: &str) -> Vec<Step> {
+    pub fn body(tag: &str) -> Vec<Step> {
         vec![Step::RunCmd {
             cmd: tag.to_string(),
             timeout: None,
@@ -1253,94 +1307,485 @@ impl StepsRunner for RecordingRunner {
     }
 }
 
+/// The shared [`StepsRunner`] double: it replays a scripted queue of [`Signal`]s and
+/// records every [`RunContext`] it was handed, so a trigger/drive test can assert both
+/// what the body *returned* and what the run was *given* (working dir, scratch dir,
+/// env, thread, seams).
+///
+/// It is deliberately **passive** — it never fires anything, never blocks, and never
+/// looks at a clock — so it introduces no timing coupling into a test that sequences
+/// with barriers. A double that has to *act* during its run (fire re-entrantly, seed a
+/// board, destroy the working dir) stays local to its test with a comment saying so.
+///
+/// Three shapes fold into this one type:
+///
+/// - **scripted signals** — [`new`](Self::new)/[`proceeding`](Self::proceeding): each
+///   fire pops the next [`Signal`], and an exhausted script proceeds forever.
+/// - **crafted facts** — [`with_facts`](Self::with_facts): the drive loop's
+///   [`run_once_facts`](StepsRunner::run_once_facts) returns them verbatim, which is
+///   how a test drives the terminal lifecycle dispatch off a known aggregate.
+/// - **a panicking body** — [`panicking`](Self::panicking): it samples
+///   [`recover::recovering`](crate::recover::recovering) *before* it unwinds, so a test
+///   can prove the body ran inside a `RecoveryScope`.
+pub struct ScriptRunner {
+    /// Replayed one per fire; an exhausted script yields [`Signal::Proceed`].
+    signals: Mutex<VecDeque<Signal>>,
+    /// Every context handed to a fire, in call order.
+    seen: Mutex<Vec<RunContext>>,
+    /// `Some` ⇒ [`StepsRunner::run_once_facts`] returns these verbatim.
+    facts: Option<RunFacts>,
+    /// `Some` ⇒ each fire panics with this message instead of returning.
+    panic: Option<String>,
+    /// Whether the last fire ran inside a panic `RecoveryScope`, sampled **on the
+    /// running thread** immediately before the panic (it is a thread-local, so it
+    /// cannot be read afterwards from the test's thread). Always sampled — the store
+    /// is free, and the accessor simply goes unread for a non-panicking runner.
+    recovering_at_run: AtomicBool,
+}
+
+impl ScriptRunner {
+    /// A runner replaying `signals`, one per fire, then proceeding forever.
+    pub fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
+        Self {
+            signals: Mutex::new(signals.into_iter().collect()),
+            seen: Mutex::new(Vec::new()),
+            facts: None,
+            panic: None,
+            recovering_at_run: AtomicBool::new(false),
+        }
+    }
+
+    /// A runner whose every fire proceeds cleanly.
+    pub fn proceeding() -> Self {
+        Self::new([])
+    }
+
+    /// A runner whose [`StepsRunner::run_once_facts`] returns `facts` verbatim — the
+    /// value the vendor drive loops thread to the terminal lifecycle dispatch.
+    pub fn with_facts(facts: RunFacts) -> Self {
+        Self {
+            facts: Some(facts),
+            ..Self::new([])
+        }
+    }
+
+    /// A runner whose every fire panics with `msg`, modelling a unit body that blows
+    /// up mid-run. Read [`recovering_at_run`](Self::recovering_at_run) afterwards to
+    /// prove it ran under a `RecoveryScope`.
+    pub fn panicking(msg: impl Into<String>) -> Self {
+        Self {
+            panic: Some(msg.into()),
+            ..Self::new([])
+        }
+    }
+
+    /// Every context handed to a fire, in call order.
+    pub fn seen(&self) -> Vec<RunContext> {
+        lock(&self.seen).clone()
+    }
+
+    /// How many fires the runner was asked for.
+    pub fn runs(&self) -> usize {
+        lock(&self.seen).len()
+    }
+
+    /// Whether the most recent fire ran inside a panic `RecoveryScope`.
+    pub fn recovering_at_run(&self) -> bool {
+        self.recovering_at_run.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for ScriptRunner {
+    fn default() -> Self {
+        Self::proceeding()
+    }
+}
+
+impl StepsRunner for ScriptRunner {
+    fn run_once(&self, base: &RunContext) -> Signal {
+        lock(&self.seen).push(base.clone());
+        if let Some(msg) = &self.panic {
+            // Sampled on *this* thread, before unwinding: `recovering()` is a
+            // thread-local, so the flag is the only way the test can read it back.
+            self.recovering_at_run
+                .store(crate::recover::recovering(), Ordering::SeqCst);
+            panic!("{msg}");
+        }
+        if let Some(facts) = &self.facts {
+            return facts.outcome.clone();
+        }
+        lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
+    }
+
+    fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+        match &self.facts {
+            // Crafted facts are returned verbatim: no context recorded, no scripted
+            // signal consumed — the runner *is* the facts fixture.
+            Some(facts) => facts.clone(),
+            // Otherwise fall through to the trait default (`RunFacts::of(run_once(..))`),
+            // which does record the context and does pop one signal, exactly as a
+            // plain `run_once` caller would.
+            None => RunFacts::of(self.run_once(base)),
+        }
+    }
+
+    fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+        // An empty body (the default `init`/`cleanup`) is an immediate `Proceed`
+        // (`step.rs`'s contract): nothing recorded, no scripted signal burned.
+        if body.is_empty() {
+            return Signal::Proceed;
+        }
+        self.run_once(base)
+    }
+}
+
+/// One line a [`RecordingSink`] captured, with everything the [`LogSink`] seam
+/// carries: which stream it came from, the **raw bytes** (so non-UTF-8 child output
+/// is not laundered by the double), and the trace node the tagged entry stamped —
+/// `None` for a plain [`LogSink::write_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    /// The stream the line arrived on.
+    pub stream: LogStream,
+    /// The fully-prefixed line, verbatim, trailing newline included.
+    pub line: Vec<u8>,
+    /// The trace node the line was tagged with, or `None` if it came in node-blind.
+    pub node: Option<u64>,
+}
+
+/// The shared [`LogSink`] double: it records every line handed to it — the in-crate
+/// stand-in for the tui crate's `ChannelLogSink` and the app crate's
+/// `BroadcastLogSink`, which are the sinks production actually routes through.
+///
+/// It overrides [`write_line_tagged`](LogSink::write_line_tagged), so a line's trace
+/// node survives into [`Recorded::node`] (ADR-0068). A test whose *subject* is the
+/// trait's node-blind default forward must therefore keep a local sink that does
+/// **not** override it — otherwise the shared double answers the question for it.
+///
+/// The accessors differ in what they preserve, which is the point: [`texts`](Self::texts)
+/// keeps each line's trailing `\n` so a framing assertion still bites, while
+/// [`trimmed`](Self::trimmed) drops it for the tests that assert on the text alone.
+pub struct RecordingSink {
+    records: Mutex<Vec<Recorded>>,
+}
+
+impl RecordingSink {
+    /// A fresh, empty sink.
+    pub fn new() -> Self {
+        Self {
+            records: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A fresh sink behind an `Arc`, for the common shape where the sink is installed
+    /// on a context (`Arc::clone(&sink) as Arc<dyn LogSink>`) and read back after.
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self::new())
+    }
+
+    /// Every captured line, in call order, with stream and node intact.
+    pub fn records(&self) -> Vec<Recorded> {
+        lock(&self.records).clone()
+    }
+
+    /// Each captured `(stream, raw bytes)` pair, in call order.
+    pub fn lines(&self) -> Vec<(LogStream, Vec<u8>)> {
+        self.records()
+            .into_iter()
+            .map(|r| (r.stream, r.line))
+            .collect()
+    }
+
+    /// Each captured `(stream, lossy text)` pair, verbatim — for the assertions that
+    /// are about *which* stream a line arrived on as well as what it said.
+    pub fn stream_texts(&self) -> Vec<(LogStream, String)> {
+        self.records()
+            .iter()
+            .map(|r| (r.stream, String::from_utf8_lossy(&r.line).into_owned()))
+            .collect()
+    }
+
+    /// Each captured line as lossy UTF-8, **verbatim** — trailing newline kept.
+    pub fn texts(&self) -> Vec<String> {
+        self.records()
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.line).into_owned())
+            .collect()
+    }
+
+    /// Each captured line as lossy UTF-8 with its trailing whitespace trimmed.
+    pub fn trimmed(&self) -> Vec<String> {
+        self.texts()
+            .iter()
+            .map(|l| l.trim_end().to_string())
+            .collect()
+    }
+
+    /// Every captured line concatenated, verbatim — the whole capture as one string.
+    pub fn text(&self) -> String {
+        self.texts().concat()
+    }
+
+    /// Each captured `(node, raw bytes)` pair, in call order — the tagged view.
+    pub fn tagged(&self) -> Vec<(Option<u64>, Vec<u8>)> {
+        self.records()
+            .into_iter()
+            .map(|r| (r.node, r.line))
+            .collect()
+    }
+
+    /// Whether any captured line contains `needle`.
+    pub fn saw(&self, needle: &str) -> bool {
+        self.texts().iter().any(|l| l.contains(needle))
+    }
+}
+
+impl Default for RecordingSink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LogSink for RecordingSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        lock(&self.records).push(Recorded {
+            stream,
+            line: line.to_vec(),
+            node: None,
+        });
+    }
+
+    fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
+        lock(&self.records).push(Recorded {
+            stream,
+            line: line.to_vec(),
+            node,
+        });
+    }
+}
+
 /// A [`Reporter`] double recording every observed event as a tagged string, in
 /// call order (ADR-0024) — so a supervisor/interp test can assert the
 /// `service_armed → fire_started → step_entered* → fire_ok/fire_failed` sequence.
 /// `Mutex`-backed and shared via [`RecordingReporter::events`] so a test reads the
 /// log after the supervisor has consumed the service.
+///
+/// ## Three events are inert by default
+///
+/// `service_stopping`, `agent_finished` and `service_next_fire` are **not** recorded
+/// unless a test asks for them by name ([`recording_stopping`](Self::recording_stopping),
+/// [`recording_agent_finished`](Self::recording_agent_finished),
+/// [`recording_next_fire`](Self::recording_next_fire)). Each fires on a path the
+/// exact-match vectors span — a drain, every `run_agent`, every beat of a drive loop —
+/// so recording them by default would splice entries into ~30 assertions that name the
+/// whole sequence. Opting in is per-recorder, so the test that *is* about the drain
+/// edge gets it and nobody else pays.
 #[derive(Default)]
-pub(crate) struct RecordingReporter {
+pub struct RecordingReporter {
     events: Arc<Mutex<Vec<String>>>,
+    /// Notified on every recorded event, so [`Self::wait_for`] is a rendezvous
+    /// rather than a poll — the shape that keeps a control-sequencing test free of
+    /// `sleep`.
+    recorded: Condvar,
+    /// The raw `remaining` of each `service_next_fire`, kept alongside its tag so a
+    /// countdown test can assert the values rather than their presence. Only pushed
+    /// when [`Self::recording_next_fire`] opted in.
+    next_fires: Mutex<Vec<Option<Duration>>>,
+    record_stopping: bool,
+    record_agent_finished: bool,
+    record_next_fire: bool,
 }
 
 impl RecordingReporter {
     /// A fresh recorder.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
+    /// A fresh recorder behind an `Arc`, the shape a trigger test installs on a
+    /// [`ReportHandle`] and reads back after (see [`Self::handle`]).
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self::new())
+    }
+
+    /// Also record `stopping:{service}` — the graceful-drain edge. Off by default
+    /// because the drain emits it *before* the joiner posts `paused`, which would
+    /// splice an entry into the drain-spanning exact-match vectors.
+    pub fn recording_stopping(mut self) -> Self {
+        self.record_stopping = true;
+        self
+    }
+
+    /// Also record `agent_finished:{service}`. Off by default because every
+    /// `run_agent` emits it, which would inject a spurious event into the vectors
+    /// that assert a fire's whole sequence.
+    pub fn recording_agent_finished(mut self) -> Self {
+        self.record_agent_finished = true;
+        self
+    }
+
+    /// Also record the next-fire countdown, two ways: the tag
+    /// `next_fire:{service}:{some|none}` (presence, for a jittered instant nobody can
+    /// pin) and the raw `remaining` on [`Self::next_fires`] (the value, for a test
+    /// that *is* about the countdown). Off by default because a drive loop emits it
+    /// every beat, which would flood every supervisor vector.
+    pub fn recording_next_fire(mut self) -> Self {
+        self.record_next_fire = true;
+        self
+    }
+
     /// A handle to the ordered event log, shared with the recorder.
-    pub(crate) fn events(&self) -> Arc<Mutex<Vec<String>>> {
+    pub fn events(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.events)
+    }
+
+    /// A [`ReportHandle`] bound to `service` that forwards into this recorder.
+    pub fn handle(self: &Arc<Self>, service: &str) -> ReportHandle {
+        ReportHandle::new(Arc::clone(self) as Arc<dyn Reporter>, service)
+    }
+
+    /// A snapshot of the ordered event log.
+    pub fn snapshot(&self) -> Vec<String> {
+        lock(&self.events).clone()
+    }
+
+    /// Whether any recorded event starts with `prefix` (e.g. `service_error:`).
+    pub fn saw(&self, prefix: &str) -> bool {
+        self.snapshot().iter().any(|e| e.starts_with(prefix))
+    }
+
+    /// The `remaining` of each recorded `service_next_fire`, in call order — empty
+    /// unless [`Self::recording_next_fire`] opted in.
+    pub fn next_fires(&self) -> Vec<Option<Duration>> {
+        lock(&self.next_fires).clone()
+    }
+
+    /// Block until some recorded event starts with `prefix`, giving up after
+    /// `within`. Returns whether the edge arrived.
+    ///
+    /// A rendezvous on the recorder's condvar, never a poll: it returns the instant
+    /// the emitting thread records the event. The deadline is not a timing
+    /// assumption — a passing run never reaches it — it is what makes a *missing*
+    /// edge a failure instead of a wedged suite.
+    pub fn wait_for(&self, prefix: &str, within: Duration) -> bool {
+        self.wait_for_any(&[prefix], within)
+    }
+
+    /// [`wait_for`](Self::wait_for) over several prefixes at once, returning as soon as
+    /// **any** of them arrives — for an edge with more than one spelling, like a fire
+    /// ending as either `fire_ok:{svc}` or `fire_failed:{svc}:`.
+    pub fn wait_for_any(&self, prefixes: &[&str], within: Duration) -> bool {
+        let expiry = Instant::now() + within;
+        let mut events = lock(&self.events);
+        loop {
+            if events
+                .iter()
+                .any(|e| prefixes.iter().any(|p| e.starts_with(p)))
+            {
+                return true;
+            }
+            let left = expiry.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            events = self
+                .recorded
+                .wait_timeout(events, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+
+    /// Record one event and wake every [`Self::wait_for`] waiter.
+    fn push(&self, event: String) {
+        lock(&self.events).push(event);
+        self.recorded.notify_all();
     }
 }
 
 impl Reporter for RecordingReporter {
     fn service_armed(&self, service: &str) {
-        lock(&self.events).push(format!("armed:{service}"));
+        self.push(format!("armed:{service}"));
     }
     fn service_paused(&self, service: &str, paused: bool) {
-        lock(&self.events).push(format!("paused:{service}:{paused}"));
+        self.push(format!("paused:{service}:{paused}"));
     }
-    fn service_stopping(&self, _service: &str) {
-        // Inert here: a graceful drain flips `Running → Stopping` and emits this
-        // before the joiner posts `paused`, so recording it would splice a
-        // `stopping:svc` entry into the drain-spanning exact-match vectors these
-        // supervisor tests assert. The drain-emission proof uses a dedicated
-        // `StoppingRecorder` (see the supervisor tests) instead.
+    fn service_stopping(&self, service: &str) {
+        // Inert unless `recording_stopping()` opted in: a graceful drain flips
+        // `Running → Stopping` and emits this before the joiner posts `paused`, so
+        // recording it by default would splice a `stopping:svc` entry into the
+        // drain-spanning exact-match vectors the supervisor tests assert.
+        if self.record_stopping {
+            self.push(format!("stopping:{service}"));
+        }
     }
     fn fire_started(&self, service: &str) {
-        lock(&self.events).push(format!("fire_started:{service}"));
+        self.push(format!("fire_started:{service}"));
     }
     fn step_entered(&self, service: &str, breadcrumb: &str) {
-        lock(&self.events).push(format!("step:{service}:{breadcrumb}"));
+        self.push(format!("step:{service}:{breadcrumb}"));
     }
     fn fire_ok(&self, service: &str, _elapsed: Duration) {
         // Supervisor tests assert event order/identity by name only; the
-        // engine-measured `elapsed` is irrelevant to them, so it is ignored.
-        lock(&self.events).push(format!("fire_ok:{service}"));
+        // engine-measured `elapsed` is irrelevant to them, so it is ignored. A test
+        // whose subject *is* the forwarded payload keeps a local recorder.
+        self.push(format!("fire_ok:{service}"));
     }
     fn fire_failed(&self, service: &str, reason: &str, _elapsed: Duration) {
-        lock(&self.events).push(format!("fire_failed:{service}:{reason}"));
+        self.push(format!("fire_failed:{service}:{reason}"));
     }
     fn agent_finished(
         &self,
-        _service: &str,
+        service: &str,
         _turns: Option<u32>,
         _tokens: Option<u64>,
         _cost: Option<f64>,
     ) {
-        // Inert here: supervisor tests assert event order/identity by name, and a
-        // `run_agent` now emits this on every Finished — recording it would inject a
-        // spurious event into those exact-match vectors. The usage fold is covered by
-        // the tui model tests, not these.
+        // Inert unless `recording_agent_finished()` opted in: a `run_agent` emits this
+        // on every Finished, so recording it by default would inject a spurious event
+        // into the exact-match vectors. The usage fold is covered by the tui model
+        // tests, not these.
+        if self.record_agent_finished {
+            self.push(format!("agent_finished:{service}"));
+        }
     }
     fn service_error(&self, service: &str, reason: &str) {
-        lock(&self.events).push(format!("service_error:{service}:{reason}"));
+        self.push(format!("service_error:{service}:{reason}"));
     }
     fn service_crashed(&self, service: &str, reason: &str) {
-        lock(&self.events).push(format!("crashed:{service}:{reason}"));
+        self.push(format!("crashed:{service}:{reason}"));
     }
     fn service_abandoned(&self, service: &str, reason: &str) {
         // Fires only on a manual `Force`, never on a drain, so recording it does not
         // perturb the drain-spanning exact-match vectors.
-        lock(&self.events).push(format!("abandoned:{service}:{reason}"));
+        self.push(format!("abandoned:{service}:{reason}"));
     }
     fn quit_requested(&self, service: &str) {
         // Fires only on the `afkd_quit` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
-        lock(&self.events).push(format!("quit_requested:{service}"));
+        self.push(format!("quit_requested:{service}"));
     }
     fn reload_requested(&self, service: &str) {
         // Fires only on the `afkd_reload` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
-        lock(&self.events).push(format!("reload_requested:{service}"));
+        self.push(format!("reload_requested:{service}"));
+    }
+    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+        // Inert unless `recording_next_fire()` opted in: a drive loop emits this every
+        // beat. The tag buckets to presence (the instant is jittered, so `some`/`none`
+        // is all a probe can pin); the raw value lands on `next_fires()` for the tests
+        // that assert the countdown itself.
+        if self.record_next_fire {
+            let bucket = if remaining.is_some() { "some" } else { "none" };
+            self.push(format!("next_fire:{service}:{bucket}"));
+            lock(&self.next_fires).push(remaining);
+        }
     }
 }
 
 /// Build a minimal [`Agent`] shell named `name` for interpreter tests: a generic
 /// test worker kind, the default deadline, and no vendor settings.
-pub(crate) fn agent(name: &str) -> Agent {
+pub fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_string(),
         namespace: String::new(),
@@ -1618,5 +2063,273 @@ mod tests {
         let ctx = ctx();
         assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
         assert_eq!(*lock(&runner.log()), vec!["fire".to_string()]);
+    }
+
+    #[test]
+    fn script_runner_replays_signals_then_proceeds_and_records_each_context() {
+        // The scripted arm: one signal per fire, in order, and an exhausted script
+        // proceeds forever — with every context recorded so a trigger test can assert
+        // what the run was handed.
+        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+        let ctx = ctx();
+        assert!(matches!(runner.run_once(&ctx), Signal::Fault(m) if m == "boom"));
+        assert!(matches!(runner.run_once(&ctx), Signal::Proceed));
+        assert!(
+            matches!(runner.run_once(&ctx), Signal::Proceed),
+            "exhausted"
+        );
+        assert_eq!(runner.runs(), 3);
+        assert_eq!(
+            runner
+                .seen()
+                .iter()
+                .map(|c| c.scratch_dir.clone())
+                .collect::<Vec<_>>(),
+            vec![ctx.scratch_dir.clone(); 3],
+        );
+
+        // An EMPTY body is `step.rs`'s immediate Proceed: nothing recorded, no signal
+        // burned. A non-empty one is one fire, so it *does* burn the next signal.
+        let runner = ScriptRunner::new([Signal::Fault("body".into())]);
+        assert!(matches!(runner.run_body(&ctx, &[]), Signal::Proceed));
+        assert_eq!(runner.runs(), 0, "an empty body records nothing");
+        let body = RecordingRunner::body("work");
+        assert!(matches!(runner.run_body(&ctx, &body), Signal::Fault(m) if m == "body"));
+        assert_eq!(runner.runs(), 1);
+
+        // `facts: None` falls through to the trait default, which records the context
+        // AND pops one scripted signal — the shape every plain vendor drive loop sees.
+        let runner = ScriptRunner::new([Signal::Fault("once".into())]);
+        let facts = runner.run_once_facts(&ctx);
+        assert!(matches!(facts.outcome, Signal::Fault(ref m) if m == "once"));
+        assert_eq!(facts.duration, Duration::ZERO, "the default stamps nothing");
+        assert_eq!(runner.runs(), 1, "the fall-through recorded the context");
+    }
+
+    #[test]
+    fn script_runner_with_facts_returns_them_verbatim_and_records_nothing() {
+        // The crafted-facts arm: the drive loop's `run_once_facts` gets the fixture back
+        // untouched (duration, cost, turns, tokens, run name — the aggregate the terminal
+        // lifecycle dispatch reads), with no context recorded and no signal popped.
+        let crafted = RunFacts {
+            outcome: Signal::Fault("cargo test: 3 failed".into()),
+            duration: Duration::from_millis(1234),
+            cost: 0.42,
+            turns: Some(7),
+            tokens: Some(9_001),
+            run_name: Some("260724-033814-issue-12-1".into()),
+        };
+        let runner = ScriptRunner::with_facts(crafted.clone());
+        let ctx = ctx();
+        let got = runner.run_once_facts(&ctx);
+        assert!(matches!(got.outcome, Signal::Fault(ref m) if m == "cargo test: 3 failed"));
+        assert_eq!(
+            (got.duration, got.cost, got.turns, got.tokens, got.run_name),
+            (
+                crafted.duration,
+                crafted.cost,
+                crafted.turns,
+                crafted.tokens,
+                crafted.run_name.clone(),
+            ),
+            "the whole aggregate comes back untouched",
+        );
+        assert_eq!(runner.runs(), 0, "crafted facts record no context");
+        // `run_once` still answers with the crafted outcome (as the retired per-vendor
+        // `FactsRunner`s did), and *that* entry does record.
+        assert!(matches!(runner.run_once(&ctx), Signal::Fault(m) if m == "cargo test: 3 failed"));
+        assert_eq!(runner.runs(), 1);
+    }
+
+    #[test]
+    fn script_runner_panicking_samples_the_recovery_scope_before_it_unwinds() {
+        // The panic arm: the flag is sampled on the running thread (`recovering()` is a
+        // thread-local), so a `run_unit` test can read it back after catching the unwind.
+        let runner = ScriptRunner::panicking("unit body blew up");
+        let ctx = ctx();
+        assert!(
+            !runner.recovering_at_run(),
+            "nothing sampled before the fire"
+        );
+        let scoped = crate::recover::RecoveryScope::enter();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runner.run_once(&ctx);
+        }));
+        drop(scoped);
+        assert!(caught.is_err(), "the fire panicked");
+        assert!(
+            runner.recovering_at_run(),
+            "the sample was taken inside the RecoveryScope, before the unwind"
+        );
+        assert_eq!(
+            runner.runs(),
+            1,
+            "the context was recorded before the panic"
+        );
+    }
+
+    #[test]
+    fn recording_sink_records_stream_line_and_node() {
+        // A realistic burst rather than one ASCII placeholder: a wide-glyph/unicode
+        // line, an invalid-UTF-8 byte, an empty line, and a tagged/untagged pair — so
+        // `texts()` (verbatim), `trimmed()`, `text()` and `tagged()` are pinned apart
+        // rather than agreeing vacuously.
+        let sink = RecordingSink::new();
+        sink.write_line(LogStream::Stdout, "[svc] デプロイ — naïve ✨\n".as_bytes());
+        sink.write_line(LogStream::Stderr, &[b'[', b'x', b']', b' ', 0xFF, b'\n']);
+        sink.write_line(LogStream::Stdout, b"");
+        sink.write_line_tagged(LogStream::Stdout, b"[svc] tagged\n", Some(7));
+        sink.write_line_tagged(LogStream::Stderr, b"[svc] untagged\n", None);
+
+        // `lines()` keeps the raw bytes: the 0xFF is not laundered by the double.
+        assert_eq!(
+            sink.lines()[1],
+            (LogStream::Stderr, vec![b'[', b'x', b']', b' ', 0xFF, b'\n']),
+        );
+        // `texts()` is verbatim — every trailing `\n` survives, so a framing assertion
+        // still bites — and lossy-decodes the invalid byte.
+        assert_eq!(
+            sink.texts(),
+            vec![
+                "[svc] デプロイ — naïve ✨\n".to_string(),
+                "[x] \u{fffd}\n".to_string(),
+                String::new(),
+                "[svc] tagged\n".to_string(),
+                "[svc] untagged\n".to_string(),
+            ],
+        );
+        // `trimmed()` differs from `texts()` exactly in the newline, empty line included.
+        assert_eq!(
+            sink.trimmed(),
+            vec![
+                "[svc] デプロイ — naïve ✨".to_string(),
+                "[x] \u{fffd}".to_string(),
+                String::new(),
+                "[svc] tagged".to_string(),
+                "[svc] untagged".to_string(),
+            ],
+        );
+        assert_eq!(sink.text(), sink.texts().concat(), "text() is the concat");
+        // The node survives only through the tagged entry; a plain `write_line` is `None`.
+        assert_eq!(
+            sink.records().iter().map(|r| r.node).collect::<Vec<_>>(),
+            vec![None, None, None, Some(7), None],
+        );
+        assert_eq!(sink.tagged()[3], (Some(7), b"[svc] tagged\n".to_vec()));
+        assert_eq!(
+            sink.stream_texts()[0],
+            (LogStream::Stdout, "[svc] デプロイ — naïve ✨\n".to_string()),
+        );
+        assert!(sink.saw("naïve"), "saw() matches a multi-byte needle");
+        assert!(!sink.saw("nothing here"));
+    }
+
+    #[test]
+    fn fake_clock_interrupting_never_parks_past_its_script() {
+        // The drift guard for the vendor drive loops: an exhausted `interrupting` clock
+        // answers `Interrupted` forever, so a loop that exits on an interrupt terminates
+        // even though the stop token is NEVER flipped. A `FakeClock::new` under the same
+        // script would spin on `UntilStop` and hang the suite instead of failing it.
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+        let never_stopped = StopToken::new();
+        assert_eq!(
+            clock.wait(Duration::from_secs(60), &never_stopped),
+            WaitOutcome::Elapsed,
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                clock.wait(Duration::from_secs(90), &never_stopped),
+                WaitOutcome::Interrupted,
+                "an exhausted interrupting script never blocks",
+            );
+        }
+        assert!(!never_stopped.is_stopped(), "the token was never flipped");
+        assert_eq!(
+            clock.waits(),
+            vec![
+                Duration::from_secs(60),
+                Duration::from_secs(90),
+                Duration::from_secs(90),
+                Duration::from_secs(90),
+            ],
+        );
+        // The default policy is unchanged: `new` still exhausts to `UntilStop`, which an
+        // already-flipped token resolves at once.
+        let parking = FakeClock::new([]);
+        let stopped = StopToken::new();
+        stopped.stop();
+        assert_eq!(
+            parking.wait(Duration::from_secs(1), &stopped),
+            WaitOutcome::Interrupted,
+        );
+    }
+
+    #[test]
+    fn recording_reporter_stays_inert_on_stopping_and_next_fire_until_opted_in() {
+        // The landmine: three events fire on paths the exact-match vectors span, so they
+        // are inert unless a test asks for them by name.
+        let quiet = RecordingReporter::new();
+        quiet.service_stopping("svc");
+        quiet.agent_finished("svc", Some(3), Some(9), Some(0.5));
+        quiet.service_next_fire("svc", Some(Duration::from_secs(45)));
+        quiet.fire_ok("svc", Duration::from_millis(12));
+        assert_eq!(
+            quiet.snapshot(),
+            vec!["fire_ok:svc".to_string()],
+            "only the always-on event was recorded",
+        );
+        assert!(quiet.next_fires().is_empty());
+
+        // Opted in: the tag lands in call order AND the raw `remaining` on the typed log,
+        // so a presence probe and a countdown assertion are both served.
+        let loud = RecordingReporter::new()
+            .recording_stopping()
+            .recording_agent_finished()
+            .recording_next_fire();
+        loud.service_stopping("svc");
+        loud.agent_finished("svc", None, None, None);
+        loud.service_next_fire("svc", Some(Duration::from_secs(45)));
+        loud.service_next_fire("svc", None);
+        assert_eq!(
+            loud.snapshot(),
+            vec![
+                "stopping:svc".to_string(),
+                "agent_finished:svc".to_string(),
+                "next_fire:svc:some".to_string(),
+                "next_fire:svc:none".to_string(),
+            ],
+        );
+        assert_eq!(
+            loud.next_fires(),
+            vec![Some(Duration::from_secs(45)), None],
+            "the typed log carries the value the tag buckets away",
+        );
+    }
+
+    #[test]
+    fn recording_reporter_wait_for_blocks_on_an_edge_and_bounds_a_missing_one() {
+        // The rendezvous: `wait_for` returns the moment another thread records the edge
+        // (no sleep on either side), and a missing edge FAILS at the deadline rather than
+        // wedging the suite.
+        let recorder = RecordingReporter::shared();
+        let emitter = Arc::clone(&recorder);
+        let handle = std::thread::spawn(move || emitter.handle("worker").service_paused(true));
+        assert!(
+            recorder.wait_for("paused:worker", Duration::from_secs(5)),
+            "the edge arrived",
+        );
+        handle.join().expect("emitter thread");
+
+        // Either spelling of a fire's end satisfies `wait_for_any`.
+        recorder.fire_failed("worker", "boom", Duration::ZERO);
+        assert!(recorder.wait_for_any(
+            &["fire_ok:worker", "fire_failed:worker:"],
+            Duration::from_secs(5)
+        ));
+
+        assert!(
+            !recorder.wait_for("crashed:worker", Duration::from_millis(50)),
+            "an edge that never arrives is a bounded failure, not a hang",
+        );
     }
 }

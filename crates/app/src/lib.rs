@@ -2812,15 +2812,6 @@ mod tests {
         assert_eq!(service_prefix(false, "svc", 8).as_bytes(), b"[svc]      ");
     }
 
-    /// A capturing primary sink: records every line the tee's stdout branch is handed,
-    /// so a test can assert whether the child branch reached the journal path.
-    struct SinkRecorder(std::sync::Mutex<Vec<Vec<u8>>>);
-    impl afkd_engine::log::LogSink for SinkRecorder {
-        fn write_line(&self, _stream: afkd_engine::log::LogStream, line: &[u8]) {
-            self.0.lock().unwrap().push(line.to_vec());
-        }
-    }
-
     /// A `Write` over a shared buffer, standing in for a run's `run.log` file handle.
     struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for SharedBuf {
@@ -2842,9 +2833,10 @@ mod tests {
     #[test]
     fn child_output_sink_routes_by_tty() {
         use afkd_engine::log::{LogStream, RunFileTee};
+        use afkd_engine::testutil::RecordingSink;
 
         let make_tee = || {
-            let rec = Arc::new(SinkRecorder(std::sync::Mutex::new(Vec::new())));
+            let rec = RecordingSink::shared();
             let tee = Arc::new(RunFileTee::new(
                 Arc::new(SystemLogClock::new()),
                 Arc::clone(&rec) as Arc<dyn afkd_engine::log::LogSink>,
@@ -2858,11 +2850,7 @@ mod tests {
         // primary (terminal) AND run.log both see the child line.
         let (tee, rec, buf) = make_tee();
         child_output_sink(&tee, true).write_line(LogStream::Stdout, b"[svc] child\n");
-        assert_eq!(
-            rec.0.lock().unwrap().len(),
-            1,
-            "by-hand: child reaches the terminal"
-        );
+        assert_eq!(rec.lines().len(), 1, "by-hand: child reaches the terminal");
         assert!(
             !buf.lock().unwrap().is_empty(),
             "by-hand: run.log still gets it"
@@ -2873,7 +2861,7 @@ mod tests {
         let (tee, rec, buf) = make_tee();
         child_output_sink(&tee, false).write_line(LogStream::Stdout, b"[svc] child\n");
         assert!(
-            rec.0.lock().unwrap().is_empty(),
+            rec.lines().is_empty(),
             "daemon: child firehose stays off the journal",
         );
         assert!(

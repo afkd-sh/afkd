@@ -481,121 +481,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Action, MockClient};
-    use crate::common::lock;
-    use afkd_engine::clock::WaitOutcome;
-    use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use std::time::Duration;
     use tempfile::TempDir;
-
-    // --- Test doubles (the engine's are private to its crate). ---
-
-    struct StepClock {
-        ticks: Mutex<VecDeque<WaitOutcome>>,
-    }
-    impl StepClock {
-        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
-            Self {
-                ticks: Mutex::new(ticks.into_iter().collect()),
-            }
-        }
-    }
-    impl Clock for StepClock {
-        fn now(&self) -> Instant {
-            Instant::now()
-        }
-        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
-            lock(&self.ticks)
-                .pop_front()
-                .unwrap_or(WaitOutcome::Interrupted)
-        }
-    }
-
-    struct ScriptRunner {
-        signals: Mutex<VecDeque<Signal>>,
-        seen: Mutex<Vec<RunContext>>,
-    }
-    impl ScriptRunner {
-        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
-            Self {
-                signals: Mutex::new(signals.into_iter().collect()),
-                seen: Mutex::new(Vec::new()),
-            }
-        }
-        fn seen(&self) -> Vec<RunContext> {
-            lock(&self.seen).clone()
-        }
-    }
-    impl StepsRunner for ScriptRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.seen).push(base.clone());
-            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-    }
-
-    /// A runner that records whether it ran inside a panic `RecoveryScope`, then
-    /// panics — modelling a unit body that panics mid-run.
-    struct PanicRunner {
-        recovering_at_run: Arc<AtomicBool>,
-    }
-    impl StepsRunner for PanicRunner {
-        fn run_once(&self, _base: &RunContext) -> Signal {
-            self.recovering_at_run
-                .store(afkd_engine::recover::recovering(), Ordering::SeqCst);
-            panic!("unit body blew up");
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-    }
-
-    /// A runner that returns crafted [`RunFacts`] from `run_once_facts` — the value the
-    /// drive loop threads to the terminal lifecycle dispatch.
-    struct FactsRunner(RunFacts);
-    impl StepsRunner for FactsRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            self.run_once_facts(base).outcome
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
-            self.0.clone()
-        }
-    }
-
-    /// A capturing [`LogSink`] recording every `(stream, line)` it sees.
-    struct CaptureSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
-    impl LogSink for CaptureSink {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            lock(&self.0).push((stream, line.to_vec()));
-        }
-    }
-
-    /// A recording reporter double tagging each forwarded event.
-    struct RecordingReporter(Mutex<Vec<String>>);
-    impl afkd_engine::report::Reporter for RecordingReporter {
-        fn service_armed(&self, _: &str) {}
-        fn service_paused(&self, _: &str, _: bool) {}
-        fn service_stopping(&self, _: &str) {}
-        fn fire_started(&self, _: &str) {}
-        fn step_entered(&self, _: &str, _: &str) {}
-        fn fire_ok(&self, _: &str, _: std::time::Duration) {}
-        fn fire_failed(&self, s: &str, r: &str, _: std::time::Duration) {
-            lock(&self.0).push(format!("fire_failed:{s}:{r}"));
-        }
-        fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-        fn service_error(&self, s: &str, r: &str) {
-            lock(&self.0).push(format!("service_error:{s}:{r}"));
-        }
-        fn service_crashed(&self, s: &str, r: &str) {
-            lock(&self.0).push(format!("crashed:{s}:{r}"));
-        }
-    }
 
     fn cfg(
         project: &str,
@@ -623,7 +511,7 @@ mod tests {
     struct Harness {
         _tmp: TempDir,
         client: Arc<MockClient>,
-        capture: Arc<CaptureSink>,
+        capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
         trigger: GitlabIssueTrigger,
     }
@@ -631,8 +519,8 @@ mod tests {
         fn new(cfg: GitlabConfig, me_id: u64, me_name: &str) -> Self {
             let tmp = TempDir::new().unwrap();
             let client = Arc::new(MockClient::new(me_id, me_name));
-            let capture = Arc::new(CaptureSink(Mutex::new(Vec::new())));
-            let recorder = Arc::new(RecordingReporter(Mutex::new(Vec::new())));
+            let capture = RecordingSink::shared();
+            let recorder = RecordingReporter::shared();
             let trigger = GitlabIssueTrigger::new(
                 Box::new(Arc::clone(&client)),
                 &cfg,
@@ -640,10 +528,7 @@ mod tests {
                 tmp.path().join("scratch"),
             )
             .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
-            .with_report(ReportHandle::new(
-                Arc::clone(&recorder) as Arc<dyn afkd_engine::report::Reporter>,
-                "svc",
-            ));
+            .with_report(recorder.handle("svc"));
             Self {
                 _tmp: tmp,
                 client,
@@ -653,13 +538,10 @@ mod tests {
             }
         }
         fn captured(&self) -> Vec<String> {
-            lock(&self.capture.0)
-                .iter()
-                .map(|(_, l)| String::from_utf8_lossy(l).into_owned())
-                .collect()
+            self.capture.texts()
         }
         fn events(&self) -> Vec<String> {
-            lock(&self.recorder.0).clone()
+            self.recorder.snapshot()
         }
     }
 
@@ -848,10 +730,7 @@ mod tests {
             h._tmp.path().join("scratch"),
         )
         .with_sink(Arc::clone(&h.capture) as Arc<dyn LogSink>)
-        .with_report(ReportHandle::new(
-            Arc::clone(&h.recorder) as Arc<dyn afkd_engine::report::Reporter>,
-            "svc",
-        ));
+        .with_report(h.recorder.handle("svc"));
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         trigger.run_unit(&runner, &StopToken::new(), &unit(1), &me());
@@ -867,16 +746,13 @@ mod tests {
     #[test]
     fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
         let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
-        let recovering = Arc::new(AtomicBool::new(false));
-        let runner = PanicRunner {
-            recovering_at_run: recovering.clone(),
-        };
+        let runner = ScriptRunner::panicking("unit body blew up");
 
         h.trigger
             .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         assert!(
-            recovering.load(Ordering::SeqCst),
+            runner.recovering_at_run(),
             "the unit body must run inside a RecoveryScope so the panic hook stands down"
         );
         assert!(h.events().iter().any(|e| e.contains("panicked")));
@@ -932,7 +808,7 @@ mod tests {
         // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
         // receives them; this asserts they arrive unmangled at that boundary.
         let h = Harness::new(cfg("group/widgets", 2, vec![], vec![], vec![]), 1, "me");
-        let runner = FactsRunner(RunFacts {
+        let runner = ScriptRunner::with_facts(RunFacts {
             outcome: Signal::Proceed,
             duration: Duration::from_millis(0),
             cost: 0.42,
@@ -1068,7 +944,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
         let runner = ScriptRunner::new([Signal::Proceed]);
         // poll (Elapsed) -> claim + run; next poll Interrupt.
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -1101,7 +977,7 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Interrupted, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([]);
         let stop = StopToken::new();
 
         h.trigger.fire(); // operator pressed `t`
@@ -1121,7 +997,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
         h.client.fail("current user");
         let runner = ScriptRunner::new([]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);

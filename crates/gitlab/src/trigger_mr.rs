@@ -508,58 +508,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Action, MockClient};
-    use crate::common::lock;
-    use afkd_engine::clock::WaitOutcome;
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
+    use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
+    use std::time::{Duration, UNIX_EPOCH};
     use tempfile::TempDir;
-
-    struct StepClock {
-        ticks: Mutex<VecDeque<WaitOutcome>>,
-    }
-    impl StepClock {
-        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
-            Self {
-                ticks: Mutex::new(ticks.into_iter().collect()),
-            }
-        }
-    }
-    impl Clock for StepClock {
-        fn now(&self) -> Instant {
-            Instant::now()
-        }
-        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
-            lock(&self.ticks)
-                .pop_front()
-                .unwrap_or(WaitOutcome::Interrupted)
-        }
-    }
-
-    struct ScriptRunner {
-        signals: Mutex<VecDeque<Signal>>,
-        seen: Mutex<Vec<RunContext>>,
-    }
-    impl ScriptRunner {
-        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
-            Self {
-                signals: Mutex::new(signals.into_iter().collect()),
-                seen: Mutex::new(Vec::new()),
-            }
-        }
-        fn seen(&self) -> Vec<RunContext> {
-            lock(&self.seen).clone()
-        }
-    }
-    impl StepsRunner for ScriptRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.seen).push(base.clone());
-            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-    }
 
     fn cfg(project: &str) -> GitlabConfig {
         GitlabConfig {
@@ -606,33 +557,6 @@ mod tests {
         User {
             id: 1,
             username: "me".into(),
-        }
-    }
-
-    /// A capturing [`LogSink`] recording the trigger's own diagnostics, so the
-    /// `log_err`/`diagnose` arms can be asserted by the line they emit.
-    #[derive(Clone, Default)]
-    struct CaptureSink(Arc<Mutex<Vec<String>>>);
-    impl LogSink for CaptureSink {
-        fn write_line(&self, _stream: LogStream, line: &[u8]) {
-            lock(&self.0).push(String::from_utf8_lossy(line).into_owned());
-        }
-    }
-    impl CaptureSink {
-        fn joined(&self) -> String {
-            lock(&self.0).join("")
-        }
-    }
-
-    /// A runner that panics on its first fire — the vector the `run_unit`
-    /// catch-and-diagnose arm must contain so the serial loop survives.
-    struct PanickyRunner;
-    impl StepsRunner for PanickyRunner {
-        fn run_once(&self, _base: &RunContext) -> Signal {
-            panic!("boom in the unit body");
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
         }
     }
 
@@ -937,7 +861,7 @@ mod tests {
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -953,7 +877,7 @@ mod tests {
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Interrupted, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([]);
         let stop = StopToken::new();
 
         h.trigger.fire(); // operator pressed `t`
@@ -1009,14 +933,14 @@ mod tests {
         let mut h = Harness::new(cfg, 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         h.client.fail("set state");
 
         let unit = h.trigger.poll(&me()).expect("claimed anyway");
         assert_eq!(unit.iid, 7);
         assert!(
-            sink.joined().contains("mock failure"),
+            sink.text().contains("mock failure"),
             "the on_claim failure was diagnosed"
         );
     }
@@ -1027,8 +951,8 @@ mod tests {
         // regular file → `create_dir_all` fails ENOTDIR) must not panic — the IO error is
         // diagnosed so a run that could not be staged is visible, not silently dropped.
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         let file = h._tmp.path().join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();
         h.trigger.scratch_root = file.join("scratch");
@@ -1042,9 +966,9 @@ mod tests {
 
         assert!(!dir.exists(), "the poisoned scratch dir was not created");
         assert!(
-            sink.joined().contains("could not prepare scratch for"),
+            sink.text().contains("could not prepare scratch for"),
             "the IO failure was diagnosed, got {:?}",
-            sink.joined(),
+            sink.text(),
         );
     }
 
@@ -1056,8 +980,8 @@ mod tests {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         h.client.add_note(7, 1, 99, "human", 100);
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         h.client.fail("set assignees");
 
         assert!(
@@ -1065,22 +989,22 @@ mod tests {
             "a claim fault claims nothing"
         );
         assert!(
-            sink.joined().contains("set assignees"),
+            sink.text().contains("set assignees"),
             "the claim transport error names its stage, got {:?}",
-            sink.joined(),
+            sink.text(),
         );
     }
 
     #[test]
     fn a_forge_error_during_poll_is_logged_and_swallowed() {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         h.client.fail("list merge requests");
 
         assert!(h.trigger.poll(&me()).is_none());
         assert!(
-            sink.joined().contains("list merge requests"),
+            sink.text().contains("list merge requests"),
             "the forge error names its stage"
         );
     }
@@ -1092,7 +1016,7 @@ mod tests {
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.fail("current user");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         h.trigger.drive(&runner, &clock, &StopToken::new());
         assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no fire");
@@ -1101,19 +1025,23 @@ mod tests {
     #[test]
     fn a_panicking_unit_is_caught_and_diagnosed() {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         let unit = Unit {
             iid: 7,
             source_branch: "feature/x".into(),
             feedback: vec![],
         };
 
-        h.trigger
-            .run_unit(&PanickyRunner, &StopToken::new(), &unit, &me());
+        h.trigger.run_unit(
+            &ScriptRunner::panicking("boom in the unit body"),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
 
         assert!(
-            sink.joined().contains("panicked"),
+            sink.text().contains("panicked"),
             "the panic was diagnosed, not propagated"
         );
     }
@@ -1122,8 +1050,8 @@ mod tests {
     fn a_terminal_lifecycle_failure_is_logged() {
         let mut h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
-        let sink = CaptureSink::default();
-        h.trigger.sink = Arc::new(sink.clone());
+        let sink = RecordingSink::shared();
+        h.trigger.sink = sink.clone();
         let runner = ScriptRunner::new([Signal::Fault("nope".into())]);
         h.client.fail("set assignees");
         let unit = Unit {
@@ -1134,7 +1062,7 @@ mod tests {
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
         assert!(
-            sink.joined().contains("set assignees"),
+            sink.text().contains("set assignees"),
             "the on_fail failure names its stage"
         );
     }

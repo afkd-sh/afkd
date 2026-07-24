@@ -17,5 +17,6 @@ serde_json = "1"
 ureq = "2"
 
 [dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
 proptest = "1"
 tempfile = "3"

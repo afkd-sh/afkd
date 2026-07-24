@@ -2016,16 +2016,15 @@ mod tests {
         /// still wearing the `[svc] ` prefix `CapturedOutput::emit` frames it with).
         /// The service-log overhaul's interpreter tests assert over these.
         fn narrated(&self, steps: &[Step]) -> Vec<String> {
-            let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let captured = crate::testutil::RecordingSink::shared();
             let narration = crate::log::CapturedOutput {
-                sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+                sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
                 prefix: std::sync::Arc::from(&b"[svc] "[..]),
                 node: None,
             };
             let c = ctx().with_narration(Some(narration));
             self.interp().run(steps, &c);
-            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
-            lines.clone()
+            captured.trimmed()
         }
 
         /// Drive `steps` through the interpreter against a context carrying a recording
@@ -2065,18 +2064,6 @@ mod tests {
             .collect();
         assert_eq!(closes.len(), 1, "expected exactly one Closed: {events:?}");
         closes[0]
-    }
-
-    /// A recording [`crate::log::LogSink`] for the narration tests: every framed line
-    /// lands in a shared `Vec` so a test can assert the ordered tag column.
-    struct NarrationSink(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-    impl crate::log::LogSink for NarrationSink {
-        fn write_line(&self, _stream: crate::log::LogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(String::from_utf8_lossy(line).trim_end().to_string());
-        }
     }
 
     // ---- the stop and clock seams (ADR-0009 §8) -----------------------------
@@ -3213,9 +3200,9 @@ mod tests {
             sent
         });
 
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = crate::testutil::RecordingSink::shared();
         let narration = crate::log::CapturedOutput {
-            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
             node: None,
         };
@@ -3228,7 +3215,7 @@ mod tests {
         let signal = p.interp().run(&[step], &c);
         drop(c);
         let sent = drainer.join().unwrap();
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let lines = captured.trimmed();
         Dispatched {
             signal,
             sent,
@@ -3456,9 +3443,9 @@ mod tests {
     fn a_wait_that_times_out_faults_the_step() {
         let p = Parts::with_ticks([Tick::Elapsed]);
         let (tx, _rx) = crate::control::control_channel();
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = crate::testutil::RecordingSink::shared();
         let narration = crate::log::CapturedOutput {
-            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
             node: None,
         };
@@ -3479,7 +3466,7 @@ mod tests {
             signal,
             Signal::Fault("afkd_stop db: timed out after 30.00s".into())
         );
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let lines = captured.trimmed();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
             lines[0].contains("afkd_stop db (timed out after 30.00s)"),
@@ -3497,9 +3484,9 @@ mod tests {
     fn a_wait_interrupted_by_the_runs_stop_proceeds() {
         let p = Parts::new();
         let (tx, _rx) = crate::control::control_channel();
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = crate::testutil::RecordingSink::shared();
         let narration = crate::log::CapturedOutput {
-            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
             node: None,
         };
@@ -3518,7 +3505,7 @@ mod tests {
             &c,
         );
         assert_eq!(signal, Signal::Proceed);
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let lines = captured.trimmed();
         assert!(
             lines[0].contains("afkd_stop db (stopping)"),
             "got {lines:?}"
@@ -5428,9 +5415,9 @@ mod tests {
             &sandboxes,
             &skill_prep,
         );
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = crate::testutil::RecordingSink::shared();
         let narration = crate::log::CapturedOutput {
-            sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+            sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
             prefix: std::sync::Arc::from(&b"[svc] "[..]),
             node: None,
         };
@@ -5443,7 +5430,7 @@ mod tests {
             &c,
         );
         assert!(matches!(signal, Signal::Fault(_)));
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let lines = captured.trimmed();
         // The prior `[wf]` reason line names the bare agent (no prompt token)…
         let wf = lines
             .iter()
@@ -6078,11 +6065,11 @@ mod tests {
             &p.sandboxes,
             &p.skill_prep,
         );
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = crate::testutil::RecordingSink::shared();
         let rec = std::sync::Arc::new(RecordingTrace(std::sync::Mutex::new(Vec::new())));
         let c = run_ctx()
             .with_narration(Some(crate::log::CapturedOutput {
-                sink: std::sync::Arc::new(NarrationSink(std::sync::Arc::clone(&captured))),
+                sink: std::sync::Arc::clone(&captured) as std::sync::Arc<dyn crate::log::LogSink>,
                 prefix: std::sync::Arc::from(&b"[svc] "[..]),
                 node: None,
             }))
@@ -6109,7 +6096,7 @@ mod tests {
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned()),
         );
-        observed.extend(captured.lock().unwrap().iter().cloned());
+        observed.extend(captured.trimmed());
         observed.extend(rec.0.lock().unwrap().iter().filter_map(|ev| match ev {
             TraceEvent::Opened { node, .. } => Some(format!("{} {}", node.label, node.detail)),
             TraceEvent::Relabeled { label, .. } => Some(label.clone()),

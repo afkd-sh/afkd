@@ -370,6 +370,7 @@ fn write_lock(
 mod tests {
     use super::*;
     use afkd_engine::log::stdio_sink;
+    use afkd_engine::testutil::RecordingSink;
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -511,24 +512,12 @@ mod tests {
     #[test]
     fn bind_failure_routes_through_the_sink_and_drains() {
         // Capture the arm-time "cannot bind" line (ADR-0027 parity with the file watcher).
-        #[derive(Default)]
-        struct Capture {
-            lines: Mutex<Vec<String>>,
-        }
-        impl LogSink for Capture {
-            fn write_line(&self, _stream: LogStream, line: &[u8]) {
-                self.lines
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(String::from_utf8_lossy(line).into_owned());
-            }
-        }
         // Occupy a port and *hold it open*, then point a registry at the same address so
         // its real `arm` bind fails — this deliberately keeps the listener live (no
         // bind-and-drop race: the failure is the point).
         let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = occupied.local_addr().unwrap();
-        let capture = Arc::new(Capture::default());
+        let capture = RecordingSink::shared();
         let registry = WebhookRegistry::new(addr, Arc::clone(&capture) as Arc<dyn LogSink>);
         let source = registry.register("id-long-secret");
         let stop = StopToken::new();
@@ -538,21 +527,13 @@ mod tests {
             DeliveryOutcome::Interrupted,
             "a failed bind drains"
         );
-        let lines = capture.lines.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = capture.texts();
         assert_eq!(lines.len(), 1, "exactly one diagnostic");
         assert!(lines[0].contains("cannot bind"), "{:?}", lines[0]);
         assert!(lines[0].ends_with('\n'), "{:?}", lines[0]);
-        drop(lines);
         // A second call does not re-emit (the failed bind is cached).
         assert_eq!(source.next_delivery(&stop), DeliveryOutcome::Interrupted);
-        assert_eq!(
-            capture
-                .lines
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .len(),
-            1
-        );
+        assert_eq!(capture.texts().len(), 1);
         drop(occupied);
     }
 

@@ -328,6 +328,7 @@ impl std::error::Error for FsWatchError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_engine::testutil::RecordingSink;
     use notify::event::{CreateKind, DataChange, RemoveKind};
 
     /// Build a `notify` event of `kind` over `paths` for the coarsen tests.
@@ -518,27 +519,8 @@ mod tests {
         // ADR-0027 CRITICAL invariant: the arm-time "cannot arm" diagnostic must route
         // through the per-service LogSink (so in interactive mode it lands in the
         // service's scrollback, never the alternate screen) — not a raw `eprintln!`.
-        // A capturing sink over an absent root proves the line reaches the sink. It
-        // records each line's stream + decoded text (no nested tuple type to trip the
-        // type-complexity lint).
-        #[derive(Default)]
-        struct Capture {
-            streams: Mutex<Vec<LogStream>>,
-            lines: Mutex<Vec<String>>,
-        }
-        impl LogSink for Capture {
-            fn write_line(&self, stream: LogStream, line: &[u8]) {
-                self.streams
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(stream);
-                self.lines
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(String::from_utf8_lossy(line).into_owned());
-            }
-        }
-        let capture = Arc::new(Capture::default());
+        // A capturing sink over an absent root proves the line reaches the sink.
+        let capture = RecordingSink::shared();
         let lazy = LazyFsWatch::with_sink(
             vec![PathBuf::from("/definitely/not/a/real/path/xyz123")],
             Arc::clone(&capture) as Arc<dyn LogSink>,
@@ -547,10 +529,9 @@ mod tests {
         assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
         // Exactly one diagnostic, on stderr, naming the failure — and it ends in a
         // newline (byte-for-byte the old `eprintln!`).
-        let lines = capture.lines.lock().unwrap_or_else(|p| p.into_inner());
-        let streams = capture.streams.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = capture.texts();
         assert_eq!(lines.len(), 1);
-        assert_eq!(streams[0], LogStream::Stderr);
+        assert_eq!(capture.records()[0].stream, LogStream::Stderr);
         assert!(
             lines[0].contains("cannot arm the file watcher"),
             "{:?}",
@@ -558,17 +539,8 @@ mod tests {
         );
         assert!(lines[0].ends_with('\n'), "{:?}", lines[0]);
         // A second call does NOT re-emit (the failed build is cached).
-        drop(lines);
-        drop(streams);
         assert_eq!(lazy.next_events(&stop), WatchOutcome::Interrupted);
-        assert_eq!(
-            capture
-                .lines
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .len(),
-            1
-        );
+        assert_eq!(capture.texts().len(), 1);
     }
 
     #[test]

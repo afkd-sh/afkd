@@ -529,30 +529,14 @@ mod tests {
         // A stamped report handle propagates through the `..self.clone()` builders
         // (with_stop / with_pushed_sandbox) for free: the field is carried forward
         // exactly as `working_dir`/`sandbox` are.
-        use crate::report::{ReportHandle, Reporter};
-        use std::sync::{Arc, Mutex};
-        struct Rec(Mutex<Vec<String>>);
-        impl Reporter for Rec {
-            fn service_armed(&self, _: &str) {}
-            fn service_paused(&self, _: &str, _: bool) {}
-            fn service_stopping(&self, _: &str) {}
-            fn fire_started(&self, s: &str) {
-                self.0.lock().unwrap().push(s.to_string());
-            }
-            fn step_entered(&self, _: &str, _: &str) {}
-            fn fire_ok(&self, _: &str, _: std::time::Duration) {}
-            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
-            fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-            fn service_error(&self, _: &str, _: &str) {}
-            fn service_crashed(&self, _: &str, _: &str) {}
-        }
-        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        use crate::testutil::RecordingReporter;
+        let rec = RecordingReporter::shared();
         let c = ctx()
-            .with_report(ReportHandle::new(rec.clone(), "svc"))
+            .with_report(rec.handle("svc"))
             .with_stop(StopToken::new())
             .with_pushed_sandbox(SandboxPolicy::new(afkd_config::SettingsTree::default()));
         c.report.fire_started();
-        assert_eq!(*rec.0.lock().unwrap(), vec!["svc".to_string()]);
+        assert_eq!(rec.snapshot(), vec!["fire_started:svc".to_string()]);
     }
 
     #[test]

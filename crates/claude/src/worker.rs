@@ -547,6 +547,7 @@ mod tests {
     use super::*;
     use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
+    use afkd_engine::testutil::RecordingSink;
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
 
@@ -826,21 +827,6 @@ mod tests {
         assert_eq!(classify(envelope), RunOutcome::Unfinished);
     }
 
-    /// A capturing sink recording every `(stream, line)` it sees — the in-crate
-    /// stand-in for the tui crate's `ChannelLogSink`, mirroring the doubles in
-    /// `engine::log`/`system::prefix`. Behind an `Arc<Mutex<…>>` so the test reads
-    /// back what the reaper threads streamed through the shared `Arc<dyn LogSink>`.
-    type CapturedLines = Arc<Mutex<Vec<(LogStream, Vec<u8>)>>>;
-    struct CapturingSink(CapturedLines);
-    impl afkd_engine::log::LogSink for CapturingSink {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push((stream, line.to_vec()));
-        }
-    }
-
     /// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with
     /// its owning `TempDir` (kept alive so the script survives the call). Mirrors the
     /// launcher stub minted in `worker_spawn_composes_then_applies_the_launcher_prefix`.
@@ -908,18 +894,18 @@ mod tests {
             ChildProcessGroups::new(),
             BTreeMap::new(),
         );
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = RecordingSink::shared();
         let task = WorkerTask::new("selfdev_critic", "claude", "go", _dir.path())
             .with_run_token("run-cap")
             .with_log_capture(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::new(CapturingSink(Arc::clone(&captured))),
+                sink: Arc::clone(&captured) as Arc<dyn afkd_engine::log::LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
             }));
 
         let outcome = run_until_launched(&worker, &task);
 
-        let seen = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = captured.lines();
         // (a) the decoded stdout lines appear in order, each source-tagged with the agent
         // name: the init/result frames are noise and stream nothing, the text/tool lines
         // decode.
@@ -965,15 +951,9 @@ mod tests {
         // `foo\rbar` and `foo\r\nbar` both render to the two lines `foo` / `bar`, with no
         // spurious empty from the CRLF pair (D6).
         for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
-            let captured: CapturedLines = Arc::new(Mutex::new(Vec::new()));
-            let sink = CapturingSink(Arc::clone(&captured));
+            let sink = RecordingSink::new();
             drain_decoding(input, Some((&sink, b"[svc] ")), None);
-            let lines: Vec<String> = captured
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .iter()
-                .map(|(_, l)| String::from_utf8_lossy(l).into_owned())
-                .collect();
+            let lines = sink.texts();
             assert_eq!(
                 lines,
                 vec!["[svc] foo\n".to_string(), "[svc] bar\n".to_string()],

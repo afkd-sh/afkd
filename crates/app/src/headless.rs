@@ -1149,6 +1149,7 @@ mod tests {
     use super::*;
     use afkd_config::{ConfigLoader, MemoryLoader};
     use afkd_engine::sync::StopToken;
+    use afkd_engine::testutil::RecordingReporter;
 
     fn load_src(src: &str) -> Config {
         ConfigLoader::builder()
@@ -1540,86 +1541,19 @@ mod tests {
         assert!(!reload_summary(1, 2, 1, 1, 1).contains('\n'));
     }
 
-    /// A [`Reporter`] recording the lifecycle edges the real-fire tests sequence on —
-    /// the stop dispatch, the force-abandon, and each fire's end — behind a [`Condvar`],
-    /// so a test **blocks on the edge** instead of sleeping past it. Every other callback
-    /// is inert.
-    #[derive(Default)]
-    struct EventRecorder {
-        events: Mutex<Vec<String>>,
-        edge: Condvar,
-    }
-
-    impl EventRecorder {
-        fn record(&self, event: String) {
-            self.events
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(event);
-            self.edge.notify_all();
-        }
-
-        /// Block until `want` has been recorded, giving up after `within` (so a missing
-        /// edge fails the test rather than hanging it). Returns whether it arrived.
-        fn await_event(&self, want: &str, within: Duration) -> bool {
-            let deadline = std::time::Instant::now() + within;
-            let mut events = self.events.lock().unwrap_or_else(|p| p.into_inner());
-            loop {
-                if events.iter().any(|e| e == want) {
-                    return true;
-                }
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return false;
-                }
-                events = self
-                    .edge
-                    .wait_timeout(events, left)
-                    .unwrap_or_else(|p| p.into_inner())
-                    .0;
-            }
-        }
-
-        /// How many fires of `service` have ended (either verdict) — the one-shot guard's
-        /// witness: a fixture that re-fired would count more than one.
-        fn fires_ended(&self, service: &str) -> usize {
-            let want = format!("fire_ended:{service}");
-            self.events
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .iter()
-                .filter(|e| **e == want)
-                .count()
-        }
-    }
-
-    impl Reporter for EventRecorder {
-        fn service_armed(&self, _service: &str) {}
-        fn service_paused(&self, _service: &str, _paused: bool) {}
-        fn service_stopping(&self, service: &str) {
-            self.record(format!("stopping:{service}"));
-        }
-        fn fire_started(&self, _service: &str) {}
-        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn fire_ok(&self, service: &str, _elapsed: Duration) {
-            self.record(format!("fire_ended:{service}"));
-        }
-        fn fire_failed(&self, service: &str, _reason: &str, _elapsed: Duration) {
-            self.record(format!("fire_ended:{service}"));
-        }
-        fn agent_finished(
-            &self,
-            _service: &str,
-            _turns: Option<u32>,
-            _tokens: Option<u64>,
-            _cost: Option<f64>,
-        ) {
-        }
-        fn service_error(&self, _service: &str, _reason: &str) {}
-        fn service_crashed(&self, _service: &str, _reason: &str) {}
-        fn service_abandoned(&self, service: &str, _reason: &str) {
-            self.record(format!("abandoned:{service}"));
-        }
+    /// How many fires of `service` have ended, on either verdict — the one-shot guard's
+    /// witness: a fixture that re-fired would count more than one. The shared recorder
+    /// spells the two verdicts apart (`fire_ok:{svc}` / `fire_failed:{svc}:{reason}`), so
+    /// the fold back to "a fire ended" lives here rather than in the double.
+    fn fires_ended(reporter: &RecordingReporter, service: &str) -> usize {
+        reporter
+            .snapshot()
+            .iter()
+            .filter(|e| {
+                **e == format!("fire_ok:{service}")
+                    || e.starts_with(&format!("fire_failed:{service}:"))
+            })
+            .count()
     }
 
     /// Create a FIFO at `path`, the blocking rendezvous these tests sequence on instead of
@@ -1646,7 +1580,7 @@ mod tests {
         active_runs: Arc<ActiveRuns>,
         control: ControlSender,
         inbox: Arc<InterruptInbox>,
-        reporter: Arc<EventRecorder>,
+        reporter: Arc<RecordingReporter>,
         handle: thread::JoinHandle<Shutdown>,
     }
 
@@ -1665,7 +1599,9 @@ mod tests {
                 } => (process_groups, active_runs, services),
                 FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
             };
-        let reporter = Arc::new(EventRecorder::default());
+        // `service_stopping` is off by default (it would splice into the drain-spanning
+        // vectors); these tests sequence on exactly that edge, so opt in here.
+        let reporter = Arc::new(RecordingReporter::new().recording_stopping());
         let (control, control_rx) = control_channel();
         let inbox = Arc::new(InterruptInbox::new());
         let supervisor = Supervisor::new(services)
@@ -1745,7 +1681,7 @@ mod tests {
         sup.control.send(ServiceControl::Stop("worker".into()));
         assert!(
             sup.reporter
-                .await_event("stopping:worker", Duration::from_secs(10)),
+                .wait_for("stopping:worker", Duration::from_secs(10)),
             "the stop never flipped the service's token",
         );
         // Force it: resolve the wedged fire's run token and SIGKILL its child group NOW.
@@ -1754,7 +1690,7 @@ mod tests {
         // The service poisoned (the force-abandon fired) …
         assert!(
             sup.reporter
-                .await_event("abandoned:worker", Duration::from_secs(10)),
+                .wait_for("abandoned:worker", Duration::from_secs(10)),
             "the force never abandoned the service",
         );
         // … and — the core AC — the child died before its side effect. Read `ready` to EOF on
@@ -1827,8 +1763,10 @@ mod tests {
         // Release the child, then block on the fire's own end edge — no timer either side.
         std::fs::write(&release, b"go\n").expect("release the wedged child");
         assert!(
-            sup.reporter
-                .await_event("fire_ended:worker", Duration::from_secs(10)),
+            sup.reporter.wait_for_any(
+                &["fire_ok:worker", "fire_failed:worker:"],
+                Duration::from_secs(10)
+            ),
             "the released fire never ended",
         );
         drop(ready_end);
@@ -1837,7 +1775,7 @@ mod tests {
             "the finished fire's token was never deregistered from the returned registry",
         );
         assert_eq!(
-            sup.reporter.fires_ended("worker"),
+            fires_ended(&sup.reporter, "worker"),
             1,
             "the fixture's marker guard must hold the trigger to exactly one fire",
         );
@@ -1848,59 +1786,14 @@ mod tests {
 
     // --- ADR-0070 fan-out: the reload build binds the SAME observer boot does ---------
 
-    /// A reporter probe recording the two trigger-origin report kinds a reload-added
-    /// service must still reach an attached client with: the next-fire countdown
-    /// (`Next Run`) and the trigger's own diagnostics (a vendor poll/claim fault lands on
-    /// `service_error`). Both travel through the SAME per-service `ReportHandle` the build
-    /// path stamps onto the trigger, so recording both catches a future split between them.
-    #[derive(Default)]
-    struct ReportProbe {
-        events: Mutex<Vec<String>>,
-    }
-
-    impl ReportProbe {
-        fn record(&self, event: String) {
-            self.events
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(event);
-        }
-
-        fn events(&self) -> Vec<String> {
-            self.events
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()
-        }
-    }
-
-    impl Reporter for ReportProbe {
-        fn service_armed(&self, _service: &str) {}
-        fn service_paused(&self, _service: &str, _paused: bool) {}
-        fn service_stopping(&self, _service: &str) {}
-        fn fire_started(&self, _service: &str) {}
-        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
-        fn agent_finished(
-            &self,
-            _service: &str,
-            _turns: Option<u32>,
-            _tokens: Option<u64>,
-            _cost: Option<f64>,
-        ) {
-        }
-        fn service_error(&self, service: &str, reason: &str) {
-            self.record(format!("error:{service}:{reason}"));
-        }
-        fn service_crashed(&self, _service: &str, _reason: &str) {}
-        fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
-            // The instant itself is wall-clock-dependent (and jittered by the fixture);
-            // what the client needs is that a countdown arrived at all, with a value.
-            let value = if remaining.is_some() { "some" } else { "none" };
-            self.record(format!("next_fire:{service}:{value}"));
-        }
-    }
+    // The probe below is `engine::testutil`'s shared recorder with `recording_next_fire()`
+    // opted in — off by default because a drive loop emits the countdown every beat. It
+    // records the two trigger-origin report kinds a reload-added service must still reach
+    // an attached client with: the next-fire countdown (`Next Run`), bucketed to
+    // presence because the fixture jitters the instant, and the trigger's own diagnostics
+    // (a vendor poll/claim fault lands on `service_error`). Both travel through the SAME
+    // per-service `ReportHandle` the build path stamps onto the trigger, so recording both
+    // catches a future split between them.
 
     /// The one fixture both halves build from, shaped like a real config rather than a
     /// placeholder: **namespaced** services (one of them nested) on **jittered range**
@@ -1995,8 +1888,8 @@ mod tests {
         // string — an edit to either call site fails here. Before the fix the reload half
         // recorded nothing (its services' `ReportHandle`s wrapped the bare
         // `HeadlessReporter`, which fans out to no client) while boot recorded a countdown.
-        let reload_probe = Arc::new(ReportProbe::default());
-        let boot_probe = Arc::new(ReportProbe::default());
+        let reload_probe = Arc::new(RecordingReporter::new().recording_next_fire());
+        let boot_probe = Arc::new(RecordingReporter::new().recording_next_fire());
         let reload_observer = Arc::clone(&reload_probe) as Arc<dyn Reporter>;
         let boot_observer = Arc::clone(&boot_probe) as Arc<dyn Reporter>;
 
@@ -2007,9 +1900,9 @@ mod tests {
             drive_one_beat(&recipe);
         }
 
-        let boot = boot_probe.events();
+        let boot = boot_probe.snapshot();
         assert_eq!(
-            reload_probe.events(),
+            reload_probe.snapshot(),
             boot,
             "a reload-built service must report through the same observer a boot-built one does",
         );
@@ -2025,17 +1918,17 @@ mod tests {
 
     #[test]
     fn a_reload_added_services_countdown_reaches_the_observer() {
-        let probe = Arc::new(ReportProbe::default());
+        let probe = Arc::new(RecordingReporter::new().recording_next_fire());
         let observer = Arc::clone(&probe) as Arc<dyn Reporter>;
         for recipe in reload_recipes(NAMESPACED_FIXTURE, &observer) {
             drive_one_beat(&recipe);
         }
         assert!(
             probe
-                .events()
+                .snapshot()
                 .contains(&"next_fire:lun::refine:some".to_string()),
             "a reload-added service's countdown never reached the observer: {:?}",
-            probe.events(),
+            probe.snapshot(),
         );
     }
 
@@ -2090,7 +1983,8 @@ mod tests {
             config: load_src(old_src),
             ..ConfigOfRecord::default()
         };
-        let observer = Arc::new(ReportProbe::default()) as Arc<dyn Reporter>;
+        let observer =
+            Arc::new(RecordingReporter::new().recording_next_fire()) as Arc<dyn Reporter>;
         headless_reload(
             &path,
             &ChildProcessGroups::new(),
@@ -2227,7 +2121,8 @@ mod tests {
             config: load_src(""),
             ..ConfigOfRecord::default()
         };
-        let observer = Arc::new(ReportProbe::default()) as Arc<dyn Reporter>;
+        let observer =
+            Arc::new(RecordingReporter::new().recording_next_fire()) as Arc<dyn Reporter>;
         headless_reload(
             &config_path,
             &ChildProcessGroups::new(),

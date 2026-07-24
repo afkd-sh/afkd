@@ -1,6 +1,6 @@
 //! Integration coverage of the **`GiteaIssueTrigger` public surface driven over
 //! the real `Gitea` HTTP client** against a crate-local loopback forge
-//! (`common::Forge`). This is distinct from the two existing in-src suites: the
+//! (`afkd_forge::testutil::Forge`). This is distinct from the two existing in-src suites: the
 //! `trigger_issue.rs` `#[cfg(test)] mod tests` drives a `MockClient` that bypasses
 //! HTTP entirely, and `client.rs`'s `http_tests` pin one endpoint each without any
 //! trigger logic. Here the **whole** poll → claim (assign + label + race-detecting
@@ -13,18 +13,16 @@
 //! forge answers a fixed script and the captured requests are asserted after
 //! `drive` returns (its `thread::scope` joins the unit thread first).
 
-mod common;
-
 use std::time::Duration;
 
 use afkd_config::DurationSpec;
 use afkd_engine::signal::Signal;
 use afkd_engine::sync::StopToken;
+use afkd_engine::testutil::{FakeClock, RecordingReporter, ScriptRunner, Tick};
 use afkd_engine::trigger::Trigger;
+use afkd_forge::testutil::Forge;
 
 use afkd_gitea::{DiscussWith, Gitea, GiteaConfig, GiteaIssueTrigger, LifecycleAction};
-
-use common::{Forge, RecordingReporter, ScriptClock, ScriptRunner};
 
 /// One eligible open issue #1 (source label, no claimed label, unassigned).
 const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
@@ -92,7 +90,9 @@ fn drive(
         tmp.path().join("scratch"),
     )
     .with_report(recorder.handle("svc"));
-    let clock = ScriptClock::one_poll();
+    // One `Elapsed` poll, then interrupted forever — the drive loop leaves on the
+    // interrupt, so an exhausted `FakeClock::interrupting` ends it deterministically.
+    let clock = FakeClock::interrupting([Tick::Elapsed]);
     let stop = StopToken::new();
     trigger.drive(runner, &clock, &stop);
 }
@@ -102,7 +102,7 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -139,7 +139,7 @@ fn on_claim_posts_the_assignee_and_the_claimed_label() {
         1,
     );
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -158,7 +158,7 @@ fn a_won_claim_runs_the_unit_with_repo_and_number_and_creds_in_env() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -183,7 +183,7 @@ fn a_clean_run_closes_the_issue_on_done() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -207,7 +207,7 @@ fn a_faulting_run_unassigns_and_removes_the_label_on_fail() {
         1,
     );
     let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -241,7 +241,7 @@ fn a_lost_claim_race_releases_and_runs_nothing() {
         .start();
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -262,7 +262,7 @@ fn an_already_claimed_issue_is_not_reclaimed() {
     let forge = forge_with(claimed);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -279,7 +279,7 @@ fn a_closed_issue_is_not_eligible() {
     let forge = forge_with(closed);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -291,7 +291,7 @@ fn an_empty_poll_is_a_clean_no_fire() {
     let forge = forge_with("[]");
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -312,7 +312,7 @@ fn a_poll_forge_error_is_surfaced_as_a_service_error_not_a_crash() {
         .start();
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -345,7 +345,7 @@ fn org_wide_polling_lists_repos_then_claims() {
     config.repo = String::new();
     config.org = "acme".into();
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -362,7 +362,7 @@ fn max_attempts_retries_a_faulting_run_then_finishes() {
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 2);
     // First attempt faults, second proceeds → two runs, then on_done close.
     let runner = ScriptRunner::new([Signal::Fault("first".into()), Signal::Proceed]);
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -417,7 +417,7 @@ fn discuss_with_does_not_reclaim_an_issue_the_bot_answered_last() {
         ..cfg(&forge, vec![], vec![], vec![], 1)
     };
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -446,7 +446,7 @@ fn a_silent_discuss_turn_posts_the_backstop_over_the_wire() {
         ..cfg(&forge, vec![], vec![], vec![], 1)
     };
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 

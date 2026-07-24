@@ -12,18 +12,16 @@
 //! add_labels / remove_labels / state_event all `PUT` the item), and `state ==
 //! "opened"` eligibility.
 
-mod common;
-
 use std::time::Duration;
 
 use afkd_config::DurationSpec;
 use afkd_engine::signal::Signal;
 use afkd_engine::sync::StopToken;
+use afkd_engine::testutil::{FakeClock, RecordingReporter, ScriptRunner, Tick};
 use afkd_engine::trigger::Trigger;
+use afkd_forge::testutil::Forge;
 
 use afkd_gitlab::{Gitlab, GitlabConfig, GitlabIssueTrigger, LifecycleAction};
-
-use common::{Forge, RecordingReporter, ScriptClock, ScriptRunner};
 
 /// One eligible opened issue #1 (source label, no claimed label, unassigned).
 const ELIGIBLE: &str = r#"[{"iid":1,"title":"Fix","description":"do it","state":"opened","labels":["afkd::ready"],"assignees":[]}]"#;
@@ -80,7 +78,9 @@ fn drive(
         tmp.path().join("scratch"),
     )
     .with_report(recorder.handle("svc"));
-    let clock = ScriptClock::one_poll();
+    // One `Elapsed` poll, then interrupted forever — the drive loop leaves on the
+    // interrupt, so an exhausted `FakeClock::interrupting` ends it deterministically.
+    let clock = FakeClock::interrupting([Tick::Elapsed]);
     let stop = StopToken::new();
     trigger.drive(runner, &clock, &stop);
 }
@@ -90,7 +90,7 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -121,7 +121,7 @@ fn on_claim_puts_the_assignee_and_the_claimed_label() {
         1,
     );
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -140,7 +140,7 @@ fn a_won_claim_runs_the_unit_with_project_number_and_creds_in_env() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -164,7 +164,7 @@ fn a_clean_run_closes_the_issue_on_done() {
     let forge = forge_with(ELIGIBLE);
     let config = cfg(&forge, vec![], vec![LifecycleAction::Close], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -188,7 +188,7 @@ fn a_faulting_run_removes_the_label_and_unassigns_on_fail() {
         1,
     );
     let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -213,7 +213,7 @@ fn a_lost_claim_race_releases_and_runs_nothing() {
         .start();
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -234,7 +234,7 @@ fn an_already_claimed_issue_is_not_reclaimed() {
     let forge = forge_with(claimed);
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 
@@ -250,7 +250,7 @@ fn a_poll_forge_error_is_surfaced_as_a_service_error_not_a_crash() {
         .start();
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
-    let rec = RecordingReporter::new();
+    let rec = RecordingReporter::shared();
 
     drive(&forge, &config, &runner, &rec);
 

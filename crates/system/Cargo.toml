@@ -20,4 +20,5 @@ signal-hook = "0.3"
 tiny_http = "0.12"
 
 [dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
 tempfile = "3"

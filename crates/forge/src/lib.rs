@@ -181,6 +181,12 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+// The loopback forge the three vendor integration suites drive their real HTTP
+// clients against. Gated on `feature = "testutil"` as well as `cfg(test)` so a
+// vendor can reach it from its `[dev-dependencies]`; never in a release build.
+#[cfg(any(test, feature = "testutil"))]
+pub mod testutil;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,14 +328,11 @@ mod tests {
 
     use afkd_engine::log::{LogSink, LogStream};
     use afkd_engine::logclock::EpochLogClock;
+    // The tee's *primary* branch: its records go unread here on purpose — the file
+    // branch is the leg under test, and a recording sink keeps the lines off the real
+    // stdout the way the retired local `NullSink` did.
+    use afkd_engine::testutil::RecordingSink;
     use afkd_engine::trace::{NodeKind, NodeStatus, TraceHandle};
-
-    /// A primary sink that discards — so the tee's file branch (the leg under test) is the
-    /// only observable output and the test writes nothing to the real stdout.
-    struct NullSink;
-    impl LogSink for NullSink {
-        fn write_line(&self, _stream: LogStream, _line: &[u8]) {}
-    }
 
     /// The vendor-seam guard (ADR-0068): [`RunFileLog::open`] wired with **both** a
     /// [`RunFileTee`] and a [`JsonlTraceSink`] over one attempt dir opens `run.log` eagerly
@@ -348,7 +351,7 @@ mod tests {
         let trace_path = dir.path().join(name).join(TRACE_FILE);
 
         let clock: Arc<dyn afkd_engine::logclock::LogClock> = Arc::new(EpochLogClock);
-        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), Arc::new(NullSink)));
+        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), RecordingSink::shared()));
         let sink = Arc::new(JsonlTraceSink::new());
         // A handle over the SAME sink, exactly as the composition root stamps onto every
         // fire's context — the only thing that reaches the armed file.
@@ -424,7 +427,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(name)).unwrap();
 
         let clock: Arc<dyn afkd_engine::logclock::LogClock> = Arc::new(EpochLogClock);
-        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), Arc::new(NullSink)));
+        let tee = Arc::new(RunFileTee::new(Arc::clone(&clock), RecordingSink::shared()));
         let sink = Arc::new(JsonlTraceSink::new());
         let handle = TraceHandle::new(
             Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,

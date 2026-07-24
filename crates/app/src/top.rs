@@ -1983,6 +1983,7 @@ fn read_frame<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use crate::endpoint::DEFAULT_TOP_PORT;
+    use afkd_engine::testutil::RecordingSink;
     use afkd_tui::UiIntent;
 
     /// A card in a named badge state (bypassing `CardModel::seed`'s `Starting` default).
@@ -2700,20 +2701,6 @@ mod tests {
         );
     }
 
-    /// A sink that records the lines a `Frame::Log` fold hands it, so the log arm's
-    /// `Repaint::None` verdict can be asserted *without* claiming the fold was skipped.
-    #[derive(Default)]
-    struct RecordingSink(std::sync::Mutex<Vec<String>>);
-
-    impl LogSink for RecordingSink {
-        fn write_line(&self, _stream: EngineLogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(line).into_owned());
-        }
-    }
-
     /// One 100 ms window of a *busy* service's wire traffic: the frames a long-running fire
     /// actually streams — a deep trace node with a wide-glyph label, a unicode breadcrumb, a
     /// long captured log line, and the countdown re-anchor a poller re-reports each beat.
@@ -2763,8 +2750,8 @@ mod tests {
 
     /// Fold `frames` into a seeded model, returning each frame's [`Repaint`] verdict.
     fn verdicts(model: &mut DashboardModel, frames: Vec<Frame>) -> Vec<Repaint> {
-        let sink: Arc<dyn LogSink> = Arc::new(RecordingSink::default());
-        let sink_for = |_: &str| -> Arc<dyn LogSink> { Arc::new(RecordingSink::default()) };
+        let sink: Arc<dyn LogSink> = RecordingSink::shared();
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { RecordingSink::shared() };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         sinks.insert("デプロイ".into(), Arc::clone(&sink));
         frames
@@ -2780,7 +2767,7 @@ mod tests {
         // a real burst (see `busy_service_burst`) so the verdict is not bought at the cost of
         // the fold — each assertion below also checks the model actually moved.
         let mut model = model_with(vec![card("デプロイ", Badge::Busy)]);
-        let logged: Arc<RecordingSink> = Arc::new(RecordingSink::default());
+        let logged: Arc<RecordingSink> = RecordingSink::shared();
         let recorder = Arc::clone(&logged);
         let sink_for =
             move |_: &str| -> Arc<dyn LogSink> { Arc::clone(&recorder) as Arc<dyn LogSink> };
@@ -2832,7 +2819,7 @@ mod tests {
         // a command echo, an unknown event.
         assert_eq!(fold(log, &mut model), Repaint::None);
         assert!(
-            logged.0.lock().unwrap()[0].contains("unused variable"),
+            logged.texts()[0].contains("unused variable"),
             "the log line still reached its sink"
         );
         assert_eq!(

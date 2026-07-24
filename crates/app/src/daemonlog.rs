@@ -276,6 +276,7 @@ fn join_or_none(names: &[&str]) -> String {
 mod tests {
     use super::*;
     use afkd_engine::logclock::StampTime;
+    use afkd_engine::testutil::RecordingSink;
 
     /// A fixed [`LogClock`] so the console stamp is deterministic (mirrors engine's).
     struct FixedClock(StampTime);
@@ -296,23 +297,6 @@ mod tests {
             second: 9,
             millis: 123,
         }))
-    }
-
-    /// A fake byte destination that captures every formatted line it is handed, so a test
-    /// can assert what reached a tee branch without touching real stdout or the filesystem.
-    #[derive(Default)]
-    struct RecordingSink(Mutex<Vec<u8>>);
-
-    impl LogSink for RecordingSink {
-        fn write_line(&self, _stream: LogStream, line: &[u8]) {
-            self.0.lock().unwrap().extend_from_slice(line);
-        }
-    }
-
-    impl RecordingSink {
-        fn captured(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
     }
 
     /// The current `daemon.log`'s single line (panics if the file is missing/blank).
@@ -443,8 +427,8 @@ mod tests {
                     .to_string(),
             ),
         ] {
-            let file = Arc::new(RecordingSink::default());
-            let journal = Arc::new(RecordingSink::default());
+            let file = RecordingSink::shared();
+            let journal = RecordingSink::shared();
             let log = DaemonLog::over(
                 Some(Arc::clone(&file) as Arc<dyn LogSink>),
                 Arc::clone(&journal) as Arc<dyn LogSink>,
@@ -452,8 +436,8 @@ mod tests {
                 fixed(),
             );
             log.event("hi");
-            assert_eq!(file.captured(), expected);
-            assert_eq!(journal.captured(), expected);
+            assert_eq!(file.text(), expected);
+            assert_eq!(journal.text(), expected);
         }
     }
 
@@ -461,7 +445,7 @@ mod tests {
     fn an_unwritable_home_degrades_to_stdout_only() {
         // With no file branch (an unwritable `~/.afkd`), the record still reaches the
         // journal and nothing panics — the tee *improves* the best-effort posture.
-        let journal = Arc::new(RecordingSink::default());
+        let journal = RecordingSink::shared();
         let log = DaemonLog::over(
             None,
             Arc::clone(&journal) as Arc<dyn LogSink>,
@@ -470,10 +454,8 @@ mod tests {
         );
         log.event("kept");
         log.exit("graceful", 0);
-        assert!(journal.captured().contains("kept"));
-        assert!(journal
-            .captured()
-            .contains("exited: reason=graceful code=0"));
+        assert!(journal.text().contains("kept"));
+        assert!(journal.text().contains("exited: reason=graceful code=0"));
     }
 
     #[test]

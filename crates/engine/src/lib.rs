@@ -129,5 +129,11 @@ pub mod webhooksource;
 pub mod worker;
 pub mod worktree;
 
-#[cfg(test)]
-mod testutil;
+// The doubles are the engine's own test scaffolding *and* the workspace's shared
+// double library: every crate downstream of a seam defined here used to hand-roll
+// its own `StepsRunner`/`LogSink`/`Clock`/`Reporter`. Gating on `feature =
+// "testutil"` as well as `cfg(test)` is what lets a consumer reach them from its
+// `[dev-dependencies]` — the feature is never enabled by a normal build, so a
+// release artifact still never compiles this module.
+#[cfg(any(test, feature = "testutil"))]
+pub mod testutil;

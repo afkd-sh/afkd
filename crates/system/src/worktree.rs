@@ -410,6 +410,7 @@ fn path_str(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use afkd_engine::testutil::RecordingSink;
     use std::process::Command;
     use tempfile::TempDir;
 
@@ -784,17 +785,6 @@ mod tests {
         assert_eq!(err.from, "no-such-rev");
     }
 
-    /// A capturing [`afkd_engine::log::LogSink`] recording each framed narration line.
-    struct CapturingSink(std::sync::Mutex<Vec<String>>);
-    impl afkd_engine::log::LogSink for CapturingSink {
-        fn write_line(&self, _stream: LogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(String::from_utf8_lossy(line).trim_end().to_string());
-        }
-    }
-
     #[test]
     fn narrates_real_git_commands_and_suppresses_the_pre_add_clear() {
         // The real worktree git commands (add on create, remove + branch -D on
@@ -802,7 +792,7 @@ mod tests {
         // while the best-effort pre-`add` leftover-clear `worktree remove` is NOT
         // logged — so exactly one narrated `worktree remove` appears (the teardown's).
         let repo = init_repo();
-        let captured = Arc::new(CapturingSink(std::sync::Mutex::new(Vec::new())));
+        let captured = RecordingSink::shared();
         let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new()).with_narration(Some(
             CapturedOutput {
                 sink: Arc::clone(&captured) as _,
@@ -815,7 +805,7 @@ mod tests {
         let wt = wts.create("main", &token).expect("create worktree");
         wts.teardown(wt);
 
-        let lines = captured.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let lines = captured.trimmed();
         let joined = lines.join("\n");
         assert!(
             joined.contains("[RUN] git worktree add"),

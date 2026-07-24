@@ -1479,9 +1479,12 @@ mod tests {
         assert_eq!(days_to_weekdays(&[99]), vec![Weekday::Mon]);
     }
 
-    /// A test-local counting [`StepsRunner`]: each `run_once` bumps an atomic, so a
-    /// watch regression can observe the real trigger actually firing. Engine's own
-    /// `CountingRunner` is `#[cfg(test)]`-private to that crate, so we roll a tiny one.
+    /// A test-local counting [`StepsRunner`] that also **announces** each fire on an
+    /// `mpsc::Sender`, so a watch regression blocks on the fire itself instead of polling
+    /// a counter behind a sleep. That rendezvous is why it is not
+    /// `engine::testutil::ScriptRunner`: the shared runner is deliberately passive (it
+    /// records and returns, and signals nothing), and bending it to carry one site's
+    /// channel would put a timing seam into every consumer.
     struct CountingSteps {
         runs: std::sync::atomic::AtomicUsize,
         fired: std::sync::mpsc::Sender<()>,

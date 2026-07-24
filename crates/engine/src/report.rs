@@ -318,7 +318,12 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// A test double recording every forwarded event as a tagged string.
+    /// A test double recording every forwarded event as a tagged string — including the
+    /// `elapsed`/`turns`/`tokens`/`cost` **payloads**, which is why it is not
+    /// [`crate::testutil::RecordingReporter`]: the shared recorder deliberately discards
+    /// them (30+ supervisor vectors match `fire_ok:{svc}` exactly), and the subject here
+    /// is precisely that [`ReportHandle`] forwards every argument intact. It also lives
+    /// in the trait's own module, where the double *is* the subject's mirror.
     struct Recorder(Mutex<Vec<String>>);
 
     impl Reporter for Recorder {

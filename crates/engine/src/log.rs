@@ -752,25 +752,9 @@ impl Eq for CapturedOutput {}
 mod tests {
     use super::*;
     use crate::logclock::StampTime;
+    use crate::testutil::RecordingSink;
     use std::sync::atomic::{AtomicU16, Ordering};
     use std::sync::Mutex;
-
-    /// A capturing sink recording every `(stream, line)` it sees — the test double
-    /// that stands in for the tui crate's `ChannelLogSink`.
-    struct Recorder(Mutex<Vec<(LogStream, Vec<u8>)>>);
-
-    impl LogSink for Recorder {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            self.0.lock().unwrap().push((stream, line.to_vec()));
-        }
-    }
-
-    impl Recorder {
-        /// Snapshot the recorded `(stream, line)` pairs for assertion.
-        fn lines(&self) -> Vec<(LogStream, Vec<u8>)> {
-            self.0.lock().unwrap().clone()
-        }
-    }
 
     /// A fake [`LogClock`] returning a fixed instant, so the stamp is deterministic.
     struct FixedClock(StampTime);
@@ -831,7 +815,7 @@ mod tests {
         // `with_sink` targets a destination other than the real stdout (the `daemon.log`
         // file path, ADR-0065): a `write_line` lands the exact four-field record on the
         // inner sink, emitted on `Stdout` (a single JSON stream) even for a stderr origin.
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let sink =
             JsonSink::with_sink("afkd", Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         sink.write_line(LogStream::Stderr, b"boom\n");
@@ -870,7 +854,7 @@ mod tests {
     /// The stamp lands ahead of the `[name]` prefix, separated by one space.
     #[test]
     fn stamps_a_prefixed_line_at_the_head() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"[svc] hi\n");
         assert_eq!(rec.lines()[0].1, b"260626 17:42:09.123 [svc] hi\n".to_vec());
@@ -879,7 +863,7 @@ mod tests {
     /// A bare diagnostic line (no `[name]`) is stamped just the same.
     #[test]
     fn stamps_a_bare_diagnostic_line() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stderr, b"watch: cannot arm\n");
         assert_eq!(
@@ -891,7 +875,7 @@ mod tests {
     /// A final line without a trailing newline is still stamped.
     #[test]
     fn stamps_a_line_without_a_trailing_newline() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"[svc] no newline");
         assert_eq!(
@@ -904,7 +888,7 @@ mod tests {
     /// successive clock readings (not one construction-time value).
     #[test]
     fn stamp_is_read_per_line_at_emit() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let clock = TickingClock {
             base: fixed(),
             millis: AtomicU16::new(1),
@@ -922,7 +906,7 @@ mod tests {
     /// line's framing.
     #[test]
     fn captured_output_emit_frames_and_terminates_the_line() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let capture = CapturedOutput {
             sink: Arc::clone(&rec) as _,
             prefix: Arc::from(&b"[svc] "[..]),
@@ -941,7 +925,7 @@ mod tests {
     /// Fails against HEAD-before-the-fix (one merged line with an interior `\n`).
     #[test]
     fn stamps_each_physical_line_of_a_multiline_write() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"[svc] a\nb\n");
         let lines = rec.lines();
@@ -958,7 +942,7 @@ mod tests {
     /// interior line is terminated, the last is stamped without a synthesized newline.
     #[test]
     fn stamps_each_physical_line_with_a_final_partial_line() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"[svc] a\nb");
         let lines = rec.lines();
@@ -972,7 +956,7 @@ mod tests {
     /// line, last line terminated. Fails against HEAD-before-the-fix (one merged line).
     #[test]
     fn captured_output_emit_frames_every_physical_line_of_a_multiline_body() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let capture = CapturedOutput {
             sink: Arc::clone(&rec) as _,
             prefix: Arc::from(&b"[svc] "[..]),
@@ -1002,7 +986,7 @@ mod tests {
 
     /// A tee over `rec` whose file branch stamps against the fixed clock — the
     /// production shape (the tee IS the service sink).
-    fn tee_over(rec: &Arc<Recorder>) -> RunFileTee {
+    fn tee_over(rec: &Arc<RecordingSink>) -> RunFileTee {
         RunFileTee::new(Arc::new(FixedClock(fixed())), Arc::clone(rec) as _)
     }
 
@@ -1010,7 +994,7 @@ mod tests {
     /// `clear` the file no longer receives lines while the primary still does.
     #[test]
     fn tee_fans_to_primary_and_the_installed_file_until_cleared() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
@@ -1037,7 +1021,7 @@ mod tests {
     /// so the ring is never double-stamped.
     #[test]
     fn a_teed_file_is_stamped_while_the_primary_stays_raw() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
@@ -1052,7 +1036,7 @@ mod tests {
     /// file lines, against a single raw primary call.
     #[test]
     fn a_teed_file_stamps_each_physical_line() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
@@ -1072,7 +1056,7 @@ mod tests {
     /// stdout/the journal under a daemon.
     #[test]
     fn file_sink_writes_only_to_the_installed_file() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
@@ -1092,7 +1076,7 @@ mod tests {
     /// child branch skips the primary.
     #[test]
     fn records_and_child_interleave_into_one_run_log() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         let buf = Arc::new(Mutex::new(Vec::new()));
         tee.install(Box::new(SharedBuf(Arc::clone(&buf))));
@@ -1125,7 +1109,7 @@ mod tests {
     /// the between-fires and any-fault state.
     #[test]
     fn tee_without_a_file_is_a_pass_through() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let tee = tee_over(&rec);
         tee.write_line(LogStream::Stderr, b"[svc] x\n");
         assert_eq!(rec.lines()[0], (LogStream::Stderr, b"[svc] x\n".to_vec()));
@@ -1134,7 +1118,7 @@ mod tests {
     /// Open question 2: the stream does not affect the stamp — both get it.
     #[test]
     fn both_streams_are_stamped_identically() {
-        let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
+        let rec = RecordingSink::shared();
         let stamping = StampingSink::new(Arc::new(FixedClock(fixed())), Arc::clone(&rec) as _);
         stamping.write_line(LogStream::Stdout, b"x\n");
         stamping.write_line(LogStream::Stderr, b"x\n");

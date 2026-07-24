@@ -1629,8 +1629,8 @@ mod tests {
 
     use crate::context::{RunContext, RunToken};
     use crate::testutil::{
-        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, ScriptedSignals,
-        Tick,
+        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, RecordingSink,
+        ScriptedSignals, Tick,
     };
     use crate::trigger::{IntervalTrigger, NoneTrigger};
 
@@ -7073,35 +7073,6 @@ mod tests {
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
     }
 
-    /// A [`LogSink`] that captures every `write_line` as a UTF-8 string, so a test can
-    /// assert the exact fault line (ADR-0027) the supervisor wrote — the interactive
-    /// front-end's capturing sink reduced to what these escalation tests need.
-    struct RecordingSink {
-        lines: Mutex<Vec<String>>,
-    }
-
-    impl RecordingSink {
-        fn new() -> Self {
-            Self {
-                lines: Mutex::new(Vec::new()),
-            }
-        }
-
-        /// A snapshot of every captured line (each still carries its trailing `\n`).
-        fn lines(&self) -> Vec<String> {
-            self.lines.lock().unwrap().clone()
-        }
-    }
-
-    impl LogSink for RecordingSink {
-        fn write_line(&self, _stream: LogStream, line: &[u8]) {
-            self.lines
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(line).into_owned());
-        }
-    }
-
     #[test]
     fn a_waiting_stop_blocks_until_the_gated_fire_finishes() {
         // Acceptance #2 + #3: a cooperative `Stop` on a service whose fire is in flight
@@ -7242,7 +7213,7 @@ mod tests {
         // once — no escalation `service_error`, no timeout fault line, one `paused:svc:true`.
         // With the join deadline removed there is no spurious-timeout path left that could
         // ever perturb a normal stop.
-        let sink = Arc::new(RecordingSink::new());
+        let sink = RecordingSink::shared();
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
@@ -7294,9 +7265,9 @@ mod tests {
             "a cooperative stop must not surface a timeout error, got {seen:?}",
         );
         assert!(
-            sink.lines().is_empty(),
+            sink.texts().is_empty(),
             "a cooperative stop writes no timeout fault line, got {:?}",
-            sink.lines(),
+            sink.texts(),
         );
     }
 }

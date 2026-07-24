@@ -18,4 +18,6 @@ serde_json = "1"
 ureq = "2"
 
 [dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
+afkd-forge = { workspace = true, features = ["testutil"] }
 tempfile = "3"

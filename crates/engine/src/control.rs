@@ -762,7 +762,10 @@ mod tests {
 
     /// A clock whose **first** `wait` elapses and whose second resolves the pending ack:
     /// the deterministic driver for the unbounded arm, where an `Elapsed` is only the
-    /// `MAX_WAIT` cap firing ("look again"), never a deadline.
+    /// `MAX_WAIT` cap firing ("look again"), never a deadline. Local rather than
+    /// [`crate::testutil::FakeClock`] because the clock here *is* the test's actuator —
+    /// it resolves an `AckSender` from inside `wait` — where the shared clock only
+    /// replays a script.
     struct ResolveOnSecondWait {
         calls: Mutex<u32>,
         ack: Mutex<Option<AckSender>>,

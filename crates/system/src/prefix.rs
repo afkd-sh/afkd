@@ -276,27 +276,20 @@ mod tests {
     }
 
     use afkd_engine::log::StdioSink;
+    use afkd_engine::testutil::RecordingSink;
     use std::sync::Mutex;
 
-    /// A capturing sink recording each `(stream, line)` — the in-crate stand-in for
-    /// the tui crate's `ChannelLogSink`, so the sink path is exercised here too.
-    struct RecordingSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
-    impl LogSink for RecordingSink {
+    /// A **node-blind** capturing sink: it implements only `write_line`, so it is
+    /// reached through [`LogSink::write_line_tagged`]'s *default forward*. That is
+    /// exactly the subject here — `pump_to_sink` always calls the tagged entry, so a
+    /// terminal/file/JSON sink (which overrides nothing) only sees a line at all
+    /// because the default drops the tag and forwards. `engine::testutil`'s shared
+    /// `RecordingSink` overrides the tagged entry, so using it here would delete this
+    /// proof silently; this one therefore stays local.
+    struct NodeBlindSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
+    impl LogSink for NodeBlindSink {
         fn write_line(&self, stream: LogStream, line: &[u8]) {
             self.0.lock().unwrap().push((stream, line.to_vec()));
-        }
-    }
-
-    /// A sink recording the `(node, line)` each `write_line_tagged` carries — the stand-in
-    /// for the minting `ChannelLogSink`/`BroadcastLogSink`, so a test can pin that
-    /// `pump_to_sink` threads the trace node through (ADR-0068).
-    struct TaggingSink(Mutex<Vec<(Option<u64>, Vec<u8>)>>);
-    impl LogSink for TaggingSink {
-        fn write_line(&self, _stream: LogStream, line: &[u8]) {
-            self.0.lock().unwrap().push((None, line.to_vec()));
-        }
-        fn write_line_tagged(&self, _stream: LogStream, line: &[u8], node: Option<u64>) {
-            self.0.lock().unwrap().push((node, line.to_vec()));
         }
     }
 
@@ -304,11 +297,10 @@ mod tests {
     fn pump_to_sink_tags_each_line_with_the_node() {
         // ADR-0068: every streamed line carries the emitting trace node, so an
         // attached observer can scope a `run_cmd`'s body under its own run-tree leaf.
-        let sink = TaggingSink(Mutex::new(Vec::new()));
+        let sink = RecordingSink::new();
         pump_to_sink(&b"a\nb\n"[..], b"[x] ", &sink, LogStream::Stdout, Some(7)).unwrap();
-        let seen = sink.0.lock().unwrap();
         assert_eq!(
-            *seen,
+            sink.tagged(),
             vec![
                 (Some(7), b"[x] a\n".to_vec()),
                 (Some(7), b"[x] b\n".to_vec()),
@@ -321,7 +313,7 @@ mod tests {
         // The sink path assembles each line identically to `pump_prefixed` and tags
         // it with the stream — so a capturing sink retains the same bytes the
         // console path would have printed.
-        let sink = RecordingSink(Mutex::new(Vec::new()));
+        let sink = NodeBlindSink(Mutex::new(Vec::new()));
         pump_to_sink(&b"a\nb\n"[..], b"[x] ", &sink, LogStream::Stderr, None).unwrap();
         let seen = sink.0.lock().unwrap();
         assert_eq!(
@@ -338,7 +330,7 @@ mod tests {
         // The count is free from the framing loop (ADR-0068): a 3-line stream reads
         // 3, an empty stream reads 0, and a final line with no trailing newline still
         // counts — `read_until` yields it as one non-empty read before EOF.
-        let sink = RecordingSink(Mutex::new(Vec::new()));
+        let sink = NodeBlindSink(Mutex::new(Vec::new()));
         assert_eq!(
             pump_to_sink(&b"a\nb\nc\n"[..], b"", &sink, LogStream::Stdout, None).unwrap(),
             3,
@@ -358,7 +350,7 @@ mod tests {
     fn emit_line_frames_identically_to_pump_to_sink() {
         // A narration line is framed exactly like a child line: `prefix ++ line`,
         // with the line's own trailing newline preserved.
-        let sink = RecordingSink(Mutex::new(Vec::new()));
+        let sink = NodeBlindSink(Mutex::new(Vec::new()));
         emit_line(&sink, b"[x] ", LogStream::Stderr, b"run_cmd: y\n");
         let seen = sink.0.lock().unwrap();
         assert_eq!(
@@ -395,7 +387,7 @@ mod tests {
         let input = adversarial_stream();
         let mut direct = Vec::new();
         pump_prefixed(&input[..], b"[svc] ", &mut direct).unwrap();
-        let recording = RecordingSink(Mutex::new(Vec::new()));
+        let recording = NodeBlindSink(Mutex::new(Vec::new()));
         let lines =
             pump_to_sink(&input[..], b"[svc] ", &recording, LogStream::Stdout, None).unwrap();
         let joined: Vec<u8> = recording
@@ -425,7 +417,7 @@ mod tests {
         // With a sink: the returned bytes are the UNPREFIXED child output (what
         // `classify` must see), while the sink records each line FRAMED with the
         // prefix and tagged with the stream — the dual job in one drain.
-        let sink = RecordingSink(Mutex::new(Vec::new()));
+        let sink = NodeBlindSink(Mutex::new(Vec::new()));
         let raw = drain_capturing(
             &b"hello\nworld\n"[..],
             Some((&sink, b"[svc] ")),

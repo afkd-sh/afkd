@@ -9,8 +9,15 @@ description = "afkd forge base layer: the vendor-blind drive scaffold shared byt
 [lints]
 workspace = true
 
+[features]
+# Compiles `forge::testutil` (the loopback forge the vendor integration suites drive
+# the real HTTP clients against) into a non-test build, so the three vendors can reach
+# it from their own `[dev-dependencies]`. Never a default.
+testutil = []
+
 [dependencies]
 afkd-engine.workspace = true
 
 [dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
 tempfile = "3"

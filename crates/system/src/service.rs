@@ -1041,35 +1041,15 @@ mod tests {
     /// events.
     #[test]
     fn persist_runs_false_still_fires_busy_to_idle_under_the_reporting_runner() {
-        use afkd_engine::report::{ReportHandle, Reporter};
         use afkd_engine::supervisor::{ReportingRunner, SupervisedService};
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct Rec(Mutex<Vec<String>>);
-        impl Reporter for Rec {
-            fn service_armed(&self, _: &str) {}
-            fn service_paused(&self, _: &str, _: bool) {}
-            fn service_stopping(&self, _: &str) {}
-            fn fire_started(&self, service: &str) {
-                self.0.lock().unwrap().push(format!("started:{service}"));
-            }
-            fn step_entered(&self, _: &str, _: &str) {}
-            fn fire_ok(&self, service: &str, _: std::time::Duration) {
-                self.0.lock().unwrap().push(format!("ok:{service}"));
-            }
-            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
-            fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-            fn service_error(&self, _: &str, _: &str) {}
-            fn service_crashed(&self, _: &str, _: &str) {}
-        }
+        use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
         let inner = reaping_runner(&dir, vec![run_cmd("true")]).with_persist_runs(false);
-        let rec = Arc::new(Rec::default());
+        let rec = RecordingReporter::shared();
         let runner = ReportingRunner::new(
             Arc::new(inner),
-            ReportHandle::new(rec.clone(), "probe"),
+            rec.handle("probe"),
             SupervisedService::stdio_sink(),
             afkd_engine::control::ControlHandle::noop(),
             "probe".into(),
@@ -1078,8 +1058,11 @@ mod tests {
 
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
         assert_eq!(
-            *rec.0.lock().unwrap(),
-            vec!["started:probe".to_string(), "ok:probe".to_string()],
+            rec.snapshot(),
+            vec![
+                "fire_started:probe".to_string(),
+                "fire_ok:probe".to_string()
+            ],
             "the opted-out fire still rides Busy→Idle through the reporting runner",
         );
         assert!(
@@ -1832,27 +1815,7 @@ mod tests {
         // triggers. Stamp a recording reporter onto the base via `with_report`,
         // drive `run_once`, and assert a `run_agent` breadcrumb reaches the
         // recorder. This FAILS without the one-line `ctx.report = base.report` fix.
-        use afkd_engine::report::{ReportHandle, Reporter};
-        use std::sync::Mutex;
-
-        struct Rec(Mutex<Vec<String>>);
-        impl Reporter for Rec {
-            fn service_armed(&self, _: &str) {}
-            fn service_paused(&self, _: &str, _: bool) {}
-            fn service_stopping(&self, _: &str) {}
-            fn fire_started(&self, _: &str) {}
-            fn step_entered(&self, service: &str, breadcrumb: &str) {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push(format!("{service}:{breadcrumb}"));
-            }
-            fn fire_ok(&self, _: &str, _: std::time::Duration) {}
-            fn fire_failed(&self, _: &str, _: &str, _: std::time::Duration) {}
-            fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-            fn service_error(&self, _: &str, _: &str) {}
-            fn service_crashed(&self, _: &str, _: &str) {}
-        }
+        use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
         let mock = MockWorker::new();
@@ -1875,12 +1838,12 @@ mod tests {
             },
             LinePrefix::plain("svc"),
         );
-        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
-        let base = base_in(&dir).with_report(ReportHandle::new(rec.clone(), "svc"));
+        let rec = RecordingReporter::shared();
+        let base = base_in(&dir).with_report(rec.handle("svc"));
         assert_eq!(runner.run_once(&base), Signal::Proceed);
         assert_eq!(
-            *rec.0.lock().unwrap(),
-            vec!["svc:▶ coder".to_string()],
+            rec.snapshot(),
+            vec!["step:svc:▶ coder".to_string()],
             "the run_agent breadcrumb reached the recorder through the rebuilt context",
         );
     }
@@ -1939,25 +1902,15 @@ mod tests {
         // (the `PerRunSubdir` arm IS the interval/daily/hourly/fswatch path, the one
         // the `ctx.log` route drops on) and assert both lines land. This is the
         // all-trigger proof the narration is off the `ctx.log` path entirely.
-        use afkd_engine::log::{LogSink, LogStream};
-        use std::sync::Mutex;
-
-        struct CapturingSink(Arc<Mutex<Vec<String>>>);
-        impl LogSink for CapturingSink {
-            fn write_line(&self, _stream: LogStream, line: &[u8]) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(String::from_utf8_lossy(line).into_owned());
-            }
-        }
+        use afkd_engine::log::LogSink;
+        use afkd_engine::testutil::RecordingSink;
 
         for scratch in [
             ScratchPolicy::PerRunSubdir { manual: false },
             ScratchPolicy::CallerPrepared,
         ] {
             let dir = TempDir::new().unwrap();
-            let captured = Arc::new(Mutex::new(Vec::new()));
+            let captured = RecordingSink::shared();
             let runner = ServiceRunner::with_scratch_policy(
                 Arc::new(MockWorker::new()),
                 ChildProcessGroups::new(),
@@ -1975,9 +1928,9 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             )
-            .with_sink(Arc::new(CapturingSink(Arc::clone(&captured))));
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            let lines = captured.texts();
             assert!(
                 lines.iter().any(|l| l.contains("run_cmd: true")),
                 "start narration reached the sink: {lines:?}",
@@ -1986,18 +1939,6 @@ mod tests {
                 lines.iter().any(|l| l.contains("exit 0")),
                 "exit narration reached the sink: {lines:?}",
             );
-        }
-    }
-
-    /// A capturing [`afkd_engine::log::LogSink`] recording each framed line as a
-    /// string — shared by the interpreter-narration service tests.
-    struct RecordingSink(Arc<std::sync::Mutex<Vec<String>>>);
-    impl afkd_engine::log::LogSink for RecordingSink {
-        fn write_line(&self, _stream: afkd_engine::log::LogStream, line: &[u8]) {
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(String::from_utf8_lossy(line).into_owned());
         }
     }
 
@@ -2015,9 +1956,8 @@ mod tests {
         ] {
             let dir = TempDir::new().unwrap();
             std::fs::write(dir.path().join("marker"), "x").unwrap();
-            let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let sink: Arc<dyn afkd_engine::log::LogSink> =
-                Arc::new(RecordingSink(Arc::clone(&captured)));
+            let captured = afkd_engine::testutil::RecordingSink::shared();
+            let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
             let runner = ServiceRunner::with_scratch_policy(
                 Arc::new(MockWorker::new()),
                 ChildProcessGroups::new(),
@@ -2039,7 +1979,7 @@ mod tests {
                 node: None,
             }));
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            let lines = captured.texts();
             assert!(
                 lines.iter().any(|l| l.contains("[RUN] is_file marker")),
                 "interpreter start line reached the sink: {lines:?}",
@@ -2054,9 +1994,8 @@ mod tests {
     #[test]
     fn if_false_guard_logs_err_run_cmd_without_faulting() {
         let dir = TempDir::new().unwrap();
-        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink: Arc<dyn afkd_engine::log::LogSink> =
-            Arc::new(RecordingSink(Arc::clone(&captured)));
+        let captured = afkd_engine::testutil::RecordingSink::shared();
+        let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
         let runner = ServiceRunner::new(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -2089,7 +2028,7 @@ mod tests {
         }));
         // The run proceeds: a false guard is not a fault.
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.texts();
         // The guard's own run_cmd is `[ERR]` (exit non-zero) — from the runner.
         assert!(
             lines
@@ -2268,9 +2207,8 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-qm", "seed"]);
 
-        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink: Arc<dyn afkd_engine::log::LogSink> =
-            Arc::new(RecordingSink(Arc::clone(&captured)));
+        let captured = afkd_engine::testutil::RecordingSink::shared();
+        let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
         let runner = ServiceRunner::new(
             Arc::new(MockWorker::new()),
             ChildProcessGroups::new(),
@@ -2295,7 +2233,7 @@ mod tests {
         .with_worktree_namespace("svc");
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
 
-        let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+        let lines = captured.texts();
         assert!(
             lines.iter().any(|l| l.contains(&format!(
                 "git worktree add --force -B afkd/run/svc/{FIXED_NAME}"
@@ -2336,9 +2274,8 @@ mod tests {
             git(&["add", "-A"]);
             git(&["commit", "-qm", "seed"]);
 
-            let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let sink: Arc<dyn afkd_engine::log::LogSink> =
-                Arc::new(RecordingSink(Arc::clone(&captured)));
+            let captured = afkd_engine::testutil::RecordingSink::shared();
+            let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
             let runner = ServiceRunner::new(
                 Arc::new(MockWorker::new()),
                 ChildProcessGroups::new(),
@@ -2375,7 +2312,7 @@ mod tests {
             );
 
             let branch = format!("afkd/run/{segment}/{FIXED_NAME}");
-            let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
+            let lines = captured.texts();
             assert!(
                 lines
                     .iter()

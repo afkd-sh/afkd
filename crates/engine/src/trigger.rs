@@ -593,7 +593,9 @@ mod tests {
     use crate::context::RunToken;
     use crate::schedule::{all_days, MonthlySchedule};
     use crate::sync::StopToken;
-    use crate::testutil::{CountingRunner, FakeClock, FakeWallClock, Tick};
+    use crate::testutil::{
+        CountingRunner, FakeClock, FakeWallClock, RecordingReporter, ScriptRunner, Tick,
+    };
     use crate::wallclock::{CivilTime, Weekday};
     use std::sync::Arc;
 
@@ -620,25 +622,12 @@ mod tests {
         // by construction (ADR-0067): the drive path clones the base and stamps only the
         // stop — it never injects a thread. Belt-and-braces the "None by construction"
         // claim the seven claim-bearing triggers are the sole writers of.
-        struct ThreadRecorder(std::sync::Mutex<Vec<Option<String>>>);
-        impl StepsRunner for ThreadRecorder {
-            fn run_once(&self, base: &RunContext) -> crate::signal::Signal {
-                self.0.lock().unwrap().push(base.thread.clone());
-                crate::signal::Signal::Proceed
-            }
-            fn run_body(
-                &self,
-                _base: &RunContext,
-                _body: &[afkd_config::Step],
-            ) -> crate::signal::Signal {
-                crate::signal::Signal::Proceed
-            }
-        }
         let trigger = IntervalTrigger::with_default_interval(base());
-        let runner = ThreadRecorder(std::sync::Mutex::new(Vec::new()));
+        let runner = ScriptRunner::proceeding();
         let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
         trigger.drive(&runner, &clock, &StopToken::new());
-        assert_eq!(runner.0.lock().unwrap().as_slice(), &[None]);
+        let threads: Vec<Option<String>> = runner.seen().iter().map(|c| c.thread.clone()).collect();
+        assert_eq!(threads.as_slice(), &[None]);
     }
 
     #[test]
@@ -1153,7 +1142,10 @@ mod tests {
 
     /// A runner that fires `on_first` re-entrantly during its **first** run — used to
     /// prove a fire landing mid-run stays sequential (the second run happens after the
-    /// first returns, never in parallel).
+    /// first returns, never in parallel). Local rather than
+    /// [`crate::testutil::ScriptRunner`] because it *acts* during its own run: the shared
+    /// runner is passive by design, so that it never introduces timing coupling into a
+    /// consumer that only wants a scripted signal.
     struct ReentrantRunner {
         runs: std::sync::atomic::AtomicUsize,
         on_first: Box<dyn Fn() + Send + Sync>,
@@ -1331,47 +1323,10 @@ mod tests {
 
     // --- the next-fire countdown export (ADR-0070) -------------------------
 
-    /// A [`Reporter`](crate::report::Reporter) double recording every
-    /// [`service_next_fire`](crate::report::Reporter::service_next_fire) remaining, so a
-    /// test can read the countdown the drive loop exported each beat.
-    #[derive(Default)]
-    struct NextFireRecorder(std::sync::Mutex<Vec<Option<Duration>>>);
-
-    impl NextFireRecorder {
-        fn reports(&self) -> Vec<Option<Duration>> {
-            self.0.lock().unwrap().clone()
-        }
-    }
-
-    impl crate::report::Reporter for NextFireRecorder {
-        fn service_armed(&self, _service: &str) {}
-        fn service_paused(&self, _service: &str, _paused: bool) {}
-        fn service_stopping(&self, _service: &str) {}
-        fn fire_started(&self, _service: &str) {}
-        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn fire_ok(&self, _service: &str, _elapsed: Duration) {}
-        fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
-        fn agent_finished(
-            &self,
-            _service: &str,
-            _turns: Option<u32>,
-            _tokens: Option<u64>,
-            _cost: Option<f64>,
-        ) {
-        }
-        fn service_error(&self, _service: &str, _reason: &str) {}
-        fn service_crashed(&self, _service: &str, _reason: &str) {}
-        fn service_next_fire(&self, _service: &str, remaining: Option<Duration>) {
-            self.0.lock().unwrap().push(remaining);
-        }
-    }
-
-    /// Bind a recorder as a bound [`ReportHandle`] for the service `"svc"`.
-    fn recording_handle(recorder: &Arc<NextFireRecorder>) -> ReportHandle {
-        ReportHandle::new(
-            Arc::clone(recorder) as Arc<dyn crate::report::Reporter>,
-            "svc",
-        )
+    /// A recorder opted into the next-fire countdown, which is off by default (a drive
+    /// loop emits it every beat), read back with `next_fires()`.
+    fn next_fire_recorder() -> Arc<RecordingReporter> {
+        Arc::new(RecordingReporter::new().recording_next_fire())
     }
 
     #[test]
@@ -1383,7 +1338,7 @@ mod tests {
         // *after* it is decisive: the deadline held. Pre-`fire()`; the first `UntilStop`
         // beat is woken by that fire (a forced run, deadline untouched), then native
         // `Elapsed` beats each re-anchor.
-        let recorder = Arc::new(NextFireRecorder::default());
+        let recorder = next_fire_recorder();
         let trigger = IntervalTrigger::new(
             DurationSpec::Range {
                 lo: Duration::from_secs(120),
@@ -1391,7 +1346,7 @@ mod tests {
             },
             base(),
         )
-        .with_report(recording_handle(&recorder));
+        .with_report(recorder.handle("svc"));
         trigger.fire(); // operator pressed `t` before the loop parks
         let runner = CountingRunner::new();
         let mut ticks = vec![Tick::UntilStop];
@@ -1399,7 +1354,7 @@ mod tests {
         ticks.push(Tick::Interrupted);
         trigger.drive(&runner, &FakeClock::new(ticks), &StopToken::new());
 
-        let reports = recorder.reports();
+        let reports = recorder.next_fires();
         // The report before the Fired beat (iteration 1) equals the one after it
         // (iteration 2): the forced fire left the deadline where it was.
         assert_eq!(
@@ -1424,17 +1379,19 @@ mod tests {
         // the capped drift `gap`. civil_now 22:29 with a 03:00 target → the wait is a
         // capped 60s drift step, but the reported countdown is the true 4h31m (16260s)
         // out (ADR-0070 §1), so `afkd top` shows the real next fire, not "60s".
-        let recorder = Arc::new(NextFireRecorder::default());
+        let recorder = next_fire_recorder();
         let sched = DailySchedule::new(vec![180], all_days(), String::new()); // 03:00
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 22, 29, 0)]));
-        let trigger =
-            DailyTrigger::new(sched, wall, base()).with_report(recording_handle(&recorder));
+        let trigger = DailyTrigger::new(sched, wall, base()).with_report(recorder.handle("svc"));
         trigger.drive(
             &CountingRunner::new(),
             &FakeClock::new([Tick::Interrupted]),
             &StopToken::new(),
         );
-        assert_eq!(recorder.reports(), vec![Some(Duration::from_secs(16_260))]);
+        assert_eq!(
+            recorder.next_fires(),
+            vec![Some(Duration::from_secs(16_260))]
+        );
     }
 
     #[test]
@@ -1444,7 +1401,7 @@ mod tests {
         // reports `ZERO`. Each fired beat first clears the countdown (`None`) while the
         // poll/claim runs, before the loop head re-reports fresh. Same `[true, false]`
         // script as the cadence test, read back as reported countdowns rather than waits.
-        let recorder = Arc::new(NextFireRecorder::default());
+        let recorder = next_fire_recorder();
         let gate = FireGate::new();
         let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
@@ -1455,12 +1412,12 @@ mod tests {
             &clock,
             &stop,
             &interval,
-            &recording_handle(&recorder),
+            &recorder.handle("svc"),
             || did.pop_front().unwrap_or(false),
         );
         // interval → (fire) None → ZERO (worked) → (fire) None → interval (idle, pre-stop).
         assert_eq!(
-            recorder.reports(),
+            recorder.next_fires(),
             vec![
                 Some(Duration::from_secs(180)),
                 None,
@@ -1478,7 +1435,7 @@ mod tests {
         // the poll/claim, then re-arms fresh at the next loop head. A pre-`request()`ed
         // gate wakes the first `UntilStop` beat as a `Fired`, the tick polls empty
         // (`false`), and the second beat sees the stop.
-        let recorder = Arc::new(NextFireRecorder::default());
+        let recorder = next_fire_recorder();
         let gate = FireGate::new();
         gate.request(); // operator pressed `t` before the loop parks
         let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
@@ -1489,13 +1446,13 @@ mod tests {
             &clock,
             &stop,
             &interval,
-            &recording_handle(&recorder),
+            &recorder.handle("svc"),
             || false, // empty poll: the claimed unit did no work
         );
         // Some(interval) → (forced fire) None → Some(interval): the `[t]` beat's blank
         // sits between the two loop-head reports, and the empty poll re-arms fresh.
         assert_eq!(
-            recorder.reports(),
+            recorder.next_fires(),
             vec![
                 Some(Duration::from_secs(180)),
                 None,
@@ -1584,8 +1541,8 @@ mod tests {
         let observed: Vec<(&str, usize, Vec<Option<Duration>>)> = {
             let mut rows = Vec::new();
             for (kind, _) in wall_clock_triggers(&ReportHandle::noop()) {
-                let recorder = Arc::new(NextFireRecorder::default());
-                let trigger = wall_clock_triggers(&recording_handle(&recorder))
+                let recorder = next_fire_recorder();
+                let trigger = wall_clock_triggers(&recorder.handle("svc"))
                     .into_iter()
                     .find(|(k, _)| *k == kind)
                     .map(|(_, t)| t)
@@ -1597,7 +1554,7 @@ mod tests {
                     &FakeClock::new([Tick::Interrupted, Tick::Interrupted]),
                     &StopToken::new(),
                 );
-                rows.push((kind, runner.runs(), recorder.reports()));
+                rows.push((kind, runner.runs(), recorder.next_fires()));
             }
             rows
         };

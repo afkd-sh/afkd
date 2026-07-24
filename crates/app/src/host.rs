@@ -2213,20 +2213,9 @@ mod tests {
     use crate::parity::STOPPED_ORPHAN;
     use afkd_engine::control::{control_channel, ControlRequest};
     use afkd_engine::report::NoopReporter;
+    use afkd_engine::testutil::RecordingSink;
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
-
-    /// A recording inner [`LogSink`], standing in for the daemon's per-service console
-    /// `StdioSink`: it lets a test prove the base sink is preserved byte-for-byte under
-    /// the broadcast wrapper (§3/§5), without touching the real console.
-    #[derive(Default)]
-    struct RecordingSink(Mutex<Vec<(EngineLogStream, Vec<u8>)>>);
-
-    impl LogSink for RecordingSink {
-        fn write_line(&self, stream: EngineLogStream, line: &[u8]) {
-            self.0.lock().unwrap().push((stream, line.to_vec()));
-        }
-    }
 
     /// A started host in a fresh tempdir, seeded with `seed`. Returns the host, its
     /// socket path, the control receiver client commands land on, and the tempdir
@@ -5156,6 +5145,11 @@ mod tests {
     fn reporter_forwards_to_the_inner_reporter() {
         // The broadcaster must forward to the daemon's base reporter too, so the
         // `HeadlessReporter`'s status/running-set/restart-latch path is preserved.
+        //
+        // Local rather than `engine::testutil::RecordingReporter`: this asserts
+        // `ok:web:9`, i.e. the forwarded `elapsed` **payload**, which the shared recorder
+        // deliberately drops. The subject here is that the wrapper forwards arguments
+        // intact, so a double that discards one cannot make it.
         #[derive(Default)]
         struct Recorder {
             events: Mutex<Vec<String>>,
@@ -5211,7 +5205,7 @@ mod tests {
     fn log_sink(service: &str, host: &SocketHost) -> BroadcastLogSink {
         BroadcastLogSink {
             service: service.to_string(),
-            inner: Arc::new(RecordingSink::default()),
+            inner: RecordingSink::shared(),
             shared: Arc::clone(&host.shared),
         }
     }
@@ -5285,7 +5279,7 @@ mod tests {
         use afkd_system::pump_to_sink;
 
         let (host, path, _rx, _dir) = started(&["web"]);
-        let base = Arc::new(RecordingSink::default());
+        let base = RecordingSink::shared();
         let sink = BroadcastLogSink {
             service: "web".into(),
             inner: Arc::clone(&base) as Arc<dyn LogSink>,
@@ -5317,7 +5311,7 @@ mod tests {
         // The base (the file-only branch) recorded the line byte-for-byte, node-blind — the
         // preserved ADR-0059 journal/file guarantee.
         assert_eq!(
-            base.0.lock().unwrap()[0].1,
+            base.lines()[0].1,
             b"[web] [cargo] webhook::tests::probe panicked\n".to_vec()
         );
         drop(host);
@@ -5329,7 +5323,7 @@ mod tests {
         // headless console output is unchanged by the broadcast wrapper. That this lives
         // in the app-layer `host` module (not the engine) is the structural proof for §5.
         let (host, _path, _rx, _dir) = started(&["web"]);
-        let rec = Arc::new(RecordingSink::default());
+        let rec = RecordingSink::shared();
         let sink = BroadcastLogSink {
             service: "web".into(),
             inner: Arc::clone(&rec) as Arc<dyn LogSink>,
@@ -5337,7 +5331,7 @@ mod tests {
         };
         sink.write_line(EngineLogStream::Stderr, b"[web] raw bytes\n");
         assert_eq!(
-            *rec.0.lock().unwrap(),
+            rec.lines(),
             vec![(EngineLogStream::Stderr, b"[web] raw bytes\n".to_vec())],
             "the base sink sees the exact bytes, unframed"
         );
@@ -5372,7 +5366,7 @@ mod tests {
         // the non-blocking write returns promptly (never back-pressured).
         let log = BroadcastLogSink {
             service: "web".into(),
-            inner: Arc::new(RecordingSink::default()),
+            inner: RecordingSink::shared(),
             shared: Arc::clone(&shared),
         };
         log.write_line(EngineLogStream::Stdout, b"[web] flood\n");

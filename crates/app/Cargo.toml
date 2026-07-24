@@ -28,5 +28,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+afkd-engine = { workspace = true, features = ["testutil"] }
 tempfile = "3"
 proptest = "1"

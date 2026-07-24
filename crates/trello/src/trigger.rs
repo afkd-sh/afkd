@@ -1488,9 +1488,9 @@ mod tests {
     use super::*;
     use crate::board::{Action, MockBoard, SELF_ID};
     use crate::settings::ListPosition;
-    use std::collections::VecDeque;
+    use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use std::sync::{Arc, Mutex};
-    use std::time::{Instant, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
 
     /// Lock a mutex, recovering the guard if a previous holder panicked (the
@@ -1498,106 +1498,6 @@ mod tests {
     /// invariant). The doubles below serialize their state behind this.
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         m.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    // --- Test doubles (the engine's are private to its crate). ---
-
-    /// A clock returning scripted wait outcomes; defaults to `Interrupted` once
-    /// exhausted so a `drive` loop always terminates.
-    struct StepClock {
-        ticks: Mutex<VecDeque<WaitOutcome>>,
-        /// Every duration handed to `wait`, in call order — the seam the jitter
-        /// test reads back to check a range `poll_interval` re-samples per poll.
-        waits: Mutex<Vec<Duration>>,
-    }
-    impl StepClock {
-        fn new(ticks: impl IntoIterator<Item = WaitOutcome>) -> Self {
-            Self {
-                ticks: Mutex::new(ticks.into_iter().collect()),
-                waits: Mutex::new(Vec::new()),
-            }
-        }
-        fn waits(&self) -> Vec<Duration> {
-            lock(&self.waits).clone()
-        }
-    }
-    impl Clock for StepClock {
-        fn now(&self) -> Instant {
-            Instant::now()
-        }
-        fn wait(&self, dur: Duration, _stop: &StopToken) -> WaitOutcome {
-            lock(&self.waits).push(dur);
-            lock(&self.ticks)
-                .pop_front()
-                .unwrap_or(WaitOutcome::Interrupted)
-        }
-    }
-
-    /// A [`StepsRunner`] replaying scripted signals and recording each base.
-    struct ScriptRunner {
-        signals: Mutex<VecDeque<Signal>>,
-        seen: Mutex<Vec<RunContext>>,
-    }
-    impl ScriptRunner {
-        fn new(signals: impl IntoIterator<Item = Signal>) -> Self {
-            Self {
-                signals: Mutex::new(signals.into_iter().collect()),
-                seen: Mutex::new(Vec::new()),
-            }
-        }
-        fn seen(&self) -> Vec<RunContext> {
-            lock(&self.seen).clone()
-        }
-    }
-    impl StepsRunner for ScriptRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.seen).push(base.clone());
-            lock(&self.signals).pop_front().unwrap_or(Signal::Proceed)
-        }
-
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            // The Trello drive tests fire only `run_once`; the supervisor's
-            // lifecycle bracket (which calls `run_body`) is exercised in the engine
-            // crate, so here it suffices to mirror `run_once` for trait completeness.
-            self.run_once(base)
-        }
-    }
-
-    /// A [`StepsRunner`] that records whether the thread is inside a panic
-    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) at run time, then
-    /// panics — modelling a unit body that panics mid-run. The recorded flag lets
-    /// a test observe, race-free and on-thread, that the trigger marked the
-    /// recovery window (so an interactive front-end's global panic hook stands
-    /// down instead of tearing the live terminal down).
-    struct PanicRunner {
-        recovering_at_run: Arc<std::sync::atomic::AtomicBool>,
-    }
-    impl StepsRunner for PanicRunner {
-        fn run_once(&self, _base: &RunContext) -> Signal {
-            self.recovering_at_run.store(
-                afkd_engine::recover::recovering(),
-                std::sync::atomic::Ordering::SeqCst,
-            );
-            panic!("unit body blew up");
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-    }
-
-    /// A runner that returns crafted [`RunFacts`] from `run_once_facts` — the value the
-    /// drive loop threads to the terminal lifecycle dispatch.
-    struct FactsRunner(RunFacts);
-    impl StepsRunner for FactsRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            self.run_once_facts(base).outcome
-        }
-        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
-            self.run_once(base)
-        }
-        fn run_once_facts(&self, _base: &RunContext) -> RunFacts {
-            self.0.clone()
-        }
     }
 
     fn move_to(list: &str) -> LifecycleAction {
@@ -2484,7 +2384,7 @@ mod tests {
         let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
@@ -2523,7 +2423,7 @@ mod tests {
         let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
         seed_two_cards_second_is_ours(&h.board);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card2");
@@ -2539,7 +2439,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let claimed = h
             .trigger
@@ -2558,7 +2458,7 @@ mod tests {
         let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_two_cards_second_is_ours(&h.board);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -2574,7 +2474,7 @@ mod tests {
         let h = Harness::new(gated_cfg(MemberRef::SelfMember), "me");
         seed_two_cards_second_is_ours(&h.board);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed; 3]);
+        let clock = FakeClock::interrupting([Tick::Elapsed; 3]);
         let stop = StopToken::new();
 
         for _ in 0..3 {
@@ -2592,7 +2492,7 @@ mod tests {
         let h = DiagHarness::new(gated_cfg(MemberRef::Username("ghost".into())), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed; 2]);
+        let clock = FakeClock::interrupting([Tick::Elapsed; 2]);
         let stop = StopToken::new();
 
         assert!(h.trigger.poll(&clock, &stop).is_none());
@@ -2621,9 +2521,9 @@ mod tests {
         let runner = ScriptRunner::new([]);
         // Enough elapsed cycles that all-equal draws are effectively impossible,
         // then an interrupt ends the loop.
-        let mut ticks: Vec<WaitOutcome> = vec![WaitOutcome::Elapsed; 16];
-        ticks.push(WaitOutcome::Interrupted);
-        let clock = StepClock::new(ticks);
+        let mut ticks: Vec<Tick> = vec![Tick::Elapsed; 16];
+        ticks.push(Tick::Interrupted);
+        let clock = FakeClock::interrupting(ticks);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -2655,11 +2555,7 @@ mod tests {
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         // poll (Elapsed) → settle (Elapsed) → claim + clean run → ZERO re-poll (Interrupted).
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -2687,11 +2583,7 @@ mod tests {
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
         // poll (Elapsed) → settle (Elapsed) → claim + exhausted run → interval (Interrupted).
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -2799,11 +2691,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         h.trigger.drive(&runner, &clock, &StopToken::new());
 
         // The claim id is the posted claim comment's id (`c1000` at this clock).
@@ -2822,11 +2710,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         h.trigger.drive(&runner, &clock, &StopToken::new());
 
         assert_eq!(
@@ -2843,14 +2727,8 @@ mod tests {
         let h = JournalHarness::new(cfg(1, vec![], vec![], vec![]), "me", MockJournal::empty());
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let runner = PanicRunner {
-            recovering_at_run: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let runner = ScriptRunner::panicking("unit body blew up");
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         h.trigger.drive(&runner, &clock, &StopToken::new());
 
         assert_eq!(
@@ -2927,11 +2805,11 @@ mod tests {
             .seed_comment("card1", "claim1", &claim_text("me"), 500);
         let runner = ScriptRunner::new([]);
         // Several idle poll ticks, then the loop-ending interrupt.
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
+        let clock = FakeClock::interrupting([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
         ]);
         h.trigger.drive(&runner, &clock, &StopToken::new());
 
@@ -3000,7 +2878,7 @@ mod tests {
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");
         h.board.seed_card_label("card2", "Redo");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card2");
@@ -3017,7 +2895,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let claimed = h
             .trigger
@@ -3046,7 +2924,7 @@ mod tests {
         h.board.seed_card_member("both", SELF_ID);
         h.board.seed_card_label("both", "Redo");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "both");
@@ -3069,7 +2947,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.seed_card_label("card1", "Redo");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3109,7 +2987,7 @@ mod tests {
         h.board.seed_card_label("card1", "Hold");
         h.board.add_card("Up for Grabs", "card2", "Second", "Body");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card2");
@@ -3130,7 +3008,7 @@ mod tests {
         h.board.add_card("Up for Grabs", "redo-only", "R", "Body");
         h.board.seed_card_label("redo-only", "Redo");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "redo-only");
@@ -3150,7 +3028,7 @@ mod tests {
         h.board.seed_card_label("wip", "WIP");
         h.board.add_card("Up for Grabs", "clean", "C", "Body");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "clean");
@@ -3190,7 +3068,7 @@ mod tests {
         h.board.seed_card_created_at("card1", None);
         h.board.seed_card_created_action("card1", SystemTime::now());
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle wait
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3211,7 +3089,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.seed_card_created_at("card1", born_ago(60));
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // only the firing poll waits
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // only the firing poll waits
 
         let claimed = h
             .trigger
@@ -3244,7 +3122,7 @@ mod tests {
         h.board
             .seed_card_created_at("card1", Some(SystemTime::now() + Duration::from_secs(3600)));
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         assert!(h
             .trigger
@@ -3266,7 +3144,7 @@ mod tests {
         h.board.seed_card_created_at("fresh", born_ago(5));
         h.board.seed_card_created_at("settled", born_ago(3600));
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "settled");
@@ -3303,7 +3181,7 @@ mod tests {
         h.board
             .seed_comment_by("card1", "h1", "one more thing", "human", now_secs - 2);
         h.board.set_clock(now_secs);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3340,7 +3218,7 @@ mod tests {
             }
         }
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "eligible");
@@ -3368,7 +3246,7 @@ mod tests {
         h.board.seed_card_created_at("card1", born_ago(60));
         h.board.set_clock(1000);
         h.board.fail("read comments");
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let claimed = h
             .trigger
@@ -3389,7 +3267,7 @@ mod tests {
             h.board
                 .seed_card_created_action("card1", SystemTime::now() - Duration::from_secs(age));
             h.board.set_clock(1000);
-            let clock = StepClock::new([WaitOutcome::Elapsed]);
+            let clock = FakeClock::interrupting([Tick::Elapsed]);
 
             let picked = h
                 .trigger
@@ -3410,7 +3288,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.seed_card_created_at("card1", None);
         h.board.fail("read card created");
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         let Err(err) = h.trigger.try_claim_next(&clock, &stop) else {
@@ -3444,7 +3322,7 @@ mod tests {
         h.board
             .seed_comment_by("card1", "h1", "please groom this", "human", 100);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3468,7 +3346,7 @@ mod tests {
         );
         h.board.set_clock(1000);
         // Only the firing poll reaches the settle wait; a skipped poll returns before it.
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         assert!(h.trigger.poll(&clock, &stop).is_none(), "quiet poll 1");
@@ -3492,7 +3370,7 @@ mod tests {
         h.board
             .seed_comment_by("card1", "h2", "point two", "human", 200);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claims once");
@@ -3530,7 +3408,7 @@ mod tests {
             h.board.set_clock(1000);
             h
         };
-        let clock = || StepClock::new([WaitOutcome::Elapsed]);
+        let clock = || FakeClock::interrupting([Tick::Elapsed]);
 
         // bob alone: disallowed author ⇒ no claim.
         let bob = harness();
@@ -3580,7 +3458,7 @@ mod tests {
         let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3596,7 +3474,7 @@ mod tests {
         h.board.seed_board_member("alice", "ma");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3616,7 +3494,7 @@ mod tests {
         h.board
             .seed_comment_by("card1", "b1", "bob says", "mb", 100);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3634,7 +3512,7 @@ mod tests {
         h.board
             .seed_comment_by("card1", "self1", "a bare self comment", SELF_ID, 200);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         assert!(
             h.trigger.poll(&clock, &StopToken::new()).is_none(),
@@ -3650,7 +3528,7 @@ mod tests {
         let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
         assert_eq!(unit.card.id, "card1");
@@ -3695,7 +3573,9 @@ mod tests {
 
     /// A [`StepsRunner`] that posts, during the run, a self-authored (unmarked)
     /// reply AND a human straggler comment — the shape the backstop diff must read
-    /// as "afkd spoke" (its own reply) without being fooled by the straggler.
+    /// as "afkd spoke" (its own reply) without being fooled by the straggler. Local
+    /// rather than the shared `ScriptRunner` because it mutates the board mid-fire;
+    /// the shared runner records and returns, and is kept that way on purpose.
     struct PostingRunner {
         board: Arc<MockBoard>,
         card: String,
@@ -3776,7 +3656,7 @@ mod tests {
         let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Interrupted]); // the settle wait is cut short
+        let clock = FakeClock::interrupting([Tick::Interrupted]); // the settle wait is cut short
         let stop = StopToken::new();
 
         assert!(
@@ -3803,11 +3683,11 @@ mod tests {
         // *elapses* (not Interrupted) so we reach and judge the claim, but the token is
         // really stopped — so the win is abandoned before `on_claim`: the claim comment is
         // deleted, the poll claims nothing, and no Move runs. This exercises the new
-        // `stop.is_stopped()` guard, not the `WaitOutcome::Interrupted` settle branch.
+        // `stop.is_stopped()` guard, not the `Tick::Interrupted` settle branch.
         let h = Harness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]); // the settle elapses; we judge the claim
+        let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle elapses; we judge the claim
         let stop = StopToken::new();
         stop.stop(); // but a stop was observed after the win
 
@@ -3836,7 +3716,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         h.board.fail("delete comment");
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
         stop.stop();
 
@@ -3859,7 +3739,7 @@ mod tests {
         h.board
             .seed_comment("card1", "h1", "please also fix the typo", 500);
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
@@ -3883,7 +3763,7 @@ mod tests {
         h.board
             .seed_comment("card1", "rival1", &claim_text("rival"), 500);
         h.board.set_clock(1000); // our claim posts later than the rival's
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         assert!(h.trigger.poll(&clock, &stop).is_none());
@@ -3904,7 +3784,7 @@ mod tests {
         h.board
             .seed_comment("card1", "rival1", &claim_text("rival"), 10);
         h.board.set_clock(10 + 7200); // 2h later: rival aged out
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         assert!(h.trigger.poll(&clock, &stop).is_some());
@@ -3922,7 +3802,7 @@ mod tests {
         h.board.add_list("In Progress");
         h.board.add_card("In Progress", "card1", "T", "B");
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         // Nothing to claim from the source list, so the poll yields no unit and
@@ -4113,7 +3993,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board
             .seed_comment("card1", "myclaim", &claim_text("me"), 1);
-        let runner = FactsRunner(RunFacts {
+        let runner = ScriptRunner::with_facts(RunFacts {
             outcome: Signal::Proceed,
             duration: std::time::Duration::from_secs(5),
             cost: 1.5,
@@ -4403,7 +4283,7 @@ mod tests {
         // Compilation proves `apply_actions` receives them; this asserts they arrive
         // unmangled at that boundary.
         let h = Harness::new(cfg(2, vec![], vec![], vec![]), "me");
-        let runner = FactsRunner(RunFacts {
+        let runner = ScriptRunner::with_facts(RunFacts {
             outcome: Signal::Proceed,
             duration: std::time::Duration::from_millis(0),
             cost: 0.42,
@@ -4569,7 +4449,7 @@ mod tests {
             500,
         );
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed");
@@ -4618,7 +4498,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         h.board.fail("list cards");
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
         // No panic, no card.
         assert!(h.trigger.poll(&clock, &stop).is_none());
@@ -4629,44 +4509,12 @@ mod tests {
 
     // --- The trigger's own diagnostics route to the sink + status signal -------
 
-    /// A capturing [`LogSink`] double recording every `(stream, line)` it sees —
-    /// stands in for the tui crate's `ChannelLogSink` (the interactive scrollback).
-    struct CaptureSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
-    impl LogSink for CaptureSink {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            lock(&self.0).push((stream, line.to_vec()));
-        }
-    }
-
-    /// A recording [`Reporter`](afkd_engine::report::Reporter) double tagging each
-    /// forwarded event, so a test can assert a `service_error` fired (and no
-    /// `fire_failed` did — a swallowed trigger diagnostic is not a fire).
-    struct RecordingReporter(Mutex<Vec<String>>);
-    impl afkd_engine::report::Reporter for RecordingReporter {
-        fn service_armed(&self, _: &str) {}
-        fn service_paused(&self, _: &str, _: bool) {}
-        fn service_stopping(&self, _: &str) {}
-        fn fire_started(&self, _: &str) {}
-        fn step_entered(&self, _: &str, _: &str) {}
-        fn fire_ok(&self, _: &str, _: std::time::Duration) {}
-        fn fire_failed(&self, s: &str, r: &str, _: std::time::Duration) {
-            lock(&self.0).push(format!("fire_failed:{s}:{r}"));
-        }
-        fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
-        fn service_error(&self, s: &str, r: &str) {
-            lock(&self.0).push(format!("service_error:{s}:{r}"));
-        }
-        fn service_crashed(&self, s: &str, r: &str) {
-            lock(&self.0).push(format!("crashed:{s}:{r}"));
-        }
-    }
-
     /// A trigger whose own diagnostics route into a fresh capture sink + recorder,
     /// over a shared [`MockBoard`] — the seam-test analogue of [`Harness`].
     struct DiagHarness {
         _tmp: TempDir,
         board: Arc<MockBoard>,
-        capture: Arc<CaptureSink>,
+        capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
         trigger: TrelloTrigger,
     }
@@ -4674,8 +4522,8 @@ mod tests {
         fn new(cfg: BoardConfig, owner: &str) -> Self {
             let tmp = TempDir::new().unwrap();
             let board = Arc::new(MockBoard::new());
-            let capture = Arc::new(CaptureSink(Mutex::new(Vec::new())));
-            let recorder = Arc::new(RecordingReporter(Mutex::new(Vec::new())));
+            let capture = RecordingSink::shared();
+            let recorder = RecordingReporter::shared();
             let trigger = TrelloTrigger::new(
                 Box::new(Arc::clone(&board)),
                 &cfg,
@@ -4684,10 +4532,7 @@ mod tests {
                 owner,
             )
             .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
-            .with_report(ReportHandle::new(
-                Arc::clone(&recorder) as Arc<dyn afkd_engine::report::Reporter>,
-                "svc",
-            ));
+            .with_report(recorder.handle("svc"));
             Self {
                 _tmp: tmp,
                 board,
@@ -4697,13 +4542,10 @@ mod tests {
             }
         }
         fn captured(&self) -> Vec<(LogStream, String)> {
-            lock(&self.capture.0)
-                .iter()
-                .map(|(s, l)| (*s, String::from_utf8_lossy(l).into_owned()))
-                .collect()
+            self.capture.stream_texts()
         }
         fn events(&self) -> Vec<String> {
-            lock(&self.recorder.0).clone()
+            self.recorder.snapshot()
         }
     }
 
@@ -4738,7 +4580,7 @@ mod tests {
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
         h.board.fail("list cards");
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         assert!(h.trigger.poll(&clock, &stop).is_none());
@@ -5043,7 +4885,7 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1"); // title "Title"
         h.board.set_clock(1000);
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.poll(&clock, &stop).expect("claimed");
@@ -5104,7 +4946,7 @@ mod tests {
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
@@ -5139,7 +4981,7 @@ mod tests {
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
@@ -5158,7 +5000,7 @@ mod tests {
         seed_second_source_card(&h.board, "card2");
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
@@ -5193,11 +5035,8 @@ mod tests {
         let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
         h.board.set_clock(1000);
-        let recovering_at_run = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let runner = PanicRunner {
-            recovering_at_run: recovering_at_run.clone(),
-        };
-        let clock = StepClock::new([WaitOutcome::Elapsed]);
+        let runner = ScriptRunner::panicking("unit body blew up");
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
         let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
@@ -5205,7 +5044,7 @@ mod tests {
         h.trigger.run_unit(&runner, &stop, &unit);
 
         assert!(
-            recovering_at_run.load(std::sync::atomic::Ordering::SeqCst),
+            runner.recovering_at_run(),
             "the unit body must run inside a RecoveryScope so the panic hook stands down"
         );
         // And the swallowed panic still surfaces as a service_error.
@@ -5257,7 +5096,7 @@ mod tests {
         h.board.fail("resolve list");
         let runner = ScriptRunner::new([]);
         // poll (Elapsed, swallowed error), then a stop ends the loop.
-        let clock = StepClock::new([WaitOutcome::Elapsed, WaitOutcome::Interrupted]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
         h.trigger.drive(&runner, &clock, &stop);
         // Reaching here means the loop continued past the error and drained.
@@ -5299,11 +5138,7 @@ mod tests {
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         // poll (Elapsed) -> claim -> settle (Elapsed) -> run; next poll Interrupt.
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -5342,11 +5177,7 @@ mod tests {
         h.board.set_clock(1000);
         let runner = ScriptRunner::new([Signal::Proceed]);
         // forced poll (Interrupted+pending fire) -> settle (Elapsed) -> run; next poll Interrupt.
-        let clock = StepClock::new([
-            WaitOutcome::Interrupted,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
-        ]);
+        let clock = FakeClock::interrupting([Tick::Interrupted, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
 
         h.trigger.fire(); // operator pressed `t`
@@ -5382,12 +5213,12 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
         // Two full poll+claim cycles (each consumes a poll-interval tick then a
         // settle tick), then a stop.
-        let clock = StepClock::new([
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Elapsed,
-            WaitOutcome::Interrupted,
+        let clock = FakeClock::interrupting([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Interrupted,
         ]);
         let stop = StopToken::new();
 
