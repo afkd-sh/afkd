@@ -1,7 +1,8 @@
 //! The real [`WallClock`] adapter: civil time over the OS clock and an IANA tz
 //! database (ADR-0016 §5/§7).
 //!
-//! This is the **only** place in the system that names a timezone library. The
+//! This and [`logclock`](crate::logclock) are the **only two** places in the system
+//! that name a timezone library. The
 //! engine defines the [`WallClock`] port and the `daily`/`hourly` schedule
 //! arithmetic; this adapter answers the one question the engine cannot — "what civil
 //! date-time is it in IANA zone `tz`?" — by reading the real clock

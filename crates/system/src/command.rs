@@ -18,7 +18,7 @@ use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 pub struct ShellCommandRunner {
     process_groups: Arc<ChildProcessGroups>,
     /// The `[service-name]` label stamped on every line this service's commands
-    /// emit (ADR — self-identifying console output). Built once by the wiring from
+    /// emit, so console output identifies itself. Built once by the wiring from
     /// the service name and held here as plain data; the streaming drain prepends
     /// it to each stdout/stderr line.
     prefix: LinePrefix,
@@ -221,10 +221,10 @@ impl CommandRunner for ShellCommandRunner {
         // works as written. The chokepoint builds the `Command` from this spec
         // (mechanism (b)) so a confinement launcher can prefix it without losing
         // the working dir / extra env configured here. Stdout/stderr are piped and
-        // streamed line-by-line through `pump_prefixed`, stamping this service's
-        // `[name]` label on every line so concurrent services' output is
-        // attributable; stdin stays inherited, so the only change from the old
-        // inherited-stdio path is how output is presented.
+        // streamed line-by-line through `pump_to_sink` into this runner's `LogSink`,
+        // stamping this service's `[name]` label on every line so concurrent
+        // services' output is attributable; stdin stays inherited, so the only
+        // change from the old inherited-stdio path is how output is presented.
         // Inside a worktree body the run carries the copy's backing store (ADR-0015
         // §5/§6): grant its dirs read-write so a `run_cmd` git `add`/`commit` can reach
         // the store, with the adapter's read-only carve-outs forced back to read-only.
@@ -521,11 +521,6 @@ mod tests {
         ]))])
     }
 
-    /// ADR-0015 §5/§6: a `run_cmd` inside a worktree body carries the copy's
-    /// backing store on its context; the command runner must fold it into the
-    /// spawn's structural dirs so the chokepoint grants the store read-write and the
-    /// carve-outs read-only. We record the composed `ResolvedPolicy.fs` and assert
-    /// `.git` is read-write while `.git/hooks` + `.git/config` are read-only.
     /// A minimal capturing sink: every prefixed line lands in a shared `Vec` so a
     /// test can assert the runner routed output through it instead of the console.
     struct CapturingSink(Arc<Mutex<Vec<(LogStream, String)>>>);
@@ -945,6 +940,11 @@ mod tests {
         );
     }
 
+    /// ADR-0015 §5/§6: a `run_cmd` inside a worktree body carries the copy's
+    /// backing store on its context; the command runner must fold it into the
+    /// spawn's structural dirs so the chokepoint grants the store read-write and the
+    /// carve-outs read-only. We record the composed `ResolvedPolicy.fs` and assert
+    /// `.git` is read-write while `.git/hooks` + `.git/config` are read-only.
     #[test]
     fn run_cmd_grants_the_backing_store_with_read_only_carveouts() {
         use afkd_engine::worktree::BackingStore;

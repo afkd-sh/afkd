@@ -74,8 +74,8 @@ impl ClaudeWorker {
 /// A real success envelope looks like
 /// `{"type":"result","subtype":"success","is_error":false,"result":...,
 /// "num_turns":...,"terminal_reason":"completed"}`. The exact turn-limit subtype
-/// string is pinned by a live run; until then it is matched by a
-/// `max`/`turn` prefix probe.
+/// string is pinned by a live run; until then it is matched by a lower-cased
+/// containment test over `max_turns`/`max-turns`/`maxturns`.
 pub fn classify(stdout: &str) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {

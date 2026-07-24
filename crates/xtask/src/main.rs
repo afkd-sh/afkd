@@ -88,8 +88,10 @@ fn usage() -> &'static str {
 /// 1. Runs `cargo build --release --bin afkd`, inheriting stdout/stderr so
 ///    the build output streams live. A non-success exit aborts the install.
 /// 2. Locates the freshly built binary at `<target-dir>/release/afkd`.
-/// 3. Copies it to `~/.local/bin/afkd`, creating the directory if needed,
-///    overwriting any existing copy, and setting the executable bit (`0o755`).
+/// 3. Installs it at `~/.local/bin/afkd`, creating the directory if needed, by
+///    writing a sibling temp file and **atomically renaming** it over any existing
+///    copy (ADR-0049 §7 — see the rationale inline in [`install_core`]), with the
+///    executable bit set (`0o755`).
 /// 4. Prints a `source -> dest` confirmation, and warns (best-effort) if
 ///    `~/.local/bin` is not on `$PATH`.
 ///

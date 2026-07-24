@@ -28,8 +28,8 @@
 //! - [`worktree::GitWorktrees`] — [`afkd_engine::worktree::Worktrees`].
 //! - [`clock::SystemClock`] — [`afkd_engine::clock::Clock`].
 //! - [`wallclock::SystemWallClock`] — [`afkd_engine::wallclock::WallClock`], civil
-//!   time over the OS clock + a bundled IANA database (the sole tz-library user;
-//!   ADR-0016 §5/§7).
+//!   time over the OS clock + a bundled IANA database (one of the two tz-library
+//!   users, with [`logclock::SystemLogClock`]; ADR-0016 §5/§7).
 //! - [`fswatch::SystemFsWatch`] — [`afkd_engine::fswatch::FsWatch`], a raw
 //!   filesystem-event source over the maintained `notify` crate (the sole
 //!   file-watch-library user; ADR-0016 §6/§7). It applies no filtering — the engine

@@ -536,25 +536,6 @@ fn is_prefix_of(prefix: &Path, path: &Path) -> bool {
     path.starts_with(prefix)
 }
 
-/// Force the structural dirs to [`FsMode::ReadWrite`] in the composed grant
-/// (ADR-0011 §4.3), then force the read-only carve-outs to [`FsMode::ReadOnly`]
-/// inside them (ADR-0015 §6).
-///
-/// The spawn's `working_dir` (if any) and each `granted_dir` are **always**
-/// read-write at every level, never narrowable by the meet. This runs **after** the
-/// meet and **overrides** whatever it produced for those paths — even if the meet
-/// made them "none" (absent).
-///
-/// The `read_only_carveouts` are subpaths of a structural read-write dir that must
-/// be **read-only** (e.g. a worktree backing store's escape-vector carve-outs,
-/// ADR-0015 §6: a confined agent must not write the dirs whose contents afkd runs
-/// **unconfined**). They are forced **after** the read-write dirs, so a carve-out
-/// inside a read-write parent ends up read-only. The composed grant is canonically
-/// sorted ancestor-before-descendant (a [`BTreeMap`] of paths), so a backend that
-/// renders binds in that order with later-bind-wins semantics produces the carve-out
-/// as a read-only island inside its read-write parent — the security property
-/// (proven by the live escape test). The carry is **generic**: this layer names no
-/// VCS path; the worktree adapter chose the carve-outs (ADR-0015 §6).
 /// Late-bind any deferred `@{run:KEY}` path in the composed `fs` map against the run's
 /// context map (ADR-0011 §4.3): a `read_only`/`read_write` path naming a context key
 /// (`@{run:scratch_dir}`, …) survives the config const pass as a literal (`Reserved`), so
@@ -595,6 +576,25 @@ fn resolve_deferred_context_paths(
     Ok(())
 }
 
+/// Force the structural dirs to [`FsMode::ReadWrite`] in the composed grant
+/// (ADR-0011 §4.3), then force the read-only carve-outs to [`FsMode::ReadOnly`]
+/// inside them (ADR-0015 §6).
+///
+/// The spawn's `working_dir` (if any) and each `granted_dir` are **always**
+/// read-write at every level, never narrowable by the meet. This runs **after** the
+/// meet and **overrides** whatever it produced for those paths — even if the meet
+/// made them "none" (absent).
+///
+/// The `read_only_carveouts` are subpaths of a structural read-write dir that must
+/// be **read-only** (e.g. a worktree backing store's escape-vector carve-outs,
+/// ADR-0015 §6: a confined agent must not write the dirs whose contents afkd runs
+/// **unconfined**). They are forced **after** the read-write dirs, so a carve-out
+/// inside a read-write parent ends up read-only. The composed grant is canonically
+/// sorted ancestor-before-descendant (a [`BTreeMap`] of paths), so a backend that
+/// renders binds in that order with later-bind-wins semantics produces the carve-out
+/// as a read-only island inside its read-write parent — the security property
+/// (proven by the live escape test). The carry is **generic**: this layer names no
+/// VCS path; the worktree adapter chose the carve-outs (ADR-0015 §6).
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     if let Some(working_dir) = &dirs.working_dir {
         fs.insert(working_dir.clone(), FsMode::ReadWrite);

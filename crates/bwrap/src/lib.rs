@@ -276,8 +276,8 @@ fn usrmerge_links(fs: &BTreeMap<PathBuf, FsMode>) -> Vec<(PathBuf, PathBuf)> {
 ///    carve-out island nested under a read-write parent), and the resolved target is
 ///    not under a volatile/private mount (`/proc`, `/dev`, `/sys`, `/run`, `/tmp`).
 ///
-/// On a merged host this yields `/bin->usr/bin`, `/lib->usr/lib`, `/lib64->usr/lib`,
-/// `/sbin->usr/bin` for a `read_only "/usr"` policy and **nothing** on a non-merged
+/// On a merged host this yields `/bin->usr/bin`, `/lib->usr/lib`, `/lib64->usr/lib64`,
+/// `/sbin->usr/sbin` for a `read_only "/usr"` policy and **nothing** on a non-merged
 /// host (where `/bin` is a real directory, failing condition 1 at the shell). No
 /// tool/distro name is hardcoded — it is driven entirely by the host's own links.
 fn usrmerge_symlink(

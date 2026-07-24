@@ -39,24 +39,27 @@ const SPAWN_ETXTBSY_BACKOFF: Duration = Duration::from_millis(10);
 /// **one place a `Command` is born** (ADR-0008 §7, mechanism (b)): callers hand
 /// it the program+args+cwd+env+this intent, and it builds + configures the
 /// `Command`, so a confinement launcher prefix can never strand a caller's
-/// stdio. Each variant names exactly one real call site's stdio so the chokepoint
+/// stdio. Each variant names its real call sites' stdio so the chokepoint
 /// reproduces it precisely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnStdio {
     /// Default (inherited) stdio: the child shares the parent's stdin/stdout/
-    /// stderr — the `run_cmd` shell path, whose output flows to the console.
+    /// stderr — the detached `run_cmd` path (ADR-0040), whose background child
+    /// nobody drains, so its output flows straight to the console.
     Inherit,
     /// Null stdin, piped stdout **and** stderr: the caller drains both pipes off
     /// the returned [`Child`] — the worker launch (capturing the JSON envelope +
-    /// diagnostic stderr) and the worktree `git` path (capturing git's stderr).
+    /// diagnostic stderr), the worktree `git` path (capturing git's stderr), and
+    /// the readiness probe (capturing the probed program's version output).
     /// Stdin is `/dev/null` so an unattended child never blocks reading input.
     PipedCapture,
     /// Piped stdout **and** stderr with stdin left **inherited** — the `run_cmd`
     /// shell path's streaming-prefix wiring (see
     /// [`crate::command::ShellCommandRunner`]). The caller streams each pipe
-    /// line-by-line through [`crate::prefix::pump_prefixed`] to the real
-    /// stdout/stderr, stamping a `[service]` label on every line. Unlike
-    /// [`SpawnStdio::PipedCapture`] the stream is consumed incrementally (not
+    /// line-by-line through [`crate::prefix::pump_to_sink`] into the run's
+    /// [`LogSink`](afkd_engine::log::LogSink), stamping a `[service]` label on
+    /// every line. Unlike [`SpawnStdio::PipedCapture`] the stream is consumed
+    /// incrementally (not
     /// buffered to exit) and stdin is untouched, so the only change versus
     /// [`SpawnStdio::Inherit`] is how stdout/stderr are presented.
     PipedStreaming,

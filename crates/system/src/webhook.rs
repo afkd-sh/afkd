@@ -300,8 +300,9 @@ fn accept_loop(server: Server, routes: &Routes, stop: &AtomicBool) {
 
 /// Authenticate one request and respond. A `POST`/`GET` to `/hook/<id>` whose `<id>`
 /// constant-time matches a registered id rings that doorbell and answers `200`; every
-/// other request — wrong method, malformed path, oversize body, or an unknown id — gets
-/// a uniform `404` (so the endpoint is not an id-existence oracle). The body is never read.
+/// other request — wrong method, malformed path, or an unknown id — gets a uniform `404`
+/// (so the endpoint is not an id-existence oracle); an oversize body is rejected `413`
+/// before dispatch (see [`MAX_BODY`]). The body is never read.
 fn handle_request(request: Request, routes: &Routes) {
     // Reject an oversize body before dispatch so a large/slow upload cannot tie up the
     // single accept thread. The body itself is ignored (doorbell only).

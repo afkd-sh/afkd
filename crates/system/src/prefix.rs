@@ -5,10 +5,11 @@
 //!
 //! This is the layer that already multiplexes per-service output (the command
 //! runner), so the *policy* (label rendering + alignment) and the *streaming
-//! effect* ([`pump_prefixed`]) live here rather than in the pure engine. The
-//! service name flows in as plain adapter data — a [`LinePrefix`] held by the
-//! [`crate::command::ShellCommandRunner`], built once at construction — with no
-//! new config DSL surface and no new field on the engine's `RunContext`.
+//! effect* ([`pump_to_sink`], draining a child pipe into the run's [`LogSink`],
+//! ADR-0027) live here rather than in the pure engine. The service name flows in
+//! as plain adapter data — a [`LinePrefix`] held by the
+//! [`crate::command::ShellCommandRunner`], built once at construction — with no new
+//! config DSL surface and no new field on the engine's `RunContext`.
 
 use std::io::{self, BufRead, Write};
 
@@ -66,7 +67,8 @@ impl LinePrefix {
         }
     }
 
-    /// The rendered prefix bytes, prepended to each line by [`pump_prefixed`].
+    /// The rendered prefix bytes, prepended to each line by [`pump_to_sink`] (the
+    /// streamed child output) and [`emit_line`] (the runner's own narration).
     pub fn as_bytes(&self) -> &[u8] {
         self.rendered.as_bytes()
     }

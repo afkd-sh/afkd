@@ -30,7 +30,7 @@ const WORKTREE_DIR: &str = ".afkd/worktrees";
 // pointing at the per-worktree gitdir; the shared **commondir** holds the store git
 // writes on `add`/`commit` (`objects`, `refs`, `logs`, …). Granting the commondir
 // read-write covers all of those *and* the per-worktree gitdir (which lives under
-// it). Within that read-write store these two subdirs/files are carved **read-only**
+// it). Within that read-write store these three subdirs/files are carved **read-only**
 // to close the sandbox-escape vector: a confined agent that could plant a hook or
 // set `core.hooksPath`/`filter.*`/`core.fsmonitor` would get code execution in the
 // **unconfined** git afkd runs around the repo (e.g. `git worktree remove`).

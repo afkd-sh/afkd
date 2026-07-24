@@ -8,7 +8,7 @@
 //! How the per-run scratch directory is chosen depends on the trigger (its
 //! [`ScratchPolicy`]):
 //! - [`ScratchPolicy::PerRunSubdir`] (the keyless triggers — interval/daily/hourly/
-//!   watch/monthly and manual `t`): the base scratch is a shared *root*, so each fire
+//!   fswatch/monthly and manual `t`): the base scratch is a shared *root*, so each fire
 //!   mints a fresh per-run subdirectory under it named by the [`run_name`] grammar
 //!   (ADR-0050 §5) off the runner's naming clock — created here, along with the
 //!   `run.log` it holds, teed off the per-service sink: the effects this layer adds.
@@ -62,7 +62,7 @@ const TRACE_FILE: &str = "trace.jsonl";
 pub enum ScratchPolicy {
     /// Mint a fresh per-run subdirectory under the base scratch root, naming it
     /// with the [`run_name`] grammar (ADR-0050 §5) off the runner's naming clock —
-    /// the keyless path (interval/daily/hourly/watch/monthly, and manual `t`).
+    /// the keyless path (interval/daily/hourly/fswatch/monthly, and manual `t`).
     PerRunSubdir {
         /// Whether this is the manual `t` trigger, so the name carries `-m` in the
         /// attempt slot (ADR-0050 §6a). The other keyless triggers set `false` and
@@ -174,9 +174,9 @@ pub struct ServiceRunner {
     run_log: Option<Arc<RunFileTee>>,
     /// The per-service JSONL trace sink (ADR-0068) the keyless path arms with each run's
     /// `trace.jsonl` file target, beside `run_log` and under the same gate. `Some` on the
-    /// run path (the wiring passes the same sink the service's [`TraceHandle`] forwards
-    /// to, via [`Self::with_trace_sink`]); `None` on the `validate`/`doctor` build and in
-    /// the tests that omit it.
+    /// run path (the wiring passes the same sink the service's
+    /// [`afkd_engine::trace::TraceHandle`] forwards to, via [`Self::with_trace_sink`]);
+    /// `None` on the `validate`/`doctor` build and in the tests that omit it.
     trace_sink: Option<Arc<JsonlTraceSink>>,
     /// The shared service → active-run-token registry the supervisor's Force arm reads
     /// to SIGKILL a wedged service's in-flight child group (ADR-0026). `Some` on the run
@@ -191,7 +191,7 @@ pub struct ServiceRunner {
 
 impl ServiceRunner {
     /// Build a runner for one service on the keyless [`ScratchPolicy::PerRunSubdir`]
-    /// path (interval/daily/hourly/watch/monthly; manual is set via the explicit
+    /// path (interval/daily/hourly/fswatch/monthly; manual is set via the explicit
     /// [`Self::with_scratch_policy`] at wiring).
     ///
     /// `repo` is the service's working location (the worktree base); `worker` is
@@ -373,9 +373,10 @@ impl ServiceRunner {
 
     /// Set the per-service JSONL trace sink (ADR-0068) the keyless path arms with each
     /// fire's `trace.jsonl` target, beside [`Self::with_run_log`] and under the same
-    /// gate. The run wiring passes the same sink the service's [`TraceHandle`] forwards
-    /// to (so the interpreter's node events reach the file it opens); left `None` (no
-    /// trace file) on the `validate`/`doctor` build.
+    /// gate. The run wiring passes the same sink the service's
+    /// [`afkd_engine::trace::TraceHandle`] forwards to (so the interpreter's node events
+    /// reach the file it opens); left `None` (no trace file) on the `validate`/`doctor`
+    /// build.
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
@@ -434,18 +435,18 @@ impl ServiceRunner {
                 // (ADR-0024 §2f): this arm builds a FRESH RunContext, so without
                 // this the supervisor's ReportingRunner-stamped handle would be
                 // reset to the no-op default here — silently dropping every
-                // breadcrumb for the interval/daily/hourly/watch triggers.
+                // breadcrumb for the interval/daily/hourly/fswatch triggers.
                 ctx.report = base.report.clone();
                 // Carry the run's trace observer handle forward for the SAME reason as
                 // `report` above (ADR-0068 / ADR-0050 §3): this arm mints a FRESH
                 // RunContext, so without this the ReportingRunner-stamped per-service
                 // handle is reset to the no-op default here, silently dropping every
                 // trace node — and so `trace.jsonl` is never written — for the
-                // interval/daily/hourly/watch/monthly and manual `t` triggers.
+                // interval/daily/hourly/fswatch/monthly and manual `t` triggers.
                 ctx.trace.clone_from(&base.trace);
                 // Carry the write-side control handle and the service's identity
                 // forward for the same reason (ADR-0052 §5/§6): without them a
-                // lifecycle step under an interval/daily/hourly/watch trigger would
+                // lifecycle step under an interval/daily/hourly/fswatch trigger would
                 // hold the detached `ControlHandle::noop` and an unresolvable `self`,
                 // so `afkd_stop`/`afkd_trigger`/… would silently reach nothing.
                 ctx.control = base.control.clone();
@@ -467,7 +468,7 @@ impl ServiceRunner {
         }
         // Advertise the per-run scratch dir to every child, for EVERY trigger kind
         // (ADR-0050 §5): a post-match insert reaches the `PerRunSubdir` rebuild
-        // (interval/daily/hourly/monthly/watch/manual `t`) AND the `CallerPrepared`
+        // (interval/daily/hourly/monthly/fswatch/manual `t`) AND the `CallerPrepared`
         // vendor path — the value is `ctx.scratch_dir` on both. Deliberately AFTER the
         // service-`env` loop so afkd's real scratch path is AUTHORITATIVE: a user's
         // `env { AFKD_SCRATCH_DIR "…" }` cannot repoint the agent at a directory afkd
@@ -1284,12 +1285,13 @@ mod tests {
 
     /// ADR-0068: the keyless `PerRunSubdir` path writes a `trace.jsonl` beside `run.log`
     /// inside the fire's scratch dir. A runner wired with a [`JsonlTraceSink`] and a base
-    /// context carrying a real [`TraceHandle`] over the SAME sink (mirroring what
-    /// [`ReportingRunner::stamp`] does) runs a `run_cmd` body; the fire's node tree lands
-    /// in `trace.jsonl`. This is ALSO the guard for the `context_for` trace carry-forward:
-    /// the interpreter runs on `context_for(base)` — a FRESH `RunContext` on this arm — so
-    /// the file is written only if `ctx.trace` is carried from `base.trace`. Drop that
-    /// line and the noop handle swallows every node and nothing is written.
+    /// context carrying a real [`afkd_engine::trace::TraceHandle`] over the SAME sink
+    /// (mirroring what [`ReportingRunner::stamp`] does) runs a `run_cmd` body; the fire's
+    /// node tree lands in `trace.jsonl`. This is ALSO the guard for the `context_for`
+    /// trace carry-forward: the interpreter runs on `context_for(base)` — a FRESH
+    /// `RunContext` on this arm — so the file is written only if `ctx.trace` is carried
+    /// from `base.trace`. Drop that line and the noop handle swallows every node and
+    /// nothing is written.
     #[test]
     fn keyless_run_writes_a_trace_jsonl_beside_the_run() {
         let dir = TempDir::new().unwrap();
@@ -1653,7 +1655,7 @@ mod tests {
     fn scratch_dir_exported_for_every_scratch_policy() {
         // `AFKD_SCRATCH_DIR` reaches the child for EVERY trigger kind (ADR-0050 §5),
         // set to the fire's own `scratch_dir`. Checked over all three policies: the
-        // `PerRunSubdir` arms (interval/daily/hourly/monthly/watch and the manual `t`
+        // `PerRunSubdir` arms (interval/daily/hourly/monthly/fswatch and the manual `t`
         // trigger, `RunKind::Manual`) rebuild a FRESH `RunContext`, so a pre-match
         // insert would be dropped; the `CallerPrepared` arm is the vendor path that no
         // longer sets it itself.
@@ -1824,7 +1826,7 @@ mod tests {
 
     #[test]
     fn perrunsubdir_fire_carries_the_report_handle_through_context_for() {
-        // §2f (B1): a real PerRunSubdir fire (the interval/daily/hourly/watch path)
+        // §2f (B1): a real PerRunSubdir fire (the interval/daily/hourly/fswatch path)
         // must carry the supervisor-stamped report handle THROUGH the rebuilt
         // per-run context, or every breadcrumb is a silent no-op for those
         // triggers. Stamp a recording reporter onto the base via `with_report`,
@@ -1886,7 +1888,7 @@ mod tests {
     #[test]
     fn perrunsubdir_fire_carries_the_control_handle_and_identity_through_context_for() {
         // ADR-0052 §5/§6, the exact sibling of the report-handle carry above: a real
-        // PerRunSubdir fire (the interval/daily/hourly/watch path) rebuilds its
+        // PerRunSubdir fire (the interval/daily/hourly/fswatch path) rebuilds its
         // context, so the supervisor-stamped control handle and service name must be
         // carried through it — otherwise every per-service lifecycle verb under those
         // triggers holds a detached handle and an unresolvable `self`, and reaches
@@ -1934,7 +1936,7 @@ mod tests {
         // per-service sink — the SAME field that streams child output — so it covers
         // EVERY trigger, not just the caller-prepared one. Drive a real `RunCmd`
         // through a `ServiceRunner` with a capturing sink over BOTH scratch policies
-        // (the `PerRunSubdir` arm IS the interval/daily/hourly/watch path, the one
+        // (the `PerRunSubdir` arm IS the interval/daily/hourly/fswatch path, the one
         // the `ctx.log` route drops on) and assert both lines land. This is the
         // all-trigger proof the narration is off the `ctx.log` path entirely.
         use afkd_engine::log::{LogSink, LogStream};
@@ -2004,7 +2006,7 @@ mod tests {
         // The interpreter's tagged step narration rides the per-service channel
         // stamped by `with_narration`, so it covers EVERY trigger — driven here over
         // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
-        // watch path that rebuilds a fresh context). A real `is_file` step lands
+        // fswatch path that rebuilds a fresh context). A real `is_file` step lands
         // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
         // so the same lines flow to the console — the parity proof.
         for scratch in [
