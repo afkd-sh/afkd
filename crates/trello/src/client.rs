@@ -2,6 +2,11 @@
 //!
 //! All Trello-specific knowledge lives here — endpoint shapes, the `key`+`token`
 //! query-parameter auth, and how a comment's post time is recovered from its id.
+//! The one write that carries operator free text — a posted comment — rides its
+//! `text` as a JSON request body rather than a query parameter: a request-line
+//! field is length-bounded (a long configured comment 414s with no usable body),
+//! while the fixed-width ids the other writes carry cannot overflow and stay in
+//! the query.
 //! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async),
 //! and the response *parsing* is split into pure functions ([`parse_lists`] and
 //! friends) that are unit-tested with no network. The HTTP layer itself is
@@ -238,6 +243,21 @@ fn body(
     }
 }
 
+/// Send `payload` as a JSON request body (`Content-Type: application/json`),
+/// mapping the outcome through [`body`]. Mirrors the shared forge spine's
+/// `send_json`; we serialize via `serde_json` + `send_string` rather than ureq's
+/// `send_json` (which needs ureq's `json` feature) so the dep set stays minimal.
+fn send_json(
+    stage: &'static str,
+    req: ureq::Request,
+    payload: &Value,
+) -> Result<String, BoardError> {
+    let result = req
+        .set("Content-Type", "application/json")
+        .send_string(&payload.to_string());
+    body(stage, result)
+}
+
 /// A transport failure's reason, built **without** the request URL.
 ///
 /// `ureq::Transport`'s own `Display` appends the failed request's URL — and our
@@ -329,10 +349,9 @@ impl BoardClient for TrelloClient {
         let req = self
             .agent
             .post(&format!("{}/cards/{card_id}/actions/comments", self.base))
-            .query("text", text)
             .query("key", &self.key)
             .query("token", &self.token);
-        let body = body(stage, req.call())?;
+        let body = send_json(stage, req, &serde_json::json!({ "text": text }))?;
         parse_posted(stage, &body)
     }
 
@@ -1427,15 +1446,41 @@ mod tests {
         let req = stub.captured();
         assert_eq!(req.method, "POST");
         assert_eq!(req.path(), "/cards/CARD/actions/comments");
-        assert!(
-            req.has_query("text", "claim me"),
-            "query: {:?}",
-            req.query()
+        // The text rides an `application/json` body, not the request line: only
+        // `key`/`token` stay in the query, and no `text` pair is present.
+        assert_eq!(req.body, r#"{"text":"claim me"}"#);
+        assert_eq!(
+            req.header("content-type").as_deref(),
+            Some("application/json")
         );
         assert!(req.has_query("key", "k"));
         assert!(req.has_query("token", "t"));
-        // The comment text rides the query string, not a request body.
-        assert!(req.body.is_empty(), "POST body: {:?}", req.body);
+        assert!(
+            !req.query().iter().any(|(k, _)| k == "text"),
+            "query: {:?}",
+            req.query()
+        );
+        // ...and nowhere on the request line either.
+        assert!(!req.target.contains("claim me"), "target: {}", req.target);
+    }
+
+    #[test]
+    fn post_comment_sends_an_oversized_comment_in_the_body() {
+        // A comment far longer than any request line could carry: as a query
+        // parameter this ~16 KB of `text` would have to fit the URL and 414. In the
+        // body it just posts.
+        let text = "x".repeat(16 * 1024);
+        let body = r#"{"id":"5f000000000000000000000a","data":{"text":"ok"}}"#;
+        let stub = Stub::serve(ok_json(body));
+        let client = stub.client("k", "t");
+
+        let posted = client.post_comment("CARD", &text).unwrap();
+        assert_eq!(posted.id, "5f000000000000000000000a");
+
+        let req = stub.captured();
+        assert_eq!(req.body, serde_json::json!({ "text": text }).to_string());
+        // The oversized text never touched the request line.
+        assert!(!req.target.contains(&text), "target carried the text");
     }
 
     #[test]
@@ -1953,29 +1998,23 @@ mod tests {
     }
 
     #[test]
-    fn post_comment_percent_encodes_special_characters_in_the_text_query() {
-        // A comment with characters that must be escaped in a query (`&`, space,
-        // `=`) round-trips: the client percent-encodes them onto the wire and our
-        // capture decodes them back, exercising the percent-decode path.
+    fn post_comment_body_carries_special_characters_verbatim_as_json() {
+        // Adversarial text — a query separator (`&`), a `=`, a newline, and a
+        // non-ASCII char — that would all need escaping on a request line. In the
+        // JSON body it round-trips verbatim: the body is exactly the serialization
+        // of `{"text": text}`, and nothing lands (escaped or not) on the target.
         let body = r#"{"id":"5f0000000000000000000009","data":{"text":"x"}}"#;
-        let resp = ok_json(body);
-        let stub = Stub::serve(resp);
+        let stub = Stub::serve(ok_json(body));
         let client = stub.client("k", "t");
-        let text = "claim a&b = c";
+        let text = "a&b = c\nnågot 🎉";
         client.post_comment("CARD", text).unwrap();
 
         let req = stub.captured();
-        // The raw target carries percent escapes, never the literal special chars.
-        assert!(
-            req.target.contains('%'),
-            "expected percent-encoding in {}",
-            req.target
-        );
-        assert!(
-            req.has_query("text", text),
-            "decoded query: {:?}",
-            req.query()
-        );
+        assert_eq!(req.body, serde_json::json!({ "text": text }).to_string());
+        // Nothing to percent-encode: the text never touched the request line, so
+        // the target carries no `%`-escape at all.
+        assert!(!req.target.contains('%'), "target: {}", req.target);
+        assert!(!req.target.contains("a&b"), "target: {}", req.target);
     }
 
     #[test]
