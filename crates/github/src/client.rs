@@ -4,15 +4,18 @@
 //! tests.
 //!
 //! All GitHub-specific knowledge lives here — every endpoint path, every request
-//! payload, the `Authorization: Bearer <token>` auth, the cloud-vs-GHES host
-//! resolution, and the RFC-3339 + JSON parsing — so the version-drift blast radius
-//! is **one file** (ADR-0041). Each endpoint carries a citing comment to
-//! docs.github.com so a drift fix is a one-place edit.
+//! payload, the `Authorization: Bearer <token>` credential, the cloud-vs-GHES host
+//! resolution, and the JSON shapes — so the version-drift blast radius is **one
+//! file** (ADR-0041). Each endpoint carries a citing comment to docs.github.com so
+//! a drift fix is a one-place edit. The vendor-blind plumbing underneath — the
+//! agent, URL construction, auth-header stamping, send-and-decode, and the RFC-3339
+//! reader — is [`afkd_forge::http`]/[`afkd_forge::rfc3339`], shared with the two
+//! sibling forges.
 //!
 //! The seam ([`GithubClient`]) carries only what the triggers need, **by meaning**
 //! (resolve the current user, list issues/PRs, claim by assignee/label, read
 //! comments/reviews) — the REST shape stays confined to the [`Github`] adapter.
-//! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async); the
+//! The blocking spine matches afkd's threads/sync runtime (no async); the
 //! response *parsing* is split into pure functions ([`parse_issues`] and friends,
 //! [`parse_rfc3339`]) that are unit-tested with no network. The HTTP layer itself
 //! is exercised only against a loopback `Stub` (no external host).
@@ -25,8 +28,16 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_forge::http::{
+    encode_segment, AuthHeader, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_READ_TIMEOUT,
+};
 use serde_json::{json, Value};
 use thiserror::Error;
+
+/// The shared RFC-3339 reader, re-exported so a comment/review watermark reads the
+/// same instant here as at the two sibling forges.
+pub use afkd_forge::rfc3339::parse_rfc3339;
 
 /// A repository coordinate: the `(owner, name)` pair parsed once from the
 /// `repo "owner/name"` setting.
@@ -171,6 +182,23 @@ impl GithubError {
             GithubError::Status { stage, .. }
             | GithubError::Transport { stage, .. }
             | GithubError::Decode { stage, .. } => stage,
+        }
+    }
+}
+
+/// The failure vocabulary the shared HTTP spine reports through: the three staged
+/// variants above, so the plumbing builds a [`GithubError`] without naming GitHub.
+impl HttpError for GithubError {
+    fn status(stage: &'static str, status: u16) -> Self {
+        GithubError::Status { stage, status }
+    }
+    fn transport(stage: &'static str, reason: String) -> Self {
+        GithubError::Transport { stage, reason }
+    }
+    fn decode(stage: &'static str, reason: &str) -> Self {
+        GithubError::Decode {
+            stage,
+            reason: reason.to_string(),
         }
     }
 }
@@ -331,37 +359,9 @@ pub fn github_api_base(host: &str) -> String {
     format!("{with_scheme}/api/v3")
 }
 
-/// Percent-encode a string for use as a single URL path segment (the label name in
-/// the by-name removal path), escaping every byte outside the unreserved set.
-fn encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-/// How long a forge call waits to establish a connection before giving up. A
-/// wedged socket must not park a unit thread forever (it would never reach the
-/// in-flight slot release), so even the "healthy" budget is finite.
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a forge call waits for the response (read/write) before giving up.
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// A [`GithubClient`] backed by the GitHub REST API.
 pub struct Github {
-    /// The resolved API root (cloud `https://api.github.com`, or GHES `…/api/v3`).
-    base: String,
-    token: String,
-    /// A timeout-configured agent: every call rides finite connect/read/write
-    /// budgets so a wedged forge request becomes an error rather than a hang.
-    agent: ureq::Agent,
+    http: HttpClient<GithubError>,
 }
 
 impl Github {
@@ -385,87 +385,18 @@ impl Github {
         connect: Duration,
         read: Duration,
     ) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .timeout_read(read)
-            .timeout_write(read)
-            // Disable connection pooling. ureq clears a pooled socket's read
-            // timeout in `Stream::reset` and only re-arms one for a fresh
-            // connect or an overall `.timeout()` deadline — so a *recycled*
-            // connection reads unbounded and one silent peer parks the thread
-            // forever. With no idle pool every call is a fresh connect, which
-            // arms `timeout_read` above, so the read budget holds on every
-            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
-            .max_idle_connections(0)
-            .build();
         Self {
-            base: base.into(),
-            token: token.into(),
-            agent,
+            // `base` is the already-resolved API root ([`github_api_base`]); the
+            // shared spine neither trims nor suffixes it.
+            http: HttpClient::new(
+                base,
+                // Auth rides a header (never a URL query), so the token cannot
+                // leak through a transport-error URL.
+                AuthHeader::new("Authorization", format!("Bearer {}", token.into())),
+                connect,
+                read,
+            ),
         }
-    }
-
-    /// The absolute URL for an API-root-relative `path`.
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
-    }
-
-    /// GET `path` with Bearer auth, returning the body text.
-    fn get(&self, stage: &'static str, path: &str) -> Result<String, GithubError> {
-        let req = self
-            .agent
-            .get(&self.url(path))
-            .set("Authorization", &self.auth_header());
-        body(stage, req.call())
-    }
-
-    /// The `Authorization: Bearer <token>` header value. Auth rides a header (never
-    /// a URL query), so the token cannot leak through a transport-error URL.
-    fn auth_header(&self) -> String {
-        format!("Bearer {}", self.token)
-    }
-}
-
-/// Send a JSON `payload` as the request body with the right content type, mapping
-/// the outcome onto a [`GithubError`] and reading the body text. We serialize via
-/// `serde_json` and `send_string` rather than ureq's `send_json` (which needs
-/// ureq's `json` feature), keeping the dep set minimal.
-fn send_json(
-    stage: &'static str,
-    req: ureq::Request,
-    payload: &Value,
-) -> Result<String, GithubError> {
-    let result = req
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string());
-    body(stage, result)
-}
-
-/// Execute a built request, mapping ureq's outcome onto a [`GithubError`] and
-/// reading the body text.
-fn body(
-    stage: &'static str,
-    result: Result<ureq::Response, ureq::Error>,
-) -> Result<String, GithubError> {
-    match result {
-        Ok(resp) => resp.into_string().map_err(|e| GithubError::Decode {
-            stage,
-            reason: e.to_string(),
-        }),
-        Err(ureq::Error::Status(status, _)) => Err(GithubError::Status { stage, status }),
-        Err(ureq::Error::Transport(t)) => Err(GithubError::Transport {
-            stage,
-            reason: transport_reason(&t),
-        }),
-    }
-}
-
-/// A transport failure's reason, built **without** the request URL — so even
-/// though auth rides a header (not the URL), the diagnostic stays URL-free.
-fn transport_reason(t: &ureq::Transport) -> String {
-    match t.message() {
-        Some(message) => format!("{}: {message}", t.kind()),
-        None => t.kind().to_string(),
     }
 }
 
@@ -473,7 +404,7 @@ impl GithubClient for Github {
     fn current_user(&self) -> Result<User, GithubError> {
         let stage = "current user";
         // GET /user → the authenticated user.
-        let body = self.get(stage, "/user")?;
+        let body = self.http.get(stage, "/user")?;
         parse_user(stage, &body)
     }
 
@@ -489,12 +420,14 @@ impl GithubClient for Github {
         // server-side filter for that, so [`parse_issues`] drops the PR entries —
         // PRs belong to the PR-review trigger, not this one.
         let req = self
-            .agent
-            .get(&self.url(&format!("/repos/{}/{}/issues", repo.owner, repo.name)))
-            .set("Authorization", &self.auth_header())
+            .http
+            .request(
+                "GET",
+                &format!("/repos/{}/{}/issues", repo.owner, repo.name),
+            )
             .query("state", state)
             .query("labels", labels);
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_issues(stage, &body)
     }
 
@@ -502,18 +435,17 @@ impl GithubClient for Github {
         let stage = "list pulls";
         // GET /repos/{o}/{r}/pulls?state=open → the repo's open PRs.
         let req = self
-            .agent
-            .get(&self.url(&format!("/repos/{}/{}/pulls", repo.owner, repo.name)))
-            .set("Authorization", &self.auth_header())
+            .http
+            .request("GET", &format!("/repos/{}/{}/pulls", repo.owner, repo.name))
             .query("state", "open");
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_pulls(stage, &body)
     }
 
     fn get_issue(&self, repo: &Repo, index: u64) -> Result<Issue, GithubError> {
         let stage = "get issue";
         // GET /repos/{o}/{r}/issues/{number} → one issue (the claim re-read).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
         )?;
@@ -529,14 +461,16 @@ impl GithubClient for Github {
         let stage = "add assignees";
         // POST /repos/{o}/{r}/issues/{number}/assignees { assignees } → add the
         // named users (additive; the dedicated endpoint, not the issue PATCH).
-        let req = self
-            .agent
-            .post(&self.url(&format!(
+        let req = self.http.request(
+            "POST",
+            &format!(
                 "/repos/{}/{}/issues/{index}/assignees",
                 repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "assignees": assignees })).map(|_| ())
+            ),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "assignees": assignees }))
+            .map(|_| ())
     }
 
     fn remove_assignees(
@@ -548,63 +482,57 @@ impl GithubClient for Github {
         let stage = "remove assignees";
         // DELETE /repos/{o}/{r}/issues/{number}/assignees { assignees } → remove the
         // named users (removes only the bot on `unassign`, never an all-clear).
-        let req = self
-            .agent
-            .request(
-                "DELETE",
-                &self.url(&format!(
-                    "/repos/{}/{}/issues/{index}/assignees",
-                    repo.owner, repo.name
-                )),
-            )
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "assignees": assignees })).map(|_| ())
+        let req = self.http.request(
+            "DELETE",
+            &format!(
+                "/repos/{}/{}/issues/{index}/assignees",
+                repo.owner, repo.name
+            ),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "assignees": assignees }))
+            .map(|_| ())
     }
 
     fn set_state(&self, repo: &Repo, index: u64, state: &str) -> Result<(), GithubError> {
         let stage = "set state";
         // PATCH /repos/{o}/{r}/issues/{number} { state } → open→closed.
-        let req = self
-            .agent
-            .request(
-                "PATCH",
-                &self.url(&format!(
-                    "/repos/{}/{}/issues/{index}",
-                    repo.owner, repo.name
-                )),
-            )
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "state": state })).map(|_| ())
+        let req = self.http.request(
+            "PATCH",
+            &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "state": state }))
+            .map(|_| ())
     }
 
     fn add_label(&self, repo: &Repo, index: u64, name: &str) -> Result<(), GithubError> {
         let stage = "add label";
         // POST /repos/{o}/{r}/issues/{number}/labels { labels: [name] } → add the
         // label by name.
-        let req = self
-            .agent
-            .post(&self.url(&format!(
-                "/repos/{}/{}/issues/{index}/labels",
-                repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "labels": [name] })).map(|_| ())
+        let req = self.http.request(
+            "POST",
+            &format!("/repos/{}/{}/issues/{index}/labels", repo.owner, repo.name),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "labels": [name] }))
+            .map(|_| ())
     }
 
     fn remove_label(&self, repo: &Repo, index: u64, name: &str) -> Result<(), GithubError> {
         let stage = "remove label";
         // DELETE /repos/{o}/{r}/issues/{number}/labels/{name} → remove ONE label by
         // name (the bare `…/labels` path would clear ALL labels — never used).
-        let req = self
-            .agent
-            .delete(&self.url(&format!(
+        let req = self.http.request(
+            "DELETE",
+            &format!(
                 "/repos/{}/{}/issues/{index}/labels/{}",
                 repo.owner,
                 repo.name,
                 encode_segment(name)
-            )))
-            .set("Authorization", &self.auth_header());
-        body(stage, req.call()).map(|_| ())
+            ),
+        );
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn list_issue_comments(
@@ -615,7 +543,7 @@ impl GithubClient for Github {
         let stage = "list comments";
         // GET /repos/{o}/{r}/issues/{number}/comments → top-level discussion
         // comments (a PR is an issue, so its general comments live on this path).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!(
                 "/repos/{}/{}/issues/{index}/comments",
@@ -629,20 +557,22 @@ impl GithubClient for Github {
         let stage = "post comment";
         // POST /repos/{o}/{r}/issues/{number}/comments { body } → a top-level
         // comment (a PR is an issue, so its comments live on this path).
-        let req = self
-            .agent
-            .post(&self.url(&format!(
+        let req = self.http.request(
+            "POST",
+            &format!(
                 "/repos/{}/{}/issues/{index}/comments",
                 repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "body": text })).map(|_| ())
+            ),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "body": text }))
+            .map(|_| ())
     }
 
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
         let stage = "list reviews";
         // GET /repos/{o}/{r}/pulls/{number}/reviews → the PR's reviews.
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/pulls/{index}/reviews", repo.owner, repo.name),
         )?;
@@ -650,41 +580,22 @@ impl GithubClient for Github {
     }
 }
 
-// --- Pure parsing (no network): JSON shapes + RFC-3339 timestamps. -----------
-
-fn decode(stage: &'static str, body: &str) -> Result<Value, GithubError> {
-    serde_json::from_str(body).map_err(|e| decode_err(stage, &e.to_string()))
-}
-
-fn decode_err(stage: &'static str, reason: &str) -> GithubError {
-    GithubError::Decode {
-        stage,
-        reason: reason.to_string(),
-    }
-}
-
-fn as_array<'a>(
-    stage: &'static str,
-    value: &'a Value,
-    what: &str,
-) -> Result<&'a Vec<Value>, GithubError> {
-    value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, &format!("expected an array of {what}")))
-}
+// --- Pure parsing (no network): the GitHub JSON shapes. ----------------------
+// The JSON extraction and the RFC-3339 reader are `afkd_forge`'s; what is GitHub's
+// is which field each value type reads (and that a PR wears an issue's clothes).
 
 /// Parse the `GET /user` response into a [`User`].
 pub fn parse_user(stage: &'static str, body: &str) -> Result<User, GithubError> {
-    let value = decode(stage, body)?;
-    value_to_user(&value).ok_or_else(|| decode_err(stage, "user missing login"))
+    let value = GithubError::decode_json(stage, body)?;
+    value_to_user(&value).ok_or_else(|| GithubError::decode(stage, "user missing login"))
 }
 
 /// Parse an issues array into [`Issue`]s, dropping the pull requests GitHub folds
 /// into `GET /issues` (see [`is_pull_request`]). The single-issue re-read
 /// ([`parse_issue`]) keeps them: the PR-review trigger claims through that path.
 pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, GithubError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "issues")?
+    let value = GithubError::decode_json(stage, body)?;
+    Ok(GithubError::as_array(stage, &value, "issues")?
         .iter()
         .filter(|v| !is_pull_request(v))
         .filter_map(value_to_issue)
@@ -702,14 +613,14 @@ fn is_pull_request(v: &Value) -> bool {
 
 /// Parse a single-issue response into an [`Issue`].
 pub fn parse_issue(stage: &'static str, body: &str) -> Result<Issue, GithubError> {
-    let value = decode(stage, body)?;
-    value_to_issue(&value).ok_or_else(|| decode_err(stage, "issue missing number"))
+    let value = GithubError::decode_json(stage, body)?;
+    value_to_issue(&value).ok_or_else(|| GithubError::decode(stage, "issue missing number"))
 }
 
 /// Parse a pulls array into [`PullRequest`]s.
 pub fn parse_pulls(stage: &'static str, body: &str) -> Result<Vec<PullRequest>, GithubError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "pulls")?
+    let value = GithubError::decode_json(stage, body)?;
+    Ok(GithubError::as_array(stage, &value, "pulls")?
         .iter()
         .filter_map(value_to_pull)
         .collect())
@@ -717,8 +628,8 @@ pub fn parse_pulls(stage: &'static str, body: &str) -> Result<Vec<PullRequest>, 
 
 /// Parse an issue-comments array into [`IssueComment`]s.
 pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<IssueComment>, GithubError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "comments")?
+    let value = GithubError::decode_json(stage, body)?;
+    Ok(GithubError::as_array(stage, &value, "comments")?
         .iter()
         .filter_map(value_to_comment)
         .collect())
@@ -726,8 +637,8 @@ pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<IssueCommen
 
 /// Parse a reviews array into [`Review`]s.
 pub fn parse_reviews(stage: &'static str, body: &str) -> Result<Vec<Review>, GithubError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "reviews")?
+    let value = GithubError::decode_json(stage, body)?;
+    Ok(GithubError::as_array(stage, &value, "reviews")?
         .iter()
         .filter_map(value_to_review)
         .collect())
@@ -846,82 +757,6 @@ fn value_to_review(v: &Value) -> Option<Review> {
         user,
         submitted_at,
     })
-}
-
-/// Parse an RFC-3339 / ISO-8601 timestamp into a [`SystemTime`], dependency-free.
-///
-/// Handles the forms GitHub emits: `2026-06-27T12:34:56Z`, a numeric offset
-/// `…+02:00`/`…-05:00`, and fractional seconds `…12:34:56.789Z`. Returns `None`
-/// for anything it cannot read, so a malformed timestamp degrades to a default
-/// rather than panicking. Only times at or after the Unix epoch are represented.
-pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
-    // Split date and time on the `T` (tolerate a space separator too).
-    let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
-    let mut d = date.splitn(3, '-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    // The time runs up to the timezone designator (`Z`, `+`, or `-`). A bare time
-    // with no designator is read as UTC.
-    let (time, offset_secs) = split_offset(rest)?;
-    let mut t = time.splitn(3, ':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let minute: i64 = t.next()?.parse().ok()?;
-    let sec_field = t.next().unwrap_or("0");
-    // Drop any fractional part — second granularity is all the watermark needs.
-    let second: i64 = sec_field.split('.').next()?.parse().ok()?;
-    if hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-
-    let days = days_from_civil(year, month, day);
-    let total = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
-    if total < 0 {
-        return None;
-    }
-    Some(UNIX_EPOCH + Duration::from_secs(total as u64))
-}
-
-/// Split a time string from its trailing timezone designator, returning the bare
-/// `HH:MM:SS[.fff]` and the offset in seconds (positive east of UTC). A `Z` or an
-/// absent designator is zero offset.
-fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
-    if let Some(stripped) = time_and_tz
-        .strip_suffix('Z')
-        .or_else(|| time_and_tz.strip_suffix('z'))
-    {
-        return Some((stripped, 0));
-    }
-    // Scan from the seconds onward for a `+`/`-` introducing the offset (the
-    // date's hyphens are already consumed, so any `-` here is the tz sign).
-    for (i, c) in time_and_tz.char_indices() {
-        if (c == '+' || c == '-') && i > 0 {
-            let (time, tz) = time_and_tz.split_at(i);
-            let sign = if c == '+' { 1 } else { -1 };
-            let body = &tz[1..];
-            let (h, m) = body.split_once(':').unwrap_or((body, "0"));
-            let h: i64 = h.parse().ok()?;
-            let m: i64 = m.parse().ok()?;
-            return Some((time, sign * (h * 3_600 + m * 60)));
-        }
-    }
-    Some((time_and_tz, 0))
-}
-
-/// Days since 1970-01-01 for a civil `(year, month, day)` (Howard Hinnant's
-/// `days_from_civil`, exact for the proleptic Gregorian calendar).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 #[cfg(test)]
@@ -1373,38 +1208,6 @@ mod parse_tests {
             github_api_base("http://ghe.example.com"),
             "http://ghe.example.com/api/v3"
         );
-    }
-
-    #[test]
-    fn parse_rfc3339_handles_z_offset_and_fractional() {
-        // 2021-01-01T00:00:00Z = 1609459200.
-        let z = parse_rfc3339("2021-01-01T00:00:00Z").unwrap();
-        assert_eq!(z, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
-        let off = parse_rfc3339("2021-01-01T02:00:00+02:00").unwrap();
-        assert_eq!(off, z);
-        let neg = parse_rfc3339("2020-12-31T19:00:00-05:00").unwrap();
-        assert_eq!(neg, z);
-        let frac = parse_rfc3339("2021-01-01T00:00:00.123456Z").unwrap();
-        assert_eq!(frac, z);
-        assert!(parse_rfc3339("not a date").is_none());
-        assert!(parse_rfc3339("2021-13-01T00:00:00Z").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
-        // An out-of-range clock field (hour 24) is refused.
-        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
-        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
-        // A civil time before the Unix epoch has no representation here.
-        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
-        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
-        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC).
-        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
-        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
     }
 
     #[test]

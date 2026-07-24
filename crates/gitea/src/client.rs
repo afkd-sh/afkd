@@ -3,23 +3,33 @@
 //! `/api/v1` surface, and a `#[cfg(test)]` in-memory `MockClient` for offline tests.
 //!
 //! All Gitea-specific knowledge lives here — every `/api/v1` endpoint path, every
-//! request payload, the `Authorization: token <PAT>` auth, and the RFC-3339 +
-//! JSON parsing — so the version-drift blast radius is **one file** (ADR-0031,
+//! request payload, the `Authorization: token <PAT>` credential, and the JSON
+//! shapes — so the version-drift blast radius is **one file** (ADR-0031,
 //! "API paths isolated in `client.rs`, each cited to its source"). Each endpoint
 //! carries a citing comment to docs.gitea.com so a drift fix is a one-place edit.
+//! The vendor-blind plumbing underneath — the agent, URL construction, auth-header
+//! stamping, send-and-decode, and the RFC-3339 reader — is
+//! [`afkd_forge::http`]/[`afkd_forge::rfc3339`], shared with the two sibling forges.
 //!
 //! The seam ([`GiteaClient`]) carries only what the triggers need, **by meaning**
 //! (resolve the current user, list issues/PRs, claim by assignee/label, read
 //! comments/reviews) — the REST shape stays confined to the [`Gitea`] adapter.
-//! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async);
+//! The blocking spine matches afkd's threads/sync runtime (no async);
 //! the response *parsing* is split into pure functions ([`parse_issues`] and
 //! friends, [`parse_rfc3339`]) that are unit-tested with no network. The HTTP
 //! layer itself is exercised only against a loopback `Stub` (no external host).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_forge::http::{
+    AuthHeader, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
+};
 use serde_json::{json, Value};
 use thiserror::Error;
+
+/// The shared RFC-3339 reader, re-exported so a comment/review watermark reads the
+/// same instant here as at the two sibling forges.
+pub use afkd_forge::rfc3339::parse_rfc3339;
 
 /// A repository coordinate: the `(owner, name)` pair parsed once from the
 /// `repo "owner/name"` setting (or each entry of an org's repo list).
@@ -183,6 +193,23 @@ impl GiteaError {
     }
 }
 
+/// The failure vocabulary the shared HTTP spine reports through: the three staged
+/// variants above, so the plumbing builds a [`GiteaError`] without naming Gitea.
+impl HttpError for GiteaError {
+    fn status(stage: &'static str, status: u16) -> Self {
+        GiteaError::Status { stage, status }
+    }
+    fn transport(stage: &'static str, reason: String) -> Self {
+        GiteaError::Transport { stage, reason }
+    }
+    fn decode(stage: &'static str, reason: &str) -> Self {
+        GiteaError::Decode {
+            stage,
+            reason: reason.to_string(),
+        }
+    }
+}
+
 /// The Gitea operations the triggers need, by meaning (not by REST shape).
 ///
 /// `Send + Sync` because each trigger shares one client across its poll loop and
@@ -303,23 +330,9 @@ impl<T: GiteaClient> GiteaClient for std::sync::Arc<T> {
 /// The `/api/v1` path prefix every endpoint hangs off the configured base URL.
 const API_V1: &str = "/api/v1";
 
-/// How long a forge call waits to establish a connection before giving up. A
-/// wedged socket must not park a unit thread forever (it would never reach the
-/// in-flight slot release), so even the "healthy" budget is finite.
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a forge call waits for the response (read/write) before giving up.
-/// A stalled response degrades to a [`GiteaError::Transport`] the trigger's
-/// wind-down already releases the slot past.
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// A [`GiteaClient`] backed by the Gitea `/api/v1` REST API.
 pub struct Gitea {
-    base: String,
-    token: String,
-    /// A timeout-configured agent: every call rides finite connect/read/write
-    /// budgets so a wedged forge request becomes an error rather than a hang.
-    agent: ureq::Agent,
+    http: HttpClient<GiteaError>,
 }
 
 impl Gitea {
@@ -343,99 +356,28 @@ impl Gitea {
         connect: Duration,
         read: Duration,
     ) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .timeout_read(read)
-            .timeout_write(read)
-            // Disable connection pooling. ureq clears a pooled socket's read
-            // timeout in `Stream::reset` and only re-arms one for a fresh
-            // connect or an overall `.timeout()` deadline — so a *recycled*
-            // connection reads unbounded and one silent peer parks the thread
-            // forever. With no idle pool every call is a fresh connect, which
-            // arms `timeout_read` above, so the read budget holds on every
-            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
-            .max_idle_connections(0)
-            .build();
+        // Normalize the configured base before it becomes the API root: a trailing
+        // slash or stray whitespace would otherwise ride into every request. A
+        // trailing slash doubles the separator on the wire — `…/gitea/` requests
+        // `/gitea//api/v1/…`, a bare host `//api/v1/…` — and whitespace is worse:
+        // the padded string does not parse as a URL at all (`invalid port number`
+        // on a `host:port` base, `invalid international domain name` on a named
+        // one), so every call fails at the transport layer until it is trimmed.
+        // Both siblings trim at the same seam (`github_api_base`,
+        // `gitlab_api_base`) and nothing upstream of here does it for gitea. The
+        // shared spine never trims, so this is the one place it happens.
+        let base = base_url.into();
+        let base = base.trim().trim_end_matches('/');
         Self {
-            // Normalize the configured base at its one storage site: a trailing
-            // slash or stray whitespace would otherwise ride into every
-            // [`url`](Self::url). A trailing slash doubles the separator on the
-            // wire — `…/gitea/` requests `/gitea//api/v1/…`, a bare host `//api/v1/…`
-            // — and whitespace is worse: the padded string does not parse as a URL
-            // at all (`invalid port number` on a `host:port` base, `invalid
-            // international domain name` on a named one), so every call fails at
-            // the transport layer until it is trimmed. Both siblings trim at the
-            // same seam (`github_api_base`, `gitlab_api_base`) and nothing upstream
-            // of here does it for gitea.
-            base: base_url.into().trim().trim_end_matches('/').to_string(),
-            token: token.into(),
-            agent,
+            http: HttpClient::new(
+                format!("{base}{API_V1}"),
+                // Auth rides a header (never a URL query), so the token cannot
+                // leak through a transport-error URL.
+                AuthHeader::new("Authorization", format!("token {}", token.into())),
+                connect,
+                read,
+            ),
         }
-    }
-
-    /// The absolute URL for an `/api/v1`-relative `path`.
-    fn url(&self, path: &str) -> String {
-        format!("{}{API_V1}{path}", self.base)
-    }
-
-    /// GET `path` (relative to `/api/v1`) with token auth, returning the body text.
-    fn get(&self, stage: &'static str, path: &str) -> Result<String, GiteaError> {
-        let req = self
-            .agent
-            .get(&self.url(path))
-            .set("Authorization", &self.auth_header());
-        body(stage, req.call())
-    }
-
-    /// The `Authorization: token <PAT>` header value. Auth rides a header (never a
-    /// URL query), so the token cannot leak through a transport-error URL.
-    fn auth_header(&self) -> String {
-        format!("token {}", self.token)
-    }
-}
-
-/// Send a JSON `payload` as the request body with the right content type, mapping
-/// the outcome onto a [`GiteaError`] and reading the body text. We serialize via
-/// `serde_json` and `send_string` rather than ureq's `send_json` (which needs
-/// ureq's `json` feature), keeping the dep set minimal.
-fn send_json(
-    stage: &'static str,
-    req: ureq::Request,
-    payload: &Value,
-) -> Result<String, GiteaError> {
-    let result = req
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string());
-    body(stage, result)
-}
-
-/// Execute a built request, mapping ureq's outcome onto a [`GiteaError`] and
-/// reading the body text. Kept generic over the verb so each method reads as one
-/// call.
-fn body(
-    stage: &'static str,
-    result: Result<ureq::Response, ureq::Error>,
-) -> Result<String, GiteaError> {
-    match result {
-        Ok(resp) => resp.into_string().map_err(|e| GiteaError::Decode {
-            stage,
-            reason: e.to_string(),
-        }),
-        Err(ureq::Error::Status(status, _)) => Err(GiteaError::Status { stage, status }),
-        Err(ureq::Error::Transport(t)) => Err(GiteaError::Transport {
-            stage,
-            reason: transport_reason(&t),
-        }),
-    }
-}
-
-/// A transport failure's reason, built **without** the request URL — so even
-/// though auth rides a header (not the URL), the diagnostic stays URL-free,
-/// mirroring the Trello client's leak-proof transport reason.
-fn transport_reason(t: &ureq::Transport) -> String {
-    match t.message() {
-        Some(message) => format!("{}: {message}", t.kind()),
-        None => t.kind().to_string(),
     }
 }
 
@@ -443,14 +385,14 @@ impl GiteaClient for Gitea {
     fn current_user(&self) -> Result<User, GiteaError> {
         let stage = "current user";
         // GET /api/v1/user → the authenticated user.
-        let body = self.get(stage, "/user")?;
+        let body = self.http.get(stage, "/user")?;
         parse_user(stage, &body)
     }
 
     fn org_repos(&self, org: &str) -> Result<Vec<Repo>, GiteaError> {
         let stage = "list org repos";
         // GET /api/v1/orgs/{org}/repos → the org's repositories.
-        let body = self.get(stage, &format!("/orgs/{org}/repos"))?;
+        let body = self.http.get(stage, &format!("/orgs/{org}/repos"))?;
         parse_repos(stage, &body)
     }
 
@@ -465,13 +407,15 @@ impl GiteaClient for Gitea {
         // carrying the source label. `type=issues` excludes PRs (Gitea models them
         // as issues too).
         let req = self
-            .agent
-            .get(&self.url(&format!("/repos/{}/{}/issues", repo.owner, repo.name)))
-            .set("Authorization", &self.auth_header())
+            .http
+            .request(
+                "GET",
+                &format!("/repos/{}/{}/issues", repo.owner, repo.name),
+            )
             .query("type", "issues")
             .query("state", state)
             .query("labels", labels);
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_issues(stage, &body)
     }
 
@@ -479,18 +423,17 @@ impl GiteaClient for Gitea {
         let stage = "list pulls";
         // GET /api/v1/repos/{o}/{r}/pulls?state=open → the repo's open PRs.
         let req = self
-            .agent
-            .get(&self.url(&format!("/repos/{}/{}/pulls", repo.owner, repo.name)))
-            .set("Authorization", &self.auth_header())
+            .http
+            .request("GET", &format!("/repos/{}/{}/pulls", repo.owner, repo.name))
             .query("state", "open");
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_pulls(stage, &body)
     }
 
     fn get_issue(&self, repo: &Repo, index: u64) -> Result<Issue, GiteaError> {
         let stage = "get issue";
         // GET /api/v1/repos/{o}/{r}/issues/{index} → one issue (the claim re-read).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
         )?;
@@ -507,41 +450,33 @@ impl GiteaClient for Gitea {
         // PATCH /api/v1/repos/{o}/{r}/issues/{index} { assignees } → replace the
         // assignee set (Gitea serializes this server-side, so the re-read detects a
         // lost race).
-        let req = self
-            .agent
-            .request(
-                "PATCH",
-                &self.url(&format!(
-                    "/repos/{}/{}/issues/{index}",
-                    repo.owner, repo.name
-                )),
-            )
-            .set("Authorization", &self.auth_header());
-        let body = send_json(stage, req, &json!({ "assignees": assignees }))?;
+        let req = self.http.request(
+            "PATCH",
+            &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
+        );
+        let body = self
+            .http
+            .send_json(stage, req, &json!({ "assignees": assignees }))?;
         parse_issue(stage, &body)
     }
 
     fn set_state(&self, repo: &Repo, index: u64, state: &str) -> Result<(), GiteaError> {
         let stage = "set state";
         // PATCH /api/v1/repos/{o}/{r}/issues/{index} { state } → open→closed.
-        let req = self
-            .agent
-            .request(
-                "PATCH",
-                &self.url(&format!(
-                    "/repos/{}/{}/issues/{index}",
-                    repo.owner, repo.name
-                )),
-            )
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "state": state })).map(|_| ())
+        let req = self.http.request(
+            "PATCH",
+            &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "state": state }))
+            .map(|_| ())
     }
 
     fn label_id(&self, repo: &Repo, name: &str) -> Result<Option<String>, GiteaError> {
         let stage = "list labels";
         // GET /api/v1/repos/{o}/{r}/labels → resolve a label name to its id (the
         // id the by-id removal path needs).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/labels", repo.owner, repo.name),
         )?;
@@ -555,28 +490,27 @@ impl GiteaClient for Gitea {
         let stage = "add label";
         // POST /api/v1/repos/{o}/{r}/issues/{index}/labels { labels: [name] } →
         // add the label (Gitea accepts label names in the array).
-        let req = self
-            .agent
-            .post(&self.url(&format!(
-                "/repos/{}/{}/issues/{index}/labels",
-                repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "labels": [name] })).map(|_| ())
+        let req = self.http.request(
+            "POST",
+            &format!("/repos/{}/{}/issues/{index}/labels", repo.owner, repo.name),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "labels": [name] }))
+            .map(|_| ())
     }
 
     fn remove_label(&self, repo: &Repo, index: u64, id: &str) -> Result<(), GiteaError> {
         let stage = "remove label";
         // DELETE /api/v1/repos/{o}/{r}/issues/{index}/labels/{id} → remove ONE
         // label by id (the bare `…/labels` path would clear all labels — ADR-0031).
-        let req = self
-            .agent
-            .delete(&self.url(&format!(
+        let req = self.http.request(
+            "DELETE",
+            &format!(
                 "/repos/{}/{}/issues/{index}/labels/{id}",
                 repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        body(stage, req.call()).map(|_| ())
+            ),
+        );
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn list_issue_comments(
@@ -587,7 +521,7 @@ impl GiteaClient for Gitea {
         let stage = "list comments";
         // GET /api/v1/repos/{o}/{r}/issues/{index}/comments → top-level discussion
         // comments (a PR is an issue, so its general comments live on this path).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!(
                 "/repos/{}/{}/issues/{index}/comments",
@@ -601,20 +535,22 @@ impl GiteaClient for Gitea {
         let stage = "post comment";
         // POST /api/v1/repos/{o}/{r}/issues/{index}/comments { body } → a
         // top-level comment (a PR is an issue, so its comments live on this path).
-        let req = self
-            .agent
-            .post(&self.url(&format!(
+        let req = self.http.request(
+            "POST",
+            &format!(
                 "/repos/{}/{}/issues/{index}/comments",
                 repo.owner, repo.name
-            )))
-            .set("Authorization", &self.auth_header());
-        send_json(stage, req, &json!({ "body": text })).map(|_| ())
+            ),
+        );
+        self.http
+            .send_json(stage, req, &json!({ "body": text }))
+            .map(|_| ())
     }
 
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GiteaError> {
         let stage = "list reviews";
         // GET /api/v1/repos/{o}/{r}/pulls/{index}/reviews → the PR's reviews.
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/pulls/{index}/reviews", repo.owner, repo.name),
         )?;
@@ -622,39 +558,20 @@ impl GiteaClient for Gitea {
     }
 }
 
-// --- Pure parsing (no network): JSON shapes + RFC-3339 timestamps. -----------
-
-fn decode(stage: &'static str, body: &str) -> Result<Value, GiteaError> {
-    serde_json::from_str(body).map_err(|e| decode_err(stage, &e.to_string()))
-}
-
-fn decode_err(stage: &'static str, reason: &str) -> GiteaError {
-    GiteaError::Decode {
-        stage,
-        reason: reason.to_string(),
-    }
-}
-
-fn as_array<'a>(
-    stage: &'static str,
-    value: &'a Value,
-    what: &str,
-) -> Result<&'a Vec<Value>, GiteaError> {
-    value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, &format!("expected an array of {what}")))
-}
+// --- Pure parsing (no network): the Gitea JSON shapes. -----------------------
+// The JSON extraction and the RFC-3339 reader are `afkd_forge`'s; what is Gitea's
+// is which field each value type reads.
 
 /// Parse the `GET /user` response into a [`User`].
 pub fn parse_user(stage: &'static str, body: &str) -> Result<User, GiteaError> {
-    let value = decode(stage, body)?;
-    value_to_user(&value).ok_or_else(|| decode_err(stage, "user missing login"))
+    let value = GiteaError::decode_json(stage, body)?;
+    value_to_user(&value).ok_or_else(|| GiteaError::decode(stage, "user missing login"))
 }
 
 /// Parse an org-repos array into [`Repo`]s (each `full_name` → `owner/name`).
 pub(crate) fn parse_repos(stage: &'static str, body: &str) -> Result<Vec<Repo>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "repos")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "repos")?
         .iter()
         .filter_map(|r| {
             let full = r.get("full_name").and_then(Value::as_str)?;
@@ -665,8 +582,8 @@ pub(crate) fn parse_repos(stage: &'static str, body: &str) -> Result<Vec<Repo>, 
 
 /// Parse an issues array into [`Issue`]s.
 pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "issues")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "issues")?
         .iter()
         .filter_map(value_to_issue)
         .collect())
@@ -674,14 +591,14 @@ pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, Gitea
 
 /// Parse a single-issue response into an [`Issue`].
 pub fn parse_issue(stage: &'static str, body: &str) -> Result<Issue, GiteaError> {
-    let value = decode(stage, body)?;
-    value_to_issue(&value).ok_or_else(|| decode_err(stage, "issue missing number"))
+    let value = GiteaError::decode_json(stage, body)?;
+    value_to_issue(&value).ok_or_else(|| GiteaError::decode(stage, "issue missing number"))
 }
 
 /// Parse a pulls array into [`PullRequest`]s.
 pub fn parse_pulls(stage: &'static str, body: &str) -> Result<Vec<PullRequest>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "pulls")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "pulls")?
         .iter()
         .filter_map(value_to_pull)
         .collect())
@@ -689,8 +606,8 @@ pub fn parse_pulls(stage: &'static str, body: &str) -> Result<Vec<PullRequest>, 
 
 /// Parse a labels array into [`Label`]s.
 pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<Label>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "labels")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "labels")?
         .iter()
         .filter_map(value_to_label)
         .collect())
@@ -698,8 +615,8 @@ pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<Label>, Gitea
 
 /// Parse an issue-comments array into [`IssueComment`]s.
 pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<IssueComment>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "comments")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "comments")?
         .iter()
         .filter_map(value_to_comment)
         .collect())
@@ -707,8 +624,8 @@ pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<IssueCommen
 
 /// Parse a reviews array into [`Review`]s.
 pub fn parse_reviews(stage: &'static str, body: &str) -> Result<Vec<Review>, GiteaError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "reviews")?
+    let value = GiteaError::decode_json(stage, body)?;
+    Ok(GiteaError::as_array(stage, &value, "reviews")?
         .iter()
         .filter_map(value_to_review)
         .collect())
@@ -825,83 +742,6 @@ fn value_to_review(v: &Value) -> Option<Review> {
         user,
         submitted_at,
     })
-}
-
-/// Parse an RFC-3339 / ISO-8601 timestamp into a [`SystemTime`], dependency-free
-/// (the dep-free analogue of the Trello client's ObjectId-timestamp parsing).
-///
-/// Handles the forms Gitea emits: `2026-06-27T12:34:56Z`, a numeric offset
-/// `…+02:00`/`…-05:00`, and fractional seconds `…12:34:56.789Z`. Returns `None`
-/// for anything it cannot read, so a malformed timestamp degrades to a default
-/// rather than panicking. Only times at or after the Unix epoch are represented.
-pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
-    // Split date and time on the `T` (tolerate a space separator too).
-    let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
-    let mut d = date.splitn(3, '-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    // The time runs up to the timezone designator (`Z`, `+`, or `-`). A bare time
-    // with no designator is read as UTC.
-    let (time, offset_secs) = split_offset(rest)?;
-    let mut t = time.splitn(3, ':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let minute: i64 = t.next()?.parse().ok()?;
-    let sec_field = t.next().unwrap_or("0");
-    // Drop any fractional part — second granularity is all the watermark needs.
-    let second: i64 = sec_field.split('.').next()?.parse().ok()?;
-    if hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-
-    let days = days_from_civil(year, month, day);
-    let total = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
-    if total < 0 {
-        return None;
-    }
-    Some(UNIX_EPOCH + Duration::from_secs(total as u64))
-}
-
-/// Split a time string from its trailing timezone designator, returning the bare
-/// `HH:MM:SS[.fff]` and the offset in seconds (positive east of UTC). A `Z` or an
-/// absent designator is zero offset.
-fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
-    if let Some(stripped) = time_and_tz
-        .strip_suffix('Z')
-        .or_else(|| time_and_tz.strip_suffix('z'))
-    {
-        return Some((stripped, 0));
-    }
-    // Scan from the seconds onward for a `+`/`-` introducing the offset (the
-    // date's hyphens are already consumed, so any `-` here is the tz sign).
-    for (i, c) in time_and_tz.char_indices() {
-        if (c == '+' || c == '-') && i > 0 {
-            let (time, tz) = time_and_tz.split_at(i);
-            let sign = if c == '+' { 1 } else { -1 };
-            let body = &tz[1..];
-            let (h, m) = body.split_once(':').unwrap_or((body, "0"));
-            let h: i64 = h.parse().ok()?;
-            let m: i64 = m.parse().ok()?;
-            return Some((time, sign * (h * 3_600 + m * 60)));
-        }
-    }
-    Some((time_and_tz, 0))
-}
-
-/// Days since 1970-01-01 for a civil `(year, month, day)` (Howard Hinnant's
-/// `days_from_civil`, exact for the proleptic Gregorian calendar).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 #[cfg(test)]
@@ -1414,45 +1254,6 @@ mod mock {
 #[cfg(test)]
 mod parse_tests {
     use super::*;
-
-    #[test]
-    fn parse_rfc3339_handles_z_offset_and_fractional() {
-        // 2021-01-01T00:00:00Z = 1609459200.
-        let z = parse_rfc3339("2021-01-01T00:00:00Z").unwrap();
-        assert_eq!(z, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
-        // The same instant expressed with a +02:00 offset reads two hours earlier
-        // in UTC terms (02:00+02:00 == 00:00Z).
-        let off = parse_rfc3339("2021-01-01T02:00:00+02:00").unwrap();
-        assert_eq!(off, z);
-        // A negative offset.
-        let neg = parse_rfc3339("2020-12-31T19:00:00-05:00").unwrap();
-        assert_eq!(neg, z);
-        // Fractional seconds are accepted (and truncated to the second).
-        let frac = parse_rfc3339("2021-01-01T00:00:00.123456Z").unwrap();
-        assert_eq!(frac, z);
-        // Garbage is rejected.
-        assert!(parse_rfc3339("not a date").is_none());
-        assert!(parse_rfc3339("2021-13-01T00:00:00Z").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
-        // An out-of-range clock field (hour 24) is refused.
-        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
-        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
-        // A civil time before the Unix epoch has no representation here.
-        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
-        // A positive offset that pushes a near-epoch time below zero is refused.
-        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
-        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC), the
-        // `split_offset` fall-through arm.
-        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
-        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
-    }
 
     #[test]
     fn parse_issues_reads_number_state_labels_and_assignees() {

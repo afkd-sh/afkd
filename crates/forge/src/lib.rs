@@ -2,19 +2,30 @@
 //! gitlab trigger providers share byte-for-byte.
 //!
 //! Each forge vendor crate is a structural sibling (a `client.rs` HTTP seam, a
-//! `common.rs` drive helper, `settings.rs`, and two triggers). A slice of
-//! `common.rs` is genuinely vendor-blind — it depends only on `afkd_engine` + std
-//! and names no vendor concept: the per-attempt [`RunFileLog`], the run-name mint
-//! ([`unit_run_name`]), the poison-recovering [`lock`], the panic-payload
-//! renderer ([`panic_message`]), and the fixed scratch/run filenames
-//! ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]). Those live
-//! here so the three vendors re-export one copy instead of maintaining three.
+//! `common.rs` drive helper, `settings.rs`, and two triggers). Two slices of that
+//! are genuinely vendor-blind — they depend only on `afkd_engine` + std (plus the
+//! HTTP agent) and name no vendor concept, so they live here and the three vendors
+//! use one copy instead of maintaining three:
+//!
+//! - the **drive scaffold** off `common.rs`: the per-attempt [`RunFileLog`], the
+//!   run-name mint ([`unit_run_name`]), the poison-recovering [`lock`], the
+//!   panic-payload renderer ([`panic_message`]), the feedback-section renderer
+//!   ([`render_feedback_section`]), and the fixed scratch/run filenames
+//!   ([`RUN_LOG_FILE`], [`TRACE_FILE`], [`TASK_FILE`], [`ISSUE_DIR`], [`NUMBER_FILE`]);
+//! - the **HTTP spine** off `client.rs` ([`http`]): the timeout-configured agent,
+//!   absolute-URL construction off an already-resolved API root, auth-header
+//!   stamping, the send-and-decode path, the JSON extraction helpers and the
+//!   status/transport/decode error mapping — plus path-segment percent-encoding
+//!   and the shared timestamp reader ([`rfc3339`]).
 //!
 //! This is the *base*, not the variant. The claim semantics — the credential
 //! vocabulary, the assignee/label/state strategies, and the lifecycle-action
 //! dispatch — diverge for real reasons (Gitea's replace-set assignee vs GitHub's
 //! additive add/remove vs GitLab's id-set, by-id vs by-name label removal, the
-//! `me: &str` vs `me: &User` identity) and stay in each vendor's `common.rs`
+//! `me: &str` vs `me: &User` identity) and stay in each vendor's `common.rs`.
+//! So does the endpoint vocabulary itself — every path, payload and query key,
+//! and the host resolution that turns a configured base into an API root — which
+//! is why the spine takes a *finished* root and hands the request builder back
 //! (ADR-0006: the core names no vendor). The crate DAG points one way:
 //! `engine ◀ forge ◀ {gitea,github,gitlab} ◀ app` — above the core, below `app`,
 //! never a core crate.
@@ -30,6 +41,9 @@ use std::sync::{Arc, Mutex};
 use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
+
+pub mod http;
+pub mod rfc3339;
 
 /// The Markdown brief written at the scratch directory's root (becomes the agent's
 /// prompt via a `prompt file` step referencing it by its literal path).

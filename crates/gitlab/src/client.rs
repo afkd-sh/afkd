@@ -4,10 +4,13 @@
 //! tests.
 //!
 //! All GitLab-specific knowledge lives here — every `/api/v4` endpoint path, every
-//! request payload, the `PRIVATE-TOKEN` auth, the project-id encoding, and the
-//! RFC-3339 + JSON parsing — so the version-drift blast radius is **one file**
-//! (ADR-0041). Each endpoint carries a citing comment to docs.gitlab.com so a drift
-//! fix is a one-place edit.
+//! request payload, the `PRIVATE-TOKEN` credential, the project-id encoding, and
+//! the JSON shapes — so the version-drift blast radius is **one file** (ADR-0041).
+//! Each endpoint carries a citing comment to docs.gitlab.com so a drift fix is a
+//! one-place edit. The vendor-blind plumbing underneath — the agent, URL
+//! construction, auth-header stamping, send-and-decode, and the RFC-3339 reader —
+//! is [`afkd_forge::http`]/[`afkd_forge::rfc3339`], shared with the two sibling
+//! forges.
 //!
 //! GitLab diverges from the Gitea template in the deepest places: identity is an
 //! id **and** a username ([`User`]), issues and merge requests live under distinct
@@ -17,15 +20,23 @@
 //! numeric id or a URL-encoded path-with-namespace ([`encode_project`]).
 //!
 //! The seam ([`GitlabClient`]) carries only what the triggers need, **by meaning**;
-//! the REST shape stays confined to the [`Gitlab`] adapter. The blocking [`ureq`]
-//! client matches afkd's threads/sync runtime (no async); the response *parsing* is
+//! the REST shape stays confined to the [`Gitlab`] adapter. The blocking spine
+//! matches afkd's threads/sync runtime (no async); the response *parsing* is
 //! split into pure functions tested with no network, and the HTTP layer itself is
 //! exercised only against a loopback `Stub` (no external host).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_forge::http::{
+    encode_segment, AuthHeader, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_READ_TIMEOUT,
+};
 use serde_json::{json, Value};
 use thiserror::Error;
+
+/// The shared RFC-3339 reader, re-exported so a note watermark reads the same
+/// instant here as at the two sibling forges.
+pub use afkd_forge::rfc3339::parse_rfc3339;
 
 /// A project coordinate: the raw `project` setting (a numeric id or a
 /// path-with-namespace), which knows how to render itself as the `:id` path segment.
@@ -186,6 +197,23 @@ impl GitlabError {
             GitlabError::Status { stage, .. }
             | GitlabError::Transport { stage, .. }
             | GitlabError::Decode { stage, .. } => stage,
+        }
+    }
+}
+
+/// The failure vocabulary the shared HTTP spine reports through: the three staged
+/// variants above, so the plumbing builds a [`GitlabError`] without naming GitLab.
+impl HttpError for GitlabError {
+    fn status(stage: &'static str, status: u16) -> Self {
+        GitlabError::Status { stage, status }
+    }
+    fn transport(stage: &'static str, reason: String) -> Self {
+        GitlabError::Transport { stage, reason }
+    }
+    fn decode(stage: &'static str, reason: &str) -> Self {
+        GitlabError::Decode {
+            stage,
+            reason: reason.to_string(),
         }
     }
 }
@@ -370,34 +398,18 @@ pub(crate) fn encode_project(project: &str) -> String {
     if !project.is_empty() && project.bytes().all(|b| b.is_ascii_digit()) {
         return project.to_string();
     }
-    let mut out = String::with_capacity(project.len());
-    for b in project.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
+    encode_segment(project)
 }
 
-/// How long a forge call waits to establish a connection before giving up. A
-/// wedged socket must not park a unit thread forever (it would never reach the
-/// in-flight slot release), so even the "healthy" budget is finite.
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long a forge call waits for the response (read/write) before giving up.
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The `/projects/:id/{issues|merge_requests}/:iid` path for an item — the shape
+/// the claim re-read, every lifecycle write and the note post all hang off.
+fn item_path(project: &Project, kind: ItemKind, iid: u64) -> String {
+    format!("/projects/{}/{}/{iid}", project.encoded(), kind.path())
+}
 
 /// A [`GitlabClient`] backed by the GitLab `/api/v4` REST API.
 pub struct Gitlab {
-    /// The resolved `/api/v4` root.
-    base: String,
-    token: String,
-    /// A timeout-configured agent: every call rides finite connect/read/write
-    /// budgets so a wedged forge request becomes an error rather than a hang.
-    agent: ureq::Agent,
+    http: HttpClient<GitlabError>,
 }
 
 impl Gitlab {
@@ -421,47 +433,18 @@ impl Gitlab {
         connect: Duration,
         read: Duration,
     ) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .timeout_read(read)
-            .timeout_write(read)
-            // Disable connection pooling. ureq clears a pooled socket's read
-            // timeout in `Stream::reset` and only re-arms one for a fresh
-            // connect or an overall `.timeout()` deadline — so a *recycled*
-            // connection reads unbounded and one silent peer parks the thread
-            // forever. With no idle pool every call is a fresh connect, which
-            // arms `timeout_read` above, so the read budget holds on every
-            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
-            .max_idle_connections(0)
-            .build();
         Self {
-            base: gitlab_api_base(base_url.as_ref()),
-            token: token.into(),
-            agent,
+            http: HttpClient::new(
+                // The `/api/v4` root is resolved here, once; the shared spine
+                // neither trims nor suffixes what it is handed.
+                gitlab_api_base(base_url.as_ref()),
+                // Auth rides a header (never a URL query), so the token cannot
+                // leak through a transport-error URL.
+                AuthHeader::new("PRIVATE-TOKEN", token.into()),
+                connect,
+                read,
+            ),
         }
-    }
-
-    /// The absolute URL for an `/api/v4`-relative `path`.
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
-    }
-
-    /// The `/projects/:id/{path}/:iid` URL for an item.
-    fn item_url(&self, project: &Project, kind: ItemKind, iid: u64) -> String {
-        self.url(&format!(
-            "/projects/{}/{}/{iid}",
-            project.encoded(),
-            kind.path()
-        ))
-    }
-
-    /// GET `path` with `PRIVATE-TOKEN` auth, returning the body text.
-    fn get(&self, stage: &'static str, path: &str) -> Result<String, GitlabError> {
-        let req = self
-            .agent
-            .get(&self.url(path))
-            .set("PRIVATE-TOKEN", &self.token);
-        body(stage, req.call())
     }
 
     /// PUT `payload` to an item's path (the one-call lifecycle write).
@@ -473,54 +456,8 @@ impl Gitlab {
         iid: u64,
         payload: &Value,
     ) -> Result<(), GitlabError> {
-        let req = self
-            .agent
-            .request("PUT", &self.item_url(project, kind, iid))
-            .set("PRIVATE-TOKEN", &self.token);
-        send_json(stage, req, payload).map(|_| ())
-    }
-}
-
-/// Send a JSON `payload` as the request body with the right content type, mapping
-/// the outcome onto a [`GitlabError`] and reading the body text. We serialize via
-/// `serde_json` and `send_string` rather than ureq's `send_json` (which needs
-/// ureq's `json` feature), keeping the dep set minimal.
-fn send_json(
-    stage: &'static str,
-    req: ureq::Request,
-    payload: &Value,
-) -> Result<String, GitlabError> {
-    let result = req
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string());
-    body(stage, result)
-}
-
-/// Execute a built request, mapping ureq's outcome onto a [`GitlabError`] and
-/// reading the body text.
-fn body(
-    stage: &'static str,
-    result: Result<ureq::Response, ureq::Error>,
-) -> Result<String, GitlabError> {
-    match result {
-        Ok(resp) => resp.into_string().map_err(|e| GitlabError::Decode {
-            stage,
-            reason: e.to_string(),
-        }),
-        Err(ureq::Error::Status(status, _)) => Err(GitlabError::Status { stage, status }),
-        Err(ureq::Error::Transport(t)) => Err(GitlabError::Transport {
-            stage,
-            reason: transport_reason(&t),
-        }),
-    }
-}
-
-/// A transport failure's reason, built **without** the request URL — so even
-/// though auth rides a header (not the URL), the diagnostic stays URL-free.
-fn transport_reason(t: &ureq::Transport) -> String {
-    match t.message() {
-        Some(message) => format!("{}: {message}", t.kind()),
-        None => t.kind().to_string(),
+        let req = self.http.request("PUT", &item_path(project, kind, iid));
+        self.http.send_json(stage, req, payload).map(|_| ())
     }
 }
 
@@ -528,7 +465,7 @@ impl GitlabClient for Gitlab {
     fn current_user(&self) -> Result<User, GitlabError> {
         let stage = "current user";
         // GET /api/v4/user → the authenticated user (id + username).
-        let body = self.get(stage, "/user")?;
+        let body = self.http.get(stage, "/user")?;
         parse_user(stage, &body)
     }
 
@@ -542,12 +479,11 @@ impl GitlabClient for Gitlab {
         // GET /api/v4/projects/:id/issues?state=&labels= → issues carrying the
         // source label (a scoped `afkd::ready` survives verbatim as a labels value).
         let req = self
-            .agent
-            .get(&self.url(&format!("/projects/{}/issues", project.encoded())))
-            .set("PRIVATE-TOKEN", &self.token)
+            .http
+            .request("GET", &format!("/projects/{}/issues", project.encoded()))
             .query("state", state)
             .query("labels", labels);
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_issues(stage, &body)
     }
 
@@ -555,11 +491,13 @@ impl GitlabClient for Gitlab {
         let stage = "list merge requests";
         // GET /api/v4/projects/:id/merge_requests?state=opened → the open MRs.
         let req = self
-            .agent
-            .get(&self.url(&format!("/projects/{}/merge_requests", project.encoded())))
-            .set("PRIVATE-TOKEN", &self.token)
+            .http
+            .request(
+                "GET",
+                &format!("/projects/{}/merge_requests", project.encoded()),
+            )
             .query("state", "opened");
-        let body = body(stage, req.call())?;
+        let body = self.http.send(stage, req)?;
         parse_mrs(stage, &body)
     }
 
@@ -572,9 +510,7 @@ impl GitlabClient for Gitlab {
         let stage = "get item";
         // GET /api/v4/projects/:id/{issues|merge_requests}/:iid → the item (the
         // claim re-read reads its assignees).
-        let body = self.get(stage, {
-            &format!("/projects/{}/{}/{iid}", project.encoded(), kind.path())
-        })?;
+        let body = self.http.get(stage, &item_path(project, kind, iid))?;
         parse_assignees(stage, &body)
     }
 
@@ -632,7 +568,7 @@ impl GitlabClient for Gitlab {
         let stage = "list notes";
         // GET /api/v4/projects/:id/merge_requests/:iid/notes → the MR's notes (the
         // review feedback; GitLab has no separate review list).
-        let body = self.get(
+        let body = self.http.get(
             stage,
             &format!("/projects/{}/merge_requests/{iid}/notes", project.encoded()),
         )?;
@@ -650,50 +586,28 @@ impl GitlabClient for Gitlab {
         // POST /api/v4/projects/:id/{issues|merge_requests}/:iid/notes { body } →
         // a note (GitLab's comment), routed by `kind` like every other item write.
         let req = self
-            .agent
-            .post(&self.url(&format!(
-                "/projects/{}/{}/{iid}/notes",
-                project.encoded(),
-                kind.path()
-            )))
-            .set("PRIVATE-TOKEN", &self.token);
-        send_json(stage, req, &json!({ "body": text })).map(|_| ())
+            .http
+            .request("POST", &format!("{}/notes", item_path(project, kind, iid)));
+        self.http
+            .send_json(stage, req, &json!({ "body": text }))
+            .map(|_| ())
     }
 }
 
-// --- Pure parsing (no network): JSON shapes + RFC-3339 timestamps. -----------
-
-fn decode(stage: &'static str, body: &str) -> Result<Value, GitlabError> {
-    serde_json::from_str(body).map_err(|e| decode_err(stage, &e.to_string()))
-}
-
-fn decode_err(stage: &'static str, reason: &str) -> GitlabError {
-    GitlabError::Decode {
-        stage,
-        reason: reason.to_string(),
-    }
-}
-
-fn as_array<'a>(
-    stage: &'static str,
-    value: &'a Value,
-    what: &str,
-) -> Result<&'a Vec<Value>, GitlabError> {
-    value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, &format!("expected an array of {what}")))
-}
+// --- Pure parsing (no network): the GitLab JSON shapes. ----------------------
+// The JSON extraction and the RFC-3339 reader are `afkd_forge`'s; what is GitLab's
+// is which field each value type reads (`iid`, `description`, id+username).
 
 /// Parse the `GET /user` response into a [`User`].
 pub fn parse_user(stage: &'static str, body: &str) -> Result<User, GitlabError> {
-    let value = decode(stage, body)?;
-    value_to_user(&value).ok_or_else(|| decode_err(stage, "user missing id/username"))
+    let value = GitlabError::decode_json(stage, body)?;
+    value_to_user(&value).ok_or_else(|| GitlabError::decode(stage, "user missing id/username"))
 }
 
 /// Parse an issues array into [`Issue`]s.
 pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, GitlabError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "issues")?
+    let value = GitlabError::decode_json(stage, body)?;
+    Ok(GitlabError::as_array(stage, &value, "issues")?
         .iter()
         .filter_map(value_to_issue)
         .collect())
@@ -701,8 +615,8 @@ pub fn parse_issues(stage: &'static str, body: &str) -> Result<Vec<Issue>, Gitla
 
 /// Parse a merge-requests array into [`MergeRequest`]s.
 pub(crate) fn parse_mrs(stage: &'static str, body: &str) -> Result<Vec<MergeRequest>, GitlabError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "merge requests")?
+    let value = GitlabError::decode_json(stage, body)?;
+    Ok(GitlabError::as_array(stage, &value, "merge requests")?
         .iter()
         .filter_map(value_to_mr)
         .collect())
@@ -710,7 +624,7 @@ pub(crate) fn parse_mrs(stage: &'static str, body: &str) -> Result<Vec<MergeRequ
 
 /// Parse a single item's `assignees` array (the claim re-read).
 pub(crate) fn parse_assignees(stage: &'static str, body: &str) -> Result<Vec<User>, GitlabError> {
-    let value = decode(stage, body)?;
+    let value = GitlabError::decode_json(stage, body)?;
     Ok(value
         .get("assignees")
         .and_then(Value::as_array)
@@ -720,8 +634,8 @@ pub(crate) fn parse_assignees(stage: &'static str, body: &str) -> Result<Vec<Use
 
 /// Parse a notes array into [`Note`]s.
 pub(crate) fn parse_notes(stage: &'static str, body: &str) -> Result<Vec<Note>, GitlabError> {
-    let value = decode(stage, body)?;
-    Ok(as_array(stage, &value, "notes")?
+    let value = GitlabError::decode_json(stage, body)?;
+    Ok(GitlabError::as_array(stage, &value, "notes")?
         .iter()
         .filter_map(value_to_note)
         .collect())
@@ -837,82 +751,6 @@ fn value_to_note(v: &Value) -> Option<Note> {
         author,
         updated_at,
     })
-}
-
-/// Parse an RFC-3339 / ISO-8601 timestamp into a [`SystemTime`], dependency-free.
-///
-/// Handles the forms GitLab emits: `2026-06-27T12:34:56Z`, a numeric offset
-/// `…+02:00`/`…-05:00`, and fractional seconds `…12:34:56.789Z`. Returns `None`
-/// for anything it cannot read, so a malformed timestamp degrades to a default
-/// rather than panicking. Only times at or after the Unix epoch are represented.
-pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
-    // Split date and time on the `T` (tolerate a space separator too).
-    let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
-    let mut d = date.splitn(3, '-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    // The time runs up to the timezone designator (`Z`, `+`, or `-`). A bare time
-    // with no designator is read as UTC.
-    let (time, offset_secs) = split_offset(rest)?;
-    let mut t = time.splitn(3, ':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let minute: i64 = t.next()?.parse().ok()?;
-    let sec_field = t.next().unwrap_or("0");
-    // Drop any fractional part — second granularity is all the watermark needs.
-    let second: i64 = sec_field.split('.').next()?.parse().ok()?;
-    if hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-
-    let days = days_from_civil(year, month, day);
-    let total = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
-    if total < 0 {
-        return None;
-    }
-    Some(UNIX_EPOCH + Duration::from_secs(total as u64))
-}
-
-/// Split a time string from its trailing timezone designator, returning the bare
-/// `HH:MM:SS[.fff]` and the offset in seconds (positive east of UTC). A `Z` or an
-/// absent designator is zero offset.
-fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
-    if let Some(stripped) = time_and_tz
-        .strip_suffix('Z')
-        .or_else(|| time_and_tz.strip_suffix('z'))
-    {
-        return Some((stripped, 0));
-    }
-    // Scan from the seconds onward for a `+`/`-` introducing the offset (the
-    // date's hyphens are already consumed, so any `-` here is the tz sign).
-    for (i, c) in time_and_tz.char_indices() {
-        if (c == '+' || c == '-') && i > 0 {
-            let (time, tz) = time_and_tz.split_at(i);
-            let sign = if c == '+' { 1 } else { -1 };
-            let body = &tz[1..];
-            let (h, m) = body.split_once(':').unwrap_or((body, "0"));
-            let h: i64 = h.parse().ok()?;
-            let m: i64 = m.parse().ok()?;
-            return Some((time, sign * (h * 3_600 + m * 60)));
-        }
-    }
-    Some((time_and_tz, 0))
-}
-
-/// Days since 1970-01-01 for a civil `(year, month, day)` (Howard Hinnant's
-/// `days_from_civil`, exact for the proleptic Gregorian calendar).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 #[cfg(test)]
@@ -1406,37 +1244,6 @@ mod parse_tests {
             gitlab_api_base("https://gitlab.example.com/"),
             "https://gitlab.example.com/api/v4"
         );
-    }
-
-    #[test]
-    fn parse_rfc3339_handles_z_offset_and_fractional() {
-        let z = parse_rfc3339("2021-01-01T00:00:00Z").unwrap();
-        assert_eq!(z, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
-        let off = parse_rfc3339("2021-01-01T02:00:00+02:00").unwrap();
-        assert_eq!(off, z);
-        let neg = parse_rfc3339("2020-12-31T19:00:00-05:00").unwrap();
-        assert_eq!(neg, z);
-        let frac = parse_rfc3339("2021-01-01T00:00:00.123456Z").unwrap();
-        assert_eq!(frac, z);
-        assert!(parse_rfc3339("not a date").is_none());
-        assert!(parse_rfc3339("2021-13-01T00:00:00Z").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
-        // An out-of-range clock field (hour 24) is refused.
-        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
-        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
-        // A civil time before the Unix epoch has no representation here.
-        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
-        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
-        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC).
-        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
-        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
     }
 
     #[test]

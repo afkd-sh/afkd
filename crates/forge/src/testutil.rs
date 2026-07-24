@@ -30,13 +30,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-/// One captured request: method, target (`path?query`), and body.
+/// One captured request: method, target (`path?query`), headers, and body.
 #[derive(Clone, Debug)]
 pub struct Captured {
     /// The HTTP method, verbatim from the request line.
     pub method: String,
     /// The request target — `path?query`, verbatim.
     pub target: String,
+    /// The request's header lines, each `name: value` verbatim in arrival order —
+    /// so the credential and content type a client stamps are assertable.
+    pub headers: Vec<String>,
     /// The request body, lossily decoded (a client that sends non-UTF-8 is not a
     /// case any vendor exercises).
     pub body: String,
@@ -46,6 +49,19 @@ impl Captured {
     /// The target's path, with any query string dropped.
     pub fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or("")
+    }
+
+    /// The value of header `name`, matched case-insensitively (HTTP header names
+    /// are), with the value's own case preserved — a token's case matters.
+    pub fn header(&self, name: &str) -> Option<String> {
+        let want = format!("{}:", name.to_ascii_lowercase());
+        self.headers.iter().find_map(|h| {
+            if h.to_ascii_lowercase().starts_with(&want) {
+                Some(h[want.len()..].trim().to_string())
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -155,19 +171,21 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
     let mut parts = start.trim_end().split(' ');
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
+    let mut headers = Vec::new();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
             return;
         }
-        let trimmed = line.trim_end();
+        let trimmed = line.trim_end().to_string();
         if trimmed.is_empty() {
             break;
         }
         if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = rest.trim().parse().unwrap_or(0);
         }
+        headers.push(trimmed);
     }
     let mut body = vec![0u8; content_length];
     if content_length > 0 && reader.read_exact(&mut body).is_err() {
@@ -199,6 +217,7 @@ fn handle_conn(mut stream: TcpStream, router: &Router, captured: &Mutex<Vec<Capt
         .push(Captured {
             method,
             target,
+            headers,
             body: String::from_utf8_lossy(&body).into_owned(),
         });
     let _ = stream.write_all(response.as_bytes());
@@ -252,15 +271,23 @@ mod tests {
     use super::*;
     use std::io::BufWriter;
 
-    /// Send one request over a fresh connection and return `(status line, body)`.
-    fn request(forge: &Forge, method: &str, target: &str, body: &str) -> (String, String) {
+    /// Send one request (with `headers` as extra `name: value` lines) over a fresh
+    /// connection and return `(status line, body)`.
+    fn request(
+        forge: &Forge,
+        method: &str,
+        target: &str,
+        headers: &[&str],
+        body: &str,
+    ) -> (String, String) {
         let addr = forge.base_url().trim_start_matches("http://").to_string();
         let stream = TcpStream::connect(addr).expect("connect");
         {
             let mut w = BufWriter::new(stream.try_clone().expect("clone"));
+            let extra: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
             write!(
                 w,
-                "{method} {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+                "{method} {target} HTTP/1.1\r\nHost: x\r\n{extra}Content-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .expect("write request");
@@ -303,23 +330,33 @@ mod tests {
             .start();
 
         // A query string is matched away: the route is on the bare path.
-        let (status, body) = request(&forge, "GET", "/api/v1/issues?state=open&page=2", "");
+        let (status, body) = request(&forge, "GET", "/api/v1/issues?state=open&page=2", &[], "");
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert_eq!(body, r#"[{"number":1}]"#);
 
-        // A unicode body survives the length-delimited read verbatim.
-        let (status, body) = request(&forge, "PATCH", "/api/v1/issues/1", unicode);
+        // A unicode body survives the length-delimited read verbatim, and the
+        // headers a real client stamps alongside it are kept.
+        let (status, body) = request(
+            &forge,
+            "PATCH",
+            "/api/v1/issues/1",
+            &[
+                "Authorization: token SECRET-PAT-9f3a",
+                "Content-Type: application/json",
+            ],
+            unicode,
+        );
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert_eq!(body, r#"{"number":1,"state":"open"}"#);
 
         // A non-200 route carries its status through.
-        let (status, body) = request(&forge, "GET", "/api/v1/missing", "");
+        let (status, body) = request(&forge, "GET", "/api/v1/missing", &[], "");
         assert_eq!(status, "HTTP/1.1 404 Error");
         assert_eq!(body, r#"{"message":"nope"}"#);
 
         // Anything unrouted — including an unrouted *method* on a routed path —
         // falls through to the default body with a 200.
-        let (status, body) = request(&forge, "DELETE", "/api/v1/issues", "");
+        let (status, body) = request(&forge, "DELETE", "/api/v1/issues", &[], "");
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert_eq!(body, r#"{"fallthrough":true}"#);
 
@@ -338,6 +375,29 @@ mod tests {
         );
         assert_eq!(seen[1].body, unicode, "the unicode body round-trips");
         assert_eq!(seen[0].body, "", "a bodiless GET captures an empty body");
+
+        // Headers are captured verbatim and looked up case-insensitively, with the
+        // value's own case (a token's case matters) preserved.
+        assert_eq!(
+            seen[1].header("AUTHORIZATION").as_deref(),
+            Some("token SECRET-PAT-9f3a")
+        );
+        assert_eq!(
+            seen[1].header("content-type").as_deref(),
+            Some("application/json")
+        );
+        assert_eq!(
+            seen[1].header("x-absent"),
+            None,
+            "a header the request never sent reads as absent"
+        );
+        assert_eq!(
+            seen[0].header("authorization"),
+            None,
+            "headers are per-request, not pooled across the capture log"
+        );
+        // The raw header lines are kept verbatim, in arrival order.
+        assert_eq!(seen[0].headers, vec!["Host: x", "Content-Length: 0"]);
 
         // The two query helpers the vendor suites assert through.
         assert!(forge.saw("GET", "/issues"), "substring match on the path");

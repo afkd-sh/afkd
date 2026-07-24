@@ -19,7 +19,7 @@
 //! [`afkd-app`]: https://docs.rs/afkd-app
 //!
 //! The crate DAG points one way (`config ◀ engine ◀ github`): it implements the
-//! engine's trigger seam using only engine seams + `ureq` + std (it spawns no
+//! engine's trigger seam using only engine + forge seams + std (it spawns no
 //! children, so it needs no `system` edge). It parses/validates its settings from
 //! the generic [`afkd_config::SettingsTree`] and owns its own
 //! [`LifecycleAction`]/credential vocabulary — the core names no vendor (ADR-0006).
