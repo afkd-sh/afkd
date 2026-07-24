@@ -3531,6 +3531,221 @@ fn trello_move_card_non_2xx_fails() {
     );
 }
 
+/// `archive_card.py` with no args PUTs `{"closed": true}` as a JSON body with only
+/// the creds in the query — the same one-shape-per-endpoint rule `move_card.py`
+/// follows. It never GETs the card first (idempotent, no pre-read), so the archive is
+/// *exactly one* request, and it names the card on stdout without echoing the token.
+#[test]
+fn trello_archive_card_puts_closed_true() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    let captured = forge.captured();
+    let [put] = &captured[..] else {
+        panic!("archive is idempotent with no pre-read, so exactly one request; captured=\n{captured:?}");
+    };
+    assert!(
+        put.body.contains(r#""closed": true"#),
+        "the closed flag travels in the JSON body as a lowercase bool; body={}",
+        put.body
+    );
+    assert_eq!(
+        put.target, "/1/cards/CARD?key=k&token=supersecret",
+        "the query carries the creds and nothing else (no closed on the request line)"
+    );
+    assert!(
+        stdout_of(&out).contains("CARD"),
+        "the confirmation names the card; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
+/// `archive_card.py --unarchive` PUTs `{"closed": false}` to the same endpoint — the
+/// reverse verb (the `check_item.py --uncheck` precedent), pinning that the flag is a
+/// real bool serialised to lowercase `false`, not the string `"true"`.
+#[test]
+fn trello_archive_card_unarchive_puts_closed_false() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/CARD", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &["--unarchive"],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", stderr_of(&out));
+    assert!(
+        forge.saw_body("PUT", "/1/cards/CARD", r#""closed": false"#),
+        "--unarchive rides `closed: false` in the JSON body; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// `archive_card.py` honours `--card`, and a missing card id or missing credentials
+/// fails *before any request*, naming the unset variable — the AC with no move_card
+/// analogue, proved by the loopback gaining no request across the failing runs.
+#[test]
+fn trello_archive_card_override_and_missing_env_fail() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder().put("/1/cards/OTHER", "{}").start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+    let full = [
+        ("TRELLO_API_BASE", forge.base_url()),
+        ("TRELLO_API_KEY", "k"),
+        ("TRELLO_TOKEN", "t"),
+        ("TRELLO_CARD_ID", "CARD"),
+    ];
+
+    // (a) --card overrides the env card, and archives it and only it.
+    let over = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &full,
+        &["--card", "OTHER"],
+    );
+    assert_eq!(over.status.code(), Some(0), "stderr=\n{}", stderr_of(&over));
+    assert!(
+        forge.saw("PUT", "/1/cards/OTHER") && !forge.saw("PUT", "/1/cards/CARD"),
+        "the archive targeted the --card override, not the env card; captured=\n{:?}",
+        forge.captured()
+    );
+
+    // (b) no card id (empty stands for unset — `os.environ.get` returns "" and the
+    //     guard's `not` treats it identically to None; the child inherits the ambient
+    //     TRELLO_* of whatever run drives `cargo test`, so an unset var cannot be
+    //     tested by omission, only by an empty override) → fails naming that var,
+    //     before any request.
+    let no_card = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "t"),
+            ("TRELLO_CARD_ID", ""),
+        ],
+        &[],
+    );
+    assert_ne!(
+        no_card.status.code(),
+        Some(0),
+        "a missing card id must fail"
+    );
+    assert!(
+        stderr_of(&no_card).contains("TRELLO_CARD_ID"),
+        "the error names the unset card variable; stderr=\n{}",
+        stderr_of(&no_card)
+    );
+
+    // (c) a missing credential → fails naming that var, before any request.
+    let no_token = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", ""),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+    assert_ne!(no_token.status.code(), Some(0), "a missing token must fail");
+    assert!(
+        stderr_of(&no_token).contains("TRELLO_TOKEN"),
+        "the error names the unset credential; stderr=\n{}",
+        stderr_of(&no_token)
+    );
+
+    assert_eq!(
+        forge.captured().len(),
+        1,
+        "only the --card override run reached the network; the guards run before any \
+         request; captured=\n{:?}",
+        forge.captured()
+    );
+}
+
+/// A non-2xx on the archive exits non-zero, prints no success line, and never echoes
+/// the token (mirrors `trello_move_card_non_2xx_fails`).
+#[test]
+fn trello_archive_card_non_2xx_fails() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let forge = Loopback::builder()
+        .route("PUT", "/1/cards/CARD", 400, "{}")
+        .start();
+    let bin = tempfile::TempDir::new().expect("tempdir for PATH");
+
+    let out = run_skill(
+        "trello/archive_card.py",
+        bin.path(),
+        &[
+            ("TRELLO_API_BASE", forge.base_url()),
+            ("TRELLO_API_KEY", "k"),
+            ("TRELLO_TOKEN", "supersecret"),
+            ("TRELLO_CARD_ID", "CARD"),
+        ],
+        &[],
+    );
+
+    assert_ne!(out.status.code(), Some(0), "a 400 must fail the archive");
+    assert!(
+        stderr_of(&out).contains("CARD"),
+        "the error names the card; stderr=\n{}",
+        stderr_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("archived card"),
+        "no success line on a failed archive; stdout=\n{}",
+        stdout_of(&out)
+    );
+    assert!(
+        !stdout_of(&out).contains("supersecret") && !stderr_of(&out).contains("supersecret"),
+        "the token value is never echoed; stdout=\n{}\nstderr=\n{}",
+        stdout_of(&out),
+        stderr_of(&out)
+    );
+}
+
 /// `list_checklists.py` GETs the card's checklists and prints each grouped — one
 /// line per item carrying the checkItemId and its `[x]`/`[ ]` state — asserted by
 /// both item ids and their states on stdout and the read request the loopback saw.

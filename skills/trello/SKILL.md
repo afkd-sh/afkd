@@ -1,7 +1,7 @@
 ---
 name: trello
-description: Navigate and work the Trello card this run works on — read and post comments, rewrite the card's title and description, move it to another list, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; rename a groomed card into house style and move it out of the column it was groomed in; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
-allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/set_name.py *), Bash(*/move_card.py *), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
+description: Navigate and work the Trello card this run works on — read and post comments, rewrite the card's title and description, move it to another list, work the card's checklists, browse the board's lists and cards, handle attachments, and file a follow-up card. List the comments already on the card; re-read the card's checklists and tick an item you have genuinely completed; browse lists and cards to find related work; fetch an attachment (that is where a pasted screenshot lives, not in the comment text) so you can look at it; post a comment to report a finished plan, a blocker, or a changed approach; rename a groomed card into house style and move it out of the column it was groomed in; archive a card that has resolved to nothing so it leaves the board; attach an artifact back onto the card; or file follow-up work you discovered as a new card in the backlog instead of derailing onto it. Not for routine chatter.
+allowed-tools: Bash(*/list_lists.py *), Bash(*/list_lists.py), Bash(*/list_cards.py *), Bash(*/list_comments.py *), Bash(*/list_comments.py), Bash(*/list_checklists.py *), Bash(*/list_checklists.py), Bash(*/check_item.py *), Bash(*/list_attachments.py *), Bash(*/list_attachments.py), Bash(*/fetch_attachment.py *), Bash(*/post_comment.py *), Bash(*/post_attachment.py *), Bash(*/create_card.py *), Bash(*/read_description.py *), Bash(*/read_description.py), Bash(*/set_description.py *), Bash(*/set_name.py *), Bash(*/move_card.py *), Bash(*/archive_card.py *), Bash(*/archive_card.py), Bash(*/list_labels.py *), Bash(*/list_labels.py), Bash(*/add_label.py *), Bash(*/remove_label.py *)
 requires-executables: [python3]
 ---
 
@@ -100,6 +100,28 @@ list on **any** board the token can. Sharper still: moving a card **into** the l
 the afkd trello trigger picks from (`pick_from`) **enqueues autonomous work for afkd
 itself**, exactly as creating one there does. The helper never learns `pick_from`
 and cannot enforce this — you are the guardrail.
+
+## Archive the card
+
+When a card has resolved to nothing — a bug that did not reproduce, a duplicate, work
+already done — and the owner has declared it a non-bug, archive it so it leaves the
+board. It takes no argument; the card is this run's own:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/archive_card.py"`
+
+To restore a card you (or someone) archived, unarchive it — you must already know its
+id, since an archived card no longer appears in any list read:
+
+!`"${CLAUDE_PLUGIN_ROOT}/skills/trello/archive_card.py" --unarchive --card "<CARD-ID>"`
+
+Pass `--card ID` to archive a different card (overrides `$TRELLO_CARD_ID`). Re-archiving
+an already-archived card is a no-op success (it never errors and issues no extra read).
+
+**Blast radius:** the board token is account-wide (ADR-0046 §A), so a `--card` override
+can archive **any** card the token reaches. An archived card leaves **every** list
+view — nothing in this skill can list or find it again (a list read omits archived
+cards); the only way back is `--unarchive` with the id you already know. The default (no
+flag) stays scoped to this run's card.
 
 ## File a new card
 
