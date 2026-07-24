@@ -10,6 +10,7 @@ description = "afkd configuration: model types and the lexer -> grammar -> resol
 workspace = true
 
 [dependencies]
+afkd-config-derive.workspace = true
 thiserror.workspace = true
 unicode-width = "0.2"
 

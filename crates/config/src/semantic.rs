@@ -31,19 +31,27 @@
 //!
 //! ## The compile-time contract
 //!
-//! Every pattern in this module destructures **all** fields by name, and every
-//! `match` lists **all** variants. There is no `..` and no `_ =>` arm anywhere below.
-//! A new model field or a new [`Step`] variant must therefore be classified here — as
-//! a span to erase or as semantic content to keep — or the crate does not build. That
-//! compiler check is the whole point of the verbosity; do not "tidy" it away.
+//! The walk is **total by construction**, not by discipline. Every mechanical type —
+//! one whose canonical form is just "erase the spans, recurse into the rest" — carries
+//! `#[derive(StripSpans)]` on its definition (in [`crate::model`]/[`crate::settings`]),
+//! with a per-field `#[strip_spans(span)]` (reset this source span to its `Default`) or
+//! `#[strip_spans(keep)]` (this scalar is semantic identity, leave it) where the
+//! all-recurse default does not apply. A new field with no attribute expands to a
+//! `strip_spans` call the field's scalar type does not implement, so **the crate does
+//! not build** until it is classified; a new enum variant is forced into a `_`-less
+//! `match` the same way. The derive replaces the old hand-written no-`..` destructure —
+//! see [`afkd_config_derive`] for the codegen and its guarantee.
+//!
+//! The five impls that remain **hand-written below** are the genuinely non-mechanical
+//! ones: [`Service`], [`Agent`], and [`AgentOverride`] *sort* an order-insensitive list
+//! (env bindings, skills) as well as erasing spans; [`Step`] sorts `in_env` bindings and
+//! nulls a `Fail.file`; and [`SettingsTree`] reaches through opaque accessors
+//! (`clear_block_line`/`entries_mut`) rather than destructuring fields. Each carries the
+//! reason it is special as its own comment. The three blanket impls (`Vec`/`Option`/
+//! `Box`) below are real generic recursion the derive emits calls against.
 
-use std::path::PathBuf;
-
-use crate::model::{
-    Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleTarget, Prompt,
-    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
-};
-use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
+use crate::model::{Agent, AgentOverride, Service, Step};
+use crate::settings::SettingsTree;
 
 /// Reduce a value to its canonical semantic form: erase every source-span field (line
 /// numbers, source-file paths), and sort every list whose order is not semantic (today,
@@ -100,74 +108,6 @@ impl<T: StripSpans> StripSpans for Option<T> {
 impl<T: StripSpans> StripSpans for Box<T> {
     fn strip_spans(&mut self) {
         (**self).strip_spans();
-    }
-}
-
-impl StripSpans for Config {
-    fn strip_spans(&mut self) {
-        let Config {
-            workflows,
-            services,
-            agents,
-            sandboxes,
-            runs_dir,
-            bind,
-            top,
-            // The keymap carries no source span (its bindings are static action names
-            // and parsed chords, no lines), so there is nothing to strip — but it IS
-            // semantic identity: a rebound key is a genuine config change a reload must
-            // notice, so it stays in the equality comparison.
-            keymap: _,
-        } = self;
-        workflows.strip_spans();
-        services.strip_spans();
-        agents.strip_spans();
-        sandboxes.strip_spans();
-        runs_dir.strip_spans();
-        bind.strip_spans();
-        top.strip_spans();
-    }
-}
-
-impl StripSpans for RunsDirSetting {
-    fn strip_spans(&mut self) {
-        let RunsDirSetting { value: _, line } = self;
-        *line = 0;
-    }
-}
-
-impl StripSpans for BindSetting {
-    fn strip_spans(&mut self) {
-        let BindSetting {
-            settings,
-            password_none: _,
-            line,
-        } = self;
-        *line = 0;
-        settings.strip_spans();
-    }
-}
-
-impl StripSpans for TopSetting {
-    fn strip_spans(&mut self) {
-        let TopSetting { settings, line } = self;
-        *line = 0;
-        settings.strip_spans();
-    }
-}
-
-impl StripSpans for Workflow {
-    fn strip_spans(&mut self) {
-        let Workflow {
-            name: _,
-            // Not a span: `namespace` is a pure function of the kept `name` — identity,
-            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
-            namespace: _,
-            line,
-            steps,
-        } = self;
-        *line = 0;
-        steps.strip_spans();
     }
 }
 
@@ -240,52 +180,6 @@ impl StripSpans for Agent {
     }
 }
 
-impl StripSpans for Sandbox {
-    fn strip_spans(&mut self) {
-        let Sandbox {
-            name: _,
-            // Not a span: `namespace` is a pure function of the kept `name` — identity,
-            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
-            namespace: _,
-            line,
-            file,
-            policy,
-            order,
-        } = self;
-        *line = 0;
-        // A sandbox's `file` is a span too: the same policy spliced through a
-        // different `include` is the same policy.
-        *file = PathBuf::new();
-        // `order` is a load-time provenance span (like `file`): the same policy spliced
-        // at a different merged position is the same policy.
-        *order = 0;
-        policy.strip_spans();
-    }
-}
-
-impl StripSpans for Trigger {
-    fn strip_spans(&mut self) {
-        let Trigger {
-            kind: _,
-            line,
-            settings,
-        } = self;
-        *line = 0;
-        settings.strip_spans();
-    }
-}
-
-impl StripSpans for EnvBinding {
-    fn strip_spans(&mut self) {
-        let EnvBinding {
-            name: _,
-            value: _,
-            line,
-        } = self;
-        *line = 0;
-    }
-}
-
 impl StripSpans for AgentOverride {
     fn strip_spans(&mut self) {
         let AgentOverride {
@@ -302,37 +196,6 @@ impl StripSpans for AgentOverride {
             list.sort();
         }
         worker.strip_spans();
-    }
-}
-
-impl StripSpans for Prompt {
-    fn strip_spans(&mut self) {
-        // Span-free: a prompt is text, wherever it was written.
-        match self {
-            Prompt::Inline(_) | Prompt::File(_) | Prompt::Empty => {}
-        }
-    }
-}
-
-impl StripSpans for LifecycleTarget {
-    fn strip_spans(&mut self) {
-        // Span-free: a target is `self` or a service name.
-        match self {
-            LifecycleTarget::SelfService | LifecycleTarget::Named(_) => {}
-        }
-    }
-}
-
-impl StripSpans for Guard {
-    fn strip_spans(&mut self) {
-        match self {
-            Guard::Cmd(step) => step.strip_spans(),
-            Guard::Not(inner) => inner.strip_spans(),
-            Guard::And(lhs, rhs) | Guard::Or(lhs, rhs) => {
-                lhs.strip_spans();
-                rhs.strip_spans();
-            }
-        }
     }
 }
 
@@ -422,29 +285,6 @@ impl StripSpans for SettingsTree {
     }
 }
 
-impl StripSpans for SettingsEntry {
-    fn strip_spans(&mut self) {
-        let SettingsEntry {
-            key: _,
-            line,
-            value,
-            block,
-        } = self;
-        *line = 0;
-        value.strip_spans();
-        block.strip_spans();
-    }
-}
-
-impl StripSpans for SettingsValue {
-    fn strip_spans(&mut self) {
-        // Span-free: an opaque scalar or list of atoms.
-        match self {
-            SettingsValue::Scalar(_) | SettingsValue::List(_) => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Per-type: the span fields are zeroed and nothing but an order-insensitive list
@@ -452,8 +292,16 @@ mod tests {
     //! one mistake the exhaustiveness contract cannot: an arm that binds a new span
     //! field and then forgets to zero it.
 
+    use std::path::PathBuf;
+
+    // The derive macro (macro namespace) alongside the trait `super::*` brings in (type
+    // namespace) — the two share the name `StripSpans` but not the namespace. Used by
+    // the by-construction fixtures in `derive_walks_a_field_with_no_hand_written_line`.
+    use afkd_config_derive::StripSpans;
+
     use super::*;
     use crate::loader::MemoryLoader;
+    use crate::model::Config;
     use crate::resolve::ConfigLoader;
 
     fn load_src(src: &str) -> Config {
@@ -747,5 +595,86 @@ mod tests {
         assert!(semantically_eq(&a_b, &step("B \"2\"; A \"1\"")));
         assert!(!semantically_eq(&a_b, &step("A \"1\"; B \"9\"")));
         assert!(!semantically_eq(&a_b, &step("A \"1\"")));
+    }
+
+    /// The exhaustiveness contract now holds **by construction**. These two
+    /// fixtures use the very derive the model types carry, and the author hand-writes
+    /// **no** walk line for the `direct`/`listed` nested fields — yet stripping still
+    /// reaches every span through them. Adding a field that impls `StripSpans` cannot
+    /// silently escape the walk; the only way to make it compile without a walk is to
+    /// classify it `span` or `keep`.
+    ///
+    /// The compile-time half a runtime test cannot itself assert: a field with **no**
+    /// attribute whose type is a scalar (e.g. adding `probe: usize` to `Leaf` below)
+    /// fails to build, because the derive emits `StripSpans::strip_spans(&mut …)` and no
+    /// scalar (`usize`/`String`/`PathBuf`/`Duration`/`bool`) implements `StripSpans` by
+    /// design — that build error is what forces the classification.
+    #[test]
+    fn derive_walks_a_field_with_no_hand_written_line() {
+        // The nested type: a span to zero and a semantic scalar to keep.
+        #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+        struct Leaf {
+            #[strip_spans(span)]
+            line: usize,
+            #[strip_spans(keep)]
+            label: String,
+        }
+
+        // The outer type carries two nested `StripSpans`-bearing fields — one direct, one
+        // in a `Vec` (the blanket impl) — with **no** hand-written walk line for either.
+        #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+        struct Nest {
+            #[strip_spans(span)]
+            line: usize,
+            #[strip_spans(keep)]
+            label: String,
+            direct: Leaf,
+            listed: Vec<Leaf>,
+        }
+
+        // Adversarial keep values: multi-line, wide/combining unicode — stripping must
+        // preserve them byte-for-byte, not just an ASCII placeholder.
+        let outer_label = "café ▸ 世界\nsecond line";
+        let mut nest = Nest {
+            line: 42,
+            label: outer_label.into(),
+            direct: Leaf {
+                line: 7,
+                label: "ünïcödé".into(),
+            },
+            listed: vec![
+                Leaf {
+                    line: 3,
+                    label: "首".into(),
+                },
+                Leaf {
+                    line: 9,
+                    label: String::new(),
+                },
+            ],
+        };
+        nest.strip_spans();
+
+        // The outer span is zeroed; the outer semantic scalar is preserved verbatim.
+        assert_eq!(nest.line, 0);
+        assert_eq!(nest.label, outer_label);
+        // The direct nested field was reached with no author-written line: span zeroed,
+        // keep kept.
+        assert_eq!(nest.direct.line, 0);
+        assert_eq!(nest.direct.label, "ünïcödé");
+        // Every entry of the nested `Vec` was reached through the blanket recursion.
+        assert!(nest.listed.iter().all(|leaf| leaf.line == 0));
+        assert_eq!(
+            nest.listed
+                .iter()
+                .map(|l| l.label.as_str())
+                .collect::<Vec<_>>(),
+            ["首", ""]
+        );
+
+        // Idempotent, like the real impls: a second strip changes nothing.
+        let once = nest.clone();
+        nest.strip_spans();
+        assert_eq!(nest, once);
     }
 }

@@ -8,6 +8,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use afkd_config_derive::StripSpans;
+
 use crate::keymap::Keymap;
 use crate::settings::{deep_merge, SettingsTree, SettingsValue};
 
@@ -15,7 +17,7 @@ use crate::settings::{deep_merge, SettingsTree, SettingsValue};
 ///
 /// Definitions are stored in the order they were encountered (with included
 /// files spliced in at their reference point).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
 pub struct Config {
     /// Reusable, named workflows that other definitions invoke by name.
     pub workflows: Vec<Workflow>,
@@ -51,6 +53,10 @@ pub struct Config {
     /// — an absent `keys` block leaves this the stock [`Keymap::default`] — so no
     /// downstream consumer has to know the defaulting rule. Consumed by the TUI's
     /// key dispatch and by its help/footer legends.
+    // Kept, not a span: the keymap carries no source line (static action names and
+    // parsed chords), but a rebound key IS semantic identity a reload must notice, so
+    // it stays in the equality comparison (see `crate::semantic`).
+    #[strip_spans(keep)]
     pub keymap: Keymap,
 }
 
@@ -59,7 +65,7 @@ pub struct Config {
 /// verbatim (const-/env-substituted like every settings block) and never interpreted
 /// here — the wiring layer reads `listen`/`password` and validates the address, the
 /// same stance a [`Trigger`] or [`Sandbox`] takes toward its settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct BindSetting {
     /// The block body, opaque to the core and read by the wiring layer.
     pub settings: SettingsTree,
@@ -69,19 +75,22 @@ pub struct BindSetting {
     /// `password "none"` or an `@`-reference expanding to `none` leaves this `false`
     /// and reads as a literal password. When set, `settings` carries **no** `password`
     /// entry at all, so nothing downstream can confuse the sentinel with a value.
+    #[strip_spans(keep)]
     pub password_none: bool,
     /// Source line of the `bind` keyword (for the duplicate diagnostic).
+    #[strip_spans(span)]
     pub line: usize,
 }
 
 /// A parsed top-level `top { … }` block: the client's server-endpoint settings as an
 /// opaque [`SettingsTree`] and the block's source line (ADR-0060). Stored and treated
 /// exactly like a [`BindSetting`] — the wiring layer reads `endpoint`/`password` later.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct TopSetting {
     /// The block body, opaque to the core and read by the wiring layer.
     pub settings: SettingsTree,
     /// Source line of the `top` keyword (for the duplicate diagnostic).
+    #[strip_spans(span)]
     pub line: usize,
 }
 
@@ -102,23 +111,29 @@ pub(crate) struct KeysSetting {
 /// source line. The path is stored verbatim (bare or quoted) and const-substituted
 /// (`@{HOME}`) by the post-merge pass, exactly like a service `work_dir`; the app
 /// resolves it to each service's run-tree anchor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct RunsDirSetting {
     /// The run-root path exactly as written (post-substitution once lowered).
+    #[strip_spans(keep)]
     pub value: String,
     /// Source line of the directive (for the duplicate diagnostic).
+    #[strip_spans(span)]
     pub line: usize,
 }
 
 /// A named, ordered procedure made of [`Step`]s.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Workflow {
     /// The workflow's unique top-level name.
+    #[strip_spans(keep)]
     pub name: String,
     /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
     /// quoted name. Recorded, not yet resolved.
+    // Kept, not a span: a pure function of the kept `name` — identity, like it (ADR-0072 §1).
+    #[strip_spans(keep)]
     pub namespace: String,
     /// Source line of the definition header (for diagnostics).
+    #[strip_spans(span)]
     pub line: usize,
     /// The ordered steps that make up the workflow body.
     pub steps: Vec<Step>,
@@ -131,7 +146,7 @@ pub struct Workflow {
 /// overriding; parens leave no trace in the tree. `And`/`Or` **short-circuit** at
 /// eval time, so a side-effecting leaf on the right runs only when the left leaves
 /// the outcome undecided (ADR-0053 §6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub enum Guard {
     /// A single command step evaluated for truthiness (ADR-0033 §2): `Proceed` ⇒
     /// true, `Fault`/`Break` ⇒ false. Boxed because a [`Step::If`] holds a `Guard`.
@@ -500,35 +515,40 @@ impl LifecycleAction {
 /// [`SelfService`](LifecycleTarget::SelfService) whether written bare or quoted (the
 /// operand's bare/quoted spellings must agree). A service literally *named* `self` is
 /// therefore untargetable by name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub enum LifecycleTarget {
     /// The `self` operand: the service whose body is executing the step.
     SelfService,
     /// A named service, resolved against the authored names at load time.
-    Named(String),
+    // Span-free: a target is a service name, kept wherever it was written.
+    Named(#[strip_spans(keep)] String),
 }
 
 /// One environment binding inside an `env { … }` baseline or an `in_env { … }`
 /// scope (ADR-0023): a name and its literal value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct EnvBinding {
     /// The environment variable name (e.g. `TOKEN`).
+    #[strip_spans(keep)]
     pub name: String,
     /// The binding's literal value, written in the config and used verbatim (no
     /// interpolation).
+    #[strip_spans(keep)]
     pub value: String,
     /// Source line of the binding (for the duplicate/format diagnostic), mirroring
     /// the per-construct line idiom.
+    #[strip_spans(span)]
     pub line: usize,
 }
 
 /// The prompt handed to a [`Step::RunAgent`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
 pub enum Prompt {
     /// Inline prompt text written directly in the configuration.
-    Inline(String),
+    // Span-free: a prompt is text, kept wherever it was written.
+    Inline(#[strip_spans(keep)] String),
     /// Prompt text drawn from a named file.
-    File(String),
+    File(#[strip_spans(keep)] String),
     /// No prompt was given (the default: `prompt` is just an always-supplied
     /// override, ADR-0007 §4).
     #[default]
@@ -737,21 +757,28 @@ pub struct Service {
 /// the `afkd-sandbox` crate that composes the policy (ADR-0011 §6) — not here.
 /// So this construct names no tool and no policy semantics; it is a generic
 /// settings tree under a name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Sandbox {
     /// The sandbox's unique top-level name (e.g. `repo-only`), referenced by an
     /// `in_sandbox NAME` scoping step (ADR-0015 §2).
+    #[strip_spans(keep)]
     pub name: String,
     /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
     /// quoted name. Recorded, not yet resolved.
+    // Kept, not a span: a pure function of the kept `name` — identity, like it (ADR-0072 §1).
+    #[strip_spans(keep)]
     pub namespace: String,
     /// Source line of the definition header (for diagnostics).
+    #[strip_spans(span)]
     pub line: usize,
     /// The **actual source file** the sandbox was defined in, resolved through
     /// `include`s (stamped in [`crate::resolve`], like a deprecated-key warning's
     /// `file`). An empty placeholder at parse time, filled at splice; per-file line
     /// numbers mean a diagnostic pointing at a sandbox def (e.g. the widening
     /// warning) needs the file to render a usable `path:line`.
+    // A span too: the same policy spliced through a different `include` is the same
+    // policy. Reset to the empty `PathBuf` (its `Default`).
+    #[strip_spans(span)]
     pub file: PathBuf,
     /// The confinement policy, opaque to the core and interpreted by the
     /// backend. Stored, never inspected — the core validates no policy key.
@@ -760,6 +787,7 @@ pub struct Sandbox {
     /// pass reads so a `@CONST` in the policy can be told from a `const` declared later
     /// in merged order (ADR-0051). `0` at parse, stamped at splice, and zeroed again by
     /// `StripSpans` so it never affects config equality.
+    #[strip_spans(span)]
     pub order: usize,
 }
 
@@ -769,11 +797,13 @@ pub struct Sandbox {
 /// [`SettingsTree`] the trigger provider interprets; the wiring layer maps the
 /// `kind` to a provider (an unknown kind is a wiring error, not a parse error)
 /// and the provider validates the settings at construction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct Trigger {
     /// The trigger kind, e.g. `"interval"`; the wiring layer maps it to a provider.
+    #[strip_spans(keep)]
     pub kind: String,
     /// Source line the trigger appears on (for diagnostics).
+    #[strip_spans(span)]
     pub line: usize,
     /// The trigger's settings, opaque to the core and interpreted by the
     /// trigger provider.

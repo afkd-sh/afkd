@@ -20,6 +20,8 @@
 
 use std::time::Duration;
 
+use afkd_config_derive::StripSpans;
+
 use crate::cursor::parse_duration;
 use crate::duration::{parse_duration_spec, DurationSpec};
 use crate::suggest;
@@ -55,11 +57,13 @@ impl Eq for SettingsTree {}
 /// The inline value and the nested block are independent parts: either, both, or
 /// neither may be present. `value: None, block: None` is a bare flag; a value
 /// beside a block (`move_to "Done" { at top }`) keeps both, with no fold.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct SettingsEntry {
     /// The setting key (the leading word of the statement).
+    #[strip_spans(keep)]
     pub key: String,
     /// Source line the key appears on (for diagnostics).
+    #[strip_spans(span)]
     pub line: usize,
     /// The inline value, if any (`None` ⇒ no inline value).
     pub value: Option<SettingsValue>,
@@ -71,12 +75,13 @@ pub struct SettingsEntry {
 /// space-separated atoms are a list (ADR-0007 §2.1/§3). The flag ("no value") and
 /// the block are no longer value variants — they live on [`SettingsEntry`] as
 /// `value: None` and the `block` field.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub enum SettingsValue {
     /// A key with one inline atom: `board "https://…"`, `model opus`.
-    Scalar(String),
+    // Span-free: an opaque scalar atom, kept wherever it was written.
+    Scalar(#[strip_spans(keep)] String),
     /// A key with many space-separated atoms: `skills code/review git/commit`.
-    List(Vec<String>),
+    List(#[strip_spans(keep)] Vec<String>),
 }
 
 /// A provider-validation fault against a [`SettingsTree`]: a bad or missing

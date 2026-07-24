@@ -1,0 +1,18 @@
+[package]
+name = "afkd-config-derive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Derive macro for afkd-config's `StripSpans`: the by-construction span walk over every reachable model type."
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+syn = "2"
+quote = "1"
+proc-macro2 = "1"

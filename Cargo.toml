@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     # core: pure logic, vendor-blind
     "crates/config",   # DSL: lex -> grammar -> resolve -> validate
+    "crates/config-derive", # proc-macro: derive StripSpans over the config model
     "crates/engine",   # step interpreter, triggers, supervisor
     "crates/sandbox",  # ResolvedPolicy algebra + Confiner port (ADR-0011)
 
@@ -34,7 +35,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.420"
+version = "0.1.421"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"
@@ -50,6 +51,7 @@ unreachable_pub = "warn"
 [workspace.dependencies]
 # core
 afkd-config = { path = "crates/config" }
+afkd-config-derive = { path = "crates/config-derive" }
 afkd-engine = { path = "crates/engine" }
 afkd-sandbox = { path = "crates/sandbox" }
 
