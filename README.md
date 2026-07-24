@@ -1,33 +1,59 @@
-<table>
-<tr>
-<td>
+<div align="center">
+
+<img src="docs/images/afkd-gaming.png" alt="afkd" width="320" />
 
 # afkd
 
-**A Rust supervisor that runs sandboxed AI agents from a single config file** —
-scheduled, confined automation without the cron lines, shell glue, and SDK
-wiring.
+**Point AI agents at your work, close the laptop, and walk away.**
+A Rust supervisor that runs sandboxed AI agents from a single config file —
+scheduled, confined, self-narrating automation with no cron lines, no shell
+glue, and no SDK wiring.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)
 ![Platform: Linux](https://img.shields.io/badge/Platform-Linux-lightgrey.svg)
-<!-- Static badges only: a CI/version badge can be added once a public repo slug exists. -->
+
+*Linux-only (Bubblewrap) · built from source · Claude Code is the one wired vendor today · pre-1.0 (`0.1.x`) — expect rough edges.*
+
+</div>
 
 You describe *what* should happen in one **vendor-blind DSL** — triggers,
 workflows, agents, sandboxes. afkd supervises the rest, and every command an
 agent runs passes through a single **fail-closed confinement chokepoint** that
-keeps it inside the box you drew.
+keeps it inside the box you drew. That is the whole thesis of the mascot up
+there: **the daemon works while you're away from keyboard.**
 
-</td>
-<td width="150" valign="top">
-<img src="docs/images/afkd-gaming.png" alt="afkd" width="150" />
-</td>
-</tr>
-</table>
+---
 
-## Show me
+## 🔒 The agent stays in the box
 
-A whole service is a few lines. This one echoes a heartbeat once an hour:
+**Confinement is one seam, not a scatter of checks.** Every agent command
+crosses a single port — [`Confiner::confine`](crates/sandbox/src/lib.rs#L262)
+(`crates/sandbox/src/lib.rs:262`) — wired once in
+[`crates/app/src/confinement.rs`](crates/app/src/confinement.rs). It is
+**fail-closed by construction**: if a composed policy needs confinement but no
+backend is installed, the spawn fails *closed* rather than leaking out. Every
+restriction you attach is a ceiling, never a loophole — and because there is
+exactly one chokepoint, there is exactly one thing to audit.
+
+---
+
+## 🧩 Vendor-blind by construction
+
+**The core names no model, no tool, no secret.** The `config`, `engine`, and
+`sandbox` crates know nothing about Claude, Trello, or any forge — the layering
+is spelled out in the workspace manifest ([`Cargo.toml:3-34`](Cargo.toml#L3)):
+core → effects → backends → vendor triggers/workers → frontend.
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code) and the forges are
+**pluggable providers behind a system boundary**, not assumptions baked into the
+grammar. Swap the vendor without touching the language.
+
+---
+
+## ⚡ One DSL, no glue
+
+**A whole service is a few lines.** No cron lines, no shell wrappers, no SDK to
+import, nothing to babysit. This one echoes a heartbeat once an hour:
 
 ```conf
 service welcome {
@@ -65,99 +91,7 @@ event. `afkd top` renders the *same* events in a live TUI, trimmed for the termi
 260701 14:35:13.560 [selfdev] [wf] run_workflow selfdev_task: finished (3m12s, $0.83)
 ```
 
----
-
-## Why afkd
-
-- **One DSL, no glue code.** Triggers, workflows, agents, sandboxes, and
-  environments are all declarative — no cron lines, no shell wrappers, no SDK to
-  import, and nothing to babysit.
-- **The agent stays in the box.** Confinement is applied at a *single* spawn
-  chokepoint — every command an agent runs is wrapped by the sandbox policy you
-  named, fail-closed by construction. Every restriction you attach is a ceiling,
-  never a loophole.
-- **Vendor-blind core.** The config and engine layers name no model, tool, or
-  secret. [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and
-  Trello are pluggable providers behind a system boundary, not assumptions baked
-  into the grammar.
-- Much of afkd's own roadmap is driven by a Trello board: a service polls a list,
-  runs a critique-gated workflow per card, and hands finished work to a human for
-  review.
-
----
-
-## Status
-
-Working today: the config pipeline, the supervisor, every trigger kind
-(`interval`/`hourly`/`daily`/`monthly`, `fswatch`, `webhook`, `none`, and the
-`trello`/`gitea`/`gitlab`/`github` work sources), the `afkd top` TUI (local and
-over TCP), worktrees, `if`/`else` control flow, detached background processes,
-and the headless daemon (signals, JSON logs, status file, stale-claim reaper).
-
-Caveats, plainly: sandbox confinement is **Linux-only** (it uses Bubblewrap);
-afkd is **built from source** (not published to crates.io, and the repo URL below
-is a placeholder); **Claude Code** is the one wired agent vendor today; and it is
-**pre-1.0** (`0.1.x`) — expect rough edges.
-
----
-
-## Quick start
-
-afkd is a Cargo workspace. Build the binary, then let it bootstrap your home
-config on first run:
-
-```sh
-git clone <repo-url> afkd
-cd afkd
-cargo install --path crates/cli      # provides the `afkd` command
-afkd                                  # seeds ~/.afkd/afkd.conf, then supervises
-```
-
-The seeded config activates a single self-contained **`welcome`** service (the
-snippet above): an interval trigger that echoes a heartbeat once an hour. It
-touches no files, needs no credentials, and cannot fail — proof the supervisor is
-alive. Everything else in the seeded file is a commented walkthrough of every
-construct. Set `$AFKD_HOME` to relocate the config.
-
-Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon:
-
-```sh
-afkd top         # live TUI: per-service status, logs, start/stop, reload
-```
-
-A local `afkd top` **seeds each service's run tree, activity peek, and log view from
-its latest persisted run** on attach — so a run that fired while nothing was watching,
-and a closed-and-reopened `afkd top`, still show the most recent run (not an empty
-board). Live events extend all three from there. To render an **older** run's tree after
-the fact, read it offline from the `trace.jsonl` every fire persists beside its `run.log`
-(no daemon needed):
-
-```sh
-afkd trace <service>/<run>          # e.g. afkd trace nightly/260714-093015
-afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
-```
-
-Check a config before you depend on it — `validate` loads and constructs it
-offline (no network, no agents), and `doctor` adds a host-readiness probe:
-
-```sh
-afkd validate path/to/your.conf     # exit 0 = valid, 1 = config error, 2 = usage
-afkd doctor   path/to/your.conf     # validate + probe host; exit 3 = host not ready
-```
-
-> **Prerequisites are per-feature, not up-front.** The core supervisor needs
-> nothing beyond the binary. You only need the `claude` CLI when a workflow runs
-> an agent (`run_agent`), Bubblewrap (`bwrap`) when a step enters an `in_sandbox`
-> region on Linux, and a `git` checkout when a step opens an `in_worktree`. A
-> workflow that just runs shell commands needs none of them — and `doctor` tells
-> you what's missing before you rely on it.
-
----
-
-## Your first useful thing
-
-Each is a trimmed excerpt; the [`examples/gallery/`](examples/gallery/) has the
-full, runnable version linked beside it.
+Two more, each a trimmed excerpt of a runnable gallery config:
 
 **Rebuild docs the moment a file changes** — a `fswatch` trigger is an edit/save
 loop instead of a clock ([`05-watch-rebuild.conf`](examples/gallery/05-watch-rebuild.conf)):
@@ -194,16 +128,86 @@ service fix_flaky {
 }
 ```
 
-The gallery has the rest: `daily`/`monthly` schedules, detached background
-services, webhooks, work-source triggers, sandboxes, parallelism, and constants.
+---
+
+## 🎛️ Every trigger kind, working today
+
+**Not a roadmap — every one of these fires now, each with a single-feature
+gallery config to copy from.** The [`examples/gallery/`](examples/gallery/) holds
+**27 focused, single-feature configs** (`01`–`27`), one per trigger and construct
+(`shared-agents.conf` is an include fragment, not a 28th):
+
+| Trigger        | Fires when…                                   | Copy from |
+|----------------|-----------------------------------------------|-----------|
+| `interval`     | a fixed period elapses (`every 1h`)           | [`02-interval-job.conf`](examples/gallery/02-interval-job.conf) |
+| `hourly`       | a chosen minute of each hour arrives          | [`04-hourly-window.conf`](examples/gallery/04-hourly-window.conf) |
+| `daily`        | a wall-clock time each day arrives            | [`03-daily-schedule.conf`](examples/gallery/03-daily-schedule.conf) |
+| `monthly`      | a day-of-month + time arrives                 | [`19-monthly-report.conf`](examples/gallery/19-monthly-report.conf) |
+| `fswatch`      | watched paths change (debounced)              | [`05-watch-rebuild.conf`](examples/gallery/05-watch-rebuild.conf) |
+| `webhook`      | an inbound HTTP request rings the doorbell    | [`21-webhook-doorbell.conf`](examples/gallery/21-webhook-doorbell.conf) |
+| `none`         | you force it by hand (on-demand only)         | [`22-on-demand.conf`](examples/gallery/22-on-demand.conf) |
+| `trello`       | a card lands in a watched list                | [`01-trello-workflow.conf`](examples/gallery/01-trello-workflow.conf) |
+| `gitea`        | a Gitea issue / PR needs work                 | [`11-gitea-workflow.conf`](examples/gallery/11-gitea-workflow.conf) |
+| `gitlab`       | a GitLab issue / MR needs work                | [`18-gitlab-workflow.conf`](examples/gallery/18-gitlab-workflow.conf) |
+| `github`       | a GitHub issue / PR needs work                | [`17-github-workflow.conf`](examples/gallery/17-github-workflow.conf) |
+
+The rest of the gallery covers sandboxes, worktrees, parallelism, background
+services, constants, includes, environment, control flow, service instances,
+file guards, and config reload — one lesson per file.
 
 ---
 
-## How afkd ships its own work
+## 🏗️ A layered workspace of 15 product crates
 
-afkd's roadmap lives on a Trello board, and afkd runs the board. A `trello`
-trigger draws cards from a list and runs a workflow per card, moving each card
-across the board as work starts, finishes, or fails.
+**The dependency arrows only point one way.** Fifteen product crates, grouped
+core → effects → backends → vendor → frontend, anchored to the members list in
+[`Cargo.toml:3-34`](Cargo.toml#L3) (`xtask` is dev tooling, outside the product
+DAG):
+
+```mermaid
+flowchart TD
+  subgraph core["core — pure logic, vendor-blind"]
+    config[config]
+    config_derive[config-derive]
+    engine[engine]
+    sandbox[sandbox]
+  end
+  subgraph effects["effects"]
+    system[system]
+  end
+  subgraph backends["backends"]
+    bwrap[bwrap]
+  end
+  subgraph vendor["vendor — triggers · workers"]
+    forge[forge]
+    trello[trello]
+    gitea[gitea]
+    gitlab[gitlab]
+    github[github]
+    claude[claude]
+  end
+  subgraph frontend["frontend — the shipped product"]
+    tui[tui]
+    app[app]
+    cli[cli]
+  end
+
+  core --> effects --> backends --> vendor --> frontend
+```
+
+Quality is enforced, not aspirational: **~170 test files across the workspace**
+(verified `grep -rl '#[test]'` = 170), and `tools/bcx` runs fmt-check, clippy,
+build, and test exactly as CI does. See [`docs/manifest.md`](docs/manifest.md)
+for the full crate graph and gates.
+
+---
+
+## 🔁 Self-hosting, critique-gated pipeline
+
+**afkd grooms and ships its own Trello board.** Its roadmap lives on a Trello
+board, and afkd runs the board: a `trello` trigger draws cards from a list and
+runs a workflow per card, moving each card across the board as work starts,
+finishes, or fails.
 
 The pipeline that ships afkd's own changes runs **in-repo under an OS sandbox**
 as a **critique-gated** loop: a builder agent does the work, a strict read-mostly
@@ -212,6 +216,103 @@ critic reviews each phase against its feedback, and finished work lands in a
 (`interpret → critique → plan → critique → implement → critique → commit`). It is
 supervised, not unattended. See [`examples/gallery/`](examples/gallery/) and the
 ADRs for the confinement, worktree, and control-flow steps this relies on.
+
+---
+
+## 🛡️ Offline safety net
+
+**Check a config before you depend on it — no network, no agents.** `validate`
+loads and constructs a config entirely offline, and `doctor` adds a
+host-readiness probe; `trace` re-renders any completed run from the
+`trace.jsonl` it left behind:
+
+```sh
+afkd validate path/to/your.conf     # exit 0 = valid, 1 = config error, 2 = usage
+afkd doctor   path/to/your.conf     # validate + probe host; exit 3 = host not ready
+afkd trace <service>/<run>          # replay a completed run's tree, e.g. nightly/260714-093015
+```
+
+> **Prerequisites are per-feature, not up-front.** The core supervisor needs
+> nothing beyond the binary. You only need the `claude` CLI when a workflow runs
+> an agent (`run_agent`), Bubblewrap (`bwrap`) when a step enters an `in_sandbox`
+> region on Linux, and a `git` checkout when a step opens an `in_worktree`. A
+> workflow that just runs shell commands needs none of them — and `doctor` tells
+> you what's missing before you rely on it.
+
+---
+
+## 📺 afkd top — a live TUI, local and over TCP
+
+**Attach a dashboard to a running daemon, or peek at it across the network.**
+
+```sh
+afkd top         # live TUI: per-service status, logs, start/stop, reload
+```
+
+A local `afkd top` **seeds each service's run tree, activity peek, and log view from
+its latest persisted run** on attach — so a run that fired while nothing was watching,
+and a closed-and-reopened `afkd top`, still show the most recent run (not an empty
+board). Live events extend all three from there. The rich keybinding surface — a
+list view, a split run view, filters, follow-mode, and per-node log scoping — is
+[in full below](#tui-keybindings) and every key is rebindable.
+
+---
+
+## 🐰 AFK mode
+
+The daemon works while you're away from keyboard. Nine moods, one thesis:
+
+<table>
+<tr>
+<td><img src="docs/images/afkd-gaming.png" alt="gaming" width="150" /></td>
+<td><img src="docs/images/afkd-fishing.png" alt="fishing" width="150" /></td>
+<td><img src="docs/images/afkd-camping.png" alt="camping" width="150" /></td>
+</tr>
+<tr>
+<td><img src="docs/images/afkd-bath.png" alt="bathing" width="150" /></td>
+<td><img src="docs/images/afkd-beach.png" alt="beach" width="150" /></td>
+<td><img src="docs/images/afkd-gardening.png" alt="gardening" width="150" /></td>
+</tr>
+<tr>
+<td><img src="docs/images/afkd-porch.png" alt="porch" width="150" /></td>
+<td><img src="docs/images/afkd-sleep.png" alt="sleeping" width="150" /></td>
+<td><img src="docs/images/afkd-stargazing.png" alt="stargazing" width="150" /></td>
+</tr>
+</table>
+
+---
+
+## Quick start
+
+afkd is a Cargo workspace. Build the binary, then let it bootstrap your home
+config on first run:
+
+```sh
+git clone https://github.com/afkd-sh/afkd afkd
+cd afkd
+cargo install --path crates/cli      # provides the `afkd` command
+afkd                                  # seeds ~/.afkd/afkd.conf, then supervises
+```
+
+The seeded config activates a single self-contained **`welcome`** service (the
+snippet above): an interval trigger that echoes a heartbeat once an hour. It
+touches no files, needs no credentials, and cannot fail — proof the supervisor is
+alive. Everything else in the seeded file is a commented walkthrough of every
+construct. Set `$AFKD_HOME` to relocate the config.
+
+Prefer a live dashboard over a log stream? Attach `afkd top` to a running daemon:
+
+```sh
+afkd top         # live TUI: per-service status, logs, start/stop, reload
+```
+
+To render an **older** run's tree after the fact, read it offline from the
+`trace.jsonl` every fire persists beside its `run.log` (no daemon needed):
+
+```sh
+afkd trace <service>/<run>          # e.g. afkd trace nightly/260714-093015
+afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
+```
 
 ---
 
