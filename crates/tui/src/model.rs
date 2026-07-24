@@ -354,6 +354,14 @@ pub struct CardModel {
     /// run's trailing lines folds once, not twice. [`LogSeam::Disarmed`] at every other moment
     /// — a not-busy service's `run.log` is final and can never re-stream.
     pub log_seam: LogSeam,
+    /// The **served** log backfill's transient seam-arm accumulator (ADR-0068 decision 5's
+    /// remote *log* amendment). A remote client folds the daemon's served `run.log` tail one
+    /// served-log frame at a time across separate `apply_frame` calls, so the texts
+    /// a busy service's seam must be armed with are gathered here as each frame is folded
+    /// ([`apply_served_log`](DashboardModel::apply_served_log)) and drained by the `last` frame —
+    /// the wire twin of the local path's explicit `texts` vector. Empty at every other moment;
+    /// meaningful only during the ~ms attach burst, beside the equally attach-scoped `log_seam`.
+    pub served_log_backfill: Vec<String>,
     /// The service's bounded run tree (ADR-0068): folded from the `trace` frame stream
     /// the daemon fans over the wire (`DashboardModel::apply_trace`). Empty until the
     /// first trace event; refills forward on a reconnect (live-only attach). The
@@ -545,6 +553,9 @@ impl CardModel {
             log: LogRing::default(),
             // Disarmed until a busy service's backfill arms it with the tail it pushed.
             log_seam: LogSeam::default(),
+            // Empty until a served-log backfill burst accumulates into it; drained by its
+            // `last` frame.
+            served_log_backfill: Vec::new(),
             trace: TraceTree::default(),
             // The peek snapshot is populated on demand by `refresh_peek` (heartbeat /
             // toggle-open); a bare seed holds none.
@@ -3575,6 +3586,55 @@ impl DashboardModel {
     pub fn arm_log_seam(&mut self, service: &str, texts: Vec<String>) {
         if let Some(card) = self.card_mut(service) {
             card.log_seam.arm(texts);
+        }
+    }
+
+    /// Fold one **served** `run.log` tail line — a line the daemon read back off a TCP-attached
+    /// client's newest run and served ahead of the live stream (ADR-0068 decision 5's remote
+    /// *log* amendment) — into its service's scrollback ring, the wire twin of the local
+    /// backfill's post-tree log fold. Unknown service names (a card we were not seeded with) are
+    /// ignored, exactly as [`apply_log`](Self::apply_log) ignores them.
+    ///
+    /// The `text` is already the sanitized ring text (the daemon ran `sanitize_log_line` on its
+    /// read, so it is byte-identical to the local path's), and the seam is [`Disarmed`] during the
+    /// burst, so every served line is admitted through the very same `apply_log` the live stream
+    /// uses — reusing all the scroll/peek/eviction accounting. For a **busy** service the texts
+    /// accumulate in `served_log_backfill`; the `last` line drains it and, if busy, arms the
+    /// [`LogSeam`] on the whole served tail — push-then-arm, exactly the local order, so the
+    /// burst never filters itself and the daemon's live replay of the in-progress run's trailing
+    /// lines folds once. A not-busy service arms nothing (its `run.log` is final).
+    ///
+    /// [`Disarmed`]: crate::logring::LogSeam::Disarmed
+    pub fn apply_served_log(
+        &mut self,
+        service: &str,
+        stamp: StampTime,
+        text: String,
+        busy: bool,
+        last: bool,
+    ) {
+        // Push through the ring exactly as the live stream does — `Stdout`/`node: None` match the
+        // local backfill's choice (a `run.log` is a flat transcript with no stream/node recorded).
+        self.apply_log(LogLine {
+            service: service.to_string(),
+            stream: afkd_engine::log::LogStream::Stdout,
+            stamp,
+            line: text.clone(),
+            node: None,
+        });
+        if let Some(card) = self.card_mut(service) {
+            if busy {
+                card.served_log_backfill.push(text);
+            }
+            if last {
+                // Drain the accumulator on the final served line; a busy service arms its seam on
+                // the whole tail (`arm` caps to the guard window), a not-busy one drains nothing
+                // and stays `Disarmed` — matching the local `arm(empty) == Disarmed`.
+                let texts = std::mem::take(&mut card.served_log_backfill);
+                if busy {
+                    card.log_seam.arm(texts);
+                }
+            }
         }
     }
 
@@ -9443,6 +9503,112 @@ mod tests {
             line: text.into(),
             node: None,
         }
+    }
+
+    // ---- ADR-0068 served-log backfill fold (remote log amendment) -------------------
+
+    /// An **already-sanitized** served `run.log` tail — the ring texts the daemon puts on the
+    /// wire (it sanitizes on its read), oldest→newest. Adversarial: a narration-tagged line, a
+    /// wide/unicode path, a very long line, an empty line, and a killed run's final line.
+    fn served_tail() -> Vec<String> {
+        vec![
+            "[web] cargo build --release".to_string(),
+            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_string(),
+            format!("warning: unused variable `{}`", "x".repeat(400)),
+            String::new(),
+            "[web] cat wedge.fifo".to_string(),
+        ]
+    }
+
+    /// Fold `tail` into `m`'s `service` ring via [`apply_served_log`](DashboardModel::apply_served_log),
+    /// with `busy` on every line and `last` on the final one — the wire client's drain of a served
+    /// `Frame::BackfillLog` burst.
+    fn serve_tail(m: &mut DashboardModel, service: &str, tail: &[String], busy: bool) {
+        let last = tail.len().saturating_sub(1);
+        for (i, text) in tail.iter().enumerate() {
+            m.apply_served_log(service, stamp(), text.clone(), busy, i == last);
+        }
+    }
+
+    fn ring_texts(m: &DashboardModel, service: &str) -> Vec<String> {
+        card(m, service)
+            .log
+            .iter()
+            .map(|e| e.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_served_log_burst_seeds_the_ring_oldest_to_newest() {
+        // The served tail folds into the ring in order, and an unknown service
+        // is ignored (like every other fold) rather than faulting.
+        let mut m = model();
+        let tail = served_tail();
+        serve_tail(&mut m, "svc", &tail, false);
+        assert_eq!(
+            ring_texts(&m, "svc"),
+            tail,
+            "the served tail seeds the ring in order"
+        );
+
+        // A frame for a card we were not seeded with is a no-op.
+        m.apply_served_log("ghost", stamp(), "unseen".into(), false, true);
+        assert_eq!(
+            ring_texts(&m, "svc"),
+            tail,
+            "an unknown service's served line is ignored"
+        );
+    }
+
+    #[test]
+    fn a_busy_served_tail_then_live_overlap_folds_once() {
+        // Serve the tail busy, then replay its last three lines **through the live path's
+        // shape** (a fresh `LogLine` with a *different* stamp and a `node`, as the wire fold
+        // mints — so only the text can match), then two genuinely new lines. The ring must read
+        // exactly `tail ++ new`.
+        let mut m = model();
+        let tail = served_tail();
+        serve_tail(&mut m, "svc", &tail, true);
+
+        let live = |text: &str| LogLine {
+            service: "svc".into(),
+            stream: LogStream::Stdout,
+            stamp: StampTime {
+                second: 59,
+                millis: 999,
+                ..stamp()
+            },
+            line: text.to_string(),
+            node: Some(3),
+        };
+        let new = ["EOF on wedge.fifo".to_string(), "[web] done".to_string()];
+        for text in tail[tail.len() - 3..].iter().chain(new.iter()) {
+            m.apply_log(live(text));
+        }
+
+        let want: Vec<String> = tail.iter().chain(new.iter()).cloned().collect();
+        assert_eq!(
+            ring_texts(&m, "svc"),
+            want,
+            "the replayed overlap folded once — nothing doubled, nothing lost, order kept",
+        );
+    }
+
+    #[test]
+    fn a_not_busy_served_tail_arms_no_seam() {
+        // A not-busy service's served
+        // `run.log` is final and can never re-stream, so it arms nothing — a live line whose text
+        // equals a served one is a *genuine* repeat and is admitted, never swallowed.
+        let mut m = model();
+        let tail = vec!["[web] hello".to_string(), "[web] bye".to_string()];
+        serve_tail(&mut m, "svc", &tail, false);
+        m.apply_log(log_line("svc", "[web] hello"));
+
+        assert_eq!(
+            ring_texts(&m, "svc"),
+            vec!["[web] hello", "[web] bye", "[web] hello"],
+            "the not-busy served path arms no guard, so a genuine repeat survives",
+        );
     }
 
     /// A model with `n` log lines pushed to the selected service, then the log opened

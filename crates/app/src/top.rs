@@ -1066,6 +1066,29 @@ where
             model.apply_replayed_trace(&service, event);
             Repaint::Now
         }
+        // A **served** `run.log` tail line: the log analogue of `Frame::Backfill`, served to this
+        // client because it is remote and has no filesystem path of its own (ADR-0068 decision 5's
+        // remote *log* amendment). It folds through the same ring path the live `Frame::Log` uses
+        // (the seam is disarmed during the burst, so every served line is admitted), then — for a
+        // busy service, on the `last` line — arms the ring's content-keyed seam from the served
+        // texts, so the daemon's live replay of the in-progress run's trailing lines folds once.
+        // The text is already the sanitized ring bytes (the daemon sanitized on its read), so it
+        // is byte-identical to what a local backfill would have folded. An unknown service is
+        // ignored inside `apply_served_log`, exactly as the log/trace folds ignore one.
+        //
+        // `Now`, for the reason `Frame::Backfill` uses it: a bounded, one-off seed the daemon
+        // drains to completion ahead of the live stream, whose purpose is to be on screen before
+        // the operator looks — the whole burst folds to one paint via the drive loop's coalescing.
+        Frame::BackfillLog(bl) => {
+            model.apply_served_log(
+                &bl.service,
+                stamp_to_engine(bl.stamp),
+                bl.line,
+                bl.busy,
+                bl.last,
+            );
+            Repaint::Now
+        }
         Frame::Meta(Meta::Error { message }) => {
             model.flash(message, Instant::now());
             Repaint::Now
@@ -1943,7 +1966,7 @@ fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
 }
 
 /// Map a wire [`TraceStamp`] to the engine's [`StampTime`](afkd_engine::logclock::StampTime).
-fn stamp_to_engine(at: TraceStamp) -> StampTime {
+pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
     StampTime {
         year: at.year,
         month: at.month,

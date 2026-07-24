@@ -44,6 +44,11 @@
 //!    disk backfill on top. The local path used to hold a second opinion — the newest run dir
 //!    by mtime, un-filtered — that reported an empty arming dir's mint time as activity, so
 //!    the two disagreed by hours over one disk.
+//! 10. [`remote_served_log_equals_local_backfilled_log`] — the log twin of criterion 5: a remote
+//!     client seeds its scrollback from the daemon's served `run.log` tail (`Frame::BackfillLog`)
+//!     rather than its own disk read, so the served read + the wire hop + the fold must reach the
+//!     ring as byte-identical text to the local backfill, over one adversarial `run.log` written
+//!     through the real `StampingSink`.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -606,22 +611,40 @@ fn seed_models(services: &[&str]) -> DashboardModel {
     DashboardModel::seed("127.0.0.1:8788", std::time::Instant::now(), cards)
 }
 
-/// Fold the **daemon-served** run-tree backfill for `services` (read off `home`'s runs base)
-/// into a fresh model, exactly as a remote `afkd top` does: [`crate::host::served_backfill_lines`]
-/// → the wire → `proto::from_line` → `top::trace_to_engine` → `apply_replayed_trace`. Every hop
-/// is the production one, so a loss anywhere in the round-trip shows up as a tree difference.
-fn fold_served_backfill(home: &std::path::Path, services: &[&str]) -> DashboardModel {
+/// Fold the **daemon-served** run backfill for `services` (each a `(name, busy)` pair, read off
+/// `home`'s runs base) into a fresh model, exactly as a remote `afkd top` does:
+/// [`crate::host::served_backfill_lines`] → the wire → `proto::from_line` →
+/// `top::{trace_to_engine, apply_frame}` → the replay folds. Both served bursts are folded — the
+/// **tree** ([`Frame::Backfill`] → `apply_replayed_trace`) and the **log** tail
+/// ([`Frame::BackfillLog`] → `apply_served_log`) — so a loss anywhere in either round-trip shows
+/// up as a tree or ring difference. Every hop is the production one.
+fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> DashboardModel {
     use crate::proto::Frame;
 
-    let mut model = seed_models(services);
-    let names: Vec<String> = services.iter().map(|s| (*s).to_string()).collect();
-    for line in crate::host::served_backfill_lines(&home.join(RUNS_SUBDIR), &names) {
+    let names: Vec<&str> = services.iter().map(|(name, _)| *name).collect();
+    let mut model = seed_models(&names);
+    let targets: Vec<(String, bool)> = services
+        .iter()
+        .map(|(name, busy)| (name.to_string(), *busy))
+        .collect();
+    for line in crate::host::served_backfill_lines(&home.join(RUNS_SUBDIR), &targets) {
         match crate::proto::from_line::<Frame>(line.trim_end()) {
             Ok(Frame::Backfill(trace)) => {
                 let (service, event) = crate::top::trace_to_engine(trace);
                 model.apply_replayed_trace(&service, event);
             }
-            other => panic!("the daemon must serve `Frame::Backfill` lines, got {other:?}"),
+            Ok(Frame::BackfillLog(bl)) => {
+                model.apply_served_log(
+                    &bl.service,
+                    crate::top::stamp_to_engine(bl.stamp),
+                    bl.line,
+                    bl.busy,
+                    bl.last,
+                );
+            }
+            other => panic!(
+                "the daemon must serve `Frame::Backfill`/`Frame::BackfillLog` lines, got {other:?}"
+            ),
         }
     }
     model
@@ -656,8 +679,9 @@ fn remote_served_tree_equals_local_backfilled_tree() {
         Some(home.path()),
     );
 
-    // Remote: the daemon's read, over the wire, folded as replayed history.
-    let remote = fold_served_backfill(home.path(), &["web", "selfupdate"]);
+    // Remote: the daemon's read, over the wire, folded as replayed history. `web` is the mid-fire
+    // (busy) service, `selfupdate` is not — the same busy states the local seed uses above.
+    let remote = fold_served_backfill(home.path(), &[("web", true), ("selfupdate", false)]);
 
     for service in ["web", "selfupdate"] {
         let local_nodes = all_nodes(card_trace(&local, service));
@@ -738,7 +762,7 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     let dir = run_dir(home.path(), "busy", "260716-093015-m");
     write_trace_jsonl(&dir, &events);
     set_mtime(&dir, 2_000);
-    let mut remote = fold_served_backfill(home.path(), &["busy"]);
+    let mut remote = fold_served_backfill(home.path(), &[("busy", true)]);
     assert!(
         matches!(events[OVERLAP_FROM], TraceEvent::Opened { .. }),
         "the overlap must carry a repeated `Opened`, not only closes",
@@ -909,6 +933,99 @@ fn backfilled_log_text_equals_live_folded_log_text() {
             && !t.contains('\n')),
         "the backfilled text is printable-cell, like the live path's: {backfill_texts:?}",
     );
+}
+
+#[test]
+fn remote_served_log_equals_local_backfilled_log() {
+    // Criterion: the log ring is seeded from two places for the *same* run.log — a **local**
+    // client reads the file itself (`backfill_latest_runs`), a **remote** one has the daemon read
+    // it and serve the tail over the wire (`served_backfill_lines` → `Frame::BackfillLog` →
+    // `apply_served_log`).
+    //
+    // One shared on-disk fixture: an adversarial `run.log` written through the **real**
+    // `StampingSink` (via `RunFileTee`'s file branch, exactly the daemon's own wiring) from the
+    // shared `log_fixture()` bytes — escapes, wide unicode, a tab + embedded `\r`, an empty line,
+    // a very long line, a multi-line write, and a killed run's unterminated tail. Not two
+    // hand-written expected rings: the two surfaces are asserted equal over the shared fixture.
+    use std::sync::Arc;
+
+    use afkd_engine::log::{LogSink, LogStream, RunFileTee};
+    use afkd_engine::logclock::LogClock;
+
+    /// A fixed-instant clock, so the persisted stamps are deterministic without sleeping.
+    struct FixedClock(StampTime);
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> StampTime {
+            self.0
+        }
+    }
+    /// A no-op primary: only the tee's stamped file branch (this run's `run.log`) is read here.
+    struct NullSink;
+    impl LogSink for NullSink {
+        fn write_line(&self, _: LogStream, _: &[u8]) {}
+    }
+
+    let clock = Arc::new(FixedClock(stamp())) as Arc<dyn LogClock>;
+    let tee = RunFileTee::new(clock, Arc::new(NullSink) as Arc<dyn LogSink>);
+
+    // A real (in-progress) run dir with a `trace.jsonl` beside the `run.log` the tee stamps, so
+    // the backfill's real-run filter keeps it and the served tail anchors on it.
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir = run_dir(home.path(), "web", "260716-175936-m");
+    write_trace_jsonl(&dir, &parity_events());
+    tee.install(Box::new(
+        std::fs::File::create(dir.join(RUN_LOG_FILE)).expect("create run.log"),
+    ));
+    for bytes in log_fixture() {
+        tee.write_line(LogStream::Stdout, bytes);
+    }
+    tee.clear();
+    set_mtime(&dir, 2_000);
+
+    // Ring A — local: the client's own disk read, as a busy (mid-fire) service.
+    let mut local = seed_model("web");
+    backfill_latest_runs(
+        &mut local,
+        &[service_state_busy("web", 4200)],
+        Some(home.path()),
+    );
+
+    // Ring B — remote: the daemon's read, over the wire, folded as a busy service (so the seam is
+    // armed on the `last` served line, exactly as the local path arms it after its pushes).
+    let remote = fold_served_backfill(home.path(), &[("web", true)]);
+
+    let texts = |model: &DashboardModel| -> Vec<String> {
+        model
+            .cards
+            .iter()
+            .find(|c| c.name == "web")
+            .expect("card")
+            .log
+            .iter()
+            .map(|e| e.text.clone())
+            .collect()
+    };
+    let (a, b) = (texts(&local), texts(&remote));
+
+    // Not a trivially-equal pair of empty rings, and the multi-line write really was split.
+    assert!(
+        a.len() > log_fixture().len(),
+        "the multi-line write decomposed into more entries than writes: {a:?}",
+    );
+    assert_eq!(
+        a, b,
+        "the served log tail reaches the ring as the same text the local backfill folds",
+    );
+    // Both transports yield printable-cell text: no escape, no embedded control byte, no newline.
+    for (label, ring) in [("local", &a), ("remote", &b)] {
+        assert!(
+            ring.iter().all(|t| !t.contains('\u{1b}')
+                && !t.contains('\r')
+                && !t.contains('\t')
+                && !t.contains('\n')),
+            "the {label} ring is printable-cell: {ring:?}",
+        );
+    }
 }
 
 #[test]

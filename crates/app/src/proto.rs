@@ -210,6 +210,21 @@ pub enum Frame {
     /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
     /// [`View`](Frame::View) rode.
     Backfill(Trace),
+    /// A **served** `run.log` tail line (ADR-0068 decision 5's remote *log* amendment): the log
+    /// analogue of [`Backfill`](Frame::Backfill)'s tree burst. On a **TCP** attach the daemon
+    /// reads the latest run's persisted `run.log` off its own disk and bursts one of these per
+    /// tail line ahead of the live stream, so a remote client's log pane seeds the same
+    /// scrollback a local one folds off shared disk (`host::served_backfill_lines`, the
+    /// served-tail counterpart of the local `backfill::backfill_latest_runs` read). It is the
+    /// served-tail counterpart of the live [`Log`](Frame::Log) the same way `Backfill` is of
+    /// [`Trace`](Frame::Trace): a **separate** variant, not a flag on `Log`, so the seed burst
+    /// and the live stream stay distinct. Drained on the **lossless** seed queue, to completion
+    /// before the first live frame, so the served tail always precedes any live replay.
+    ///
+    /// Additive variant, so an older client decodes it to [`Unknown`](Frame::Unknown) and
+    /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
+    /// [`Backfill`](Frame::Backfill) rode.
+    BackfillLog(BackfillLog),
     /// An unrecognised message type — ignored by the receiver (§3).
     #[serde(other)]
     Unknown,
@@ -793,6 +808,36 @@ pub struct Log {
     /// the run-tree leaf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<u64>,
+}
+
+/// One line of a **served** `run.log` tail (ADR-0068 decision 5's remote *log* amendment): the
+/// log analogue of [`Trace`] for [`Frame::Backfill`], carried by [`Frame::BackfillLog`]. On a
+/// TCP attach the daemon reads the latest run's persisted `run.log` and emits one of these per
+/// tail line ahead of the live stream; the client folds each into the same ring the live
+/// [`Frame::Log`] feeds (`DashboardModel::apply_served_log`) and, for a **busy** service, arms
+/// the ring's content-keyed seam from the served texts so the daemon's live replay of the
+/// in-progress run's trailing lines folds once, not twice.
+///
+/// Unlike live [`Log`], whose `line` is **un-sanitized** (its client sink sanitizes on fold),
+/// this `line` is the **already-sanitized** ring text: the served tail carries the exact bytes
+/// the local backfill's `sanitize_log_line` produces, so one source line yields byte-identical
+/// ring text on both transports — which is what lets the content-keyed seam match at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackfillLog {
+    /// The service whose run tail this line belongs to.
+    pub service: String,
+    /// The line's persisted civil stamp (the `run.log` `StampingSink` prefix).
+    pub stamp: TraceStamp,
+    /// The **already-sanitized** ring text — unlike live [`Log::line`], which is un-sanitized
+    /// and stripped by the client's sink on fold.
+    pub line: String,
+    /// Whether the serving service is **busy** (mid-fire): its in-progress run can still
+    /// re-stream, so the client arms the ring's seam from the served tail. A not-busy service's
+    /// `run.log` is final and arms nothing.
+    pub busy: bool,
+    /// Whether this is the **last** tail line for the service — the client drains its seam-arm
+    /// accumulator on it, arming the guard (for a `busy` service) from the whole served tail.
+    pub last: bool,
 }
 
 /// One trace event crossing the wire (ADR-0068 §6): a run-tree node opening or closing,

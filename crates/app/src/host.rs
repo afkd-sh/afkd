@@ -68,13 +68,15 @@ use afkd_engine::trace::{
 };
 use afkd_system::clock::SystemClock;
 // The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
-use afkd_tui::config_order_rank;
+use afkd_tui::{config_order_rank, sanitize_log_line, LOG_RING_CAPACITY};
 
 use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
+use crate::logfile::{self, RUN_LOG_FILE};
 use crate::proto::{
-    self, Auth, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind, NodeStatus,
-    OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE, PROTO_VERSION,
+    self, Auth, BackfillLog, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind,
+    NodeStatus, OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE,
+    PROTO_VERSION,
 };
 use crate::{DaemonLog, OrphanStash};
 
@@ -1793,10 +1795,12 @@ fn handle_connection(
     // Cloned from the **live** sender: `seed_tx` is dropped the moment the seed is written,
     // long before any command can be refused.
     let refuse_tx: SyncSender<Arc<str>>;
-    // Every seeded service's name, cloned out of the snapshot walk under the one lock so the
-    // served backfill below never retakes it (nor re-walks `inner.services`), and the runs
-    // base it reads them from.
-    let backfill_names: Vec<String>;
+    // Every seeded service's name **and** its busy state, cloned out of the snapshot walk under
+    // the one lock so the served backfill below never retakes it (nor re-walks `inner.services`),
+    // and the runs base it reads them from. The busy bit rides along so the served **log** tail
+    // can flag which services' seams a remote client must arm (a busy service's run can still
+    // re-stream), the wire twin of the local log path's `busy = busy_ms != 0` gate.
+    let backfill_targets: Vec<(String, bool)>;
     let runs_base: Option<PathBuf>;
     let id = {
         let mut inner = lock(&shared);
@@ -1859,7 +1863,10 @@ fn handle_connection(
         let view = inner.view_state.clone();
         // The names the served backfill reads run dirs for, taken from the very list the
         // snapshot just seeded — cloned before `services` moves into the frame.
-        backfill_names = services.iter().map(|s| s.name.clone()).collect();
+        backfill_targets = services
+            .iter()
+            .map(|s| (s.name.clone(), s.busy_ms != 0))
+            .collect();
         let snapshot: Arc<str> = format!(
             "{}\n",
             proto::to_line(&Frame::Meta(Meta::Snapshot {
@@ -1903,7 +1910,7 @@ fn handle_connection(
     //     fall through to the mux loop, which EOFs and runs the usual prune.
     if remote {
         if let Some(base) = &runs_base {
-            for line in served_backfill_lines(base, &backfill_names) {
+            for line in served_backfill_lines(base, &backfill_targets) {
                 if seed_tx.send(line).is_err() {
                     break;
                 }
@@ -2030,20 +2037,29 @@ fn writer_loop(
     }
 }
 
-/// The on-attach run-tree backfill for `services`, as pre-framed [`Frame::Backfill`] lines
-/// (ADR-0068 decision 5's remote amendment) — what a **local** client reads off the shared disk
-/// itself, read here on the daemon's own `runs_base` instead and handed to a TCP client that has
-/// no filesystem path.
+/// The on-attach run backfill for `services` (each a `(name, busy)` pair), as pre-framed wire
+/// lines (ADR-0068 decision 5's remote amendment) — what a **local** client reads off the shared
+/// disk itself, read here on the daemon's own `runs_base` instead and handed to a TCP client that
+/// has no filesystem path. Two bursts per service, in the order the local
+/// [`backfill::backfill_latest_runs`] folds them: the **tree** ([`Frame::Backfill`], one per
+/// event) then the **log** tail ([`Frame::BackfillLog`], one per line).
 ///
 /// Reuses the client's reader wholesale: [`crate::backfill::tree_backfill_run_dirs`] applies the same
 /// `TREE_BACKFILL_RUNS` bound over the same oldest→newest trace-bearing run dirs, and
 /// [`crate::backfill::tree_backfill_events`] the same `read_trace_events` parse — so local and remote
-/// fold the *same* events, in the same order, and cannot silently diverge. Only the wire hop is
-/// new, through the same engine→proto map the live stream uses ([`trace_event_to_wire`]). Pure
-/// and best-effort: an unreadable runs base or trace yields fewer lines, never a fault.
-pub(crate) fn served_backfill_lines(runs_base: &Path, services: &[String]) -> Vec<Arc<str>> {
+/// fold the *same* events, in the same order, and cannot silently diverge. The **log** anchors on
+/// `run_dirs.last()`, the exact newest real-run dir the served tree ends on (no second picker, no
+/// Bug-A drift), tailed with the same [`logfile::tail_run_log`] and passed through the same
+/// [`sanitize_log_line`] as the local path, so one source line yields byte-identical ring text on
+/// both transports. The wire hop is the only new thing, through the same engine→proto maps the
+/// live stream uses ([`trace_event_to_wire`], [`stamp_to_wire`]). Pure and best-effort: an
+/// unreadable runs base / trace / `run.log` yields fewer lines, never a fault.
+pub(crate) fn served_backfill_lines(
+    runs_base: &Path,
+    services: &[(String, bool)],
+) -> Vec<Arc<str>> {
     let mut lines = Vec::new();
-    for service in services {
+    for (service, busy) in services {
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
         // read lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
         let service_runs = runs_base.join(afkd_config::name_segment(service));
@@ -2059,6 +2075,32 @@ pub(crate) fn served_backfill_lines(runs_base: &Path, services: &[String]) -> Ve
                 )
                 .into(),
             );
+        }
+        // The log tail, after the tree burst and before the live stream — the wire twin of the
+        // local path's post-tree log fold. The newest **real** run only (`run_dirs.last()`, the
+        // exact dir the served tree ended on), sanitized on this side so the ring text is
+        // byte-identical to the local read; `busy` and a `last`-on-final-line marker ride each
+        // frame so the client can arm its seam from the served texts. An empty / missing /
+        // unreadable `run.log` tails nothing → no `BackfillLog` frames (the tree burst above
+        // already ran regardless).
+        if let Some(run_dir) = run_dirs.last() {
+            let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
+            let last_i = tail.len().saturating_sub(1);
+            for (i, (stamp, line)) in tail.into_iter().enumerate() {
+                lines.push(
+                    format!(
+                        "{}\n",
+                        proto::to_line(&Frame::BackfillLog(BackfillLog {
+                            service: service.clone(),
+                            stamp: stamp_to_wire(stamp),
+                            line: sanitize_log_line(&line),
+                            busy: *busy,
+                            last: i == last_i,
+                        }))
+                    )
+                    .into(),
+                );
+            }
         }
     }
     lines
@@ -5869,6 +5911,83 @@ mod tests {
     }
 
     #[test]
+    fn a_tcp_attach_serves_the_log_tail_over_the_wire() {
+        // A real TCP attach delivers the newest run's `run.log` tail as `Frame::BackfillLog` —
+        // after the whole tree burst and before the first live frame, on the daemon's own
+        // socket, ordered by the lossless seed queue draining ahead of the live one.
+        let home = tempfile::tempdir().unwrap();
+        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        std::fs::write(
+            dir.join(RUN_LOG_FILE),
+            "260716 09:30:15.250 [web] \x1b[32mCompiling\x1b[0m afkd\n\
+             260716 09:30:15.251 [web] cat wedge.fifo",
+        )
+        .unwrap();
+        crate::parity::set_mtime(&dir, 2_000);
+        let runs = home.path().join(crate::RUNS_SUBDIR);
+
+        let (host, addr, _rx, _dir) = started_tcp_runs("s3cret", &["web"], runs);
+        let sink = trace_sink("web", &host);
+
+        let mut client = TestClient::connect_tcp(addr);
+        client.hello_with_password(PROTO_VERSION, "s3cret");
+        let _welcome: Handshake = client.read();
+        let snapshot: Frame = client.read();
+        assert!(matches!(snapshot, Frame::Meta(Meta::Snapshot { .. })));
+
+        sink.emit(trace_opened(99, "live after attach"));
+
+        // The tree burst first, in file order.
+        for want in planted_wire_events() {
+            assert_eq!(
+                client.read::<Frame>(),
+                Frame::Backfill(Trace {
+                    service: "web".into(),
+                    event: want,
+                }),
+            );
+        }
+        // Then the log tail: sanitized (the SGR stripped), oldest→newest, `last` on the final
+        // line, not-busy (the default snapshot state) so the client arms no seam.
+        let want_lines = [
+            ("[web] Compiling afkd", false),
+            ("[web] cat wedge.fifo", true),
+        ];
+        for (line, last) in want_lines {
+            match client.read::<Frame>() {
+                Frame::BackfillLog(bl) => {
+                    assert_eq!(bl.service, "web");
+                    assert_eq!(bl.line, line, "the served tail line is sanitized");
+                    assert!(!bl.busy, "a not-busy service arms no seam");
+                    assert_eq!(bl.last, last, "only the final tail line is `last`");
+                    assert_eq!(bl.stamp.year, 2026, "the stamp survives the wire map");
+                }
+                other => panic!("expected a served log frame, got {other:?}"),
+            }
+        }
+        // The live frame lands strictly after the whole backfill — tree and log both.
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Trace(Trace {
+                service: "web".into(),
+                event: TraceEvent::Opened {
+                    node: TraceNode {
+                        id: 99,
+                        parent: None,
+                        kind: NodeKind::Workflow,
+                        label: "live after attach".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp_wire(),
+                },
+            }),
+            "the live frame lands after the served log tail, never interleaved with it",
+        );
+        drop(host);
+    }
+
+    #[test]
     fn a_uds_attach_serves_no_backfill() {
         // The local wire is unchanged: a UDS client shares the daemon's filesystem and reads
         // the very same run dirs itself, so serving it the burst would be pure duplication.
@@ -5926,8 +6045,10 @@ mod tests {
             crate::parity::set_mtime(&dir, 1_000 * i);
         }
 
-        let served =
-            served_backfill_lines(&home.path().join(crate::RUNS_SUBDIR), &["web".to_string()]);
+        let served = served_backfill_lines(
+            &home.path().join(crate::RUNS_SUBDIR),
+            &[("web".to_string(), false)],
+        );
         let labels: Vec<String> = served
             .iter()
             .map(|line| match proto::from_line::<Frame>(line.trim_end()) {
@@ -5950,6 +6071,153 @@ mod tests {
         assert_eq!(
             labels, want,
             "only the recent-N run dirs are served, oldest→newest"
+        );
+    }
+
+    /// Decode the pre-framed served lines into [`Frame`]s — the test reader for the served
+    /// backfill's tree+log burst.
+    fn served_frames(runs_base: &Path, services: &[(String, bool)]) -> Vec<Frame> {
+        served_backfill_lines(runs_base, services)
+            .iter()
+            .map(|line| {
+                proto::from_line::<Frame>(line.trim_end())
+                    .unwrap_or_else(|e| panic!("a served line must decode: {e:?}"))
+            })
+            .collect()
+    }
+
+    /// The [`BackfillLog`] payloads among `frames`, in order.
+    fn served_logs(frames: &[Frame]) -> Vec<&BackfillLog> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::BackfillLog(bl) => Some(bl),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tcp_attach_serves_the_log_tail_after_the_tree() {
+        // The served backfill now carries the newest run's `run.log` tail as
+        // `Frame::BackfillLog` lines — after the whole tree burst, before the live stream —
+        // sanitized on the daemon (so byte-identical to a local read) and `last`-flagged only on
+        // the final line, each tagged with its service and the not-busy flag. The tail is
+        // adversarial (an ANSI-SGR line the daemon must strip, a plain one, and a killed run's
+        // unterminated final line).
+        let home = tempfile::tempdir().unwrap();
+        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        std::fs::write(
+            dir.join(RUN_LOG_FILE),
+            "260716 09:30:15.250 [web] \x1b[31merror\x1b[0m: could not compile\n\
+             260716 09:30:15.251 [web] retrying\n\
+             260716 09:30:15.252 [web] cat wedge.fifo",
+        )
+        .unwrap();
+        crate::parity::set_mtime(&dir, 2_000);
+
+        let frames = served_frames(
+            &home.path().join(crate::RUNS_SUBDIR),
+            &[("web".to_string(), false)],
+        );
+
+        // Every tree frame precedes every log frame — the served order the client folds in.
+        let first_log = frames
+            .iter()
+            .position(|f| matches!(f, Frame::BackfillLog(_)))
+            .expect("the served burst carries a log tail");
+        assert!(
+            frames[..first_log]
+                .iter()
+                .all(|f| matches!(f, Frame::Backfill(_))),
+            "the tree burst is served in full before the log tail begins",
+        );
+
+        let logs = served_logs(&frames);
+        assert_eq!(
+            logs.iter().map(|bl| bl.line.as_str()).collect::<Vec<_>>(),
+            vec![
+                "[web] error: could not compile",
+                "[web] retrying",
+                "[web] cat wedge.fifo"
+            ],
+            "the served tail is sanitized (ANSI stripped) and in oldest→newest order",
+        );
+        assert!(
+            logs.iter().all(|bl| bl.service == "web" && !bl.busy),
+            "each served log line carries its service and the not-busy flag",
+        );
+        assert_eq!(
+            logs.iter().map(|bl| bl.last).collect::<Vec<_>>(),
+            vec![false, false, true],
+            "only the final tail line is flagged `last`",
+        );
+        // The stamp survives the wire map: byte-19 civil prefix → `TraceStamp`.
+        assert_eq!(logs[0].stamp.year, 2026);
+        assert_eq!((logs[0].stamp.hour, logs[0].stamp.minute), (9, 30));
+    }
+
+    #[test]
+    fn a_busy_service_flags_its_served_log_tail_busy() {
+        // A busy service's served tail carries `busy = true` on
+        // every line, so a remote client arms its `LogSeam` from those texts; a not-busy one
+        // carries `false` and arms nothing. Same disk, only the served busy flag differs.
+        let home = tempfile::tempdir().unwrap();
+        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        std::fs::write(
+            dir.join(RUN_LOG_FILE),
+            "260716 09:30:15.250 [web] polling\n",
+        )
+        .unwrap();
+        crate::parity::set_mtime(&dir, 2_000);
+        let base = home.path().join(crate::RUNS_SUBDIR);
+
+        let busy = served_frames(&base, &[("web".to_string(), true)]);
+        assert!(
+            served_logs(&busy).iter().all(|bl| bl.busy),
+            "a busy service's served tail flags every line busy",
+        );
+        let idle = served_frames(&base, &[("web".to_string(), false)]);
+        assert!(
+            served_logs(&idle).iter().all(|bl| !bl.busy),
+            "a not-busy service's served tail flags no line busy",
+        );
+    }
+
+    #[test]
+    fn a_missing_or_empty_run_log_serves_no_log_frames() {
+        // A real run (a trace on disk) with **no** `run.log`, or an **empty** one, still
+        // serves its tree frames and **zero** `Frame::BackfillLog` frames — best-effort, never a
+        // fault, the tree and live stream unaffected.
+        let home = tempfile::tempdir().unwrap();
+        let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
+        crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
+        crate::parity::set_mtime(&dir, 2_000);
+        let base = home.path().join(crate::RUNS_SUBDIR);
+
+        // Case 1: no run.log at all (busy, so a log serve would have armed a seam if it happened).
+        let frames = served_frames(&base, &[("web".to_string(), true)]);
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
+            "the tree burst is served regardless of the missing run.log",
+        );
+        assert!(
+            served_logs(&frames).is_empty(),
+            "a missing run.log serves no log frames",
+        );
+
+        // Case 2: an empty run.log — tailing it yields nothing, same outcome.
+        std::fs::write(dir.join(RUN_LOG_FILE), b"").unwrap();
+        let frames = served_frames(&base, &[("web".to_string(), true)]);
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
+            "the tree burst is served regardless of the empty run.log",
+        );
+        assert!(
+            served_logs(&frames).is_empty(),
+            "an empty run.log serves no log frames",
         );
     }
 

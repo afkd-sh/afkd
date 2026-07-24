@@ -34,11 +34,15 @@
 //! `Frame::Backfill` ahead of the live stream, where the client folds them through the same
 //! `TraceTree` (`host::served_backfill_lines`, ADR-0068 decision 5's remote amendment). Only
 //! *who reads the file* differs between the two paths; the bound and the fold are shared code, so
-//! a remote tree cannot silently diverge from a local one. The **log** half is deliberately
-//! **not** served yet: its overlap safety rests on [`LogSeam`], a client-side content-keyed guard
-//! armed from the exact texts the backfill pushed, which a wire replay would have to arm from
-//! received frames — a separate change of comparable size, filed as its own change. A remote
-//! client's log pane therefore still starts empty and fills forward.
+//! a remote tree cannot silently diverge from a local one. The **log** half is served the same
+//! way (ADR-0068 decision 5's remote *log* amendment): the host tails the newest served run's
+//! `run.log`, sanitizes each line on its own read so the ring text is byte-identical to a local
+//! fold, and bursts them as `Frame::BackfillLog` after the tree burst, before the live stream
+//! (`host::served_backfill_lines`). The client folds each through the same ring path
+//! (`DashboardModel::apply_served_log`) and, for a **busy** service, arms its [`LogSeam`] from the
+//! served texts — the wire twin of this module's own push-then-arm — so the daemon's live replay
+//! of the in-progress run's trailing lines folds once. A remote client's log pane therefore now
+//! seeds the same scrollback a local one does.
 //!
 //! All I/O is best-effort: a missing home / runs dir / file yields nothing and never panics.
 //! Only the default `~/.afkd/runs` base is read (a custom `runs_dir` degrades silently to
