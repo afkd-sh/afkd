@@ -624,12 +624,20 @@ mod tests {
     fn run_outcome_counts_stdout_and_stderr_lines_and_times_the_span() {
         // An awaited `run_cmd` returns the stdout + stderr line count (one line on
         // each stream ⇒ `Lines(2)`) and a measured span — the numbers a `Cmd` trace node
-        // closes with.
+        // closes with. The span must be a real measurement: the paths that measure
+        // nothing (the neutral `CommandOutcome::ok`, the timeout/disconnect arms)
+        // return `Duration::ZERO`, so a non-zero span discriminates an awaited run
+        // from one of those.
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
         let outcome = runner.run("echo out; echo err 1>&2", &ctx_in(&dir));
         assert!(outcome.status.succeeded());
         assert_eq!(outcome.out, OutSize::Lines(2));
+        assert!(
+            outcome.elapsed > Duration::ZERO,
+            "the awaited run timed its own span: {:?}",
+            outcome.elapsed,
+        );
     }
 
     /// Drive `cmd` through a fresh runner with `prefix`, returning every captured
@@ -642,30 +650,6 @@ mod tests {
         runner.run(cmd, &ctx_in(&dir));
         let lines = captured.lock().unwrap_or_else(|p| p.into_inner());
         lines.clone()
-    }
-
-    #[test]
-    fn narrates_the_tagged_start_line_with_the_verbatim_command() {
-        // A `[RUN]` start line carries `run_cmd:` and the verbatim command text.
-        let lines = capture_run(LinePrefix::plain("svc"), "true");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd: true")),
-            "expected a tagged start narration line: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn narrates_the_ok_exit_line_on_a_clean_exit() {
-        // A clean exit narrates `[OK]` with `(exit 0, <dur>)`.
-        let lines = capture_run(LinePrefix::plain("svc"), "true");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.contains("[OK]") && l.contains("(exit 0,")),
-            "expected an `[OK] … (exit 0, …)` narration line: {lines:?}",
-        );
     }
 
     #[test]
@@ -702,11 +686,19 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_command_still_narrates_exactly_two_lines() {
-        // With no child output, the ring holds exactly the start + result lines —
-        // bounding narration to two lines per command regardless of verbosity.
+    fn a_silent_command_narrates_exactly_a_prefixed_start_and_ok_line() {
+        // With no child output the ring holds
+        // exactly two lines — the `[RUN]` start naming the verbatim command and the
+        // `[OK]` result carrying the real exit code — and **both** wear the service
+        // prefix child output carries. Pinning them by index is what bounds
+        // narration to two lines per command regardless of verbosity; a `contains`
+        // over the whole ring could not.
         let lines = capture_run(LinePrefix::plain("svc"), "true");
         assert_eq!(lines.len(), 2, "start + result only: {lines:?}");
+        assert!(
+            lines.iter().all(|(_, l)| l.starts_with("[svc] ")),
+            "every narration line wears the service prefix: {lines:?}",
+        );
         assert!(lines[0].1.contains("[RUN] run_cmd: true"));
         assert!(lines[1].1.contains("[OK]") && lines[1].1.contains("(exit 0,"));
     }
@@ -748,37 +740,6 @@ mod tests {
                 .iter()
                 .any(|(s, l)| *s == LogStream::Stderr && l == "[svc] [echo:err] oops\n"),
             "child stderr carries the :err source tag: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn stdout_and_stderr_both_reach_the_ring_alongside_narration() {
-        // A single run streams a stdout line AND a stderr line into the ring,
-        // tagged with their respective streams, beside the narration.
-        let lines = capture_run(LinePrefix::plain("svc"), "echo out; echo err 1>&2");
-        assert!(
-            lines
-                .iter()
-                .any(|(s, l)| *s == LogStream::Stdout && l.contains("out")),
-            "expected the stdout line: {lines:?}",
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|(s, l)| *s == LogStream::Stderr && l.contains("err")),
-            "expected the stderr line: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn narration_carries_the_service_prefix() {
-        // The start line wears the same `[svc] ` prefix child output carries.
-        let lines = capture_run(LinePrefix::plain("svc"), "true");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.starts_with("[svc] ") && l.contains("run_cmd:")),
-            "the narration line begins with the service prefix: {lines:?}",
         );
     }
 

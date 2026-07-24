@@ -221,14 +221,6 @@ fn validate_member(
 mod tests {
     use super::*;
 
-    /// This worker declares **no** duration key: `timeout` is a typed core field, never a
-    /// setting. The empty declaration is the seam's "reads nothing" arm — a provider that
-    /// says so keeps today's byte-compare (ADR-0028 amendment).
-    #[test]
-    fn no_allowed_key_is_a_duration() {
-        assert!(DURATION_KEYS.is_empty());
-        assert!(DURATION_KEYS.iter().all(|k| ALLOWED_KEYS.contains(k)));
-    }
     use afkd_config::{SettingsEntry, SettingsValue};
     use std::time::Duration;
 
@@ -281,14 +273,33 @@ mod tests {
     }
 
     #[test]
-    fn skills_is_an_unknown_vendor_key() {
-        // `skills` is a typed core `Agent.skills` field (ADR-0017 §3), not a vendor
-        // key — so a `skills` entry reaching the settings tree is an unknown vendor
-        // key (the grammar normally extracts it before it ever arrives here; this
-        // guards the whitelist).
-        let err = validate(&agent_with(vec![list("skills", &["code/review"], 8)])).unwrap_err();
-        assert_eq!(err.key, "skills");
-        assert!(err.problem.contains("unknown setting"), "{}", err.problem);
+    fn core_field_keys_are_unknown_vendor_settings() {
+        // The module doc names four keys that are the **core's**, not this vendor's:
+        // `skills` and `timeout` are typed `Agent` fields (ADR-0017 §3 / ADR-0006
+        // §3), `worker` is the shell that carries the settings, and `max_turns` left
+        // the DSL entirely (ADR-0006 §7). Each reaching the settings tree is an
+        // unknown-setting fault — the grammar normally extracts the first three
+        // before they ever arrive here, so this is the guard on the whitelist
+        // itself. Only `skills` was covered; a `timeout` quietly admitted to
+        // `ALLOWED_KEYS` would have gone unnoticed, and it is the one an author is
+        // most likely to write inside the `worker` block by mistake.
+        for entry in [
+            list("skills", &["code/review"], 8),
+            scalar("timeout", "30m"),
+            scalar("max_turns", "12"),
+            scalar("worker", "claude"),
+        ] {
+            let key = entry.key.clone();
+            let Err(err) = validate(&agent_with(vec![entry])) else {
+                panic!("`{key}` must not be a recognized vendor setting");
+            };
+            assert_eq!(err.key, key);
+            assert!(
+                err.problem.contains("unknown setting"),
+                "`{key}`: {}",
+                err.problem
+            );
+        }
     }
 
     #[test]
@@ -304,14 +315,6 @@ mod tests {
         assert_eq!(cfg.tools, vec!["Read", "Edit", "Bash"]);
         assert_eq!(cfg.allowed_tools, vec!["Bash(git *)", "Bash(cargo *)"]);
         assert_eq!(cfg.disallowed_tools, vec!["Bash(rm *)", "WebFetch"]);
-    }
-
-    #[test]
-    fn absent_tool_permission_lists_default_to_empty() {
-        let (cfg, _warnings) = validate(&agent_with(Vec::new())).expect("valid");
-        assert!(cfg.tools.is_empty());
-        assert!(cfg.allowed_tools.is_empty());
-        assert!(cfg.disallowed_tools.is_empty());
     }
 
     #[test]

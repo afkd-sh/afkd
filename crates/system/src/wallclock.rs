@@ -182,11 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn empty_zone_resolves_to_the_system_zone() {
-        // An empty name (the DSL default) resolves without error to the local zone.
-        let _ = resolve_zone("");
-        // An unknown name also falls back rather than panicking.
-        let _ = resolve_zone("Not/AZone");
+    fn an_empty_or_unknown_zone_resolves_to_the_system_zone() {
+        // Both fallback arms land on `TimeZone::system()` — the empty name (the DSL
+        // default) and a name the bundled database does not carry. Proved by
+        // projecting one fixed instant through each and through the system zone
+        // itself: identical civil times, whatever zone this host happens to run in.
+        let instant = ts("2026-06-24T12:00:00Z");
+        let local = civil_at(instant, &TimeZone::system());
+        assert_eq!(civil_at(instant, &resolve_zone("")), local);
+        assert_eq!(civil_at(instant, &resolve_zone("Not/AZone")), local);
     }
 
     #[test]

@@ -367,22 +367,37 @@ mod tests {
         );
     }
 
+    /// The one fixture both framing paths are compared over: everything a child
+    /// actually emits and a naive line-splitter gets wrong — a wide/CJK line, a
+    /// combining-accent line, an embedded invalid-UTF-8 byte, a blank line, a very
+    /// long line, and a final line with **no** trailing newline.
+    fn adversarial_stream() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice("汉字とカタカナ — wide\n".as_bytes());
+        bytes.extend_from_slice("re\u{0301}sume\u{0301} sparad 😀\n".as_bytes());
+        bytes.extend_from_slice(&[b'r', b'a', b'w', b' ', 0xFF, 0xFE, b'\n']);
+        bytes.push(b'\n'); // a blank line frames to just the prefix
+        bytes.extend_from_slice("x".repeat(4096).as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice("no trailing newline här".as_bytes());
+        bytes
+    }
+
     #[test]
     fn pump_to_sink_via_stdio_sink_matches_pump_prefixed_bytes() {
-        // The default `StdioSink` path must produce the SAME line bytes `pump_prefixed`
-        // assembles (the headless-unchanged guarantee). We compare what each path
-        // *builds* per line by recording through a sink and through a Vec writer.
+        // The two framing surfaces — the direct writer (`pump_prefixed`, the headless
+        // console path) and the sink (`pump_to_sink`, the interactive/journal path) —
+        // must assemble the SAME bytes for the SAME stream (the headless-unchanged
+        // guarantee). Asserted over one shared adversarial fixture rather than two
+        // hand-written expectations, so a divergence in *any* of its shapes (wide
+        // chars, invalid UTF-8, a blank line, a 4 KiB line, an unterminated final
+        // line) reds this rather than slipping between two ASCII cases.
+        let input = adversarial_stream();
         let mut direct = Vec::new();
-        pump_prefixed(&b"hi\nthere\n"[..], b"[svc] ", &mut direct).unwrap();
+        pump_prefixed(&input[..], b"[svc] ", &mut direct).unwrap();
         let recording = RecordingSink(Mutex::new(Vec::new()));
-        pump_to_sink(
-            &b"hi\nthere\n"[..],
-            b"[svc] ",
-            &recording,
-            LogStream::Stdout,
-            None,
-        )
-        .unwrap();
+        let lines =
+            pump_to_sink(&input[..], b"[svc] ", &recording, LogStream::Stdout, None).unwrap();
         let joined: Vec<u8> = recording
             .0
             .lock()
@@ -393,6 +408,13 @@ mod tests {
         assert_eq!(
             joined, direct,
             "sink-assembled bytes match the direct-write bytes"
+        );
+        // The fixture really did exercise six lines — otherwise the equality above
+        // could hold vacuously over a stream neither path split.
+        assert_eq!(lines, 6, "six framed lines: {joined:?}");
+        assert!(
+            direct.ends_with("[svc] no trailing newline här".as_bytes()),
+            "the unterminated final line is prefixed but gains no newline",
         );
         // And the StdioSink itself does not panic on a real line.
         StdioSink.write_line(LogStream::Stdout, b"");
@@ -465,23 +487,5 @@ mod tests {
         let after_prefix = |line: &[u8]| line[b"[svc] ".len()] == b'[';
         assert!(after_prefix(&streamed), "streamed tag follows the prefix");
         assert!(after_prefix(&narration), "narration tag follows the prefix");
-    }
-
-    #[test]
-    fn two_prefixes_distinctly_label_the_same_input() {
-        // The same line under
-        // two different service prefixes yields two distinctly-labelled outputs.
-        let mut tg = Vec::new();
-        let mut sd = Vec::new();
-        pump_prefixed(&b"hello\n"[..], LinePrefix::plain("tg").as_bytes(), &mut tg).unwrap();
-        pump_prefixed(
-            &b"hello\n"[..],
-            LinePrefix::plain("selfdev").as_bytes(),
-            &mut sd,
-        )
-        .unwrap();
-        assert_eq!(tg, b"[tg] hello\n");
-        assert_eq!(sd, b"[selfdev] hello\n");
-        assert_ne!(tg, sd);
     }
 }

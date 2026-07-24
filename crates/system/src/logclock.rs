@@ -121,32 +121,24 @@ mod tests {
         assert_eq!(t.millis, 500);
     }
 
-    /// The `Default` impl builds a functioning clock, indistinguishable from
-    /// `new()`: a read yields a plausible current stamp (covers the `Default` body,
-    /// the derive-equivalent public constructor).
+    /// Smoke-test the real path through **both** public constructors: a read fills
+    /// plausible fields and does not panic (mirrors `SystemWallClock`'s real-clock
+    /// smoke test). `Default` is the derive-equivalent spelling of `new()`, so it is
+    /// read here under the same invariants rather than in a twin test a single
+    /// one-line change would fail identically.
     #[test]
-    fn default_builds_a_functioning_clock() {
-        let t = SystemLogClock::default().now_local();
-        assert!(t.year >= 2024);
-        assert!(t.month >= 1 && t.month <= 12);
-        assert!(t.day >= 1 && t.day <= 31);
-        assert!(t.hour <= 23);
-        assert!(t.minute <= 59);
-        assert!(t.second <= 59);
-        assert!(t.millis <= 999);
-    }
-
-    /// Smoke-test the real path: a read fills plausible fields and does not panic
-    /// (mirrors `SystemWallClock`'s real-clock smoke test).
-    #[test]
-    fn now_local_reads_the_real_clock() {
-        let t = SystemLogClock::new().now_local();
-        assert!(t.year >= 2024);
-        assert!(t.month >= 1 && t.month <= 12);
-        assert!(t.day >= 1 && t.day <= 31);
-        assert!(t.hour <= 23);
-        assert!(t.minute <= 59);
-        assert!(t.second <= 59);
-        assert!(t.millis <= 999);
+    fn now_local_reads_the_real_clock_through_new_and_default() {
+        for t in [
+            SystemLogClock::new().now_local(),
+            SystemLogClock::default().now_local(),
+        ] {
+            assert!(t.year >= 2024);
+            assert!(t.month >= 1 && t.month <= 12);
+            assert!(t.day >= 1 && t.day <= 31);
+            assert!(t.hour <= 23);
+            assert!(t.minute <= 59);
+            assert!(t.second <= 59);
+            assert!(t.millis <= 999);
+        }
     }
 }

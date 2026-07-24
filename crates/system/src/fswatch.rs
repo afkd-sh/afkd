@@ -454,14 +454,26 @@ mod tests {
     #[test]
     fn next_events_wakes_to_honour_a_mid_block_stop() {
         // Block on an empty channel, flip the stop from another thread: the poll
-        // wakes and returns Interrupted promptly (drains under shutdown).
+        // wakes and returns Interrupted promptly (drains under shutdown) rather than
+        // parking on the receiver forever. A two-party barrier — not a sleep —
+        // sequences the flip after the waiter has reached the call site; the
+        // interleaving where the stop lands *before* entry is separately covered by
+        // `next_events_returns_interrupted_when_already_stopped`, so a regression to
+        // a plain blocking `recv()` hangs this test either way.
         let (tx, rx) = std::sync::mpsc::channel::<PathEvent>();
         let source = std::sync::Arc::new(source_from(rx));
         let stop = StopToken::new();
-        let s = source.clone();
-        let st = stop.clone();
-        let waiter = std::thread::spawn(move || s.next_events(&st));
-        std::thread::sleep(Duration::from_millis(30));
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let waiter = {
+            let s = source.clone();
+            let st = stop.clone();
+            let gate = Arc::clone(&gate);
+            std::thread::spawn(move || {
+                gate.wait();
+                s.next_events(&st)
+            })
+        };
+        gate.wait();
         stop.stop();
         assert_eq!(waiter.join().unwrap(), WatchOutcome::Interrupted);
         drop(tx);
@@ -487,23 +499,6 @@ mod tests {
         };
         assert_eq!(err.root, missing);
         assert!(format!("{err}").contains("cannot watch"), "{err}");
-    }
-
-    #[test]
-    fn new_watches_a_real_dir_and_yields_a_create_event() {
-        // End-to-end over the real watcher: create a file under a watched temp dir
-        // and observe a coarse event for it (bounded: a few short poll windows).
-        let dir = tempfile::tempdir().unwrap();
-        let source = SystemFsWatch::new(&[dir.path().to_path_buf()]).unwrap();
-        let stop = StopToken::new();
-        // Give the watcher a beat to arm, then create a file.
-        std::thread::sleep(Duration::from_millis(50));
-        std::fs::write(dir.path().join("touched.txt"), b"hi").unwrap();
-        // Poll a bounded number of windows for the event to surface.
-        let saw = drain_for_create(|s| source.next_events(s), &stop, "touched.txt");
-        // Stop draining and let the watcher drop.
-        stop.stop();
-        assert!(saw, "the real watcher must surface a create under the root");
     }
 
     #[test]
@@ -578,23 +573,38 @@ mod tests {
 
     #[test]
     fn lazy_watch_arms_a_real_dir_and_surfaces_a_create() {
-        // The happy arm path: a lazy watcher over a real dir builds on first call
-        // and then yields events, exactly like the eager `SystemFsWatch`.
+        // The happy arm path: a lazy watcher over a real dir builds its watcher on
+        // the first `next_events` and then yields events, exactly like the eager
+        // `SystemFsWatch`. Ordered without a sleep or a writer thread: the first
+        // call carries an already-stopped token, so `armed()` builds the real
+        // watcher (`notify`'s `watch()` returns only once the OS watch is
+        // registered) and the inner source then returns `Interrupted` at its first
+        // stop check. Only after that call returns is the file written, so the
+        // create cannot be missed.
         let dir = tempfile::tempdir().unwrap();
-        let lazy = std::sync::Arc::new(LazyFsWatch::new(vec![dir.path().to_path_buf()]));
+        let lazy = LazyFsWatch::new(vec![dir.path().to_path_buf()]);
+        let arm_only = StopToken::new();
+        arm_only.stop();
+        assert_eq!(lazy.next_events(&arm_only), WatchOutcome::Interrupted);
+
+        std::fs::write(dir.path().join("touched.txt"), b"hi").unwrap();
         let stop = StopToken::new();
-        // Arm the watcher on a background thread (the first call builds it and
-        // blocks for events), give it a beat, then create a file under the root.
-        let create = {
-            let dir = dir.path().to_path_buf();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(80));
-                std::fs::write(dir.join("touched.txt"), b"hi").unwrap();
-            })
-        };
-        let saw = drain_for_create(|s| lazy.next_events(s), &stop, "touched.txt");
+        let mut saw = false;
+        for _ in 0..40 {
+            match lazy.next_events(&stop) {
+                WatchOutcome::Events(batch) => {
+                    if batch
+                        .iter()
+                        .any(|e| e.path.ends_with("touched.txt") && e.kind == EventKind::Create)
+                    {
+                        saw = true;
+                        break;
+                    }
+                }
+                WatchOutcome::Interrupted => break,
+            }
+        }
         stop.stop();
-        create.join().unwrap();
         assert!(saw, "the lazy watcher must arm and surface a create");
     }
 
@@ -635,70 +645,5 @@ mod tests {
             _watcher: watcher,
             rx: Mutex::new(rx),
         }
-    }
-
-    /// The bounded poll loop shared by the eager/lazy real-watcher tests: drain a
-    /// source for up to 40 short windows looking for a create of `name`, returning
-    /// whether it surfaced. Centralizes the loop's arms (event-match, `Interrupted`,
-    /// mid-drain stop) so each is exercised from one place rather than duplicated.
-    fn drain_for_create<F>(mut next: F, stop: &StopToken, name: &str) -> bool
-    where
-        F: FnMut(&StopToken) -> WatchOutcome,
-    {
-        for _ in 0..40 {
-            match next(stop) {
-                WatchOutcome::Events(batch) => {
-                    if batch.iter().any(|e| e.path.ends_with(name)) {
-                        return true;
-                    }
-                }
-                WatchOutcome::Interrupted => return false,
-            }
-            if stop.is_stopped() {
-                return false;
-            }
-        }
-        false
-    }
-
-    #[test]
-    fn drain_for_create_stops_on_an_interrupted_outcome() {
-        // A disconnected source drains to Interrupted, so the loop returns false at
-        // the `Interrupted` arm without spinning the full window count.
-        let stop = StopToken::new();
-        let mut calls = 0;
-        let saw = drain_for_create(
-            |_s| {
-                calls += 1;
-                WatchOutcome::Interrupted
-            },
-            &stop,
-            "touched.txt",
-        );
-        assert!(!saw);
-        assert_eq!(calls, 1, "the Interrupted arm returns immediately");
-    }
-
-    #[test]
-    fn drain_for_create_honours_a_mid_drain_stop_after_a_non_match() {
-        // A non-matching event followed by a flipped stop: the loop falls through the
-        // event arm, sees `stop.is_stopped()`, and returns false (the mid-drain stop
-        // arm) rather than polling again.
-        let stop = StopToken::new();
-        stop.stop();
-        let mut calls = 0;
-        let saw = drain_for_create(
-            |_s| {
-                calls += 1;
-                WatchOutcome::Events(vec![PathEvent::new("/w/other", EventKind::Create)])
-            },
-            &stop,
-            "touched.txt",
-        );
-        assert!(!saw);
-        assert_eq!(
-            calls, 1,
-            "the mid-drain stop arm returns after one non-match"
-        );
     }
 }

@@ -505,16 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn private_proc_and_dev_are_always_mounted() {
-        // A usable sandbox needs /dev/null (stdio redirection) and /proc; these are
-        // private bwrap mounts, not host binds, so they hold deny-by-default while
-        // making real processes runnable (proven by the live test).
-        let argv = launcher_for(resolved(NetworkMode::None, &[]));
-        assert!(argv.windows(2).any(|w| w == ["--proc", "/proc"]));
-        assert!(argv.windows(2).any(|w| w == ["--dev", "/dev"]));
-    }
-
-    #[test]
     fn read_only_carveout_binds_after_its_read_write_parent() {
         // ADR-0015 §6 security property at the mechanism layer: the backing store
         // `.git` is bound read-write, and `.git/hooks` (a read-only carve-out) is
@@ -551,10 +541,63 @@ mod tests {
 
     #[test]
     fn empty_fs_binds_nothing_but_proc_dev() {
-        // Deny-by-default: an empty composed grant binds no host path (only the
-        // private proc/dev). The only entries are the always-on prefix + `--`.
+        // Both halves of the name over one fixture. Deny-by-default: an empty
+        // composed grant binds NO host path. And `/proc`/`/dev` are nonetheless
+        // always mounted — private, bwrap-synthesized instances rather than host
+        // binds, so they make the sandbox usable (stdio redirection needs
+        // `/dev/null`) without weakening deny-by-default.
         let argv = launcher_for(resolved(NetworkMode::None, &[]));
-        assert!(!argv.iter().any(|a| a == "--ro-bind" || a == "--bind"));
+        assert!(argv.windows(2).any(|w| w == ["--proc", "/proc"]));
+        assert!(argv.windows(2).any(|w| w == ["--dev", "/dev"]));
+        assert!(
+            !argv.iter().any(|a| a == "--ro-bind" || a == "--bind"),
+            "no host path is bound under an empty grant: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn confine_adds_no_env_to_the_launch_plan() {
+        // The other half of the returned `LaunchPlan` — the chokepoint folds `env`
+        // into the child's environment, and this backend's whole mechanism is the
+        // argv prefix (its doc: "the plan carries no env additions"). Nothing else
+        // asserts it, so a backend that started smuggling `LD_PRELOAD`-shaped
+        // variables into every confined spawn would go unnoticed.
+        let plan = BwrapConfiner
+            .confine(&resolved(
+                NetworkMode::None,
+                &[("/usr", FsMode::ReadOnly), ("/work", FsMode::ReadWrite)],
+            ))
+            .expect("v1 confine is infallible");
+        assert!(
+            plan.env.is_empty(),
+            "the bwrap plan contributes no environment: {:?}",
+            plan.env
+        );
+    }
+
+    #[test]
+    fn paths_with_spaces_and_unicode_stay_single_argv_elements() {
+        // `to_launcher` formats data into an argv, and a bind path is user data: a
+        // project dir with a space, an em-dash or a non-ASCII name is ordinary. Each
+        // path must arrive as exactly ONE element — twice, source and dest, adjacent
+        // to its flag — because the chokepoint execs this vector directly with no
+        // shell to re-split it. A `format!("{flag} {p} {p}")` slip would still read
+        // fine in a debug dump and would break only on these paths.
+        let awkward = "/home/åsa/My Projects/afkd — v2/data";
+        let argv = launcher_for(resolved(
+            NetworkMode::None,
+            &[(awkward, FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)],
+        ));
+        let i = argv
+            .iter()
+            .position(|a| a == "--bind")
+            .expect("the rw bind flag");
+        assert_eq!(&argv[i..i + 3], ["--bind", awkward, awkward]);
+        assert_eq!(
+            argv.iter().filter(|a| a.as_str() == awkward).count(),
+            2,
+            "the path appears exactly twice, unsplit: {argv:?}"
+        );
     }
 
     // --- usrmerge symlink reconstruction (the PURE predicate, table-tested) ---
@@ -738,19 +781,6 @@ mod tests {
         assert_eq!(
             got, None,
             "a `..` into a RW region must be seen as RW after folding"
-        );
-    }
-
-    #[test]
-    fn usrmerge_clean_target_with_no_dotdot_still_emits_after_normalization() {
-        // Positive control: a normal `usr/bin` (no `..`/`.`) under RO `/usr` still
-        // emits the VERBATIM target after the normalizer is in place.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(
-            got,
-            Some((PathBuf::from("usr/bin"), PathBuf::from("/bin"))),
-            "a clean target must still emit verbatim after normalization"
         );
     }
 

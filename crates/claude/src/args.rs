@@ -233,7 +233,14 @@ mod tests {
     }
 
     #[test]
-    fn omits_absent_optionals_and_never_passes_max_turns() {
+    fn a_bare_config_emits_only_the_fixed_flags_and_the_prompt() {
+        // The whole absent-optionals contract in one exact-vector equality: with no
+        // model, no permission mode, no tool lists, no session and no staged plugin,
+        // the argv is *exactly* the fixed prefix plus the prompt. Equality — not a
+        // sheaf of `!contains` checks — is the proof: it forbids `--max-turns`, a
+        // bare `json` output format, `--plugin-dir`, `--tools`/`--allowed-tools`/
+        // `--disallowed-tools` and any session flag simultaneously, and it also
+        // catches a flag nobody thought to write a negative assertion for.
         let args = build_args(&cfg(None, None, None), "do the thing", &[], None, None);
         assert_eq!(
             args,
@@ -246,11 +253,6 @@ mod tests {
                 "do the thing"
             ]
         );
-        assert!(!args.iter().any(|a| a.contains("max-turns")));
-        // The output format is `stream-json`, so the literal `json` never appears.
-        assert!(!args.iter().any(|a| a == "json"));
-        // No staged plugin ⇒ no `--plugin-dir`.
-        assert!(!args.iter().any(|a| a == "--plugin-dir"));
     }
 
     #[test]
@@ -303,17 +305,9 @@ mod tests {
         );
     }
 
-    /// (b) All three lists unset → none of the flags appear at all.
-    #[test]
-    fn omits_all_tool_flags_when_unset() {
-        let args = build_args(&cfg(None, None, None), "go", &[], None, None);
-        for flag in ["--tools", "--allowed-tools", "--disallowed-tools"] {
-            assert!(
-                !args.iter().any(|a| a == flag),
-                "{flag} must be absent when unset"
-            );
-        }
-    }
+    // (b) All three lists unset ⇒ none of the flags appear, and (d) a `None`
+    // session leaks no session flag: both fall out of the exact-vector equality in
+    // `a_bare_config_emits_only_the_fixed_flags_and_the_prompt`.
 
     /// (c) A call-site override of just `disallowed_tools` replaces that value
     /// while every other worker key is kept — the ADR-0007 §5 recursive `worker`
@@ -381,23 +375,5 @@ mod tests {
         let id_at = args.iter().position(|a| a == "--session-id").unwrap();
         let dashes = args.iter().position(|a| a == "--").expect("`--`");
         assert!(id_at < dashes, "--session-id must precede the `--`");
-    }
-
-    #[test]
-    fn no_session_is_byte_identical_to_today() {
-        // `None` session ⇒ the pre-ADR-0067 vector exactly — no session flag leaks
-        // in when the setting is absent.
-        let args = build_args(&cfg(None, None, None), "go", &[], None, None);
-        assert_eq!(
-            args,
-            vec![
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--",
-                "go",
-            ]
-        );
     }
 }

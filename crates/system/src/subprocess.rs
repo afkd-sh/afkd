@@ -1202,9 +1202,18 @@ mod tests {
     }
 
     #[test]
-    fn kill_all_is_harmless_when_empty() {
+    fn kill_all_over_an_empty_registry_leaves_it_empty() {
+        // The forced backstop runs on shutdown whether or not anything was ever
+        // spawned. Over an empty registry it must be a no-op — no panic, and the
+        // registry it drains is still empty afterwards, so a later spawn is not
+        // registered into a poisoned or half-drained list.
         let process_groups = ChildProcessGroups::new();
-        process_groups.kill_all(); // no groups: must not panic.
+        assert!(lock(&process_groups.groups).is_empty(), "nothing spawned");
+        process_groups.kill_all();
+        assert!(
+            lock(&process_groups.groups).is_empty(),
+            "the registry is still empty after a no-op kill_all"
+        );
     }
 
     /// Plant an `+x` `exit 0` script and return it alongside a **writable** handle
@@ -1232,6 +1241,13 @@ mod tests {
     /// release it ~50 ms in (well inside the ~500 ms retry ceiling), and the spawn
     /// still succeeds — proving it re-execs through the busy window rather than
     /// failing on the first attempt.
+    ///
+    /// The 50 ms is a **wall-clock fixture, not an ordering sleep**: the contract is
+    /// a retry window that must close *during* the call, so the busy window is the
+    /// subject under test. Rendezvousing on an event instead would let the drop land
+    /// before the first `execve` and make the test silently vacuous, and there is no
+    /// observable "first attempt failed" event to wait on without adding a
+    /// production seam. Do not "fix" this into a barrier.
     #[test]
     fn spawn_in_group_retries_past_a_transient_etxtbsy() {
         let dir = tempfile::TempDir::new().unwrap();

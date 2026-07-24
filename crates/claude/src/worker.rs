@@ -753,14 +753,18 @@ mod tests {
     }
 
     #[test]
-    fn log_stderr_emits_short_and_truncates_long() {
-        // A short non-empty stderr is emitted whole; an over-MAX one is truncated
-        // at a char boundary. (Empty is a no-op — the early return.)
-        log_stderr("agent", ""); // empty: returns early, no output
-        log_stderr("agent", "boom"); // short: emitted whole
-        let long = "x".repeat(5000); // > MAX (4096): truncated path
-        log_stderr("agent", &long);
-        // A multibyte tail near the boundary exercises the char-boundary backstep.
+    fn log_stderr_never_panics_slicing_a_multibyte_truncation_boundary() {
+        // Renamed to what this can actually prove. `log_stderr` writes with
+        // `eprintln!` — there is no sink seam here, so the emitted text is not
+        // observable in-process and "emits short / truncates long" cannot be
+        // asserted (extracting a pure `snippet()` helper would be a production
+        // change, which this audit does not make). What IS a real contract is that
+        // it never panics: `&trimmed[..end]` panics outright if `end` is not a char
+        // boundary, so the backstep loop is load-bearing and a 2-byte char
+        // straddling MAX is exactly the input that would trip it.
+        log_stderr("agent", ""); // empty: the early return
+        log_stderr("agent", "boom"); // short: the whole-snippet arm
+        log_stderr("agent", &"x".repeat(5000)); // > MAX: the truncating arm
         let mut multi = "a".repeat(4095);
         multi.push('é'); // a 2-byte char straddling the 4096 boundary
         multi.push_str(&"b".repeat(500));
@@ -1026,9 +1030,9 @@ mod tests {
         // The REAL `ClaudeWorker` drives a
         // PATH-stub `claude` (the hermetic e2e pattern) emitting a scripted
         // `tool_use`/`tool_result` pair, with a recording `TraceSink` on the task's
-        // trace handle. The correlator projects the pair into one `Tool` node parented
-        // to the AGENT node, and the tool durations sum to less than the agent's own
-        // wall time (spawn dominates the agent span; the civil tool-diff is ≈0).
+        // trace handle. The correlator projects the pair into one `Tool` node
+        // parented to the AGENT node, labelled by the tool, and closed by id with the
+        // result body's size — the structural correlation the name promises.
         use afkd_engine::trace::{
             NodeKind, NodeStatus, TraceEvent, TraceHandle, TraceNode, TraceSink,
         };
@@ -1041,13 +1045,8 @@ mod tests {
             }
         }
 
-        // The stub prints the pair, then sleeps before exiting: the drain reads both
-        // tool lines up front (their civil-time diff is ≈0, sub-millisecond), while the
-        // reaper blocks on the child until the sleep elapses — so the agent's measured
-        // wall span reliably exceeds the tool span at millisecond granularity (the
-        // plan's "spawn ≥1ms" premise does not hold on a fast sub-ms spawn).
         let (_dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TOOL_USE_ID}' '{STREAM_TOOL_RESULT_ID}' '{SUCCESS_ENVELOPE}'\nsleep 0.05"
+            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TOOL_USE_ID}' '{STREAM_TOOL_RESULT_ID}' '{SUCCESS_ENVELOPE}'"
         ));
         let worker = ClaudeWorker::with_program(
             script.to_string_lossy().into_owned(),
@@ -1074,11 +1073,8 @@ mod tests {
             .with_run_token("run-trace")
             .with_trace(Some(handle.clone()), Some(agent_id));
 
-        // Measure the agent's own span across the worker run (spawn + drain + reap).
-        let start = std::time::Instant::now();
         let outcome = run_until_launched(&worker, &task);
-        let agent_ms = start.elapsed().as_millis() as u64;
-        handle.closed(agent_id, NodeStatus::Ok, agent_ms, None, None, None, None);
+        handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
         assert!(matches!(outcome, RunOutcome::Finished { .. }));
 
         let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -1099,26 +1095,23 @@ mod tests {
         assert_eq!(tool_nodes[0].label, "Bash");
         let tool_id = tool_nodes[0].id;
 
-        // Its close paired by id, sizing `OUT` from the two-line result body, and the
-        // tool durations sum to LESS than the agent's own wall time.
-        let tool_ms: u64 = events
+        // Its close is paired BY ID (not by position) and sizes `OUT` from the
+        // two-line result body — exactly once. No wall-clock comparison between the
+        // tool and agent spans: both are measured in one process off the same clock,
+        // so any ordering between them is a timing bet (the old assertion held only
+        // because the stub slept), and the correlation this test is named for is
+        // proven structurally by the parenting and the id pairing.
+        let closes: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                TraceEvent::Closed {
-                    id,
-                    elapsed_ms,
-                    out,
-                    ..
-                } if *id == tool_id => {
-                    assert_eq!(*out, Some(afkd_engine::trace::OutSize::Lines(2)));
-                    Some(*elapsed_ms)
-                }
+                TraceEvent::Closed { id, out, .. } if *id == tool_id => Some(*out),
                 _ => None,
             })
-            .sum();
-        assert!(
-            tool_ms < agent_ms,
-            "tool span {tool_ms}ms should be under the agent's {agent_ms}ms wall time"
+            .collect();
+        assert_eq!(
+            closes,
+            vec![Some(afkd_engine::trace::OutSize::Lines(2))],
+            "the tool node closes once, by id, sized from the result body: {events:?}",
         );
     }
 

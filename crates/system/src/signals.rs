@@ -157,27 +157,34 @@ mod tests {
         SIGNAL_TESTS.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Installing the listener and raising one SIGINT delivers exactly one
-    /// interrupt. (`signal-hook` overrides the default-terminate disposition,
-    /// so raising the signal is safe inside the test process.)
+    /// SIGINT and SIGTERM are both delivered on the **interrupt** channel and
+    /// nowhere else, so a `Ctrl-C` and a `systemctl stop` both drain the supervisor
+    /// gracefully rather than hard-killing it. (`signal-hook` overrides the
+    /// default-terminate disposition, so raising them is safe inside the test
+    /// process.)
+    ///
+    /// The channel the signal did *not* go to is what carries the proof: the return
+    /// value cannot, because `next_interrupt` is infallible by construction — it
+    /// answers `Interrupt` even when the forwarding thread is gone — so asserting
+    /// on it would restate the signature, not the routing.
     #[test]
-    fn raised_sigint_is_delivered_as_an_interrupt() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
-        raise(Signal::SIGINT).expect("raise SIGINT");
-        // Blocks only until the forwarding thread relays the signal.
-        let _ = listener.next_interrupt();
-    }
-
-    /// SIGTERM is delivered as an interrupt too, so a `systemctl stop` drains the
-    /// supervisor gracefully rather than hard-killing it. Same override rule: the
-    /// installed listener owns SIGTERM's disposition, so raising it is safe.
-    #[test]
-    fn raised_sigterm_is_delivered_as_an_interrupt() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
-        raise(Signal::SIGTERM).expect("raise SIGTERM");
-        let _ = listener.next_interrupt();
+    fn sigint_and_sigterm_are_delivered_on_the_interrupt_channel_only() {
+        for signal in [Signal::SIGINT, Signal::SIGTERM] {
+            let _guard = signal_guard();
+            let listener = SignalListener::install().expect("install");
+            raise(signal).expect("raise");
+            // Blocks only until the forwarding thread relays the signal.
+            listener.next_interrupt();
+            assert!(
+                listener
+                    .reload_rx
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .try_recv()
+                    .is_err(),
+                "{signal:?} must not also land on the reload channel",
+            );
+        }
     }
 
     /// The observer names each delivered signal (ADR-0065) before it is forwarded, so a
@@ -213,15 +220,26 @@ mod tests {
         }
     }
 
-    /// SIGHUP is routed to the reload channel (not the interrupt channel), so a
-    /// headless daemon reloads its config on `kill -HUP` instead of terminating.
+    /// SIGHUP is routed to the reload channel and **not** the interrupt channel, so
+    /// a headless daemon reloads its config on `kill -HUP` instead of shutting down.
+    /// The negative half is the load-bearing one — routing SIGHUP to both channels
+    /// would still satisfy `next_reload`, and would terminate the daemon.
     #[test]
-    fn raised_sighup_is_delivered_as_a_reload() {
+    fn raised_sighup_is_delivered_as_a_reload_and_not_an_interrupt() {
         let _guard = signal_guard();
         let listener = SignalListener::install().expect("install");
         raise(Signal::SIGHUP).expect("raise SIGHUP");
         // Blocks only until the forwarding thread relays the reload.
-        let _ = listener.next_reload();
+        assert_eq!(listener.next_reload(), Reload);
+        assert!(
+            listener
+                .rx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .try_recv()
+                .is_err(),
+            "SIGHUP must not also land on the interrupt channel",
+        );
     }
 
     /// An in-process `request_reload` feeds the same channel a SIGHUP does, so

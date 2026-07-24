@@ -303,12 +303,20 @@ mod tests {
 
     #[test]
     fn built_binary_path_uses_workspace_target_release() {
-        // With CARGO_TARGET_DIR unset, the path is <root>/target/release/<bin>.
-        // We can't safely mutate process env in parallel tests, so assert the
-        // shape relative to whatever the env currently is.
-        let root = Path::new("/some/root");
-        let got = built_binary_path(root);
-        assert!(got.ends_with("release/afkd"));
+        // With CARGO_TARGET_DIR unset the path is EXACTLY <root>/target/release/<bin>.
+        // The env is process-global but it is controllable — the file's own
+        // ENV_LOCK/swap_env do it for four other tests — so this asserts the whole
+        // path rather than a `release/afkd` suffix, which a helper that ignored
+        // `workspace_root` altogether would also satisfy. The env is restored before
+        // the assertion so a failure cannot leak a cleared var into a sibling test.
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prior = swap_env("CARGO_TARGET_DIR", None);
+        let got = built_binary_path(Path::new("/some/root"));
+        restore_env("CARGO_TARGET_DIR", prior);
+        assert_eq!(
+            got,
+            PathBuf::from("/some/root/target/release").join(BIN_NAME)
+        );
     }
 
     #[test]
@@ -609,16 +617,27 @@ mod tests {
     }
 
     #[test]
-    fn target_dir_falls_back_to_workspace_when_unset() {
-        // This test only asserts the non-override branch when the env var is
-        // absent; if it's set in the runner's env we skip the strict check.
+    fn target_dir_falls_back_to_workspace_when_unset_or_empty() {
+        // Both fallback arms of the `Some(dir) if !dir.is_empty()` guard, asserted
+        // unconditionally: an ABSENT var and an EMPTY one alike resolve to
+        // <root>/target. The assertion used to sit behind
+        // `if env::var_os("CARGO_TARGET_DIR").is_none()`, so it proved nothing on a
+        // runner that set the var — and it took no ENV_LOCK, racing the tests that
+        // do. (The non-empty override arm is asserted in
+        // `pure_helpers_resolve_from_the_environment`.)
+        let _guard = ENV_LOCK.lock().unwrap();
         let root = Path::new("/some/root");
-        let got = target_dir(root);
-        if env::var_os("CARGO_TARGET_DIR").is_none() {
-            assert_eq!(got, root.join("target"));
-        } else {
-            // Override branch: whatever it is, it must not be empty.
-            assert!(!got.as_os_str().is_empty());
-        }
+        let prior = swap_env("CARGO_TARGET_DIR", None);
+        let unset = target_dir(root);
+        swap_env("CARGO_TARGET_DIR", Some(""));
+        let empty = target_dir(root);
+        restore_env("CARGO_TARGET_DIR", prior);
+
+        assert_eq!(unset, root.join("target"));
+        assert_eq!(
+            empty,
+            root.join("target"),
+            "an empty CARGO_TARGET_DIR is not an override"
+        );
     }
 }

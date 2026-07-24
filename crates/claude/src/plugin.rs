@@ -66,16 +66,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn manifest_contents_is_valid_json_naming_the_plugin() {
-        let body = manifest_contents();
-        let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
-        assert_eq!(
-            value.get("name").and_then(|v| v.as_str()),
-            Some(PLUGIN_NAME)
-        );
-    }
-
+    /// The manifest lands under the meta dir and is loadable — and the body's two
+    /// properties (valid JSON, naming the plugin) are asserted here, against the
+    /// bytes actually on disk, rather than against `manifest_contents()` in memory.
     #[test]
     fn write_manifest_creates_the_meta_dir_and_a_loadable_manifest() {
         let dir = tempfile::TempDir::new().unwrap();

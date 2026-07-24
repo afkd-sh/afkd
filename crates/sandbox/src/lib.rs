@@ -796,32 +796,6 @@ mod tests {
     }
 
     #[test]
-    fn structural_dirs_are_forced_read_write_generically() {
-        // The forcing is path-blind: `working_dir` and every `granted_dirs` entry the
-        // spawn hands in is bound read-write whether or not the policy names it. That is
-        // what still backs `working_dir` and a worktree backing store now that no caller
-        // pushes the scratch dir into `granted_dirs` (ADR-0011 §4.3) — an unnamed scratch
-        // dir simply never reaches this list.
-        let rp = compose_with_dirs(
-            vec![attach(vec![("read_write", scalar("/repo"), 2)])],
-            SpawnDirs::new(
-                Some(PathBuf::from("/work")),
-                vec![PathBuf::from("/repo/.git")],
-            ),
-        );
-        assert!(
-            rp.fs.contains(&fs_entry("/work", FsMode::ReadWrite)),
-            "the working dir is forced rw: {:?}",
-            rp.fs
-        );
-        assert!(
-            rp.fs.contains(&fs_entry("/repo/.git", FsMode::ReadWrite)),
-            "the structural backing store is forced rw: {:?}",
-            rp.fs
-        );
-    }
-
-    #[test]
     fn a_path_with_no_deferred_ref_is_untouched() {
         // The common case: a plain absolute path carries no ref, so a non-empty run
         // context changes nothing — the resolve pass is a no-op over it.

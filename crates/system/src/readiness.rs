@@ -661,39 +661,16 @@ mod tests {
 
     #[test]
     fn a_present_but_unrunnable_executable_is_indeterminate() {
-        use std::os::unix::fs::PermissionsExt;
         // A file that resolves on PATH (mode +x) but is NOT a valid program:
         // garbage bytes with no shebang exec with ENOEXEC, so the benign spawn
         // fails — the present-but-unrunnable not-ready case mapped to indeterminate
-        // (could not determine), exactly the §12 case worth catching.
-        let dir = tempfile::TempDir::new().unwrap();
-        let prog = "afkd-broken-probe";
-        let file = dir.path().join(prog);
-        std::fs::write(&file, b"\x7fnot a real binary").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        // Prepend the temp dir to PATH so the probe resolves it, then run.
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old_path = std::env::var_os("PATH");
-        let new_path = match &old_path {
-            Some(p) => {
-                let mut paths = vec![dir.path().to_path_buf()];
-                paths.extend(std::env::split_paths(p));
-                std::env::join_paths(paths).unwrap()
-            }
-            None => dir.path().as_os_str().to_os_string(),
-        };
-        // SAFETY: single-threaded test mutation of PATH, restored below.
-        std::env::set_var("PATH", &new_path);
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(&[exe(prog, &["--version"])], None, &pg);
-        match old_path {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
-
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
-        assert!(report.findings[0].reason.contains("could not be run"));
+        // (could not determine), exactly the §12 case worth catching. Planted
+        // through the same `probe_stub` fixture every other resolve-then-run case
+        // uses, so what this test *proves* is the outcome mapping and not its own
+        // copy of the PATH-prepend/restore dance.
+        let finding = probe_stub("afkd-broken-probe", "\x7fnot a real binary");
+        assert_eq!(finding.outcome, ProbeOutcome::Indeterminate);
+        assert!(finding.reason.contains("could not be run"), "{finding:?}");
     }
 
     /// Serialises the tests that mutate the process-wide `PATH`: cargo runs tests
