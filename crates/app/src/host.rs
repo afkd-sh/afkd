@@ -458,9 +458,9 @@ type Shared = Arc<Mutex<Inner>>;
 /// for a service whose boot lifecycle happened to narrate, reporting the restart instant.
 ///
 /// One bounded `read_dir` per configured service, plus two `stat`s on the dir it picks
-/// ([`backfill::newest_real_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
-/// and the same "a real run is a trace-bearing dir" filter the tree backfill uses, so local and
-/// remote cannot diverge on which dir counts). Called from [`SocketHost::start`] **before**
+/// ([`backfill::newest_fire_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
+/// and the same "a real run is a dir whose trace recorded a fire" filter the tree backfill uses, so
+/// local and remote cannot diverge on which dir counts). Called from [`SocketHost::start`] **before**
 /// `Inner` is built, so this I/O is structurally outside the registry lock the log/trace
 /// fan-out takes.
 ///
@@ -483,7 +483,7 @@ fn boot_activity_seed(
             // so this lands on the exact dir `scratch_root` wrote (`afkd_config::name_segment`)
             // — the same derivation the backfill reader uses.
             let service_runs = runs_base.join(afkd_config::name_segment(&s.name));
-            let run_dir = backfill::newest_real_run_dir(&service_runs)?;
+            let run_dir = backfill::newest_fire_run_dir(&service_runs)?;
             let age = backfill::recorded_activity_age(&run_dir)?;
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
         })
@@ -4066,6 +4066,62 @@ mod tests {
         dir
     }
 
+    /// Plant a fire-less **sandbox lifecycle** run dir: a lone `Sandbox` scope wrapper
+    /// open/close, no work node — the shape an **empty** `init`/`cleanup` under `in_sandbox`
+    /// persists when a daemon reload re-arms the service (`Start` re-runs `init`, so a sandboxed
+    /// service writes a fire-shaped dir whose trace is only the wrapper). Its files carry a real
+    /// `run.log`+`trace.jsonl`, so it passes the cheap presence gate; only the content gate
+    /// ([`backfill::newest_fire_run_dir`]) tells it from a fire. Reporting its *reload*-instant
+    /// mtime as `Last Activity` is the half of the bug the disk seed still leaked. `age_secs`
+    /// ages its files; `dir_mtime` orders the picker.
+    fn plant_sandbox_lifecycle_dir(
+        home: &Path,
+        service: &str,
+        run: &str,
+        dir_mtime: u64,
+        age_secs: u64,
+    ) -> PathBuf {
+        let dir = crate::parity::run_dir(home, service, run);
+        crate::parity::write_trace_jsonl(
+            &dir,
+            &[
+                EngineTraceEvent::Opened {
+                    node: EngineTraceNode {
+                        id: 1,
+                        parent: None,
+                        kind: EngineNodeKind::Sandbox,
+                        label: "lunchbox::sandbox".into(),
+                        detail: String::new(),
+                    },
+                    at: trace_stamp(),
+                },
+                EngineTraceEvent::Closed {
+                    id: 1,
+                    status: EngineNodeStatus::Ok,
+                    elapsed_ms: 1,
+                    out: None,
+                    cost: None,
+                    turns: None,
+                    tokens: None,
+                },
+            ],
+        );
+        std::fs::write(
+            dir.join(crate::logfile::RUN_LOG_FILE),
+            "260724 07:39:49.788 [lunchbox::digest] \n",
+        )
+        .expect("write run.log");
+        let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
+        for file in [crate::logfile::RUN_LOG_FILE, crate::tracefile::TRACE_FILE] {
+            std::fs::File::open(dir.join(file))
+                .expect("open run file")
+                .set_modified(at)
+                .expect("age run file");
+        }
+        crate::parity::set_mtime(&dir, dir_mtime);
+        dir
+    }
+
     /// The seed-registry entries [`boot_activity_seed`] walks, one per name.
     fn seed_states(names: &[&str]) -> Vec<ServiceState> {
         names
@@ -4172,6 +4228,56 @@ mod tests {
         assert!(
             age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
             "the real run's ~90s age is seeded, not the newer arming dir's: {age:?}",
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_skips_a_fire_less_sandbox_lifecycle_dir() {
+        // On a daemon reload, `Start` re-runs a sandboxed service's `init`/`cleanup`
+        // in-sandbox; an **empty** body persists a fire-less lifecycle dir (a lone `sandbox`
+        // open/close) whose mtime is the reload instant. That dir is trace-bearing, so the old
+        // presence gate wrongly counted it — collapsing `Last Activity` onto the reconcile. The
+        // seed now gates on a real fire, so:
+        //   - `digest` (a sandboxed monthly service): the reload lifecycle is the newest dir, but
+        //     the seed falls through it to the last real fire ~90s back — never the ~5s reload.
+        //   - `onlyreload`: its **only** dir is a fire-less sandbox lifecycle → no key → blank.
+        //   - `update` (a sandbox-less service that genuinely fired, a `Workflow`+`Cmd` trace):
+        //     still seeded from its fire.
+        let home = tempfile::tempdir().unwrap();
+        // The reload lifecycle dir is the newest by mtime (5_000 > 1_000), just as it is on a
+        // real reload, so a mtime-only picker would wrongly land on it.
+        plant_aged_run(home.path(), "digest", "260624-120000-m", 1_000, 90);
+        plant_sandbox_lifecycle_dir(home.path(), "digest", "260724-073949", 5_000, 5);
+        plant_sandbox_lifecycle_dir(home.path(), "onlyreload", "260724-073949", 5_000, 5);
+        plant_aged_run(home.path(), "update", "260722-024614-i", 1_000, 86_400);
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            Some(&home.path().join(crate::RUNS_SUBDIR)),
+            &seed_states(&["digest", "onlyreload", "update"]),
+            boot,
+        );
+
+        // Digest reads its last real monthly fire (~90s), not the newer reload (~5s).
+        let age = seeded_age(&seed, boot, "digest");
+        assert!(
+            age >= Duration::from_secs(85) && age <= Duration::from_secs(120),
+            "digest anchors on its last real fire (~90s), not the reload instant (~5s): {age:?}",
+        );
+        // A service whose only dir is the fire-less lifecycle gets no key → blank.
+        assert!(
+            !seed.contains_key("onlyreload"),
+            "a fire-less sandbox lifecycle is not a run, so no key is seeded: {seed:?}",
+        );
+        // A sandbox-less service that genuinely fired still seeds from that fire.
+        assert!(
+            seed.contains_key("update"),
+            "a sandbox-less service that really fired stays seeded: {seed:?}",
+        );
+        let update_age = seeded_age(&seed, boot, "update");
+        assert!(
+            update_age >= Duration::from_secs(86_000),
+            "update reads yesterday's real fire (~1d): {update_age:?}",
         );
     }
 
