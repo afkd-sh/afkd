@@ -22,7 +22,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_forge::http::{
-    AuthHeader, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
+    Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
 };
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -373,7 +373,7 @@ impl Gitea {
                 format!("{base}{API_V1}"),
                 // Auth rides a header (never a URL query), so the token cannot
                 // leak through a transport-error URL.
-                AuthHeader::new("Authorization", format!("token {}", token.into())),
+                Auth::header("Authorization", format!("token {}", token.into())),
                 connect,
                 read,
             ),

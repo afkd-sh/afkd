@@ -11,10 +11,12 @@
 //!
 //! [`afkd-app`]: https://docs.rs/afkd-app
 //!
-//! The crate DAG points one way (`config ◀ engine ◀ trello`): it implements the
-//! engine's trigger seam using only engine seams + `ureq` + std (it spawns no
-//! children, so it needs no `system` edge). It parses/validates its settings from
-//! the generic [`afkd_config::SettingsTree`] and owns its own
+//! The crate DAG points one way (`config ◀ engine ◀ forge ◀ trello`): it
+//! implements the engine's trigger seam using only engine seams, the
+//! vendor-blind [`afkd_forge`] base layer (the HTTP spine, the per-run file log,
+//! the RFC-3339 reader) and std — it spawns no children, so it needs no `system`
+//! edge. It parses/validates its settings from the generic
+//! [`afkd_config::SettingsTree`] and owns its own
 //! [`ListPosition`]/[`LifecycleAction`] vocabulary — the core names no vendor.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]

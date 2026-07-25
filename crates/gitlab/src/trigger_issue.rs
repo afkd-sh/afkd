@@ -1,5 +1,5 @@
 //! The GitLab **issue** trigger (`gitlab`, ADR-0041): an effectful provider adapter
-//! implementing the engine's unchanged [`Trigger`] seam.
+//! over the forge's shared unit-drive spine ([`UnitTrigger`]).
 //!
 //! It polls a project through the mockable [`GitlabClient`] seam for issues that are
 //! **open** and carry the configured **source label**, claims one via the native
@@ -8,6 +8,10 @@
 //! strictly one issue at a time, no fan-out. Its logic — eligibility, the claim,
 //! lifecycle reflection — is unit-tested with **no network** by driving it against
 //! [`MockClient`](crate::client::MockClient) and a fake clock.
+//!
+//! Only the vendor half lives here, as [`GitlabIssueUnits`]; the
+//! poll/attempt/lifecycle drive around it is `afkd_forge`'s, shared with the other
+//! five forge triggers.
 //!
 //! Work is only ever claimed from the source-labelled, unclaimed set; an issue
 //! already carrying `afkd::claimed` is never re-picked. With `source_label` unset
@@ -18,213 +22,85 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use afkd_config::DurationSpec;
-use afkd_engine::claimjournal::ClaimTracker;
-use afkd_engine::clock::Clock;
-use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::fire::FireGate;
-use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
-use afkd_engine::logclock::{EpochLogClock, LogClock};
-use afkd_engine::report::ReportHandle;
-use afkd_engine::signal::Signal;
-use afkd_engine::step::{RunFacts, StepsRunner};
-use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{drive_poll_loop, Trigger};
+use afkd_engine::step::RunFacts;
+use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, Issue, ItemKind, Project, User};
 use crate::common::{
-    apply_actions, claim_item, creds_env, panic_message, release_claim, unit_key, unit_run_name,
-    RunFileLog, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_PROJECT, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_item, creds_env, release_claim, unit_key, CLAIMED_LABEL, ENV_ISSUE_NUMBER,
+    ENV_PROJECT, ISSUE_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
 /// One issue taken on as a unit of work.
-struct Unit {
+pub struct Unit {
     iid: u64,
     title: String,
     body: String,
 }
 
-/// The GitLab issue trigger.
-pub struct GitlabIssueTrigger {
+/// The GitLab issue trigger's vendor half: the single-project target, the
+/// source-label intake gate, the claim, and the three lifecycle action lists.
+pub struct GitlabIssueUnits {
     client: Box<dyn GitlabClient>,
     project: Project,
     source_label: String,
-    poll_interval: DurationSpec,
-    max_attempts: u32,
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
-    /// Root the per-unit-attempt scratch directories are created under.
-    scratch_root: PathBuf,
-    /// Working directory each run uses (the service root).
-    working_dir: PathBuf,
-    /// Credentials merged into every run's environment (token + base URL).
-    creds_env: BTreeMap<String, String>,
-    /// Where this trigger's own diagnostics go. Stamped via [`with_sink`](Self::with_sink).
-    sink: Arc<dyn LogSink>,
-    /// The status-signal destination for those diagnostics (a non-fire
-    /// `service_error`). Stamped via [`with_report`](Self::with_report).
-    report: ReportHandle,
-    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
-    naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
-    run_log: Option<Arc<RunFileTee>>,
-    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
-    /// the vendor-seam sibling of `run_log`.
-    trace_sink: Option<Arc<JsonlTraceSink>>,
-    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
-    /// immediate forced poll (a unit runs iff one is eligible right then).
-    gate: FireGate,
-    /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
-    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
-    /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
-    claim_journal: Option<ClaimTracker>,
 }
 
-/// The kind label this trigger stamps into a run name (ADR-0050 §5).
-const RUN_KIND: &str = "issue";
+/// The GitLab issue trigger: [`GitlabIssueUnits`] over the forge's unit-drive spine.
+pub type GitlabIssueTrigger = UnitTrigger<GitlabIssueUnits>;
 
-impl GitlabIssueTrigger {
-    /// Build a trigger for `cfg`, talking to GitLab through `client`.
-    ///
-    /// `working_dir` is the service root each run uses; `scratch_root` is where
-    /// per-unit-attempt scratch directories are created.
-    pub fn new(
-        client: Box<dyn GitlabClient>,
-        cfg: &GitlabConfig,
-        working_dir: impl Into<PathBuf>,
-        scratch_root: impl Into<PathBuf>,
-    ) -> Self {
+impl GitlabIssueUnits {
+    /// Whether `issue` is claimable: open and not already `afkd::claimed`. (The
+    /// `state`/`labels` filter is also applied server-side, but the mock returns
+    /// the seeded set, so the guard is enforced here too.)
+    fn eligible(&self, issue: &Issue) -> bool {
+        issue.state == "opened" && !issue.has_label(CLAIMED_LABEL)
+    }
+}
+
+impl ForgeUnits for GitlabIssueUnits {
+    type Client = Box<dyn GitlabClient>;
+    type Config = GitlabConfig;
+    type Identity = User;
+    type Unit = Unit;
+    type Error = GitlabError;
+
+    /// The kind label this trigger stamps into a run name (ADR-0050 §5).
+    const RUN_KIND: &'static str = "issue";
+    const VENDOR: &'static str = "gitlab";
+
+    fn new(client: Box<dyn GitlabClient>, cfg: &GitlabConfig) -> Self {
         Self {
             client,
             project: Project::new(cfg.project.clone()),
             source_label: cfg.source_label.clone(),
-            poll_interval: cfg.poll_interval,
-            max_attempts: cfg.max_attempts.max(1),
             on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
-            scratch_root: scratch_root.into(),
-            working_dir: working_dir.into(),
+        }
+    }
+
+    fn spine(cfg: &GitlabConfig) -> SpineSettings {
+        SpineSettings {
+            poll_interval: cfg.poll_interval,
+            max_attempts: cfg.max_attempts,
             creds_env: creds_env(cfg),
-            sink: stdio_sink(),
-            report: ReportHandle::noop(),
-            naming_clock: Arc::new(EpochLogClock),
-            run_log: None,
-            trace_sink: None,
-            gate: FireGate::new(),
-            claim_journal: None,
         }
     }
 
-    /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
-    /// at its first poll, releases a crashed previous run's leftover claims.
-    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
-        self.claim_journal = tracker;
-        self
-    }
-
-    /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
-    /// `unit_key` the journal remembers, remove the `afkd::claimed` label + clear the
-    /// assignees on the remote so the unit is retried from the top, then clear the
-    /// journal entry. Runs once at the top of `drive` (release-and-retry). Best-effort: a
-    /// failed release leaves the entry to retry on the next arm.
-    fn reap_stale_claims(&self) {
-        let Some(tracker) = &self.claim_journal else {
-            return;
-        };
-        for key in tracker.in_flight() {
-            let Some((_project, iid)) = afkd_engine::claimjournal::split_unit_key(&key) else {
-                // An unparseable key cannot be released; drop it so it is not retried.
-                tracker.release(&key);
-                continue;
-            };
-            // GitLab is single-project: the release targets this trigger's own project
-            // and fixed kind, so the key's project half is not reconstructed.
-            release_claim(&*self.client, &self.project, ItemKind::Issue, iid);
-            self.diagnose(&format!(
-                "afkd: released a stale claim on {key} left by a previous run"
-            ));
-            tracker.release(&key);
-        }
-    }
-
-    /// Set the civil-time clock the per-attempt run names are minted against
-    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
-    /// tests.
-    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
-        self.naming_clock = clock;
-        self
-    }
-
-    /// Set the per-service file-log tee each attempt's `run.log` is installed into
-    /// (ADR-0050 §4).
-    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
-        self.run_log = run_log;
-        self
-    }
-
-    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068).
-    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
-        self.trace_sink = trace_sink;
-        self
-    }
-
-    /// Route this trigger's own diagnostics into `sink`. The headless default is
-    /// the console [`stdio_sink`].
-    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
-        self.sink = sink;
-        self
-    }
-
-    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
-    /// `report`. The headless default is the no-op handle.
-    pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.report = report;
-        self
-    }
-
-    /// Surface one of the trigger's own diagnostics: a sink line plus a non-fire
-    /// `service_error` signal (never a raw terminal write).
-    fn diagnose(&self, msg: &str) {
-        self.sink
-            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
-        self.report.service_error(msg);
-    }
-
-    fn log_err(&self, err: &GitlabError) {
-        self.diagnose(&format!("afkd: {err}"));
-    }
-
-    /// Resolve the authenticated user (the claim identity), logging on failure.
-    /// Called lazily once at drive start so the factory stays network-free.
-    fn resolve_me(&self) -> Option<User> {
-        match self.client.current_user() {
-            Ok(user) => Some(user),
-            Err(e) => {
-                self.log_err(&e);
-                None
-            }
-        }
-    }
-
-    /// One poll's bookkeeping: claim the next eligible issue. Returns the unit to
-    /// run, or `None`. Forge failures are logged with their stage and swallowed.
-    fn poll(&self, me: &User) -> Option<Unit> {
-        match self.try_claim_next(me) {
-            Ok(unit) => unit,
-            Err(e) => {
-                self.log_err(&e);
-                None
-            }
-        }
+    /// Resolve the authenticated user (the claim identity). GitLab assignment writes
+    /// numeric ids, so the whole record is the identity.
+    fn resolve_me(&self) -> Result<User, GitlabError> {
+        self.client.current_user()
     }
 
     /// Find the first eligible issue in the polled project and claim it.
-    fn try_claim_next(&self, me: &User) -> Result<Option<Unit>, GitlabError> {
+    fn try_claim_next(&self, me: &User, diag: &Diagnostics) -> Result<Option<Unit>, GitlabError> {
         let issues = self
             .client
             .list_issues(&self.project, "opened", &self.source_label)?;
@@ -244,12 +120,7 @@ impl GitlabIssueTrigger {
                     me,
                     &RunFacts::none(),
                 ) {
-                    self.log_err(&e);
-                }
-                // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
-                // mid-fire leaves a journal entry the next start releases + retries.
-                if let Some(tracker) = &self.claim_journal {
-                    tracker.claim(&unit_key(&self.project, issue.iid));
+                    diag.err(&e);
                 }
                 return Ok(Some(Unit {
                     iid: issue.iid,
@@ -262,66 +133,58 @@ impl GitlabIssueTrigger {
         Ok(None)
     }
 
-    /// Whether `issue` is claimable: open and not already `afkd::claimed`. (The
-    /// `state`/`labels` filter is also applied server-side, but the mock returns
-    /// the seeded set, so the guard is enforced here too.)
-    fn eligible(&self, issue: &Issue) -> bool {
-        issue.state == "opened" && !issue.has_label(CLAIMED_LABEL)
+    /// Remove the `afkd::claimed` label + clear the assignees on the remote so the
+    /// unit is retried from the top. GitLab is single-project: the release targets this
+    /// trigger's own project and fixed kind, so the key's project half is not
+    /// reconstructed and the release always lands.
+    fn release_stale_claim(&self, _location: &str, iid: u64, _me: &User) -> bool {
+        release_claim(&*self.client, &self.project, ItemKind::Issue, iid);
+        true
     }
 
-    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
-    /// serial poll loop keeps going rather than the panic propagating out of
-    /// `drive`; the `catch_unwind` runs inside a
-    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
-    /// front-end's global panic hook stands down (ADR-0024).
-    fn run_unit(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        me: &User,
-    ) -> bool {
-        let outcome = {
-            let _recover = afkd_engine::recover::RecoveryScope::enter();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me)
-            }))
-        };
-        let did_work = match outcome {
-            Ok(did_work) => did_work,
-            Err(payload) => {
-                self.diagnose(&format!(
-                    "afkd: unit panicked during run/wind-down: {}",
-                    panic_message(payload.as_ref())
-                ));
-                // A caught panic is not work: take the interval, do not re-poll.
-                false
-            }
-        };
-        // The fire completed (success, failure, or a caught panic): the process is no
-        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
-        // claim state remains on the remote is now intentional, not an abandoned claim.
-        if let Some(tracker) = &self.claim_journal {
-            tracker.release(&unit_key(&self.project, unit.iid));
-        }
-        did_work
+    fn unit_key(&self, unit: &Unit) -> String {
+        unit_key(&self.project, unit.iid)
     }
 
-    /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle (`on_done` clean, `on_fail` otherwise). Returns whether the run
-    /// **did work** (a clean run; an exhausted failure does not).
-    fn run_unit_inner(
+    fn unit_id(&self, unit: &Unit) -> String {
+        unit.iid.to_string()
+    }
+
+    fn unit_env(&self, unit: &Unit) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (ENV_PROJECT.to_string(), self.project.raw().to_string()),
+            (ENV_ISSUE_NUMBER.to_string(), unit.iid.to_string()),
+        ])
+    }
+
+    fn scratch_layout(&self, unit: &Unit) -> Vec<(PathBuf, String)> {
+        vec![
+            (
+                PathBuf::from(TASK_FILE),
+                brief_text(&unit.title, &unit.body),
+            ),
+            (
+                PathBuf::from(ISSUE_DIR).join(NUMBER_FILE),
+                unit.iid.to_string(),
+            ),
+        ]
+    }
+
+    /// The terminal lifecycle: `on_done` (clean) or `on_fail` (exhausted). This
+    /// trigger has no clarification gate, so the spine's default `classify` never
+    /// parks it and the disposition is the original clean/failed pair.
+    fn finish(
         &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
         unit: &Unit,
         me: &User,
-    ) -> bool {
-        let facts = self.run_attempts(runner, stop, unit);
-        let clean = facts.succeeded();
-        // The fire is over (timed by the runner's own span). The last attempt's `facts`
-        // ride into the terminal dispatch.
-        let actions = if clean { &self.on_done } else { &self.on_fail };
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
+        let actions = match outcome {
+            UnitOutcome::Clean => &self.on_done,
+            UnitOutcome::NeedsInput | UnitOutcome::Failed => &self.on_fail,
+        };
         if let Err(e) = apply_actions(
             &*self.client,
             &self.project,
@@ -329,139 +192,10 @@ impl GitlabIssueTrigger {
             unit.iid,
             actions,
             me,
-            &facts,
+            facts,
         ) {
-            self.log_err(&e);
+            diag.err(&e);
         }
-        // A clean run did work (re-poll now); an exhausted failure did not.
-        clean
-    }
-
-    /// Run up to `max_attempts` attempts, returning the [`RunFacts`] of the first
-    /// clean run, or of the final failed attempt on exhaustion. `facts.succeeded()`
-    /// is the clean/fail discriminator the terminal dispatch reads.
-    fn run_attempts(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-    ) -> RunFacts {
-        let mut last = RunFacts::none();
-        for n in 1..=self.max_attempts {
-            let facts = self.run_one_attempt(runner, stop, unit, n);
-            match facts.outcome {
-                Signal::Proceed | Signal::Break => return facts,
-                Signal::Fault(_) => last = facts,
-            }
-        }
-        last
-    }
-
-    /// Prepare a fresh per-unit-attempt scratch directory (task brief + issue iid),
-    /// then run the service workflow once against it.
-    fn run_one_attempt(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        n: u32,
-    ) -> RunFacts {
-        // Mint the §5 run name (`…-issue-<iid>-<attempt>`) once, shared by the dir and
-        // the run token; `unit_key` stays the claim identity, untouched (§6a).
-        let name = unit_run_name(
-            &*self.naming_clock,
-            &self.scratch_root,
-            RUN_KIND,
-            unit.iid.to_string(),
-            n,
-        );
-        let scratch = self.prepare_scratch(unit, &name);
-        let _run_log = RunFileLog::open(
-            self.run_log.as_ref(),
-            self.trace_sink.as_ref(),
-            &self.scratch_root,
-            &name,
-        );
-        let token = RunToken::new(name);
-        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
-        ctx.extra_env = self.creds_env.clone();
-        ctx.extra_env
-            .insert(ENV_PROJECT.to_string(), self.project.raw().to_string());
-        ctx.extra_env
-            .insert(ENV_ISSUE_NUMBER.to_string(), unit.iid.to_string());
-        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
-        // (`<project>#<iid>`) is stable across every fire of this issue and distinct
-        // across units.
-        ctx.thread = Some(unit_key(&self.project, unit.iid));
-        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
-        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
-        ctx = ctx.with_stop(stop.clone());
-        runner.run_once_facts(&ctx)
-    }
-
-    /// Create the scratch directory and write the task brief + issue iid into it.
-    /// Best-effort: a write failure is logged and surfaces later as a fault.
-    fn prepare_scratch(&self, unit: &Unit, name: &str) -> PathBuf {
-        let dir = self.scratch_root.join(name);
-        let issue_dir = dir.join(ISSUE_DIR);
-        if let Err(e) = std::fs::create_dir_all(&issue_dir)
-            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(&unit.title, &unit.body)))
-            .and_then(|()| std::fs::write(issue_dir.join(NUMBER_FILE), unit.iid.to_string()))
-        {
-            let key = unit_key(&self.project, unit.iid);
-            self.diagnose(&format!(
-                "afkd: gitlab could not prepare scratch for {key}: {e}"
-            ));
-        }
-        dir
-    }
-}
-
-impl Trigger for GitlabIssueTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        // The claim identity, resolved lazily once (so the factory stays
-        // network-free and hermetic `validate` is preserved).
-        let mut me: Option<User> = None;
-        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
-        // needs `me` and the network, so it rides the first successful poll tick, once.
-        let mut reaped = false;
-        // Strictly serial: each poll claims at most one issue and runs it to completion
-        // inline before the next `wait` (no fan-out). `drive_poll_loop` owns the cadence —
-        // a poll that ran a unit to a clean finish re-polls immediately, an empty poll or
-        // an exhausted failure takes the jittered interval. A native tick and an operator
-        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
-        drive_poll_loop(
-            &self.gate,
-            clock,
-            stop,
-            &self.poll_interval,
-            &self.report,
-            || {
-                if me.is_none() {
-                    me = self.resolve_me();
-                }
-                // Claim identity not resolved yet: take the interval and retry next beat.
-                let Some(me) = me.clone() else {
-                    return false;
-                };
-                // Release a crashed previous run's leftover claims once, before the first
-                // real poll, so they are retried (ADR-0059). The journal's frozen victim
-                // snapshot means this never touches a live claim.
-                if !reaped {
-                    self.reap_stale_claims();
-                    reaped = true;
-                }
-                let unit = self.poll(&me);
-                match unit {
-                    Some(unit) => self.run_unit(runner, stop, &unit, &me),
-                    None => false,
-                }
-            },
-        );
-    }
-
-    fn fire(&self) {
-        self.gate.request();
     }
 }
 
@@ -478,10 +212,22 @@ fn brief_text(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     //! No network: every test drives the in-memory `MockClient` and a fake clock.
+    //!
+    //! What is proven here is the **vendor half** — eligibility, the claim, the brief,
+    //! the env, the terminal lifecycle. The drive around it (attempt counting, the
+    //! caught panic, the claim journal, the run-name mint, the scratch-prep diagnostic,
+    //! the cadence) is proven once in `afkd_forge::drive`, over a scripted `ForgeUnits`
+    //! double.
 
     use super::*;
     use crate::client::{Action, MockClient};
+    use afkd_config::DurationSpec;
+    use afkd_engine::log::LogSink;
+    use afkd_engine::signal::Signal;
+    use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use afkd_engine::trigger::Trigger;
+    use std::sync::Arc;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -511,7 +257,9 @@ mod tests {
     struct Harness {
         _tmp: TempDir,
         client: Arc<MockClient>,
-        capture: Arc<RecordingSink>,
+        /// Installed so the trigger's diagnostic lines stay off the real stderr; the
+        /// assertions read them back through `recorder`'s `service_error` events.
+        _capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
         trigger: GitlabIssueTrigger,
     }
@@ -532,13 +280,10 @@ mod tests {
             Self {
                 _tmp: tmp,
                 client,
-                capture,
+                _capture: capture,
                 recorder,
                 trigger,
             }
-        }
-        fn captured(&self) -> Vec<String> {
-            self.capture.texts()
         }
         fn events(&self) -> Vec<String> {
             self.recorder.snapshot()
@@ -561,6 +306,15 @@ mod tests {
     }
 
     // --- Eligibility + the claim ---
+
+    /// The vendor's two constants, which the scripted spine suite cannot speak for:
+    /// each trigger names its own vendor word (the scratch diagnostic) and its own
+    /// run kind (the ADR-0050 §5 name).
+    #[test]
+    fn the_units_name_their_vendor_and_kind() {
+        assert_eq!(<GitlabIssueUnits as ForgeUnits>::VENDOR, "gitlab");
+        assert_eq!(<GitlabIssueUnits as ForgeUnits>::RUN_KIND, "issue");
+    }
 
     #[test]
     fn only_open_source_labelled_unclaimed_issues_are_eligible() {
@@ -681,92 +435,16 @@ mod tests {
         assert!(!h.client.has_label(ItemKind::Issue, 1, "afkd::claimed"));
     }
 
-    #[test]
-    fn attempts_stop_on_first_clean() {
-        let h = Harness::new(
-            cfg(
-                "group/widgets",
-                3,
-                vec![],
-                vec![LifecycleAction::Close],
-                vec![],
-            ),
-            1,
-            "me",
-        );
-        h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
-        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
-        // Two attempts ran (fault, then clean), then on_done closed.
-        assert_eq!(runner.seen().len(), 2);
-        assert!(h.client.actions().iter().any(|a| matches!(
-            a,
-            Action::State { event, .. } if event == "close"
-        )));
-    }
-
-    // --- Unit panic is swallowed + diagnosed, the serial loop survives ---
-
-    #[test]
-    fn a_unit_panic_is_swallowed_and_surfaces_a_service_error() {
-        let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
-        // A forge call panics mid-wind-down (the on_done close), after the run.
-        h.client.panic_on("set state");
-        let cfg_close = cfg(
-            "group/widgets",
-            1,
-            vec![],
-            vec![LifecycleAction::Close],
-            vec![],
-        );
-        // Rebuild the trigger with an on_done that will hit the panicking stage.
-        let trigger = GitlabIssueTrigger::new(
-            Box::new(Arc::clone(&h.client)),
-            &cfg_close,
-            h._tmp.path().join("work"),
-            h._tmp.path().join("scratch"),
-        )
-        .with_sink(Arc::clone(&h.capture) as Arc<dyn LogSink>)
-        .with_report(h.recorder.handle("svc"));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        trigger.run_unit(&runner, &StopToken::new(), &unit(1), &me());
-
-        // The panic is caught, not propagated: one captured line + one non-fire
-        // service_error; no fire_failed.
-        assert!(h.captured().iter().any(|l| l.contains("panicked")));
-        let events = h.events();
-        assert!(events.iter().any(|e| e.starts_with("service_error:svc:")));
-        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
-    }
-
-    #[test]
-    fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
-        let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
-        let runner = ScriptRunner::panicking("unit body blew up");
-
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
-
-        assert!(
-            runner.recovering_at_run(),
-            "the unit body must run inside a RecoveryScope so the panic hook stands down"
-        );
-        assert!(h.events().iter().any(|e| e.contains("panicked")));
-    }
-
     // --- Env + scratch threading ---
 
     #[test]
     fn run_env_carries_number_creds_and_writes_the_scratch_number() {
         let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let facts = h
+        let (outcome, facts) = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
+        assert_eq!(outcome, UnitOutcome::Clean);
         assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
@@ -799,113 +477,6 @@ mod tests {
         // `AFKD_SCRATCH_DIR` is no longer set by the vendor trigger — the recording
         // double bypasses `ServiceRunner::context_for`, which now owns that export for
         // every trigger kind (proven in `crates/system` unit tests + e2e).
-    }
-
-    #[test]
-    fn an_attempts_run_facts_reach_the_terminal_dispatch() {
-        // The run's already-computed facts (cost/turns/tokens/run name/outcome) ride out of the
-        // attempt into `run_attempts`, which hands them to the `on_done`/`on_fail`
-        // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
-        // receives them; this asserts they arrive unmangled at that boundary.
-        let h = Harness::new(cfg("group/widgets", 2, vec![], vec![], vec![]), 1, "me");
-        let runner = ScriptRunner::with_facts(RunFacts {
-            outcome: Signal::Proceed,
-            duration: Duration::from_millis(0),
-            cost: 0.42,
-            turns: Some(3),
-            tokens: Some(120),
-            run_name: Some("260722-141802-issue-4-1".into()),
-        });
-        let facts = h.trigger.run_attempts(&runner, &StopToken::new(), &unit(4));
-        assert!(facts.succeeded());
-        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
-        assert_eq!(facts.turns, Some(3));
-        assert_eq!(facts.tokens, Some(120));
-        assert_eq!(facts.run_name.as_deref(), Some("260722-141802-issue-4-1"));
-    }
-
-    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
-    struct FixedClock(afkd_engine::logclock::StampTime);
-    impl afkd_engine::logclock::LogClock for FixedClock {
-        fn now_local(&self) -> afkd_engine::logclock::StampTime {
-            self.0
-        }
-    }
-
-    #[test]
-    fn a_run_mints_the_grammar_name_and_its_run_log() {
-        // ADR-0050 §3/§5: an issue attempt mints `<yymmdd>-<hhmmss>-issue-<iid>-<attempt>`
-        // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a sibling).
-        let tmp = TempDir::new().unwrap();
-        let scratch_root = tmp.path().join("scratch");
-        std::fs::create_dir_all(&scratch_root).unwrap();
-        let client = Arc::new(MockClient::new(1, "me"));
-        let tee = Arc::new(afkd_engine::log::RunFileTee::new(
-            Arc::new(afkd_engine::logclock::EpochLogClock),
-            afkd_engine::log::stdio_sink(),
-        ));
-        let clock = FixedClock(afkd_engine::logclock::StampTime {
-            year: 2026,
-            month: 7,
-            day: 8,
-            hour: 10,
-            minute: 0,
-            second: 0,
-            millis: 0,
-        });
-        let trigger = GitlabIssueTrigger::new(
-            Box::new(Arc::clone(&client)),
-            &cfg("group/widgets", 1, vec![], vec![], vec![]),
-            tmp.path().join("work"),
-            &scratch_root,
-        )
-        .with_naming_clock(Arc::new(clock))
-        .with_run_log(Some(Arc::clone(&tee)));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        trigger.run_one_attempt(&runner, &StopToken::new(), &unit(11), 1);
-
-        let dir = scratch_root.join("260708-100000-issue-11-1");
-        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
-        assert!(
-            dir.join("run.log").is_file(),
-            "`run.log` sits inside the run dir"
-        );
-        // The log is no longer a sibling of the run dir.
-        assert!(!scratch_root.join("260708-100000-issue-11-1.log").exists());
-        assert_eq!(runner.seen()[0].scratch_dir, dir);
-    }
-
-    #[test]
-    fn a_scratch_prep_failure_is_diagnosed() {
-        // `prepare_scratch` is best-effort: if the scratch tree cannot be created (here the
-        // root's parent is a regular file, so `create_dir_all` fails ENOTDIR) it must not
-        // panic — the IO error is surfaced as a diagnostic on the sink *and* a non-fire
-        // `service_error`, so the operator sees why a run could not be staged.
-        let mut h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
-        // Poison the scratch root: point it under an existing regular file.
-        let file = h._tmp.path().join("not-a-dir");
-        std::fs::write(&file, b"x").unwrap();
-        h.trigger.scratch_root = file.join("scratch");
-
-        let dir = h
-            .trigger
-            .prepare_scratch(&unit(4), "260708-090000-issue-4-1");
-
-        assert!(!dir.exists(), "the poisoned scratch dir was not created");
-        assert!(
-            h.captured()
-                .iter()
-                .any(|l| l.contains("could not prepare scratch for")),
-            "the IO failure was diagnosed, got {:?}",
-            h.captured(),
-        );
-        assert!(
-            h.events()
-                .iter()
-                .any(|e| e.starts_with("service_error:svc:")),
-            "the failure surfaced as a non-fire service_error",
-        );
     }
 
     // --- Error swallowing + the drive loop ---
@@ -954,58 +525,6 @@ mod tests {
             a,
             Action::State { event, .. } if event == "close"
         )));
-    }
-
-    #[test]
-    fn a_forced_fire_polls_immediately() {
-        // An operator `[t]` forces an immediate poll — a `Fired` beat claims and
-        // runs an eligible issue just as an `Elapsed` beat would. A pre-`fire()` turns the
-        // first `Interrupted` tick into a forced poll, then the stop drains.
-        let h = Harness::new(
-            cfg(
-                "group/widgets",
-                1,
-                vec![
-                    LifecycleAction::AssignMe,
-                    LifecycleAction::LabelAdd("afkd::claimed".into()),
-                ],
-                vec![],
-                vec![],
-            ),
-            1,
-            "me",
-        );
-        h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = FakeClock::interrupting([]);
-        let stop = StopToken::new();
-
-        h.trigger.fire(); // operator pressed `t`
-        h.trigger.drive(&runner, &clock, &stop);
-        assert_eq!(
-            runner.seen().len(),
-            1,
-            "a forced fire polls and runs one eligible issue"
-        );
-    }
-
-    #[test]
-    fn drive_with_an_unresolvable_user_claims_nothing() {
-        // If `current_user` fails, the claim identity never resolves, so the loop
-        // polls nothing and drains cleanly (no panic, no claim).
-        let h = Harness::new(cfg("group/widgets", 1, vec![], vec![], vec![]), 1, "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd::ready"]);
-        h.client.fail("current user");
-        let runner = ScriptRunner::new([]);
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-        assert_eq!(runner.seen().len(), 0);
-        assert!(h
-            .events()
-            .iter()
-            .any(|e| e.starts_with("service_error:svc:")));
     }
 
     #[test]

@@ -1,0 +1,1381 @@
+//! The vendor-blind **unit-drive spine**: the poll → claim → attempt → terminal
+//! lifecycle loop every forge trigger runs, written once.
+//!
+//! A forge trigger is two halves. One half is the vendor's own — which units are
+//! eligible, how a claim is won and released, what the brief says, which endpoint
+//! vocabulary reaches the run's environment. The other half is the *drive*: resolve
+//! an identity once, reap a crashed run's stale claims, poll for one unit, journal
+//! the claim, mint the §5 run-name, write the scratch layout, arm `run.log` +
+//! `trace.jsonl`, run up to `max_attempts` attempts, hand the terminal outcome back
+//! to the vendor, release the journal entry, and pace the next beat. That half names
+//! no vendor concept, so it lives here: [`UnitTrigger`] owns it, and each vendor
+//! supplies only a [`ForgeUnits`] impl.
+//!
+//! The vendor's public trigger type stays its own word — `pub type
+//! GiteaIssueTrigger = UnitTrigger<GiteaIssueUnits>` — so the composition root's
+//! `new(...).with_sink(...)…` chain is unchanged (ADR-0006: the base names no
+//! vendor; a vendor's own word for itself crosses as [`ForgeUnits::VENDOR`] data).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use afkd_config::DurationSpec;
+use afkd_engine::claimjournal::ClaimTracker;
+use afkd_engine::clock::Clock;
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::fire::FireGate;
+use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
+use afkd_engine::logclock::{EpochLogClock, LogClock};
+use afkd_engine::report::ReportHandle;
+use afkd_engine::signal::Signal;
+use afkd_engine::step::{RunFacts, StepsRunner};
+use afkd_engine::sync::StopToken;
+use afkd_engine::trigger::{drive_poll_loop, Trigger};
+
+use crate::{panic_message, unit_run_name, RunFileLog};
+
+/// Where a trigger's own diagnostics go: the per-service scrollback sink plus a
+/// non-fire `service_error` signal (never a raw terminal write). One copy of the
+/// `diagnose`/`log_err` pair each vendor trigger used to spell for itself, handed to
+/// the vendor half so its claim-time and lifecycle failures surface the same way.
+pub struct Diagnostics {
+    sink: Arc<dyn LogSink>,
+    report: ReportHandle,
+}
+
+impl Diagnostics {
+    /// The headless defaults: the console [`stdio_sink`] and the no-op report handle.
+    pub fn new() -> Self {
+        Self {
+            sink: stdio_sink(),
+            report: ReportHandle::noop(),
+        }
+    }
+
+    /// Route the diagnostic lines into `sink` (the per-service scrollback under
+    /// `run -i`).
+    pub fn set_sink(&mut self, sink: Arc<dyn LogSink>) {
+        self.sink = sink;
+    }
+
+    /// Raise the diagnostics as non-fire `service_error` signals on `report`.
+    pub fn set_report(&mut self, report: ReportHandle) {
+        self.report = report;
+    }
+
+    /// The status-signal handle, for the drive loop's own countdown reporting.
+    pub fn report(&self) -> &ReportHandle {
+        &self.report
+    }
+
+    /// Surface one diagnostic: a sink line plus a non-fire `service_error` signal.
+    pub fn diagnose(&self, msg: &str) {
+        self.sink
+            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
+        self.report.service_error(msg);
+    }
+
+    /// Surface a forge error as `afkd: {err}` — the vendor error types differ, so the
+    /// spine only ever needs their [`Display`](std::fmt::Display).
+    pub fn err(&self, err: &dyn std::fmt::Display) {
+        self.diagnose(&format!("afkd: {err}"));
+    }
+}
+
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The terminal disposition of a unit's attempts. Beyond the clean/failed pair every
+/// vendor has, the clarification gate adds a third: a run that asked for human input
+/// and **parks** its unit rather than finishing or failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitOutcome {
+    /// An attempt completed cleanly (the vendor's `on_done` moment).
+    Clean,
+    /// An attempt asked for human input (park; the vendor's `on_needs_input` moment).
+    NeedsInput,
+    /// Every attempt faulted (the vendor's `on_fail` moment).
+    Failed,
+}
+
+impl UnitOutcome {
+    /// The signal-only mapping every vendor shares: a proceeding or breaking run is
+    /// clean, a fault is a failure. The default [`ForgeUnits::classify`], and the
+    /// fallback an overriding vendor delegates to once its own marker says nothing.
+    pub fn from_facts(facts: &RunFacts) -> Self {
+        match facts.outcome {
+            Signal::Proceed | Signal::Break => Self::Clean,
+            Signal::Fault(_) => Self::Failed,
+        }
+    }
+}
+
+/// What the spine reads off a vendor's already-validated settings block: the poll
+/// cadence, the attempt bound, and the credentials every run's environment carries.
+/// Everything else a vendor configures (the lifecycle action lists, the source label,
+/// the target repo/project) stays on its [`ForgeUnits`] impl, which is the only thing
+/// that reads it.
+pub struct SpineSettings {
+    /// The (jittered) interval between polls.
+    pub poll_interval: DurationSpec,
+    /// How many attempts one unit gets before it is failed. The spine clamps to `1`.
+    pub max_attempts: u32,
+    /// Credentials merged into every run's environment (token + host), under the
+    /// per-unit keys [`ForgeUnits::unit_env`] adds.
+    pub creds_env: BTreeMap<String, String>,
+}
+
+/// The vendor half of a unit-driven forge trigger: everything [`UnitTrigger`] cannot
+/// know — the client seam, the error type, the unit payload, the claim strategy, the
+/// brief, and the endpoint/env vocabulary.
+///
+/// Implementations name their vendor only as *data* ([`VENDOR`](Self::VENDOR)); the
+/// spine never branches on it.
+pub trait ForgeUnits: Send + Sync {
+    /// The vendor's client seam, as the composition root hands it in (a
+    /// `Box<dyn …Client>`).
+    type Client;
+    /// The vendor's validated settings block.
+    type Config;
+    /// The claim identity the vendor resolves once per drive — a bare login for the
+    /// forges that key on one, a whole user record for the forges that need its id.
+    type Identity: Clone;
+    /// One unit of work taken on: the payload the brief and the run environment are
+    /// built from.
+    type Unit;
+    /// The vendor's forge error. Only its rendering reaches the spine.
+    type Error: std::fmt::Display;
+
+    /// The kind label this trigger stamps into a run name (ADR-0050 §5) —
+    /// `issue` / `pr` / `mr`.
+    const RUN_KIND: &'static str;
+    /// The vendor's own word for itself, for the one diagnostic that names it (a
+    /// failed scratch prep). Data, not a branch (ADR-0006).
+    const VENDOR: &'static str;
+
+    /// Build the vendor half for `cfg`, talking to its forge through `client`.
+    fn new(client: Self::Client, cfg: &Self::Config) -> Self;
+
+    /// The slice of `cfg` the spine itself drives on.
+    fn spine(cfg: &Self::Config) -> SpineSettings;
+
+    /// Resolve the authenticated user (the claim identity). Called lazily once at
+    /// drive start, so the factory stays network-free.
+    fn resolve_me(&self) -> Result<Self::Identity, Self::Error>;
+
+    /// Find the next eligible unit and claim it, or `None` when nothing is eligible.
+    /// Owns the vendor's whole intake: target iteration, eligibility, the
+    /// race-detecting claim, and the `on_claim` moment (whose failure it logs through
+    /// `diag` rather than propagating).
+    fn try_claim_next(
+        &self,
+        me: &Self::Identity,
+        diag: &Diagnostics,
+    ) -> Result<Option<Self::Unit>, Self::Error>;
+
+    /// Release one stale claim named by a journal key already split into its halves
+    /// (ADR-0059). Returns whether it was released — `false` leaves the journal entry
+    /// in place to retry on the next arm (a key whose location half the vendor cannot
+    /// reconstruct).
+    fn release_stale_claim(&self, location: &str, number: u64, me: &Self::Identity) -> bool;
+
+    /// The unit's in-flight journal key, which is also its stable run thread
+    /// (ADR-0059/ADR-0067): `<location>#<number>`.
+    fn unit_key(&self, unit: &Self::Unit) -> String;
+
+    /// The id half of the unit's run name (ADR-0050 §5) — the bare issue/PR/MR number.
+    fn unit_id(&self, unit: &Self::Unit) -> String;
+
+    /// The per-unit environment each run carries, merged over
+    /// [`SpineSettings::creds_env`].
+    fn unit_env(&self, unit: &Self::Unit) -> BTreeMap<String, String>;
+
+    /// The files one attempt's scratch directory is minted with, as
+    /// `(dir-relative path, contents)` — the brief and the bare number, typically.
+    /// Written in order, each entry's parent created first.
+    fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, String)>;
+
+    /// Reclassify one finished attempt, given the scratch dir it ran against. The
+    /// default is the signal-only mapping ([`UnitOutcome::from_facts`]); a vendor with
+    /// a clarification gate overrides it to read its own marker out of `scratch`.
+    fn classify(&self, _unit: &Self::Unit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+        UnitOutcome::from_facts(facts)
+    }
+
+    /// The unit's terminal lifecycle, run once after the attempts: the vendor's
+    /// `on_done` / `on_fail` / park moment for `outcome`, plus any vendor backstop.
+    /// `facts` are what the deciding attempt produced (the `@{run:…}` seam's
+    /// endpoint). Failures are logged through `diag`, never propagated.
+    fn finish(
+        &self,
+        unit: &Self::Unit,
+        me: &Self::Identity,
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    );
+}
+
+/// A unit-driven forge trigger: the vendor-blind drive over a [`ForgeUnits`] half.
+///
+/// Strictly serial — each poll claims at most one unit and runs it to completion
+/// inline before the next wait (no fan-out) — and cadence-aware: a beat that ran a
+/// unit to a non-failing finish re-polls immediately, an empty poll or an exhausted
+/// failure takes the jittered interval.
+pub struct UnitTrigger<U: ForgeUnits> {
+    units: U,
+    poll_interval: DurationSpec,
+    max_attempts: u32,
+    /// Root the per-unit-attempt scratch directories are created under.
+    scratch_root: PathBuf,
+    /// Working directory each run uses (the service root).
+    working_dir: PathBuf,
+    /// Credentials merged into every run's environment (token + host).
+    creds_env: BTreeMap<String, String>,
+    /// Where this trigger's own diagnostics go, and the status-signal handle they
+    /// also raise on. Stamped via [`with_sink`](Self::with_sink) /
+    /// [`with_report`](Self::with_report).
+    diag: Diagnostics,
+    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
+    naming_clock: Arc<dyn LogClock>,
+    /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
+    run_log: Option<Arc<RunFileTee>>,
+    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
+    /// the vendor-seam sibling of `run_log`.
+    trace_sink: Option<Arc<JsonlTraceSink>>,
+    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
+    /// immediate forced poll (a unit runs iff one is eligible right then).
+    gate: FireGate,
+    /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
+    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
+    /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
+    claim_journal: Option<ClaimTracker>,
+}
+
+impl<U: ForgeUnits> UnitTrigger<U> {
+    /// Build a trigger for `cfg`, talking to the forge through `client`.
+    ///
+    /// `working_dir` is the service root each run uses; `scratch_root` is where
+    /// per-unit-attempt scratch directories are created.
+    pub fn new(
+        client: U::Client,
+        cfg: &U::Config,
+        working_dir: impl Into<PathBuf>,
+        scratch_root: impl Into<PathBuf>,
+    ) -> Self {
+        let settings = U::spine(cfg);
+        Self {
+            units: U::new(client, cfg),
+            poll_interval: settings.poll_interval,
+            max_attempts: settings.max_attempts.max(1),
+            scratch_root: scratch_root.into(),
+            working_dir: working_dir.into(),
+            creds_env: settings.creds_env,
+            diag: Diagnostics::new(),
+            naming_clock: Arc::new(EpochLogClock),
+            run_log: None,
+            trace_sink: None,
+            gate: FireGate::new(),
+            claim_journal: None,
+        }
+    }
+
+    /// Route this trigger's own diagnostics into `sink`. The headless default is the
+    /// console [`stdio_sink`].
+    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.diag.set_sink(sink);
+        self
+    }
+
+    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
+    /// `report`. The headless default is the no-op handle.
+    pub fn with_report(mut self, report: ReportHandle) -> Self {
+        self.diag.set_report(report);
+        self
+    }
+
+    /// Set the civil-time clock the per-attempt run names are minted against
+    /// (ADR-0050 §5). The wiring passes the SAME shared `SystemLogClock` the service
+    /// sink stamps with, so a run's dir name and its log stamps read one instant;
+    /// tests inject a fixed clock for a deterministic name.
+    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
+        self.naming_clock = clock;
+        self
+    }
+
+    /// Set the per-service file-log tee each attempt's `run.log` is installed into
+    /// (ADR-0050 §4). Left `None` (no file log) on the `validate`/`doctor` build.
+    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
+        self.run_log = run_log;
+        self
+    }
+
+    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on
+    /// (ADR-0068).
+    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
+        self.trace_sink = trace_sink;
+        self
+    }
+
+    /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
+    /// at its first poll, releases a crashed previous run's leftover claims.
+    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
+        self.claim_journal = tracker;
+        self
+    }
+
+    /// The vendor half, for the vendor's own tests over its claim/brief/env logic.
+    pub fn units(&self) -> &U {
+        &self.units
+    }
+
+    /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
+    /// Forge failures are logged with their stage and swallowed (no fire).
+    pub fn poll(&self, me: &U::Identity) -> Option<U::Unit> {
+        let unit = match self.units.try_claim_next(me, &self.diag) {
+            Ok(unit) => unit?,
+            Err(e) => {
+                self.diag.err(&e);
+                return None;
+            }
+        };
+        // Record the claim in-flight (ADR-0059) BEFORE running, so a crash mid-fire
+        // leaves a journal entry the next start releases + retries.
+        if let Some(tracker) = &self.claim_journal {
+            tracker.claim(&self.units.unit_key(&unit));
+        }
+        Some(unit)
+    }
+
+    /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
+    /// key the journal remembers, ask the vendor to release it on the remote so the
+    /// unit is retried from the top, then clear the journal entry. Runs once at the top
+    /// of `drive` (release-and-retry). Best-effort: a release the vendor declines
+    /// leaves the entry to retry on the next arm.
+    fn reap_stale_claims(&self, me: &U::Identity) {
+        let Some(tracker) = &self.claim_journal else {
+            return;
+        };
+        for key in tracker.in_flight() {
+            let Some((location, number)) = afkd_engine::claimjournal::split_unit_key(&key) else {
+                // An unparseable key cannot be released; drop it so it is not retried.
+                tracker.release(&key);
+                continue;
+            };
+            if self.units.release_stale_claim(location, number, me) {
+                self.diag.diagnose(&format!(
+                    "afkd: released a stale claim on {key} left by a previous run"
+                ));
+                tracker.release(&key);
+            }
+        }
+    }
+
+    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the serial
+    /// poll loop keeps going rather than the panic propagating out of `drive`; the
+    /// `catch_unwind` runs inside a
+    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
+    /// front-end's global panic hook stands down (ADR-0024). Returns whether the beat
+    /// **did work**.
+    pub fn run_unit(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &U::Unit,
+        me: &U::Identity,
+    ) -> bool {
+        let outcome = {
+            let _recover = afkd_engine::recover::RecoveryScope::enter();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.run_unit_inner(runner, stop, unit, me)
+            }))
+        };
+        let did_work = match outcome {
+            Ok(did_work) => did_work,
+            Err(payload) => {
+                self.diag.diagnose(&format!(
+                    "afkd: unit panicked during run/wind-down: {}",
+                    panic_message(payload.as_ref())
+                ));
+                // A caught panic is not work: take the interval, do not re-poll.
+                false
+            }
+        };
+        // The fire completed (success, failure, or a caught panic): the process is no
+        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
+        // claim state remains on the remote is now intentional, not an abandoned claim.
+        if let Some(tracker) = &self.claim_journal {
+            tracker.release(&self.units.unit_key(unit));
+        }
+        did_work
+    }
+
+    /// The unit body: attempts until terminal, then the vendor's terminal lifecycle.
+    /// Returns whether the run **did work**: a clean run *or* a park (both ran a unit,
+    /// and a parked unit is not immediately re-claimable, so an immediate re-poll
+    /// cannot hot-loop on it) — only an exhausted failure takes the interval.
+    fn run_unit_inner(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &U::Unit,
+        me: &U::Identity,
+    ) -> bool {
+        let (outcome, facts) = self.run_attempts(runner, stop, unit);
+        // The fire is over (timed by the runner's own span). The deciding attempt's
+        // `facts` (what the run actually did) ride into the terminal dispatch.
+        self.units.finish(unit, me, outcome, &facts, &self.diag);
+        matches!(outcome, UnitOutcome::Clean | UnitOutcome::NeedsInput)
+    }
+
+    /// Run up to `max_attempts` attempts, stopping at the first terminal outcome that
+    /// is not a retryable fault. A park is terminal like a clean run — it never burns
+    /// the remaining attempts. Returns the deciding attempt's outcome beside its
+    /// [`RunFacts`]: the clean/parked attempt's, or the final failed attempt's on
+    /// exhaustion.
+    pub fn run_attempts(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &U::Unit,
+    ) -> (UnitOutcome, RunFacts) {
+        let mut last = RunFacts::none();
+        for n in 1..=self.max_attempts {
+            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n);
+            match outcome {
+                UnitOutcome::Clean | UnitOutcome::NeedsInput => return (outcome, facts),
+                UnitOutcome::Failed => last = facts,
+            }
+        }
+        (UnitOutcome::Failed, last)
+    }
+
+    /// Mint a fresh per-unit-attempt scratch directory from the vendor's layout, run
+    /// the service workflow once against it, then let the vendor classify what came
+    /// back.
+    pub fn run_one_attempt(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        stop: &StopToken,
+        unit: &U::Unit,
+        n: u32,
+    ) -> (UnitOutcome, RunFacts) {
+        // Mint the §5 run name (`…-<kind>-<id>-<attempt>`) once, shared by the dir and
+        // the run token; `unit_key` stays the claim identity, untouched (§6a).
+        let name = unit_run_name(
+            &*self.naming_clock,
+            &self.scratch_root,
+            U::RUN_KIND,
+            self.units.unit_id(unit),
+            n,
+        );
+        let scratch = self.prepare_scratch(unit, &name);
+        // Open this attempt's `run.log` inside the dir just minted and install it into
+        // the tee for the run's extent (ADR-0050 §3/§4); the guard clears the tee — and
+        // the armed `trace.jsonl` — on the way out.
+        let _run_log = RunFileLog::open(
+            self.run_log.as_ref(),
+            self.trace_sink.as_ref(),
+            &self.scratch_root,
+            &name,
+        );
+        let token = RunToken::new(name);
+        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
+        ctx.extra_env = self.creds_env.clone();
+        ctx.extra_env.extend(self.units.unit_env(unit));
+        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key` is stable
+        // across every fire of this unit and distinct across units.
+        ctx.thread = Some(self.units.unit_key(unit));
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
+        ctx = ctx.with_stop(stop.clone());
+        let facts = runner.run_once_facts(&ctx);
+        // Classify against the SAME `scratch` handed to the agent above: it survives an
+        // `in_worktree` teardown, and it belongs to this attempt alone, so no earlier
+        // park can speak for this one.
+        let outcome = self.units.classify(unit, &scratch, &facts);
+        (outcome, facts)
+    }
+
+    /// Create the attempt's run directory and write the vendor's scratch layout into
+    /// it. Best-effort: a write failure is diagnosed (naming the vendor's own word) and
+    /// surfaces later as a fault.
+    fn prepare_scratch(&self, unit: &U::Unit, name: &str) -> PathBuf {
+        let dir = self.scratch_root.join(name);
+        if let Err(e) = self.write_layout(&dir, unit) {
+            let key = self.units.unit_key(unit);
+            self.diag.diagnose(&format!(
+                "afkd: {} could not prepare scratch for {key}: {e}",
+                U::VENDOR
+            ));
+        }
+        dir
+    }
+
+    /// The layout write itself: the run dir, then each entry's parent and contents, in
+    /// the order the vendor listed them, stopping at the first error.
+    fn write_layout(&self, dir: &Path, unit: &U::Unit) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        for (rel, contents) in self.units.scratch_layout(unit) {
+            let path = dir.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, contents)?;
+        }
+        Ok(())
+    }
+}
+
+impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
+    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+        // The claim identity, resolved lazily once (so the factory stays network-free
+        // and hermetic `validate` is preserved).
+        let mut me: Option<U::Identity> = None;
+        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
+        // needs `me` and the network, so it rides the first successful poll tick, once.
+        let mut reaped = false;
+        // Strictly serial: each poll claims at most one unit and runs it to completion
+        // inline before the next `wait`, so a service provably has one live unit at a
+        // time. `drive_poll_loop` owns the cadence — a poll that ran a unit to a
+        // non-failing finish (clean or a park) re-polls immediately, an empty poll or an
+        // exhausted failure takes the jittered interval. A native tick and an operator
+        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
+        drive_poll_loop(
+            &self.gate,
+            clock,
+            stop,
+            &self.poll_interval,
+            self.diag.report(),
+            || {
+                if me.is_none() {
+                    me = match self.units.resolve_me() {
+                        Ok(identity) => Some(identity),
+                        Err(e) => {
+                            self.diag.err(&e);
+                            None
+                        }
+                    };
+                }
+                // Claim identity not resolved yet: take the interval and retry next beat.
+                let Some(me) = me.clone() else {
+                    return false;
+                };
+                // Release a crashed previous run's leftover claims once, before the first
+                // real poll, so they are retried (ADR-0059). The journal's frozen victim
+                // snapshot means this never touches a live claim.
+                if !reaped {
+                    self.reap_stale_claims(&me);
+                    reaped = true;
+                }
+                match self.poll(&me) {
+                    Some(unit) => self.run_unit(runner, stop, &unit, &me),
+                    None => false,
+                }
+            },
+        );
+    }
+
+    fn fire(&self) {
+        self.gate.request();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The spine's own suite, driven through a scripted [`ForgeUnits`] double rather
+    //! than any vendor: what is proven here is the drive, once, for all six triggers.
+
+    use super::*;
+    use crate::{lock, ISSUE_DIR, NUMBER_FILE, RUN_LOG_FILE, TASK_FILE};
+    use afkd_engine::claimjournal::ClaimJournal;
+    use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    /// The scripted vendor's claim identity: a **struct**, not a `String`, so the
+    /// associated-type seam is exercised rather than assumed (GitLab's identity is a
+    /// whole user record; Gitea's is a bare login).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Me {
+        id: u64,
+        login: String,
+    }
+
+    /// One scripted unit. Its brief carries what actually breaks a formatter — a
+    /// multi-line body with wide CJK, an emoji and a trailing blank line — because the
+    /// scratch layout is written verbatim and read back byte-for-byte.
+    #[derive(Clone, Debug)]
+    struct ScriptUnit {
+        location: String,
+        number: u64,
+        brief: String,
+    }
+
+    impl ScriptUnit {
+        fn new(location: &str, number: u64) -> Self {
+            Self {
+                location: location.into(),
+                number,
+                brief: format!(
+                    "修复 #{number}: the retry storm 🚨\n\n\
+                     The client retries forever once the token expires.\n\n    max_backoff = 30\n"
+                ),
+            }
+        }
+    }
+
+    /// The scripted vendor's state, shared between the test and the double.
+    #[derive(Default)]
+    struct Script {
+        /// Units handed out by successive polls, front first; an empty queue is an
+        /// idle poll.
+        queue: Mutex<VecDeque<ScriptUnit>>,
+        /// `resolve_me` fails while set.
+        no_identity: AtomicBool,
+        /// `try_claim_next` fails while set.
+        poll_error: AtomicBool,
+        /// Locations whose stale claim the vendor can reconstruct and release.
+        releasable: Mutex<Vec<String>>,
+        /// Every `release_stale_claim(location, number)` asked for, in order.
+        reaped: Mutex<Vec<String>>,
+        /// Every scratch dir a `classify` was handed, in order.
+        classified: Mutex<Vec<PathBuf>>,
+        /// Every terminal lifecycle, as `(key, outcome, facts)`.
+        finished: Mutex<Vec<(String, UnitOutcome, RunFacts)>>,
+    }
+
+    impl Script {
+        fn shared() -> Arc<Self> {
+            Arc::new(Self {
+                releasable: Mutex::new(vec!["acme/widgets".into()]),
+                ..Self::default()
+            })
+        }
+        fn queue(self: &Arc<Self>, units: impl IntoIterator<Item = ScriptUnit>) -> &Arc<Self> {
+            lock(&self.queue).extend(units);
+            self
+        }
+        fn finished(&self) -> Vec<(String, UnitOutcome, RunFacts)> {
+            lock(&self.finished).clone()
+        }
+    }
+
+    /// The scripted vendor's settings block.
+    struct ScriptCfg {
+        poll_interval: DurationSpec,
+        max_attempts: u32,
+    }
+
+    impl Default for ScriptCfg {
+        fn default() -> Self {
+            Self {
+                poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
+                max_attempts: 1,
+            }
+        }
+    }
+
+    /// The scripted vendor half: enough of a real one (a nested scratch layout, a
+    /// marker-reading `classify`, a recording `finish`) to drive every spine path.
+    struct ScriptUnits {
+        script: Arc<Script>,
+    }
+
+    /// The marker the scripted vendor's clarification gate reads — the shape gitea's
+    /// issue trigger uses.
+    const NEEDS_INPUT: &str = "needs-input";
+
+    impl ForgeUnits for ScriptUnits {
+        type Client = Arc<Script>;
+        type Config = ScriptCfg;
+        type Identity = Me;
+        type Unit = ScriptUnit;
+        type Error = String;
+
+        const RUN_KIND: &'static str = "issue";
+        const VENDOR: &'static str = "scriptforge";
+
+        fn new(client: Self::Client, _cfg: &Self::Config) -> Self {
+            Self { script: client }
+        }
+
+        fn spine(cfg: &Self::Config) -> SpineSettings {
+            SpineSettings {
+                poll_interval: cfg.poll_interval,
+                max_attempts: cfg.max_attempts,
+                creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_string(), "PAT".to_string())]),
+            }
+        }
+
+        fn resolve_me(&self) -> Result<Me, String> {
+            if self.script.no_identity.load(Ordering::SeqCst) {
+                return Err("current user: 401 unauthorized".into());
+            }
+            Ok(Me {
+                id: 7,
+                login: "afkd-bot".into(),
+            })
+        }
+
+        fn try_claim_next(
+            &self,
+            me: &Me,
+            diag: &Diagnostics,
+        ) -> Result<Option<ScriptUnit>, String> {
+            if self.script.poll_error.load(Ordering::SeqCst) {
+                return Err("list issues: 502 bad gateway".into());
+            }
+            let unit = lock(&self.script.queue).pop_front();
+            if unit.is_some() {
+                // The claim-time lifecycle moment the vendor logs through the spine's
+                // diagnostics rather than propagating.
+                diag.diagnose(&format!("afkd: claimed for {}", me.login));
+            }
+            Ok(unit)
+        }
+
+        fn release_stale_claim(&self, location: &str, number: u64, _me: &Me) -> bool {
+            let releasable = lock(&self.script.releasable).contains(&location.to_string());
+            if releasable {
+                lock(&self.script.reaped).push(format!("{location}#{number}"));
+            }
+            releasable
+        }
+
+        fn unit_key(&self, unit: &ScriptUnit) -> String {
+            format!("{}#{}", unit.location, unit.number)
+        }
+
+        fn unit_id(&self, unit: &ScriptUnit) -> String {
+            unit.number.to_string()
+        }
+
+        fn unit_env(&self, unit: &ScriptUnit) -> BTreeMap<String, String> {
+            BTreeMap::from([
+                ("SCRIPT_REPO".to_string(), unit.location.clone()),
+                ("SCRIPT_ISSUE_NUMBER".to_string(), unit.number.to_string()),
+            ])
+        }
+
+        fn scratch_layout(&self, unit: &ScriptUnit) -> Vec<(PathBuf, String)> {
+            vec![
+                (PathBuf::from(TASK_FILE), unit.brief.clone()),
+                // A **nested** entry: the spine has to mint the sub-location itself.
+                (
+                    PathBuf::from(ISSUE_DIR).join(NUMBER_FILE),
+                    unit.number.to_string(),
+                ),
+            ]
+        }
+
+        fn classify(&self, _unit: &ScriptUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+            lock(&self.script.classified).push(scratch.to_path_buf());
+            if scratch.join(NEEDS_INPUT).is_file() {
+                return UnitOutcome::NeedsInput;
+            }
+            UnitOutcome::from_facts(facts)
+        }
+
+        fn finish(
+            &self,
+            unit: &ScriptUnit,
+            _me: &Me,
+            outcome: UnitOutcome,
+            facts: &RunFacts,
+            _diag: &Diagnostics,
+        ) {
+            lock(&self.script.finished).push((self.unit_key(unit), outcome, facts.clone()));
+        }
+    }
+
+    /// A runner standing in for the bundled skills' *ask* action: it writes the
+    /// `needs-input` marker into the attempt's scratch dir, then returns cleanly.
+    struct MarkerRunner {
+        seen: Mutex<Vec<PathBuf>>,
+    }
+    impl MarkerRunner {
+        fn new() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        /// The scratch dir of each attempt, in call order.
+        fn attempts(&self) -> Vec<PathBuf> {
+            lock(&self.seen).clone()
+        }
+    }
+    impl StepsRunner for MarkerRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            std::fs::write(base.scratch_dir.join(NEEDS_INPUT), b"").unwrap();
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A runner replaying one [`RunFacts`] per attempt — the shape that can tell the
+    /// *first* attempt's facts from the *last*, which the shared
+    /// `ScriptRunner::with_facts` (one crafted value for every fire) cannot.
+    struct FactsRunner {
+        facts: Mutex<VecDeque<RunFacts>>,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+    impl FactsRunner {
+        fn new(facts: impl IntoIterator<Item = RunFacts>) -> Self {
+            Self {
+                facts: Mutex::new(facts.into_iter().collect()),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        /// The scratch dir of each attempt, in call order.
+        fn attempts(&self) -> Vec<PathBuf> {
+            lock(&self.seen).clone()
+        }
+    }
+    impl StepsRunner for FactsRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.run_once_facts(base).outcome
+        }
+        fn run_once_facts(&self, base: &RunContext) -> RunFacts {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            lock(&self.facts).pop_front().unwrap_or_else(RunFacts::none)
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A trigger over a scripted vendor, with its diagnostics captured.
+    struct Harness {
+        _tmp: TempDir,
+        scratch_root: PathBuf,
+        script: Arc<Script>,
+        capture: Arc<RecordingSink>,
+        recorder: Arc<RecordingReporter>,
+        trigger: UnitTrigger<ScriptUnits>,
+    }
+
+    impl Harness {
+        fn with(script: Arc<Script>, cfg: ScriptCfg) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let scratch_root = tmp.path().join("scratch");
+            let capture = RecordingSink::shared();
+            let recorder = RecordingReporter::shared();
+            let trigger = UnitTrigger::<ScriptUnits>::new(
+                Arc::clone(&script),
+                &cfg,
+                tmp.path().join("work"),
+                &scratch_root,
+            )
+            .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
+            .with_report(recorder.handle("svc"));
+            Self {
+                _tmp: tmp,
+                scratch_root,
+                script,
+                capture,
+                recorder,
+                trigger,
+            }
+        }
+        fn new(script: Arc<Script>) -> Self {
+            Self::with(script, ScriptCfg::default())
+        }
+        fn events(&self) -> Vec<String> {
+            self.recorder.snapshot()
+        }
+    }
+
+    fn me() -> Me {
+        Me {
+            id: 7,
+            login: "afkd-bot".into(),
+        }
+    }
+
+    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
+    struct FixedClock;
+    impl LogClock for FixedClock {
+        fn now_local(&self) -> afkd_engine::logclock::StampTime {
+            afkd_engine::logclock::StampTime {
+                year: 2026,
+                month: 7,
+                day: 8,
+                hour: 9,
+                minute: 40,
+                second: 0,
+                millis: 0,
+            }
+        }
+    }
+
+    // --- Attempts ---
+
+    #[test]
+    fn attempts_stop_at_the_first_clean_run() {
+        let h = Harness::with(
+            Script::shared(),
+            ScriptCfg {
+                max_attempts: 3,
+                ..ScriptCfg::default()
+            },
+        );
+        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+
+        let (outcome, _) = h.trigger.run_attempts(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+        );
+
+        assert_eq!(outcome, UnitOutcome::Clean);
+        assert_eq!(runner.seen().len(), 2, "the clean attempt ends the loop");
+    }
+
+    #[test]
+    fn an_exhausted_unit_reports_the_last_attempts_facts() {
+        // Every attempt faults, so the unit is Failed and the facts that ride into the
+        // terminal dispatch are the LAST attempt's, not the first's — the `@{run:…}`
+        // seam's endpoint. Each attempt carries distinct facts so the two are telling
+        // apart.
+        let h = Harness::with(
+            Script::shared(),
+            ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        );
+        let attempt = |n: u32, cost: f64| RunFacts {
+            outcome: Signal::Fault(format!("cargo test: {n} failed")),
+            duration: Duration::from_millis(0),
+            cost,
+            turns: Some(n),
+            tokens: Some(120 * u64::from(n)),
+            run_name: Some(format!("260708-094000-issue-7-{n}")),
+        };
+        let runner = FactsRunner::new([attempt(1, 0.17), attempt(2, 0.42)]);
+
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(runner.attempts().len(), 2, "both attempts burned");
+        let finished = h.script.finished();
+        assert_eq!(finished.len(), 1);
+        let (key, outcome, facts) = &finished[0];
+        assert_eq!(key, "acme/widgets#7");
+        assert_eq!(*outcome, UnitOutcome::Failed);
+        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
+        assert_eq!(facts.turns, Some(2));
+        assert_eq!(facts.tokens, Some(240));
+        assert_eq!(facts.run_name.as_deref(), Some("260708-094000-issue-7-2"));
+    }
+
+    #[test]
+    fn a_needs_input_classification_is_terminal_and_does_not_burn_attempts() {
+        // The clarification gate, spine-side: the vendor's `classify` reads its marker
+        // out of the attempt's own scratch dir and parks. A park is terminal like a
+        // clean run — three attempts were allowed, one ran — and it reaches `finish` as
+        // `NeedsInput`, not as a failure.
+        let h = Harness::with(
+            Script::shared(),
+            ScriptCfg {
+                max_attempts: 3,
+                ..ScriptCfg::default()
+            },
+        );
+        let runner = MarkerRunner::new();
+
+        let did_work = h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert_eq!(
+            runner.attempts().len(),
+            1,
+            "a park never burns the remaining attempts"
+        );
+        assert_eq!(h.script.finished()[0].1, UnitOutcome::NeedsInput);
+        assert!(did_work, "a park did work, like a clean run");
+        // The dir `classify` was handed is the attempt's own — the marker can only ever
+        // speak for the attempt that wrote it.
+        assert_eq!(lock(&h.script.classified).clone(), runner.attempts());
+    }
+
+    // --- The claim journal (ADR-0059) ---
+
+    /// An in-memory [`ClaimJournal`], the shape the app's file-backed one has: the
+    /// in-flight set per owner, readable back by the test.
+    #[derive(Default)]
+    struct MemoryJournal {
+        held: Mutex<Vec<String>>,
+    }
+    impl ClaimJournal for MemoryJournal {
+        fn claim(&self, _owner: &str, key: &str) {
+            lock(&self.held).push(key.to_string());
+        }
+        fn release(&self, _owner: &str, key: &str) {
+            lock(&self.held).retain(|k| k != key);
+        }
+        fn in_flight(&self, _owner: &str) -> Vec<String> {
+            lock(&self.held).clone()
+        }
+    }
+
+    fn journal() -> (ClaimTracker, Arc<MemoryJournal>) {
+        let journal = Arc::new(MemoryJournal::default());
+        let tracker = ClaimTracker::new(Arc::clone(&journal) as Arc<dyn ClaimJournal>, "svc");
+        (tracker, journal)
+    }
+
+    #[test]
+    fn a_claim_is_journalled_before_the_fire_and_released_after() {
+        let (tracker, journal) = journal();
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+
+        let unit = trigger.poll(&me()).expect("claimed");
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/widgets#7".to_string()],
+            "the claim is recorded BEFORE the fire"
+        );
+
+        trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "the finished fire clears the entry"
+        );
+    }
+
+    #[test]
+    fn a_claim_is_released_after_a_panicking_unit() {
+        // The caught-panic path is still a completed fire: the journal entry must not
+        // survive it, or the next start would release a claim nothing holds.
+        let (tracker, journal) = journal();
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+
+        let unit = trigger.poll(&me()).expect("claimed");
+        trigger.run_unit(
+            &ScriptRunner::panicking("boom in the unit body"),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+
+        assert!(journal.in_flight("svc").is_empty());
+    }
+
+    #[test]
+    fn a_panicking_unit_is_caught_and_diagnosed() {
+        let h = Harness::new(Script::shared());
+        let runner = ScriptRunner::panicking("boom in the unit body");
+
+        let did_work = h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+
+        assert!(!did_work, "a caught panic is not work");
+        assert!(
+            runner.recovering_at_run(),
+            "the unit body runs inside a RecoveryScope so the panic hook stands down"
+        );
+        assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
+        assert!(h
+            .events()
+            .iter()
+            .any(|e| e.starts_with("service_error:svc:")));
+        assert!(!h.events().iter().any(|e| e.starts_with("fire_failed")));
+    }
+
+    #[test]
+    fn the_reaper_releases_in_flight_keys_drops_unparseable_ones_and_retries_the_rest() {
+        // All three arms in one pass: a key the vendor can release (cleared + logged), a
+        // key with no `#number` half (dropped unreleased — nothing to release), and a key
+        // whose location the vendor cannot reconstruct (LEFT in the journal to retry).
+        let (tracker, journal) = journal();
+        tracker.claim("acme/widgets#7");
+        tracker.claim("not-a-key");
+        tracker.claim("other/repo#9");
+        let h = Harness::new(Script::shared());
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+
+        trigger.reap_stale_claims(&me());
+
+        assert_eq!(
+            lock(&h.script.reaped).clone(),
+            vec!["acme/widgets#7".to_string()],
+            "only the reconstructable key is released on the remote"
+        );
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["other/repo#9".to_string()],
+            "the declined release stays to retry; the unparseable key is dropped"
+        );
+        assert!(h.capture.saw("released a stale claim on acme/widgets#7"));
+    }
+
+    // --- The attempt's scratch dir + run context ---
+
+    #[test]
+    fn an_attempt_writes_the_whole_scratch_layout_under_the_grammar_name() {
+        // ADR-0050 §3/§5: an attempt mints `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` as
+        // its scratch dir, writes every layout entry into it — including one under a
+        // sub-location the spine has to create — and holds the attempt's `run.log`
+        // INSIDE it (never a sibling).
+        let h = Harness::new(Script::shared());
+        let tee = Arc::new(RunFileTee::new(
+            Arc::new(EpochLogClock),
+            RecordingSink::shared(),
+        ));
+        let trigger = h
+            .trigger
+            .with_naming_clock(Arc::new(FixedClock))
+            .with_run_log(Some(Arc::clone(&tee)));
+        let unit = ScriptUnit::new("acme/widgets", 7);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        trigger.run_one_attempt(&runner, &StopToken::new(), &unit, 1);
+
+        let dir = h.scratch_root.join("260708-094000-issue-7-1");
+        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
+        assert_eq!(runner.seen()[0].scratch_dir, dir);
+        // The brief lands verbatim — multi-line, wide CJK and emoji intact.
+        assert_eq!(
+            std::fs::read_to_string(dir.join(TASK_FILE)).unwrap(),
+            "修复 #7: the retry storm 🚨\n\n\
+             The client retries forever once the token expires.\n\n    max_backoff = 30\n"
+        );
+        // The nested entry minted its own sub-location.
+        assert_eq!(
+            std::fs::read_to_string(dir.join(ISSUE_DIR).join(NUMBER_FILE)).unwrap(),
+            "7"
+        );
+        assert!(
+            dir.join(RUN_LOG_FILE).is_file(),
+            "`run.log` sits inside the run dir"
+        );
+        assert!(!h.scratch_root.join("260708-094000-issue-7-1.log").exists());
+    }
+
+    #[test]
+    fn a_scratch_prep_failure_names_the_vendors_own_word() {
+        // The one diagnostic that names the vendor: it crosses as data (`VENDOR`), so a
+        // failure in the spine still reads in the operator's vocabulary. Here the
+        // scratch root is a *file*, so minting the run dir under it cannot succeed.
+        let tmp = TempDir::new().unwrap();
+        let blocked = tmp.path().join("not-a-dir");
+        std::fs::write(&blocked, b"").unwrap();
+        let capture = RecordingSink::shared();
+        let trigger = UnitTrigger::<ScriptUnits>::new(
+            Script::shared(),
+            &ScriptCfg::default(),
+            tmp.path().join("work"),
+            &blocked,
+        )
+        .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>);
+
+        trigger.run_one_attempt(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            1,
+        );
+
+        assert!(
+            capture.saw("afkd: scriptforge could not prepare scratch for acme/widgets#7:"),
+            "{:?}",
+            capture.texts()
+        );
+    }
+
+    #[test]
+    fn the_context_carries_creds_plus_unit_env_the_thread_and_the_stop() {
+        let h = Harness::new(Script::shared());
+        let runner = ScriptRunner::new([Signal::Proceed]);
+        let stop = StopToken::new();
+
+        h.trigger
+            .run_one_attempt(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), 1);
+
+        let base = &runner.seen()[0];
+        // The creds map and the per-unit keys are merged, neither losing the other.
+        assert_eq!(
+            base.extra_env.get("SCRIPT_TOKEN").map(String::as_str),
+            Some("PAT")
+        );
+        assert_eq!(
+            base.extra_env.get("SCRIPT_REPO").map(String::as_str),
+            Some("acme/widgets")
+        );
+        assert_eq!(
+            base.extra_env
+                .get("SCRIPT_ISSUE_NUMBER")
+                .map(String::as_str),
+            Some("7")
+        );
+        // The pre-run thread (ADR-0067) is the stable `unit_key`.
+        assert_eq!(base.thread.as_deref(), Some("acme/widgets#7"));
+        assert_eq!(base.working_dir, h._tmp.path().join("work"));
+        // The run's stop token is this drive's, so a shutdown reaches the attempt.
+        stop.stop();
+        assert!(
+            base.stop.is_stopped(),
+            "the attempt's context carries THIS drive's stop token"
+        );
+    }
+
+    // --- The two swallow paths ---
+
+    #[test]
+    fn an_unresolved_identity_never_polls() {
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        script.no_identity.store(true, Ordering::SeqCst);
+        let h = Harness::new(Arc::clone(&script));
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        h.trigger.drive(
+            &runner,
+            &FakeClock::interrupting([Tick::Elapsed]),
+            &StopToken::new(),
+        );
+
+        assert!(runner.seen().is_empty(), "no identity ⇒ no poll ⇒ no fire");
+        assert!(
+            lock(&script.queue).len() == 1,
+            "the eligible unit was never claimed"
+        );
+        assert!(h.capture.saw("current user: 401 unauthorized"));
+    }
+
+    #[test]
+    fn a_poll_error_is_logged_and_swallowed() {
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        script.poll_error.store(true, Ordering::SeqCst);
+        let h = Harness::new(Arc::clone(&script));
+
+        assert!(h.trigger.poll(&me()).is_none());
+        assert!(
+            h.capture.saw("afkd: list issues: 502 bad gateway"),
+            "the forge error names its stage: {:?}",
+            h.capture.texts()
+        );
+
+        // Not a vacuous assertion: the same poll claims once the forge recovers.
+        script.poll_error.store(false, Ordering::SeqCst);
+        assert!(h.trigger.poll(&me()).is_some());
+    }
+
+    // --- The drive loop: forced fire + the cadence contract ---
+
+    #[test]
+    fn a_forced_fire_polls_immediately() {
+        // An operator `[t]` forces an immediate poll: a `Fired` beat claims and runs an
+        // eligible unit exactly as an `Elapsed` beat would. A pre-`fire()` turns the
+        // first `Interrupted` tick into a forced poll, then the stop drains.
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(script);
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        h.trigger.fire();
+        h.trigger
+            .drive(&runner, &FakeClock::interrupting([]), &StopToken::new());
+
+        assert_eq!(
+            runner.seen().len(),
+            1,
+            "a forced fire polls and runs a unit"
+        );
+    }
+
+    /// Drive one beat over `runner` and report the waits the clock recorded: the first
+    /// is the poll interval, the second is what the beat's disposition asked for.
+    fn cadence(script: Arc<Script>, runner: &(dyn StepsRunner + Sync)) -> Vec<Duration> {
+        let h = Harness::new(script);
+        let clock = FakeClock::interrupting([Tick::Elapsed]);
+        h.trigger.drive(runner, &clock, &StopToken::new());
+        clock.waits()
+    }
+
+    #[test]
+    fn a_clean_run_repolls_immediately() {
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        assert_eq!(
+            cadence(script, &ScriptRunner::new([Signal::Proceed])),
+            vec![Duration::from_secs(180), Duration::ZERO],
+            "a clean run re-polls immediately"
+        );
+    }
+
+    #[test]
+    fn a_park_repolls_immediately() {
+        // A park DID run a unit — the "work found ⇒ backlog probably non-empty" signal —
+        // and a parked unit is not immediately re-claimable, so an immediate re-poll
+        // cannot hot-loop on it.
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        assert_eq!(
+            cadence(script, &MarkerRunner::new()),
+            vec![Duration::from_secs(180), Duration::ZERO],
+            "a needs-input park re-polls immediately"
+        );
+    }
+
+    #[test]
+    fn a_failed_run_takes_the_interval() {
+        // An exhausted unit typically stays immediately re-claimable, so re-polling on
+        // failure would hot-loop the forge API.
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        assert_eq!(
+            cadence(
+                script,
+                &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())])
+            ),
+            vec![Duration::from_secs(180), Duration::from_secs(180)],
+            "an exhausted failure takes the full interval, not an immediate re-poll"
+        );
+    }
+
+    #[test]
+    fn an_idle_poll_takes_the_interval() {
+        // The empty-queue beat: nothing claimed, so no work, so the jittered interval.
+        assert_eq!(
+            cadence(Script::shared(), &ScriptRunner::new([Signal::Proceed])),
+            vec![Duration::from_secs(180), Duration::from_secs(180)]
+        );
+    }
+}

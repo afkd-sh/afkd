@@ -29,8 +29,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_forge::http::{
-    encode_segment, AuthHeader, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_READ_TIMEOUT,
+    encode_segment, Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
 };
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -392,7 +391,7 @@ impl Github {
                 base,
                 // Auth rides a header (never a URL query), so the token cannot
                 // leak through a transport-error URL.
-                AuthHeader::new("Authorization", format!("Bearer {}", token.into())),
+                Auth::header("Authorization", format!("Bearer {}", token.into())),
                 connect,
                 read,
             ),

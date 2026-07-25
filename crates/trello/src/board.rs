@@ -319,6 +319,7 @@ pub use mock::{Action, MockBoard};
 #[cfg(test)]
 mod mock {
     use super::*;
+    use afkd_forge::lock;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
@@ -875,10 +876,6 @@ mod mock {
                     }),
             }
         }
-    }
-
-    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        m.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The vendor-blind HTTP request/response spine the forge clients share: one
 //! timeout-configured agent, absolute-URL construction off an already-resolved API
-//! root, auth-header stamping, the send-and-decode path, the JSON extraction
+//! root, credential stamping, the send-and-decode path, the JSON extraction
 //! helpers, and the status/transport/decode error mapping.
 //!
 //! What the spine deliberately does *not* own is as load-bearing as what it does.
@@ -12,6 +12,15 @@
 //! on the wire to a loopback responder rather than hidden behind an abstraction.
 //! And the failure vocabulary is the caller's: it implements [`HttpError`] on its
 //! own error type, so the spine constructs errors it cannot name.
+//!
+//! The credential ([`Auth`]) is the one thing the spine *does* stamp for the
+//! caller, and it stamps it in exactly one place ([`HttpClient::request`]) — so a
+//! vendor whose credential rides the **URL** (`?key=…&token=…`) never names it at
+//! an endpoint. That shape is why [`transport_reason`] builds its diagnostic from
+//! `ureq::Transport`'s structured `kind`/`message` instead of its `Display`: the
+//! `Display` appends the failed request's URL, which for a query credential *is*
+//! the secret. Keeping the reason URL-free is a rule the spine enforces once for
+//! every caller rather than one each caller has to remember.
 
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -28,23 +37,40 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// releases the slot past.
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The credential header stamped on every request: a header **name** and the full
-/// header **value**, both supplied by the caller. Auth rides a header (never a URL
-/// query), so the secret cannot leak through a transport-error URL — and because
-/// the caller names the pair, the spine stamps a credential it cannot name.
-pub struct AuthHeader {
-    name: String,
-    value: String,
+/// The credential stamped on every request, in whichever of the two shapes the
+/// vendor's API takes. The caller names the pair(s), so the spine stamps a
+/// credential it cannot name.
+///
+/// A [`Query`](Self::Query) credential rides the **URL**, which is what makes
+/// [`transport_reason`]'s URL-free rule load-bearing rather than merely tidy: a
+/// diagnostic built from `ureq::Transport`'s `Display` would fold a live key and
+/// token into whatever the caller logs.
+pub enum Auth {
+    /// A header **name** and the full header **value**, e.g. a scheme-prefixed
+    /// `Authorization` value or a vendor's own header name carrying a bare token.
+    Header {
+        /// The header name to set.
+        name: String,
+        /// The header value to set, verbatim.
+        value: String,
+    },
+    /// Query parameters folded onto every request's URL, in order, e.g. Trello's
+    /// `?key=…&token=…`.
+    Query(Vec<(String, String)>),
 }
 
-impl AuthHeader {
-    /// The `name: value` pair to send, e.g. a scheme-prefixed `Authorization`
-    /// value or a vendor's own header name carrying a bare token.
-    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
+impl Auth {
+    /// A [`Header`](Self::Header) credential from a `name` / `value` pair.
+    pub fn header(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Auth::Header {
             name: name.into(),
             value: value.into(),
         }
+    }
+
+    /// A [`Query`](Self::Query) credential from the `key=value` pairs to append.
+    pub fn query(pairs: Vec<(String, String)>) -> Self {
+        Auth::Query(pairs)
     }
 }
 
@@ -83,15 +109,15 @@ pub trait HttpError: Sized {
     }
 }
 
-/// A timeout-configured HTTP client bound to one API root, one credential header,
-/// and one caller error type `E`.
+/// A timeout-configured HTTP client bound to one API root, one credential, and one
+/// caller error type `E`.
 ///
 /// `PhantomData<fn() -> E>` (rather than `PhantomData<E>`) keeps the client
 /// `Send + Sync` unconditionally — each caller shares one client across its poll
 /// loop and the background unit threads it launches.
 pub struct HttpClient<E> {
     base: String,
-    auth: AuthHeader,
+    auth: Auth,
     /// A timeout-configured agent: every call rides finite connect/read/write
     /// budgets so a wedged forge request becomes an error rather than a hang.
     agent: ureq::Agent,
@@ -102,12 +128,7 @@ impl<E: HttpError> HttpClient<E> {
     /// A client against an **already-resolved** API root `base` (nothing here trims
     /// or suffixes it), stamping `auth` on every request, with explicit
     /// connect/read timeouts. The `read` budget bounds the write side too.
-    pub fn new(
-        base: impl Into<String>,
-        auth: AuthHeader,
-        connect: Duration,
-        read: Duration,
-    ) -> Self {
+    pub fn new(base: impl Into<String>, auth: Auth, connect: Duration, read: Duration) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(connect)
             .timeout_read(read)
@@ -129,17 +150,24 @@ impl<E: HttpError> HttpClient<E> {
         }
     }
 
-    /// A `method` request for the base-relative `path`, with the credential header
-    /// already set. Handed back unexecuted so the caller appends its own
-    /// `.query(k, v)` pairs before passing it to [`send`](Self::send) or
-    /// [`send_json`](Self::send_json).
-    pub fn request(&self, method: &str, path: &str) -> ureq::Request {
-        self.agent
-            .request(method, &format!("{}{path}", self.base))
-            .set(&self.auth.name, &self.auth.value)
+    /// The API root every request is built off, as the caller handed it over.
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
-    /// GET `path` with the credential header, returning the body text.
+    /// A `method` request for the base-relative `path`, with the credential already
+    /// stamped — as a header, or as the leading query pairs. Handed back unexecuted
+    /// so the caller appends its own `.query(k, v)` pairs (after the credential's)
+    /// before passing it to [`send`](Self::send) or [`send_json`](Self::send_json).
+    pub fn request(&self, method: &str, path: &str) -> ureq::Request {
+        let req = self.agent.request(method, &format!("{}{path}", self.base));
+        match &self.auth {
+            Auth::Header { name, value } => req.set(name, value),
+            Auth::Query(pairs) => pairs.iter().fold(req, |req, (k, v)| req.query(k, v)),
+        }
+    }
+
+    /// GET `path` with the credential, returning the body text.
     pub fn get(&self, stage: &'static str, path: &str) -> Result<String, E> {
         self.send(stage, self.request("GET", path))
     }
@@ -165,6 +193,39 @@ impl<E: HttpError> HttpClient<E> {
             .send_string(&payload.to_string());
         map_outcome(stage, result)
     }
+
+    /// Execute a built request, letting the caller **judge** a non-success status
+    /// off its body before it becomes an error: when `tolerate(status, body)` holds,
+    /// the body is returned as `Ok` instead.
+    ///
+    /// The vendor-blind shape of "this forge faults an idempotent re-do rather than
+    /// no-op-ing it". The spine cannot recognize such a fault — the status is
+    /// generic and the wording is the vendor's — so the predicate is the caller's,
+    /// while the body-reading and the error mapping stay here. Every other outcome
+    /// (success, transport failure, a status the predicate rejects) goes through
+    /// the same mapping [`send`](Self::send) does.
+    pub fn send_tolerating(
+        &self,
+        stage: &'static str,
+        req: ureq::Request,
+        tolerate: impl Fn(u16, &str) -> bool,
+    ) -> Result<String, E> {
+        match req.call() {
+            Err(ureq::Error::Status(status, resp)) => {
+                // `map_outcome` discards a non-success body; this is the one path
+                // that needs it, so it reads the body itself. An unreadable body is
+                // an empty one — a fault the predicate cannot recognize, so it
+                // stays an error.
+                let body = resp.into_string().unwrap_or_default();
+                if tolerate(status, &body) {
+                    Ok(body)
+                } else {
+                    Err(E::status(stage, status))
+                }
+            }
+            other => map_outcome(stage, other),
+        }
+    }
 }
 
 /// Map ureq's request outcome onto the caller's error vocabulary, reading a
@@ -183,8 +244,14 @@ fn map_outcome<E: HttpError>(
     }
 }
 
-/// A transport failure's reason, built **without** the request URL — so even
-/// though auth rides a header (not the URL), the diagnostic stays URL-free.
+/// A transport failure's reason, built **without** the request URL.
+///
+/// `ureq::Transport`'s own `Display` appends the failed request's URL, so
+/// `t.to_string()` would fold a [`Auth::Query`] credential — a live key and token —
+/// into an error the caller logs. Building the reason from the structured
+/// `kind`/`message` instead keeps the diagnostic ("Connection Failed: Connect
+/// error") and drops the URL, so no secret reaches a log line whichever credential
+/// shape the caller stamped.
 fn transport_reason(t: &ureq::Transport) -> String {
     match t.message() {
         Some(message) => format!("{}: {message}", t.kind()),
@@ -257,7 +324,7 @@ mod tests {
         }
     }
 
-    fn client(base: &str, auth: AuthHeader) -> HttpClient<TestError> {
+    fn client(base: &str, auth: Auth) -> HttpClient<TestError> {
         HttpClient::new(base, auth, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT)
     }
 
@@ -278,7 +345,7 @@ mod tests {
 
         let scheme_auth = client(
             forge.base_url(),
-            AuthHeader::new("Authorization", "token SECRET-PAT-9f3a"),
+            Auth::header("Authorization", "token SECRET-PAT-9f3a"),
         );
         let req = scheme_auth
             .request("GET", "/repos/acme/widgets/issues")
@@ -288,7 +355,7 @@ mod tests {
 
         let custom_auth = client(
             forge.base_url(),
-            AuthHeader::new("PRIVATE-TOKEN", "SECRET-PAT-9f3a"),
+            Auth::header("PRIVATE-TOKEN", "SECRET-PAT-9f3a"),
         );
         assert_eq!(custom_auth.get("current user", "/user").unwrap(), "[]");
 
@@ -341,10 +408,7 @@ mod tests {
         let forge = Forge::builder()
             .post("/repos/acme/widgets/issues/5/comments", "{}")
             .start();
-        let c = client(
-            forge.base_url(),
-            AuthHeader::new("Authorization", "Bearer t"),
-        );
+        let c = client(forge.base_url(), Auth::header("Authorization", "Bearer t"));
 
         let text = "第一行 — naïve ✨\n\nthe \"quoted\" claim in §2 is wrong\n";
         let payload = serde_json::json!({ "body": text });
@@ -380,10 +444,7 @@ mod tests {
                 r#"{"message":"nope"}"#,
             )
             .start();
-        let c = client(
-            forge.base_url(),
-            AuthHeader::new("Authorization", "Bearer t"),
-        );
+        let c = client(forge.base_url(), Auth::header("Authorization", "Bearer t"));
         let err = c
             .get("get issue", "/repos/acme/widgets/issues/9")
             .unwrap_err();
@@ -411,7 +472,7 @@ mod tests {
         let token = "SUPERSECRET-PAT-9f3a";
         let c = client(
             &format!("http://127.0.0.1:{port}"),
-            AuthHeader::new("Authorization", format!("token {token}")),
+            Auth::header("Authorization", format!("token {token}")),
         );
         let err = c.get("current user", "/user").unwrap_err();
         let TestError::Transport { stage, reason } = &err else {
@@ -425,6 +486,179 @@ mod tests {
         assert!(
             !err.to_string().contains(token),
             "token leaked into Display: {err}"
+        );
+    }
+
+    /// The same invariant for the credential shape that actually rides the URL —
+    /// and the reason the rule is load-bearing rather than tidy. In two halves over
+    /// one `Auth::query` credential:
+    ///
+    /// 1. against a live loopback, the captured target **does** carry `key=…` and
+    ///    `token=…` — so the `Query` arm is proven to stamp on the wire and the
+    ///    second half is not vacuous;
+    /// 2. against a dead port, neither the transport reason nor its `Display`
+    ///    carries either secret, though the URL that failed held both.
+    #[test]
+    fn a_query_auth_transport_failure_leaks_neither_key_nor_token() {
+        let key = "SUPERSECRET-KEY-1b2c";
+        let token = "SUPERSECRET-TOKEN-9f3a";
+        let auth = || {
+            Auth::query(vec![
+                ("key".to_string(), key.to_string()),
+                ("token".to_string(), token.to_string()),
+            ])
+        };
+
+        // Half 1: the credential really is in the URL.
+        let forge = Forge::builder().get("/members/me", "{}").start();
+        let c = client(forge.base_url(), auth());
+        assert_eq!(c.get("current user", "/members/me").unwrap(), "{}");
+        let seen = forge.captured();
+        assert_eq!(
+            seen[0].target,
+            format!("/members/me?key={key}&token={token}"),
+            "the query credential is stamped on the request line"
+        );
+        assert_eq!(
+            seen[0].header("authorization"),
+            None,
+            "a query credential sets no header"
+        );
+
+        // Half 2: and the failure that URL produces carries neither half of it.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let c = client(&format!("http://127.0.0.1:{port}"), auth());
+        let err = c.get("current user", "/members/me").unwrap_err();
+        let TestError::Transport { stage, reason } = &err else {
+            panic!("expected a transport error, got {err:?}");
+        };
+        assert_eq!(*stage, "current user");
+        assert!(
+            !reason.contains(key) && !reason.contains(token),
+            "the auth query leaked into reason: {reason}"
+        );
+        let shown = err.to_string();
+        assert!(
+            !shown.contains(key) && !shown.contains(token),
+            "the auth query leaked into Display: {shown}"
+        );
+    }
+
+    /// The credential pairs and the caller's own pairs coexist on one request line,
+    /// each percent-encoded, with the credential leading. Driven over the values
+    /// that break a naive encoder — a `/`, spaces, CJK + an em dash — on both sides
+    /// of the join, so neither the credential's encoding nor the caller's is
+    /// special-cased.
+    #[test]
+    fn a_query_auth_request_keeps_the_callers_own_query_pairs() {
+        let forge = Forge::builder().get("/lists/L9/cards", "[]").start();
+        let c = client(
+            forge.base_url(),
+            Auth::query(vec![
+                ("key".to_string(), "KEY/1 b".to_string()),
+                ("token".to_string(), "TOK-修复".to_string()),
+            ]),
+        );
+        let req = c
+            .request("GET", "/lists/L9/cards")
+            .query("checklists", "all")
+            .query("q", "修复 — naïve");
+        assert_eq!(c.send("list cards", req).unwrap(), "[]");
+
+        let seen = forge.captured();
+        assert_eq!(
+            seen[0].target,
+            "/lists/L9/cards?key=KEY%2F1+b&token=TOK-%E4%BF%AE%E5%A4%8D\
+             &checklists=all&q=%E4%BF%AE%E5%A4%8D+%E2%80%94+na%C3%AFve",
+            "the credential leads, the caller's pairs follow, all percent-encoded"
+        );
+        assert_eq!(
+            seen[0].path(),
+            "/lists/L9/cards",
+            "the loopback still routes on the bare path"
+        );
+    }
+
+    /// The caller-judged status: a fault its predicate recognizes yields the body as
+    /// `Ok` (an idempotent re-do the forge insists on faulting), the *same* status
+    /// with a body the predicate rejects still errors, and a success is untouched.
+    #[test]
+    fn send_tolerating_returns_a_tolerated_status_body_and_still_faults_the_rest() {
+        let benign = r#"{"message":"member is already on the card"}"#;
+        let hostile = r#"{"message":"invalid value for idMember"}"#;
+        let forge = Forge::builder()
+            .route("POST", "/cards/benign/idMembers", 400, benign)
+            .route("POST", "/cards/hostile/idMembers", 400, hostile)
+            .post("/cards/fine/idMembers", "{}")
+            .start();
+        let c = client(forge.base_url(), Auth::header("Authorization", "Bearer t"));
+        // The judgement is the caller's: it recognizes its own forge's wording.
+        let tolerate =
+            |status: u16, body: &str| status == 400 && body.contains("already on the card");
+
+        assert_eq!(
+            c.send_tolerating(
+                "add member",
+                c.request("POST", "/cards/benign/idMembers"),
+                tolerate
+            )
+            .unwrap(),
+            benign,
+            "a tolerated fault hands the body back rather than erroring"
+        );
+        assert_eq!(
+            c.send_tolerating(
+                "add member",
+                c.request("POST", "/cards/hostile/idMembers"),
+                tolerate
+            )
+            .unwrap_err(),
+            TestError::Status {
+                stage: "add member",
+                status: 400
+            },
+            "the same status with a body the predicate rejects still faults"
+        );
+        assert_eq!(
+            c.send_tolerating(
+                "add member",
+                c.request("POST", "/cards/fine/idMembers"),
+                tolerate
+            )
+            .unwrap(),
+            "{}",
+            "a success is read exactly as `send` reads it"
+        );
+
+        // A transport failure never reaches the predicate — there is no status to
+        // judge — and still maps to a staged transport error.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let dead = client(
+            &format!("http://127.0.0.1:{port}"),
+            Auth::header("Authorization", "Bearer t"),
+        );
+        let err = dead
+            .send_tolerating(
+                "add member",
+                dead.request("POST", "/cards/x/idMembers"),
+                |_, _| panic!("the predicate must not see a transport failure"),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TestError::Transport {
+                    stage: "add member",
+                    ..
+                }
+            ),
+            "got {err:?}"
         );
     }
 

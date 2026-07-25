@@ -51,6 +51,7 @@ use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
 use afkd_engine::trigger::{drive_poll_loop, Trigger};
+use afkd_forge::{panic_message, RunFileLog};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
@@ -82,19 +83,10 @@ const DEFAULT_SETTLE: Duration = Duration::from_secs(1);
 // --- Scratch-directory layout (internal spellings, referenced
 // by these constants, never spelled inline). ---
 
-/// The Markdown brief written at the scratch directory's root (becomes the
-/// agent's prompt via a `prompt file` step referencing it by its literal path).
-pub const TASK_FILE: &str = "task.md";
-
-/// The per-run transcript afkd writes inside each attempt's run directory
-/// (ADR-0050 §3, as amended): a fixed name, since the dir already carries the
-/// timestamp, kind/id, and attempt. Reserved — no agent artifact may claim it.
-const RUN_LOG_FILE: &str = "run.log";
-
-/// The per-run trace transcript afkd writes inside each attempt's run directory
-/// (ADR-0068): one JSON line per trace event, a fixed name beside [`RUN_LOG_FILE`].
-/// Reserved — no agent artifact may claim it.
-const TRACE_FILE: &str = "trace.jsonl";
+/// The Markdown brief written at the scratch directory's root. The shared
+/// spelling: `run.log` and `trace.jsonl` land beside it under the same two forge
+/// constants, reached through [`RunFileLog`] rather than named here.
+pub use afkd_forge::TASK_FILE;
 
 // --- Environment merged into the worker child (credential + locator names are
 // internal). ---
@@ -1008,77 +1000,6 @@ fn sanitize(id: &str) -> String {
     }
 }
 
-/// A per-attempt file guard (ADR-0050 §3/§4, ADR-0068): [`open`](Self::open) creates
-/// `<scratch_root>/<name>/run.log` (*inside* the run dir the caller has just prepared) and
-/// installs it into the per-service tee, and arms the fire's `trace.jsonl` on the
-/// per-service trace sink beside it; [`Drop`] clears both so the handles are closed at
-/// attempt end even on a fault. Each leg is a no-op when its sink is unwired (the
-/// `validate`/`doctor` build, which never fires) or the file cannot be created (best-effort
-/// — a run is never faulted by a missing transcript). The trello `CallerPrepared` trigger
-/// owns its own per-attempt dir-mint seam, so — unlike the keyless `ServiceRunner` path —
-/// this is where the trace sink learns each fire's `trace.jsonl` target. Mirrors
-/// `forge::RunFileLog` (the two guards stay parallel; trello keeps its own copy rather than
-/// depend on `afkd-forge`).
-struct RunFileLog<'a> {
-    tee: Option<&'a RunFileTee>,
-    trace: Option<&'a JsonlTraceSink>,
-}
-
-impl<'a> RunFileLog<'a> {
-    /// Open and install this attempt's `run.log` into `tee`, and arm its `trace.jsonl` on
-    /// `trace`, for whichever sinks are wired. `run.log` opens eagerly; the trace file is
-    /// opened **lazily** by the sink on the first emitted node, so a fire that opens no node
-    /// leaves no empty `trace.jsonl`.
-    fn open(
-        tee: Option<&'a Arc<RunFileTee>>,
-        trace: Option<&'a Arc<JsonlTraceSink>>,
-        scratch_root: &std::path::Path,
-        name: &str,
-    ) -> Self {
-        let dir = scratch_root.join(name);
-        let tee = tee.and_then(|tee| {
-            let path = dir.join(RUN_LOG_FILE);
-            std::fs::File::create(&path).ok().map(|file| {
-                tee.install(Box::new(file));
-                &**tee
-            })
-        });
-        let trace = trace.map(|trace| {
-            let path = dir.join(TRACE_FILE);
-            trace.install(Box::new(move || {
-                std::fs::File::create(&path)
-                    .ok()
-                    .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
-            }));
-            &**trace
-        });
-        Self { tee, trace }
-    }
-}
-
-impl Drop for RunFileLog<'_> {
-    fn drop(&mut self) {
-        if let Some(tee) = self.tee {
-            tee.clear();
-        }
-        if let Some(trace) = self.trace {
-            trace.clear();
-        }
-    }
-}
-
-/// Render a caught panic payload as a readable line. Rust's common panic
-/// payloads are `&str` / `String`; anything else falls back to a generic note.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
-    }
-}
-
 // --- Pure helpers (no seam): claim/marker logic, task text, action flattening.
 
 /// The claim-journal key for a card's in-flight claim (ADR-0059): the card id
@@ -1489,16 +1410,10 @@ mod tests {
     use crate::board::{Action, MockBoard, SELF_ID};
     use crate::settings::ListPosition;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use afkd_forge::lock;
     use std::sync::{Arc, Mutex};
     use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
-
-    /// Lock a mutex, recovering the guard if a previous holder panicked (the
-    /// scripted-double state is plain data, so a poisoned lock carries no torn
-    /// invariant). The doubles below serialize their state behind this.
-    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        m.lock().unwrap_or_else(|p| p.into_inner())
-    }
 
     fn move_to(list: &str) -> LifecycleAction {
         LifecycleAction::MoveTo {
@@ -1626,16 +1541,6 @@ mod tests {
         assert_eq!(sanitize("Card_9-x"), "Card_9-x");
         assert_eq!(sanitize("a/b c!"), "a-b-c-");
         assert_eq!(sanitize(""), "card");
-    }
-
-    #[test]
-    fn panic_message_renders_strings_and_falls_back_on_typed_payloads() {
-        // Rust's common panic payloads (`&str`/`String`) render verbatim; a typed payload
-        // (a caught panic carrying anything else) falls back to the generic note rather
-        // than losing the diagnostic.
-        assert_eq!(panic_message(&"boom"), "boom");
-        assert_eq!(panic_message(&"boom".to_string()), "boom");
-        assert_eq!(panic_message(&42u8), "non-string panic payload");
     }
 
     fn comment(id: &str, text: &str, secs: u64) -> Comment {

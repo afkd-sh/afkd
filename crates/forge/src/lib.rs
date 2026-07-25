@@ -1,12 +1,17 @@
-//! afkd **forge base layer**: the vendor-blind drive scaffold the gitea/github/
-//! gitlab trigger providers share byte-for-byte.
+//! afkd **forge base layer**: the vendor-blind drive the gitea/github/gitlab
+//! trigger providers share.
 //!
 //! Each forge vendor crate is a structural sibling (a `client.rs` HTTP seam, a
-//! `common.rs` drive helper, `settings.rs`, and two triggers). Two slices of that
-//! are genuinely vendor-blind — they depend only on `afkd_engine` + std (plus the
-//! HTTP agent) and name no vendor concept, so they live here and the three vendors
-//! use one copy instead of maintaining three:
+//! `common.rs` claim helper, `settings.rs`, and two triggers). Three slices of that
+//! are genuinely vendor-blind — they depend only on `afkd_config`/`afkd_engine` +
+//! std (plus the HTTP agent) and name no vendor concept, so they live here and the
+//! three vendors use one copy instead of maintaining three:
 //!
+//! - the **unit-drive spine** ([`drive`]): the whole poll → claim → attempt →
+//!   terminal-lifecycle loop, as [`UnitTrigger`] over a per-vendor [`ForgeUnits`]
+//!   half — the identity resolve, the stale-claim reap (ADR-0059), the claim
+//!   journalling, the §5 run-name mint, the scratch layout write, the attempt bound
+//!   and its three-way [`UnitOutcome`], the caught-panic path, and the poll cadence;
 //! - the **drive scaffold** off `common.rs`: the per-attempt [`RunFileLog`], the
 //!   run-name mint ([`unit_run_name`]), the poison-recovering [`lock`], the
 //!   panic-payload renderer ([`panic_message`]), the feedback-section renderer
@@ -18,17 +23,19 @@
 //!   status/transport/decode error mapping — plus path-segment percent-encoding
 //!   and the shared timestamp reader ([`rfc3339`]).
 //!
-//! This is the *base*, not the variant. The claim semantics — the credential
-//! vocabulary, the assignee/label/state strategies, and the lifecycle-action
-//! dispatch — diverge for real reasons (Gitea's replace-set assignee vs GitHub's
-//! additive add/remove vs GitLab's id-set, by-id vs by-name label removal, the
-//! `me: &str` vs `me: &User` identity) and stay in each vendor's `common.rs`.
+//! This is the *base*, not the variant. What stays per-vendor is what genuinely
+//! diverges: the eligibility rule and the target iteration (one repo, an org's
+//! repos, a project), the claim semantics — the credential vocabulary, the
+//! assignee/label/state strategies, and the lifecycle-action dispatch (Gitea's
+//! replace-set assignee vs GitHub's additive add/remove vs GitLab's id-set, by-id
+//! vs by-name label removal, the login vs user-record identity) — and the brief.
 //! So does the endpoint vocabulary itself — every path, payload and query key,
 //! and the host resolution that turns a configured base into an API root — which
 //! is why the spine takes a *finished* root and hands the request builder back
-//! (ADR-0006: the core names no vendor). The crate DAG points one way:
-//! `engine ◀ forge ◀ {gitea,github,gitlab} ◀ app` — above the core, below `app`,
-//! never a core crate.
+//! (ADR-0006: the core names no vendor; a vendor's own word for itself crosses as
+//! [`ForgeUnits::VENDOR`] data). The crate DAG points one way:
+//! `config ◀ engine ◀ forge ◀ {gitea,github,gitlab} ◀ app` — above the core, below
+//! `app`, never a core crate.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -42,8 +49,11 @@ use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 
+pub mod drive;
 pub mod http;
 pub mod rfc3339;
+
+pub use drive::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 /// The Markdown brief written at the scratch directory's root (becomes the agent's
 /// prompt via a `prompt file` step referencing it by its literal path).

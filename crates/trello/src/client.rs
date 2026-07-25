@@ -7,8 +7,13 @@
 //! field is length-bounded (a long configured comment 414s with no usable body),
 //! while the fixed-width ids the other writes carry cannot overflow and stay in
 //! the query.
-//! The blocking [`ureq`] client matches afkd's threads/sync runtime (no async),
-//! and the response *parsing* is split into pure functions ([`parse_lists`] and
+//! The vendor-blind plumbing underneath — the timeout-configured agent, URL
+//! construction, credential stamping, send-and-decode, and the RFC-3339 reader —
+//! is [`afkd_forge::http`]/[`afkd_forge::rfc3339`], shared with the three forge
+//! vendors; Trello is the caller whose credential rides the **URL** rather than a
+//! header, which is what the spine's [`Auth::Query`] arm exists for.
+//! That spine is blocking, matching afkd's threads/sync runtime (no async), and
+//! the response *parsing* is split into pure functions ([`parse_lists`] and
 //! friends) that are unit-tested with no network. The HTTP layer itself is
 //! exercised only against a loopback `Stub` (no external host).
 //!
@@ -18,6 +23,10 @@
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use afkd_forge::http::{
+    Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
+};
+use afkd_forge::rfc3339::parse_rfc3339;
 use serde_json::Value;
 
 use crate::board::{BoardClient, BoardError, Card, CheckItem, Checklist, Comment};
@@ -26,29 +35,31 @@ use crate::settings::{ListPosition, MemberRef};
 /// The Trello REST base (`https://api.trello.com/1`).
 pub(crate) const TRELLO_BASE: &str = "https://api.trello.com/1";
 
-/// How long a board call waits to establish a connection before giving up. A
-/// wedged socket must not park a unit thread forever (it would never reach the
-/// in-flight slot release), so even the "healthy" budget is finite.
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The failure vocabulary the shared HTTP spine reports through: the three staged
+/// [`BoardError`] variants, so the plumbing builds one without naming Trello. Every
+/// rendered message is the variant's own, unchanged.
+impl HttpError for BoardError {
+    fn status(stage: &'static str, status: u16) -> Self {
+        BoardError::Status { stage, status }
+    }
 
-/// How long a board call waits for the response (read/write) before giving up.
-/// A real selfdev unit's wind-down board calls are tiny, so 30s is generous for
-/// a healthy Trello yet finite: a stalled response degrades to a
-/// [`BoardError::Transport`] the trigger already releases the slot past.
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+    fn transport(stage: &'static str, reason: String) -> Self {
+        BoardError::Transport { stage, reason }
+    }
+
+    fn decode(stage: &'static str, reason: &str) -> Self {
+        decode_err(stage, reason)
+    }
+}
 
 /// A [`BoardClient`] backed by the public Trello REST API.
 pub struct TrelloClient {
-    base: String,
-    key: String,
-    token: String,
-    /// A timeout-configured agent: every call rides finite connect/read/write
-    /// budgets so a wedged board request becomes an error rather than an
-    /// unbounded hang.
-    agent: ureq::Agent,
-    /// The id of the member `key`+`token` authenticate as, memoized on first use.
-    /// The credentials are fixed for the client's life, so the authed identity
-    /// cannot change under the memo.
+    /// The shared spine, holding the base, the `key`+`token` credential and the
+    /// timeout-configured agent.
+    http: HttpClient<BoardError>,
+    /// The id of the member the credentials authenticate as, memoized on first
+    /// use. The credentials are fixed for the client's life, so the authed
+    /// identity cannot change under the memo.
     me: OnceLock<String>,
 }
 
@@ -76,11 +87,9 @@ impl TrelloClient {
     }
 
     /// As [`with_base`](Self::with_base) but with explicit connect/read timeouts.
-    /// The `read` budget bounds the write side too (see [`timeout_write`] below).
-    /// Tests drive a short read timeout to prove a wedged request becomes an error
-    /// quickly; production paths take the defaults.
-    ///
-    /// [`timeout_write`]: ureq::AgentBuilder::timeout_write
+    /// The `read` budget bounds the write side too. Tests drive a short read
+    /// timeout to prove a wedged request becomes an error quickly; production paths
+    /// take the defaults.
     pub(crate) fn with_base_timeouts(
         base: impl Into<String>,
         key: impl Into<String>,
@@ -88,36 +97,22 @@ impl TrelloClient {
         connect: Duration,
         read: Duration,
     ) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(connect)
-            .timeout_read(read)
-            .timeout_write(read)
-            // Disable connection pooling. ureq clears a pooled socket's read
-            // timeout in `Stream::reset` and only re-arms one for a fresh
-            // connect or an overall `.timeout()` deadline — so a *recycled*
-            // connection reads unbounded and one silent peer parks the thread
-            // forever. With no idle pool every call is a fresh connect, which
-            // arms `timeout_read` above, so the read budget holds on every
-            // request (and peer-closed sockets are dropped, not left CLOSE-WAIT).
-            .max_idle_connections(0)
-            .build();
         Self {
-            base: base.into(),
-            key: key.into(),
-            token: token.into(),
-            agent,
+            http: HttpClient::new(
+                base,
+                // Trello authenticates with `?key=…&token=…` query parameters, so
+                // the credential rides the URL. Stamping it in the spine is what
+                // keeps every endpoint below free of it — and what makes the
+                // spine's URL-free transport reason load-bearing.
+                Auth::query(vec![
+                    ("key".to_string(), key.into()),
+                    ("token".to_string(), token.into()),
+                ]),
+                connect,
+                read,
+            ),
             me: OnceLock::new(),
         }
-    }
-
-    /// GET `path` (relative to the base) with auth, returning the body text.
-    fn get(&self, stage: &'static str, path: &str) -> Result<String, BoardError> {
-        let req = self
-            .agent
-            .get(&format!("{}{path}", self.base))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call())
     }
 
     /// The id of the member these credentials authenticate as (`GET /members/me`),
@@ -131,7 +126,7 @@ impl TrelloClient {
         if let Some(id) = self.me.get() {
             return Ok(id.clone());
         }
-        let id = parse_member_id(stage, &self.get(stage, "/members/me")?)?;
+        let id = parse_member_id(stage, &self.http.get(stage, "/members/me")?)?;
         Ok(self.me.get_or_init(|| id).clone())
     }
 
@@ -163,7 +158,9 @@ impl TrelloClient {
         board_id: &str,
         username: &str,
     ) -> Result<String, BoardError> {
-        let body = self.get(stage, &format!("/boards/{board_id}/members"))?;
+        let body = self
+            .http
+            .get(stage, &format!("/boards/{board_id}/members"))?;
         parse_members(stage, &body)?
             .into_iter()
             .find(|(_, name)| name == username)
@@ -176,10 +173,10 @@ impl TrelloClient {
 
     /// Attach member `member_id` to card `card_id`.
     ///
-    /// Unlike the other calls this inspects the *body* of a non-success response
-    /// (which [`body`] discards), because Trello faults a re-add rather than
-    /// treating it as a no-op: an [`already_a_member`] fault is swallowed so the
-    /// action stays idempotent across retries. Every other status still errors.
+    /// Unlike the other calls this rides the spine's *tolerating* send, because
+    /// Trello faults a re-add rather than treating it as a no-op: an
+    /// [`already_a_member`] fault is judged off the response body and swallowed so
+    /// the action stays idempotent across retries. Every other status still errors.
     fn attach_member(
         &self,
         stage: &'static str,
@@ -187,26 +184,12 @@ impl TrelloClient {
         member_id: &str,
     ) -> Result<(), BoardError> {
         let req = self
-            .agent
-            .post(&format!("{}/cards/{card_id}/idMembers", self.base))
-            .query("value", member_id)
-            .query("key", &self.key)
-            .query("token", &self.token);
-        match req.call() {
-            Ok(_) => Ok(()),
-            Err(ureq::Error::Status(status, resp)) => {
-                let body = resp.into_string().unwrap_or_default();
-                if already_a_member(status, &body) {
-                    Ok(())
-                } else {
-                    Err(BoardError::Status { stage, status })
-                }
-            }
-            Err(ureq::Error::Transport(t)) => Err(BoardError::Transport {
-                stage,
-                reason: transport_reason(&t),
-            }),
-        }
+            .http
+            .request("POST", &format!("/cards/{card_id}/idMembers"))
+            .query("value", member_id);
+        self.http
+            .send_tolerating(stage, req, already_a_member)
+            .map(|_| ())
     }
 }
 
@@ -223,56 +206,6 @@ fn already_a_member(status: u16, body: &str) -> bool {
     body.contains("already a member") || body.contains("already on the card")
 }
 
-/// Execute a built request, mapping ureq's outcome onto a [`BoardError`] and
-/// reading the body text. Kept generic over the verb's response so each method
-/// reads as one line.
-fn body(
-    stage: &'static str,
-    result: Result<ureq::Response, ureq::Error>,
-) -> Result<String, BoardError> {
-    match result {
-        Ok(resp) => resp.into_string().map_err(|e| BoardError::Decode {
-            stage,
-            reason: e.to_string(),
-        }),
-        Err(ureq::Error::Status(status, _)) => Err(BoardError::Status { stage, status }),
-        Err(ureq::Error::Transport(t)) => Err(BoardError::Transport {
-            stage,
-            reason: transport_reason(&t),
-        }),
-    }
-}
-
-/// Send `payload` as a JSON request body (`Content-Type: application/json`),
-/// mapping the outcome through [`body`]. Mirrors the shared forge spine's
-/// `send_json`; we serialize via `serde_json` + `send_string` rather than ureq's
-/// `send_json` (which needs ureq's `json` feature) so the dep set stays minimal.
-fn send_json(
-    stage: &'static str,
-    req: ureq::Request,
-    payload: &Value,
-) -> Result<String, BoardError> {
-    let result = req
-        .set("Content-Type", "application/json")
-        .send_string(&payload.to_string());
-    body(stage, result)
-}
-
-/// A transport failure's reason, built **without** the request URL.
-///
-/// `ureq::Transport`'s own `Display` appends the failed request's URL — and our
-/// auth rides as `?key=…&token=…` query parameters — so `t.to_string()` would
-/// fold the live Trello key and token into [`BoardError::Transport`], which the
-/// trigger prints to stderr via `log_board`. We instead build the reason from the
-/// error's structured `kind`/`message`, which carry the diagnostic ("Connection
-/// Failed: Connect error") but never the URL, so no secret reaches a log line.
-fn transport_reason(t: &ureq::Transport) -> String {
-    match t.message() {
-        Some(message) => format!("{}: {message}", t.kind()),
-        None => t.kind().to_string(),
-    }
-}
-
 /// Trello's `pos` query value for a [`ListPosition`].
 fn pos_value(position: ListPosition) -> &'static str {
     match position {
@@ -284,7 +217,7 @@ fn pos_value(position: ListPosition) -> &'static str {
 impl BoardClient for TrelloClient {
     fn resolve_list(&self, board_id: &str, name: &str) -> Result<String, BoardError> {
         let stage = "resolve list";
-        let body = self.get(stage, &format!("/boards/{board_id}/lists"))?;
+        let body = self.http.get(stage, &format!("/boards/{board_id}/lists"))?;
         parse_lists(stage, &body)?
             .into_iter()
             .find(|(_, n)| n == name)
@@ -299,16 +232,14 @@ impl BoardClient for TrelloClient {
         let stage = "list cards";
         // Nest each card's checklists + items in the one fetch (no per-card
         // fan-out): `checklists=all&checkItems=all` folds them into each card
-        // object, which `parse_cards` reads. Built inline (the `get` helper only
-        // carries key/token), mirroring `card_comments`.
+        // object, which `parse_cards` reads. Built off `request` (rather than the
+        // bare `get`) for the extra pairs, mirroring `card_comments`.
         let req = self
-            .agent
-            .get(&format!("{}/lists/{list_id}/cards", self.base))
+            .http
+            .request("GET", &format!("/lists/{list_id}/cards"))
             .query("checklists", "all")
-            .query("checkItems", "all")
-            .query("key", &self.key)
-            .query("token", &self.token);
-        let body = body(stage, req.call())?;
+            .query("checkItems", "all");
+        let body = self.http.send(stage, req)?;
         parse_cards(stage, &body)
     }
 
@@ -316,15 +247,13 @@ impl BoardClient for TrelloClient {
         let stage = "read comments";
         // `actions?filter=commentCard` returns the card's comment actions.
         let req = self
-            .agent
-            .get(&format!("{}/cards/{card_id}/actions", self.base))
+            .http
+            .request("GET", &format!("/cards/{card_id}/actions"))
             .query("filter", "commentCard")
             // Pin the creator fields the brief attributes with, so the resolution in
             // `action_to_comment` does not depend on Trello's default action shape.
-            .query("memberCreator_fields", "fullName,username")
-            .query("key", &self.key)
-            .query("token", &self.token);
-        let body = body(stage, req.call())?;
+            .query("memberCreator_fields", "fullName,username");
+        let body = self.http.send(stage, req)?;
         parse_comments(stage, &body)
     }
 
@@ -334,38 +263,32 @@ impl BoardClient for TrelloClient {
         // whose id carried no ObjectId prefix, so this costs a request for that card
         // alone, and only while the `min_age` gate is on.
         let req = self
-            .agent
-            .get(&format!("{}/cards/{card_id}/actions", self.base))
+            .http
+            .request("GET", &format!("/cards/{card_id}/actions"))
             .query("filter", "createCard")
-            .query("limit", "1")
-            .query("key", &self.key)
-            .query("token", &self.token);
-        let body = body(stage, req.call())?;
+            .query("limit", "1");
+        let body = self.http.send(stage, req)?;
         parse_created_at(stage, &body)
     }
 
     fn post_comment(&self, card_id: &str, text: &str) -> Result<Comment, BoardError> {
         let stage = "post comment";
         let req = self
-            .agent
-            .post(&format!("{}/cards/{card_id}/actions/comments", self.base))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        let body = send_json(stage, req, &serde_json::json!({ "text": text }))?;
+            .http
+            .request("POST", &format!("/cards/{card_id}/actions/comments"));
+        let body = self
+            .http
+            .send_json(stage, req, &serde_json::json!({ "text": text }))?;
         parse_posted(stage, &body)
     }
 
     fn delete_comment(&self, card_id: &str, comment_id: &str) -> Result<(), BoardError> {
         let stage = "delete comment";
-        let req = self
-            .agent
-            .delete(&format!(
-                "{}/cards/{card_id}/actions/{comment_id}/comments",
-                self.base
-            ))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+        let req = self.http.request(
+            "DELETE",
+            &format!("/cards/{card_id}/actions/{comment_id}/comments"),
+        );
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn move_card(
@@ -376,24 +299,20 @@ impl BoardClient for TrelloClient {
     ) -> Result<(), BoardError> {
         let stage = "move card";
         let req = self
-            .agent
-            .put(&format!("{}/cards/{card_id}", self.base))
+            .http
+            .request("PUT", &format!("/cards/{card_id}"))
             .query("idList", list_id)
-            .query("pos", pos_value(position))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .query("pos", pos_value(position));
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn archive_card(&self, card_id: &str) -> Result<(), BoardError> {
         let stage = "archive card";
         let req = self
-            .agent
-            .put(&format!("{}/cards/{card_id}", self.base))
-            .query("closed", "true")
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .http
+            .request("PUT", &format!("/cards/{card_id}"))
+            .query("closed", "true");
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn complete_card(&self, card_id: &str) -> Result<(), BoardError> {
@@ -401,12 +320,10 @@ impl BoardClient for TrelloClient {
         // Trello's "done state" for a card is `dueComplete`; the exact mapping
         // is an open question.
         let req = self
-            .agent
-            .put(&format!("{}/cards/{card_id}", self.base))
-            .query("dueComplete", "true")
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .http
+            .request("PUT", &format!("/cards/{card_id}"))
+            .query("dueComplete", "true");
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn add_label(&self, board_id: &str, card_id: &str, label_name: &str) -> Result<(), BoardError> {
@@ -416,30 +333,28 @@ impl BoardClient for TrelloClient {
         // no-color value — since a generic `add_label` imposes no color).
         let existing = parse_labels(
             stage,
-            &self.get(stage, &format!("/boards/{board_id}/labels"))?,
+            &self
+                .http
+                .get(stage, &format!("/boards/{board_id}/labels"))?,
         )?;
         let label_id = match existing.into_iter().find(|(_, name)| name == label_name) {
             Some((id, _)) => id,
             None => {
                 let req = self
-                    .agent
-                    .post(&format!("{}/boards/{board_id}/labels", self.base))
+                    .http
+                    .request("POST", &format!("/boards/{board_id}/labels"))
                     .query("name", label_name)
-                    .query("color", "null")
-                    .query("key", &self.key)
-                    .query("token", &self.token);
-                parse_created_id(stage, &body(stage, req.call())?)?
+                    .query("color", "null");
+                parse_created_id(stage, &self.http.send(stage, req)?)?
             }
         };
         // Attach the label to the card; Trello treats attaching an already-attached
         // label as a no-op, so this stays idempotent across retries.
         let req = self
-            .agent
-            .post(&format!("{}/cards/{card_id}/idLabels", self.base))
-            .query("value", &label_id)
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .http
+            .request("POST", &format!("/cards/{card_id}/idLabels"))
+            .query("value", &label_id);
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn remove_label(
@@ -454,7 +369,9 @@ impl BoardClient for TrelloClient {
         // on the card, so there is nothing to remove: a no-op success, no DELETE.
         let existing = parse_labels(
             stage,
-            &self.get(stage, &format!("/boards/{board_id}/labels"))?,
+            &self
+                .http
+                .get(stage, &format!("/boards/{board_id}/labels"))?,
         )?;
         let Some((label_id, _)) = existing.into_iter().find(|(_, name)| name == label_name) else {
             return Ok(());
@@ -464,14 +381,9 @@ impl BoardClient for TrelloClient {
         // board but not on the card" is also a no-op success, mirroring
         // `remove_member`'s DELETE.
         let req = self
-            .agent
-            .delete(&format!(
-                "{}/cards/{card_id}/idLabels/{label_id}",
-                self.base
-            ))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .http
+            .request("DELETE", &format!("/cards/{card_id}/idLabels/{label_id}"));
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn add_member(
@@ -501,14 +413,9 @@ impl BoardClient for TrelloClient {
         // which exists only because Trello *faults* a re-add).
         let member_id = self.resolve(stage, board_id, member)?;
         let req = self
-            .agent
-            .delete(&format!(
-                "{}/cards/{card_id}/idMembers/{member_id}",
-                self.base
-            ))
-            .query("key", &self.key)
-            .query("token", &self.token);
-        body(stage, req.call()).map(|_| ())
+            .http
+            .request("DELETE", &format!("/cards/{card_id}/idMembers/{member_id}"));
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn resolve_member(&self, board_id: &str, member: &MemberRef) -> Result<String, BoardError> {
@@ -534,10 +441,8 @@ pub(crate) fn parse_lists(
     stage: &'static str,
     body: &str,
 ) -> Result<Vec<(String, String)>, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of lists"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "lists")?;
     Ok(array
         .iter()
         .filter_map(|l| {
@@ -554,10 +459,8 @@ pub(crate) fn parse_lists(
 /// name→id resolve only needs the first two, so a label missing either is
 /// skipped (an unnamed label can never match a configured name).
 pub fn parse_labels(stage: &'static str, body: &str) -> Result<Vec<(String, String)>, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of labels"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "labels")?;
     Ok(array
         .iter()
         .filter_map(|l| {
@@ -576,10 +479,8 @@ pub(crate) fn parse_members(
     stage: &'static str,
     body: &str,
 ) -> Result<Vec<(String, String)>, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of members"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "members")?;
     Ok(array
         .iter()
         .filter_map(|m| {
@@ -592,7 +493,7 @@ pub(crate) fn parse_members(
 
 /// Parse the `id` of the authed member from a `GET /members/me` response body.
 pub(crate) fn parse_member_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
-    let value = decode(stage, body)?;
+    let value = BoardError::decode_json(stage, body)?;
     value
         .get("id")
         .and_then(Value::as_str)
@@ -602,7 +503,7 @@ pub(crate) fn parse_member_id(stage: &'static str, body: &str) -> Result<String,
 
 /// Parse the `id` of a freshly created object (a label) from its response body.
 pub(crate) fn parse_created_id(stage: &'static str, body: &str) -> Result<String, BoardError> {
-    let value = decode(stage, body)?;
+    let value = BoardError::decode_json(stage, body)?;
     value
         .get("id")
         .and_then(Value::as_str)
@@ -616,10 +517,8 @@ pub(crate) fn parse_created_id(stage: &'static str, body: &str) -> Result<String
 /// fetch passes no `fields=`). A missing, non-string, or empty one falls back to
 /// the card's `id`, so [`Card::short_link`] is always a usable name component.
 pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of cards"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "cards")?;
     Ok(array
         .iter()
         .filter_map(|c| {
@@ -659,94 +558,22 @@ pub(crate) fn parse_cards(stage: &'static str, body: &str) -> Result<Vec<Card>, 
 /// cannot judge age must not silently freeze the queue. A body that is not a JSON
 /// array is a different thing — the board being broken, not the card being odd — and
 /// stays a [`BoardError::Decode`], exactly as [`parse_cards`] treats one.
+///
+/// The reader is the shared [`afkd_forge::rfc3339::parse_rfc3339`], which is wider
+/// than Trello's own `…Z`-only wire shape (it also reads a numeric offset and a
+/// bare time). That can only ever *narrow* the fail-open: a date Trello does emit
+/// reads as the instant it names, and a shape Trello does not emit reads as an
+/// instant instead of the epoch, which makes the `min_age` gate more accurate, not
+/// less.
 pub(crate) fn parse_created_at(stage: &'static str, body: &str) -> Result<SystemTime, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of actions"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "actions")?;
     Ok(array
         .first()
         .and_then(|a| a.get("date"))
         .and_then(Value::as_str)
         .and_then(parse_rfc3339)
         .unwrap_or(UNIX_EPOCH))
-}
-
-/// Read the timestamp shape Trello emits — `2026-07-23T05:37:30.000Z`, UTC only —
-/// and nothing more.
-///
-/// Deliberately not a general RFC-3339 parser and not exported: the trello crate
-/// carries no date library (the workspace's `jiff` sits behind `afkd-system`, which
-/// this crate does not depend on), and this reads one field of one action for one
-/// caller. Fixed offsets with the literal separators, a `Z` zone (any numeric offset
-/// is rejected), an optional ignored fractional part, and a year at or after 1970 so
-/// the arithmetic stays in `u64` seconds. Anything else is `None`, which
-/// [`parse_created_at`] folds into its fail-open epoch.
-fn parse_rfc3339(s: &str) -> Option<SystemTime> {
-    // Read bytes, not chars: a multi-byte input can then never slice mid-char, and
-    // every byte this shape allows is ASCII anyway.
-    let b = s.as_bytes();
-    if b.len() < 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b'T'
-        || b[13] != b':'
-        || b[16] != b':'
-    {
-        return None;
-    }
-    // The zone is either a bare `Z` or a fractional part followed by one.
-    match &b[19..] {
-        [b'Z'] => {}
-        [b'.', frac @ .., b'Z'] if !frac.is_empty() && frac.iter().all(u8::is_ascii_digit) => {}
-        _ => return None,
-    }
-    let field = |from: usize, to: usize| -> Option<u64> {
-        let digits = b.get(from..to)?;
-        if !digits.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        std::str::from_utf8(digits).ok()?.parse().ok()
-    };
-    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
-    let (hour, min, sec) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
-    if year < 1970 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    // A leap second (`:60`) is not a second this arithmetic can place; reject it
-    // rather than fold it into the next minute.
-    if hour > 23 || min > 59 || sec > 59 {
-        return None;
-    }
-    let secs = days_from_epoch(year, month, day) * 86_400 + hour * 3_600 + min * 60 + sec;
-    Some(UNIX_EPOCH + Duration::from_secs(secs))
-}
-
-/// How many days a civil month holds, Gregorian leap rule included.
-fn days_in_month(year: u64, month: u64) -> u64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
-            29
-        }
-        _ => 28,
-    }
-}
-
-/// Days from 1970-01-01 to a civil date at or after it (Howard Hinnant's
-/// `days_from_civil`, with the era arithmetic kept unsigned because the caller has
-/// already rejected a pre-1970 year).
-fn days_from_epoch(year: u64, month: u64, day: u64) -> u64 {
-    // Shift the year to start in March, so the leap day is the last day of it and
-    // the month-length pattern becomes a closed form.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    // 719_468 is the day count from 0000-03-01 (the shifted era origin) to the epoch.
-    era * 146_097 + doe - 719_468
 }
 
 /// Parse a card object's `idMembers` array into member ids. Arrives for free in
@@ -821,16 +648,14 @@ fn parse_check_item(v: &Value) -> Option<CheckItem> {
 
 /// Parse a card's comment-action array into [`Comment`]s.
 pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<Comment>, BoardError> {
-    let value = decode(stage, body)?;
-    let array = value
-        .as_array()
-        .ok_or_else(|| decode_err(stage, "expected an array of actions"))?;
+    let value = BoardError::decode_json(stage, body)?;
+    let array = BoardError::as_array(stage, &value, "actions")?;
     Ok(array.iter().filter_map(action_to_comment).collect())
 }
 
 /// Parse the single comment-action returned by posting a comment.
 pub(crate) fn parse_posted(stage: &'static str, body: &str) -> Result<Comment, BoardError> {
-    let value = decode(stage, body)?;
+    let value = BoardError::decode_json(stage, body)?;
     action_to_comment(&value).ok_or_else(|| decode_err(stage, "posted comment missing id/text"))
 }
 
@@ -869,10 +694,6 @@ fn action_to_comment(action: &Value) -> Option<Comment> {
         author_name,
         posted_at,
     })
-}
-
-fn decode(stage: &'static str, body: &str) -> Result<Value, BoardError> {
-    serde_json::from_str(body).map_err(|e| decode_err(stage, &e.to_string()))
 }
 
 fn decode_err(stage: &'static str, reason: &str) -> BoardError {
@@ -1360,24 +1181,18 @@ mod tests {
 
     #[test]
     fn rfc3339_rejects_anything_else() {
-        // Everything this reader does not claim to read is `None`, which the caller
+        // Garbage the shared reader refuses is `None`, which `parse_created_at`
         // folds into its fail-open epoch. Nothing here may panic — the input is
         // whatever a board put on the wire.
         for (input, why) in [
             ("", "empty"),
             ("whenever", "not a date at all"),
             ("2026-07-23", "a date with no time"),
-            ("2026-07-23T05:37:30", "no zone marker"),
-            ("2026-07-23T05:37:30+02:00", "a numeric offset, not UTC"),
-            ("2026-07-23T05:37:30.Z", "an empty fractional part"),
-            ("2026-07-23T05:37:30.00xZ", "a non-numeric fraction"),
             ("2026-13-01T00:00:00Z", "month 13"),
             ("2026-00-01T00:00:00Z", "month 0"),
             ("2026-07-32T00:00:00Z", "day 32"),
-            ("2026-02-29T00:00:00Z", "29 February in a common year"),
             ("2026-07-23T24:00:00Z", "hour 24"),
             ("2026-07-23T05:60:00Z", "minute 60"),
-            ("2026-07-23T05:37:60Z", "a leap second"),
             ("1969-12-31T23:59:59Z", "before the epoch"),
             ("20x6-07-23T05:37:30Z", "a non-digit in a field"),
             ("2026/07/23T05:37:30Z", "the wrong separators"),
@@ -1389,6 +1204,52 @@ mod tests {
         ] {
             assert_eq!(parse_rfc3339(input), None, "{why}: {input:?}");
         }
+    }
+
+    #[test]
+    fn the_shared_reader_is_deliberately_wider_than_trellos_wire_shape() {
+        // These six were rejected by the reader trello used to carry, whose own
+        // contract was "the shape Trello emits and nothing more". The shared reader
+        // is the forges' too — gitea and gitlab emit `+02:00`, and a bare time read
+        // as UTC is behaviour their tests pin — so it reads them rather than
+        // refusing them, and that is deliberate, not drift.
+        //
+        // It cannot change the `min_age` gate against a real board: Trello dates
+        // every action `…Z`, so none of these shapes reaches `parse_created_at`
+        // from Trello. Where one somehow did, reading it yields a real instant
+        // where the strict reader yielded the fail-open epoch — a *more* accurate
+        // gate, never a card wrongly held back.
+        let born = UNIX_EPOCH + BORN; // 2026-07-23T05:37:30Z
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:30"),
+            Some(born),
+            "a bare time with no zone marker reads as UTC"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:30+02:00"),
+            Some(born - Duration::from_secs(2 * 3600)),
+            "a numeric offset is applied, not refused"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:30.Z"),
+            Some(born),
+            "an empty fractional part is dropped with the rest of the fraction"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:30.00xZ"),
+            Some(born),
+            "so is a non-numeric one — only the whole second is read"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-07-23T05:37:60Z"),
+            Some(born + Duration::from_secs(30)),
+            "a leap second folds into the next minute instead of being refused"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-02-29T00:00:00Z"),
+            parse_rfc3339("2026-03-01T00:00:00Z"),
+            "29 February in a common year normalizes onto 1 March"
+        );
     }
 
     /// The id/name split the brief depends on: `author` is always the raw
@@ -2204,7 +2065,7 @@ mod tests {
     #[test]
     fn new_defaults_to_the_public_trello_base() {
         let client = TrelloClient::new("k", "t");
-        assert_eq!(client.base, TRELLO_BASE);
+        assert_eq!(client.http.base(), TRELLO_BASE);
     }
 
     #[test]

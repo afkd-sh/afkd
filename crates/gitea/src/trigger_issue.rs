@@ -1,5 +1,5 @@
 //! The Gitea **issue** trigger (`gitea`, ADR-0031 Capability 1): an effectful
-//! provider adapter implementing the engine's unchanged [`Trigger`] seam.
+//! provider adapter over the forge's shared unit-drive spine ([`UnitTrigger`]).
 //!
 //! It polls a repository (or an org's repositories) through the mockable
 //! [`GiteaClient`] seam for issues that are **open** and either **assigned to the
@@ -11,6 +11,12 @@
 //! logic — eligibility, the claim, lifecycle reflection — is unit-tested with **no
 //! network** by driving it against [`MockClient`](crate::client::MockClient) and a
 //! fake clock.
+//!
+//! Only the vendor half lives here, as [`GiteaIssueUnits`]; the
+//! poll/attempt/lifecycle drive around it is `afkd_forge`'s, shared with the other
+//! five forge triggers. This is the one trigger that overrides the spine's
+//! [`classify`](ForgeUnits::classify), because it is the one with a clarification
+//! gate — the third [`UnitOutcome::NeedsInput`] disposition.
 //!
 //! Work is only ever claimed from the assigned-or-labelled, unclaimed set; an
 //! issue already carrying `afkd/claimed` is never re-picked (a human's or a
@@ -24,28 +30,16 @@
 //! reads no comments at all.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use afkd_config::DurationSpec;
-use afkd_engine::claimjournal::ClaimTracker;
-use afkd_engine::clock::Clock;
-use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::fire::FireGate;
-use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
-use afkd_engine::logclock::{EpochLogClock, LogClock};
-use afkd_engine::report::ReportHandle;
-use afkd_engine::signal::Signal;
-use afkd_engine::step::{RunFacts, StepsRunner};
-use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{drive_poll_loop, Trigger};
+use afkd_engine::step::RunFacts;
+use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::common::{
-    apply_actions, claim_issue, comment_watermark, creds_env, new_reply_comments, panic_message,
-    park_issue, release_claim, render_feedback_section, unit_key, unit_run_name, FeedbackItem,
-    RunFileLog, AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR,
-    NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, comment_watermark, creds_env, new_reply_comments, park_issue,
+    release_claim, render_feedback_section, unit_key, FeedbackItem, AWAITING_LABEL, CLAIMED_LABEL,
+    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
@@ -58,7 +52,7 @@ enum Target {
 }
 
 /// One issue taken on as a unit of work.
-struct Unit {
+pub struct Unit {
     repo: Repo,
     number: u64,
     title: String,
@@ -107,26 +101,13 @@ impl DiscussGate {
     }
 }
 
-/// The terminal disposition of a unit's attempts. The clarification gate adds a
-/// third outcome alongside the original clean/failed pair: a run that asked for
-/// human input and **parks** the issue rather than finishing or failing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    /// An attempt completed cleanly (`on_done`).
-    Clean,
-    /// An attempt asked for human input (the `needs-input` marker; park).
-    NeedsInput,
-    /// Every attempt faulted (`on_fail`).
-    Failed,
-}
-
-/// The Gitea issue trigger.
-pub struct GiteaIssueTrigger {
+/// The Gitea issue trigger's vendor half: the target, the intake gates (source
+/// label, assignment, the awaiting-reply re-arm and the optional `discuss_with`
+/// tail), the claim, and the four lifecycle action lists.
+pub struct GiteaIssueUnits {
     client: Box<dyn GiteaClient>,
     target: Target,
     source_label: String,
-    poll_interval: DurationSpec,
-    max_attempts: u32,
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
@@ -137,193 +118,18 @@ pub struct GiteaIssueTrigger {
     /// afkd has already spoken on. `None` leaves the claim path reading no comments
     /// outside the awaiting-reply re-arm.
     discuss_with: Option<DiscussWith>,
-    /// Root the per-unit-attempt scratch directories are created under.
-    scratch_root: PathBuf,
-    /// Working directory each run uses (the service root).
-    working_dir: PathBuf,
-    /// Credentials merged into every run's environment (token + base URL).
-    creds_env: BTreeMap<String, String>,
-    /// Where this trigger's own diagnostics go (per-service scrollback under
-    /// `run -i`, the console default headless). Stamped via [`with_sink`](Self::with_sink).
-    sink: Arc<dyn LogSink>,
-    /// The status-signal destination for those diagnostics (a non-fire
-    /// `service_error`). Stamped via [`with_report`](Self::with_report).
-    report: ReportHandle,
-    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
-    naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
-    run_log: Option<Arc<RunFileTee>>,
-    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
-    /// the vendor-seam sibling of `run_log`.
-    trace_sink: Option<Arc<JsonlTraceSink>>,
-    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
-    /// immediate forced poll (a unit runs iff one is eligible right then).
-    gate: FireGate,
-    /// The claim journal binding (ADR-0059): records a unit in-flight when claimed and
-    /// clears it when the fire completes, so a crash mid-fire is recoverable. `None` off
-    /// the headless run path (interactive/`validate`/`doctor`), where no reaping happens.
-    claim_journal: Option<ClaimTracker>,
 }
 
-/// The kind label this trigger stamps into a run name (ADR-0050 §5).
-const RUN_KIND: &str = "issue";
+/// The Gitea issue trigger: [`GiteaIssueUnits`] over the forge's unit-drive spine.
+pub type GiteaIssueTrigger = UnitTrigger<GiteaIssueUnits>;
 
-impl GiteaIssueTrigger {
-    /// Build a trigger for `cfg`, talking to Gitea through `client`.
-    ///
-    /// `working_dir` is the service root each run uses; `scratch_root` is where
-    /// per-unit-attempt scratch directories are created. Exactly one of
-    /// `cfg.repo`/`cfg.org` is set (the settings layer enforces it); a malformed
-    /// `repo` degrades to an org-less, repo-less target that simply claims nothing.
-    pub fn new(
-        client: Box<dyn GiteaClient>,
-        cfg: &GiteaConfig,
-        working_dir: impl Into<PathBuf>,
-        scratch_root: impl Into<PathBuf>,
-    ) -> Self {
-        let target = if !cfg.org.is_empty() {
-            Target::Org(cfg.org.clone())
-        } else {
-            // A non-parseable repo yields an org with no repos: it claims nothing
-            // rather than panicking (settings already validated the shape).
-            match Repo::parse(&cfg.repo) {
-                Some(repo) => Target::Single(repo),
-                None => Target::Org(String::new()),
-            }
-        };
-        Self {
-            client,
-            target,
-            source_label: cfg.source_label.clone(),
-            poll_interval: cfg.poll_interval,
-            max_attempts: cfg.max_attempts.max(1),
-            on_claim: cfg.on_claim.clone(),
-            on_done: cfg.on_done.clone(),
-            on_fail: cfg.on_fail.clone(),
-            on_needs_input: cfg.on_needs_input.clone(),
-            discuss_with: cfg.discuss_with.clone(),
-            scratch_root: scratch_root.into(),
-            working_dir: working_dir.into(),
-            creds_env: creds_env(cfg),
-            sink: stdio_sink(),
-            report: ReportHandle::noop(),
-            naming_clock: Arc::new(EpochLogClock),
-            run_log: None,
-            trace_sink: None,
-            gate: FireGate::new(),
-            claim_journal: None,
-        }
-    }
-
-    /// Route this trigger's own diagnostics into `sink` (mirrors the Trello
-    /// trigger). The headless default is the console [`stdio_sink`].
-    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
-        self.sink = sink;
-        self
-    }
-
-    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
-    /// `report`. The headless default is the no-op handle.
-    pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.report = report;
-        self
-    }
-
-    /// Set the civil-time clock the per-attempt run names are minted against
-    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
-    /// tests.
-    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
-        self.naming_clock = clock;
-        self
-    }
-
-    /// Set the per-service file-log tee each attempt's `run.log` is installed into
-    /// (ADR-0050 §4).
-    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
-        self.run_log = run_log;
-        self
-    }
-
-    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068).
-    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
-        self.trace_sink = trace_sink;
-        self
-    }
-
-    /// Bind the claim journal (ADR-0059) so the trigger records its claimed units and,
-    /// at its first poll, releases a crashed previous run's leftover claims.
-    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
-        self.claim_journal = tracker;
-        self
-    }
-
-    /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
-    /// `unit_key` the journal remembers, remove the `afkd/claimed` label + unassign on
-    /// the remote so the unit is retried from the top, then clear the journal entry.
-    /// Runs once at the top of `drive` (release-and-retry). Best-effort: a failed
-    /// release leaves the entry to retry on the next arm.
-    fn reap_stale_claims(&self) {
-        let Some(tracker) = &self.claim_journal else {
-            return;
-        };
-        for key in tracker.in_flight() {
-            let Some((full_name, number)) = afkd_engine::claimjournal::split_unit_key(&key) else {
-                // An unparseable key cannot be released; drop it so it is not retried.
-                tracker.release(&key);
-                continue;
-            };
-            if let Some(repo) = Repo::parse(full_name) {
-                release_claim(&*self.client, &repo, number);
-                self.diagnose(&format!(
-                    "afkd: released a stale claim on {key} left by a previous run"
-                ));
-                tracker.release(&key);
-            }
-        }
-    }
-
-    /// Surface one of the trigger's own diagnostics: a sink line plus a non-fire
-    /// `service_error` signal (never a raw terminal write).
-    fn diagnose(&self, msg: &str) {
-        self.sink
-            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
-        self.report.service_error(msg);
-    }
-
-    fn log_err(&self, err: &GiteaError) {
-        self.diagnose(&format!("afkd: {err}"));
-    }
-
-    /// Resolve the authenticated user (the claim identity), logging on failure.
-    /// Called lazily once at drive start so the factory stays network-free.
-    fn resolve_me(&self) -> Option<String> {
-        match self.client.current_user() {
-            Ok(user) => Some(user.login),
-            Err(e) => {
-                self.log_err(&e);
-                None
-            }
-        }
-    }
-
+impl GiteaIssueUnits {
     /// The repositories to poll this round (one, or the org's current set).
     fn repos(&self) -> Result<Vec<Repo>, GiteaError> {
         match &self.target {
             Target::Single(repo) => Ok(vec![repo.clone()]),
             Target::Org(org) if org.is_empty() => Ok(Vec::new()),
             Target::Org(org) => self.client.org_repos(org),
-        }
-    }
-
-    /// One poll's bookkeeping: claim the next eligible issue. Returns the unit to
-    /// run, or `None`. Forge failures are logged with their stage and swallowed.
-    fn poll(&self, me: &str) -> Option<Unit> {
-        match self.try_claim_next(me) {
-            Ok(unit) => unit,
-            Err(e) => {
-                self.log_err(&e);
-                None
-            }
         }
     }
 
@@ -353,8 +159,124 @@ impl GiteaIssueTrigger {
             .collect())
     }
 
+    /// Whether `issue` is claimable: open and not already `afkd/claimed`. (The
+    /// `open` state is also filtered server-side, but the mock returns the seeded
+    /// set, so the guard is enforced here too; the assignment/label eligibility is
+    /// decided in [`candidates`](Self::candidates).)
+    fn eligible(&self, issue: &Issue) -> bool {
+        issue.state == "open" && !issue.has_label(CLAIMED_LABEL)
+    }
+
+    /// Apply a lifecycle moment's actions, logging the first failure (the moment
+    /// "did not fully apply"). The single place the terminal moments and the claim
+    /// funnel through. `facts` carry what the run produced for the terminal moments;
+    /// the pre-run claim/park moments pass [`RunFacts::none`].
+    fn apply(
+        &self,
+        repo: &Repo,
+        index: u64,
+        actions: &[LifecycleAction],
+        me: &str,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
+        if let Err(e) = apply_actions(&*self.client, repo, index, actions, me, facts) {
+            diag.err(&e);
+        }
+    }
+
+    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
+    /// Re-read the issue's comments (the "after") and compare against the claim-time
+    /// snapshot (the "before"): if no comment authored by afkd is new, the agent said
+    /// nothing, so post one backstop comment to reclaim last-speaker — without it a
+    /// silent turn leaves the human's reply newest and the issue re-fires every poll.
+    /// The diff keys on comment **id + author**, never a timestamp, so a lifecycle
+    /// comment afkd posted counts as speaking and a human straggler that landed during
+    /// the run does not. If the after-read fails, post anyway: a rare redundant comment
+    /// beats risking the re-fire loop.
+    fn post_backstop_if_silent(
+        &self,
+        unit: &Unit,
+        me: &str,
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
+        let spoke = match self.client.list_issue_comments(&unit.repo, unit.number) {
+            Ok(after) => {
+                let before: HashSet<u64> = unit.before_comments.iter().copied().collect();
+                after
+                    .iter()
+                    .any(|c| c.user.login == me && !before.contains(&c.id))
+            }
+            Err(e) => {
+                diag.err(&e);
+                false
+            }
+        };
+        if !spoke {
+            if let Err(e) =
+                self.client
+                    .post_comment(&unit.repo, unit.number, &backstop_text(outcome, facts))
+            {
+                diag.err(&e);
+            }
+        }
+    }
+}
+
+impl ForgeUnits for GiteaIssueUnits {
+    type Client = Box<dyn GiteaClient>;
+    type Config = GiteaConfig;
+    type Identity = String;
+    type Unit = Unit;
+    type Error = GiteaError;
+
+    /// The kind label this trigger stamps into a run name (ADR-0050 §5).
+    const RUN_KIND: &'static str = "issue";
+    const VENDOR: &'static str = "gitea";
+
+    /// Exactly one of `cfg.repo`/`cfg.org` is set (the settings layer enforces it); a
+    /// malformed `repo` degrades to an org-less, repo-less target that simply claims
+    /// nothing.
+    fn new(client: Box<dyn GiteaClient>, cfg: &GiteaConfig) -> Self {
+        let target = if !cfg.org.is_empty() {
+            Target::Org(cfg.org.clone())
+        } else {
+            // A non-parseable repo yields an org with no repos: it claims nothing
+            // rather than panicking (settings already validated the shape).
+            match Repo::parse(&cfg.repo) {
+                Some(repo) => Target::Single(repo),
+                None => Target::Org(String::new()),
+            }
+        };
+        Self {
+            client,
+            target,
+            source_label: cfg.source_label.clone(),
+            on_claim: cfg.on_claim.clone(),
+            on_done: cfg.on_done.clone(),
+            on_fail: cfg.on_fail.clone(),
+            on_needs_input: cfg.on_needs_input.clone(),
+            discuss_with: cfg.discuss_with.clone(),
+        }
+    }
+
+    fn spine(cfg: &GiteaConfig) -> SpineSettings {
+        SpineSettings {
+            poll_interval: cfg.poll_interval,
+            max_attempts: cfg.max_attempts,
+            creds_env: creds_env(cfg),
+        }
+    }
+
+    /// Resolve the authenticated user (the claim identity).
+    fn resolve_me(&self) -> Result<String, GiteaError> {
+        Ok(self.client.current_user()?.login)
+    }
+
     /// Find the first eligible issue across the polled repos and claim it.
-    fn try_claim_next(&self, me: &str) -> Result<Option<Unit>, GiteaError> {
+    fn try_claim_next(&self, me: &String, diag: &Diagnostics) -> Result<Option<Unit>, GiteaError> {
         // Resolve the `discuss_with` gate once per poll, never per issue. `None`
         // (the unset key) reads no comments outside the awaiting-reply re-arm.
         let gate = self
@@ -396,16 +318,19 @@ impl GiteaIssueTrigger {
                             &[LifecycleAction::LabelRemove(AWAITING_LABEL.to_string())],
                             me,
                             &RunFacts::none(),
+                            diag,
                         );
                     }
                     // First claim of this issue: on_claim runs now (no run yet, so
                     // neutral facts).
-                    self.apply(&repo, issue.number, &self.on_claim, me, &RunFacts::none());
-                    // Record the claim in-flight (ADR-0059) BEFORE running, so a crash
-                    // mid-fire leaves a journal entry the next start releases + retries.
-                    if let Some(tracker) = &self.claim_journal {
-                        tracker.claim(&unit_key(&repo, issue.number));
-                    }
+                    self.apply(
+                        &repo,
+                        issue.number,
+                        &self.on_claim,
+                        me,
+                        &RunFacts::none(),
+                        diag,
+                    );
                     return Ok(Some(Unit {
                         repo,
                         number: issue.number,
@@ -421,291 +346,100 @@ impl GiteaIssueTrigger {
         Ok(None)
     }
 
-    /// Whether `issue` is claimable: open and not already `afkd/claimed`. (The
-    /// `open` state is also filtered server-side, but the mock returns the seeded
-    /// set, so the guard is enforced here too; the assignment/label eligibility is
-    /// decided in [`candidates`](Self::candidates).)
-    fn eligible(&self, issue: &Issue) -> bool {
-        issue.state == "open" && !issue.has_label(CLAIMED_LABEL)
-    }
-
-    /// Run one unit. A caught panic is surfaced as a non-fire diagnostic so the
-    /// serial poll loop keeps going rather than the panic propagating out of
-    /// `drive`; the `catch_unwind` runs inside a
-    /// [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
-    /// front-end's global panic hook stands down (ADR-0024).
-    fn run_unit(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        me: &str,
-    ) -> bool {
-        let outcome = {
-            let _recover = afkd_engine::recover::RecoveryScope::enter();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit, me)
-            }))
-        };
-        let did_work = match outcome {
-            Ok(did_work) => did_work,
-            Err(payload) => {
-                self.diagnose(&format!(
-                    "afkd: unit panicked during run/wind-down: {}",
-                    panic_message(payload.as_ref())
-                ));
-                // A caught panic is not work: take the interval, do not re-poll.
-                false
+    /// Remove the `afkd/claimed` label + unassign on the remote so the unit is retried
+    /// from the top. A key whose repo half has no `owner/name` shape is left in the
+    /// journal to retry.
+    fn release_stale_claim(&self, location: &str, number: u64, _me: &String) -> bool {
+        match Repo::parse(location) {
+            Some(repo) => {
+                release_claim(&*self.client, &repo, number);
+                true
             }
-        };
-        // The fire completed (success, failure, or a caught panic): the process is no
-        // longer in-flight on this unit, so clear its journal entry (ADR-0059). Whatever
-        // claim state remains on the remote is now intentional, not an abandoned claim.
-        if let Some(tracker) = &self.claim_journal {
-            tracker.release(&unit_key(&unit.repo, unit.number));
-        }
-        did_work
-    }
-
-    /// Apply a lifecycle moment's actions, logging the first failure (the moment
-    /// "did not fully apply"). The single place the terminal moments and the claim
-    /// funnel through. `facts` carry what the run produced for the terminal moments;
-    /// the pre-run claim/park moments pass [`RunFacts::none`].
-    fn apply(
-        &self,
-        repo: &Repo,
-        index: u64,
-        actions: &[LifecycleAction],
-        me: &str,
-        facts: &RunFacts,
-    ) {
-        if let Err(e) = apply_actions(&*self.client, repo, index, actions, me, facts) {
-            self.log_err(&e);
+            None => false,
         }
     }
 
-    /// The unit body: attempts until terminal, then the matching lifecycle —
-    /// `on_done` (clean), `on_fail` (exhausted), or the **park** (a run asked for
-    /// human input via the `needs-input` marker). Returns whether the run **did
-    /// work**: a clean run *or* a park (both ran a unit, and a parked issue is not
-    /// immediately re-claimable, so an immediate re-poll cannot hot-loop on it) —
-    /// only an exhausted failure takes the interval.
-    fn run_unit_inner(
+    fn unit_key(&self, unit: &Unit) -> String {
+        unit_key(&unit.repo, unit.number)
+    }
+
+    fn unit_id(&self, unit: &Unit) -> String {
+        unit.number.to_string()
+    }
+
+    fn unit_env(&self, unit: &Unit) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (ENV_REPO.to_string(), unit.repo.full_name()),
+            (ENV_ISSUE_NUMBER.to_string(), unit.number.to_string()),
+        ])
+    }
+
+    fn scratch_layout(&self, unit: &Unit) -> Vec<(PathBuf, String)> {
+        vec![
+            (
+                PathBuf::from(TASK_FILE),
+                brief_text(&unit.title, &unit.body, &unit.feedback),
+            ),
+            (
+                PathBuf::from(ISSUE_DIR).join(NUMBER_FILE),
+                unit.number.to_string(),
+            ),
+        ]
+    }
+
+    /// The clarification gate's read: a `needs-input` marker under the attempt's
+    /// scratch root means the agent asked for human input (the `gitea` skill's ask
+    /// action wrote it and the workflow gate then `fail`ed to stop the run), so that
+    /// fault is reclassified as a **park**, not a failure. The marker is
+    /// authoritative; otherwise the engine signal maps to clean or failed.
+    fn classify(&self, _unit: &Unit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
+        if scratch.join(NEEDS_INPUT_FILE).is_file() {
+            return UnitOutcome::NeedsInput;
+        }
+        UnitOutcome::from_facts(facts)
+    }
+
+    /// The terminal lifecycle: `on_done` (clean), `on_fail` (exhausted), or the
+    /// **park** (a run asked for human input) — then, on the `discuss_with` path, the
+    /// backstop that keeps afkd the last speaker.
+    fn finish(
         &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
         unit: &Unit,
-        me: &str,
-    ) -> bool {
-        let (outcome, facts) = self.run_attempts(runner, stop, unit);
-        // The fire is over (timed by the runner's own span). The last attempt's `facts`
-        // (what the run actually did) ride into the terminal dispatch.
+        me: &String,
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
         match outcome {
-            Outcome::Clean => self.apply(&unit.repo, unit.number, &self.on_done, me, &facts),
-            Outcome::Failed => self.apply(&unit.repo, unit.number, &self.on_fail, me, &facts),
-            Outcome::NeedsInput => {
+            UnitOutcome::Clean => {
+                self.apply(&unit.repo, unit.number, &self.on_done, me, facts, diag)
+            }
+            UnitOutcome::Failed => {
+                self.apply(&unit.repo, unit.number, &self.on_fail, me, facts, diag)
+            }
+            UnitOutcome::NeedsInput => {
                 // Park the issue (awaiting-reply label, claim dropped, unassigned),
                 // then run any user-configured extras. The trigger owns the awaiting
                 // label so the gate holds even with an empty block.
                 if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number) {
-                    self.log_err(&e);
+                    diag.err(&e);
                 }
-                self.apply(&unit.repo, unit.number, &self.on_needs_input, me, &facts);
+                self.apply(
+                    &unit.repo,
+                    unit.number,
+                    &self.on_needs_input,
+                    me,
+                    facts,
+                    diag,
+                );
             }
         }
         // Last, after the terminal lifecycle: a `comment` action there counts as afkd
         // speaking, so a configured on_done/on_fail/on_needs_input comment suppresses
         // the backstop (afkd *is* then the last speaker).
         if self.discuss_with.is_some() {
-            self.post_backstop_if_silent(unit, me, outcome, &facts);
+            self.post_backstop_if_silent(unit, me, outcome, facts, diag);
         }
-        // A clean run or a park did work (re-poll now); an exhausted failure did not.
-        matches!(outcome, Outcome::Clean | Outcome::NeedsInput)
-    }
-
-    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
-    /// Re-read the issue's comments (the "after") and compare against the claim-time
-    /// snapshot (the "before"): if no comment authored by afkd is new, the agent said
-    /// nothing, so post one backstop comment to reclaim last-speaker — without it a
-    /// silent turn leaves the human's reply newest and the issue re-fires every poll.
-    /// The diff keys on comment **id + author**, never a timestamp, so a lifecycle
-    /// comment afkd posted counts as speaking and a human straggler that landed during
-    /// the run does not. If the after-read fails, post anyway: a rare redundant comment
-    /// beats risking the re-fire loop.
-    fn post_backstop_if_silent(&self, unit: &Unit, me: &str, outcome: Outcome, facts: &RunFacts) {
-        let spoke = match self.client.list_issue_comments(&unit.repo, unit.number) {
-            Ok(after) => {
-                let before: HashSet<u64> = unit.before_comments.iter().copied().collect();
-                after
-                    .iter()
-                    .any(|c| c.user.login == me && !before.contains(&c.id))
-            }
-            Err(e) => {
-                self.log_err(&e);
-                false
-            }
-        };
-        if !spoke {
-            if let Err(e) =
-                self.client
-                    .post_comment(&unit.repo, unit.number, &backstop_text(outcome, facts))
-            {
-                self.log_err(&e);
-            }
-        }
-    }
-
-    /// Run up to `max_attempts` attempts, stopping on the first terminal outcome
-    /// that is not a retryable fault. A `needs-input` park is terminal like a clean
-    /// run — it never burns the remaining attempts.
-    fn run_attempts(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-    ) -> (Outcome, RunFacts) {
-        // Keep the last attempt's facts beside its outcome: the clean/park attempt's
-        // (on a terminal return) or the final failed attempt's (on exhaustion).
-        let mut last = RunFacts::none();
-        for n in 1..=self.max_attempts {
-            let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n);
-            match outcome {
-                Outcome::Clean => return (Outcome::Clean, facts),
-                Outcome::NeedsInput => return (Outcome::NeedsInput, facts),
-                Outcome::Failed => last = facts,
-            }
-        }
-        (Outcome::Failed, last)
-    }
-
-    /// Prepare a fresh per-unit-attempt scratch directory (task brief + issue
-    /// number), run the service workflow once against it, then read the disposition:
-    /// a `needs-input` marker under the scratch root means the agent asked for human
-    /// input (park, [`Outcome::NeedsInput`]); otherwise the engine signal maps to
-    /// clean or failed.
-    fn run_one_attempt(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-        n: u32,
-    ) -> (Outcome, RunFacts) {
-        // Mint the §5 run name (`…-issue-<number>-<attempt>`) once, shared by the dir
-        // and the run token; `unit_key` stays the claim identity, untouched (§6a).
-        let name = unit_run_name(
-            &*self.naming_clock,
-            &self.scratch_root,
-            RUN_KIND,
-            unit.number.to_string(),
-            n,
-        );
-        let scratch = self.prepare_scratch(unit, &name);
-        let _run_log = RunFileLog::open(
-            self.run_log.as_ref(),
-            self.trace_sink.as_ref(),
-            &self.scratch_root,
-            &name,
-        );
-        let token = RunToken::new(name);
-        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
-        ctx.extra_env = self.creds_env.clone();
-        ctx.extra_env
-            .insert(ENV_REPO.to_string(), unit.repo.full_name());
-        ctx.extra_env
-            .insert(ENV_ISSUE_NUMBER.to_string(), unit.number.to_string());
-        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key`
-        // (`<full-name>#<number>`) is stable across every fire of this issue and
-        // distinct across units.
-        ctx.thread = Some(unit_key(&unit.repo, unit.number));
-        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
-        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
-        ctx = ctx.with_stop(stop.clone());
-        let facts = runner.run_once_facts(&ctx);
-        // The marker is authoritative: when the agent asked for input (the `gitea`
-        // skill's ask action wrote `needs-input` into the scratch dir and the workflow
-        // gate then `fail`ed to stop the run), reclassify that fault as a PARK, not a
-        // failure. Read from the same `scratch` handed to the agent above: it survives
-        // an `in_worktree` teardown, and it belongs to this attempt alone, so no
-        // earlier park can speak for this one.
-        if scratch.join(NEEDS_INPUT_FILE).is_file() {
-            return (Outcome::NeedsInput, facts);
-        }
-        let outcome = match facts.outcome {
-            Signal::Proceed | Signal::Break => Outcome::Clean,
-            Signal::Fault(_) => Outcome::Failed,
-        };
-        (outcome, facts)
-    }
-
-    /// Create the scratch directory and write the task brief + issue number into
-    /// it. Best-effort: a write failure is logged and surfaces later as a fault.
-    fn prepare_scratch(&self, unit: &Unit, name: &str) -> PathBuf {
-        let dir = self.scratch_root.join(name);
-        let issue_dir = dir.join(ISSUE_DIR);
-        if let Err(e) = std::fs::create_dir_all(&issue_dir)
-            .and_then(|()| {
-                std::fs::write(
-                    dir.join(TASK_FILE),
-                    brief_text(&unit.title, &unit.body, &unit.feedback),
-                )
-            })
-            .and_then(|()| std::fs::write(issue_dir.join(NUMBER_FILE), unit.number.to_string()))
-        {
-            let key = unit_key(&unit.repo, unit.number);
-            self.diagnose(&format!(
-                "afkd: gitea could not prepare scratch for {key}: {e}"
-            ));
-        }
-        dir
-    }
-}
-
-impl Trigger for GiteaIssueTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        // The claim identity, resolved lazily once (so the factory stays
-        // network-free and hermetic `validate` is preserved).
-        let mut me: Option<String> = None;
-        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059): it
-        // needs `me` and the network, so it rides the first successful poll tick, once.
-        let mut reaped = false;
-        // Strictly serial: each poll claims at most one issue and runs it to completion
-        // inline before the next `wait`, so a service provably has one live unit at a
-        // time. `drive_poll_loop` owns the cadence — a poll that ran a unit to a
-        // non-failing finish (clean or a park) re-polls immediately, an empty poll or an
-        // exhausted failure takes the jittered interval. A native tick and an operator
-        // `[t]` force-fire both poll now (a forced fire is an immediate poll).
-        drive_poll_loop(
-            &self.gate,
-            clock,
-            stop,
-            &self.poll_interval,
-            &self.report,
-            || {
-                if me.is_none() {
-                    me = self.resolve_me();
-                }
-                // Claim identity not resolved yet: take the interval and retry next beat.
-                let Some(me) = me.clone() else {
-                    return false;
-                };
-                // Release a crashed previous run's leftover claims once, before the first
-                // real poll, so they are retried (ADR-0059). The journal's frozen victim
-                // snapshot means this never touches a live claim.
-                if !reaped {
-                    self.reap_stale_claims();
-                    reaped = true;
-                }
-                let unit = self.poll(&me);
-                match unit {
-                    Some(unit) => self.run_unit(runner, stop, &unit, &me),
-                    None => false,
-                }
-            },
-        );
-    }
-
-    fn fire(&self) {
-        self.gate.request();
     }
 }
 
@@ -741,12 +475,14 @@ fn tail_decision(
 /// fed back as a human reply. Each outcome states what happened: a clean turn that
 /// added nothing, a park that asked nothing, or a run that did not finish (with the
 /// last attempt's fault reason when it carries one).
-fn backstop_text(outcome: Outcome, facts: &RunFacts) -> String {
+fn backstop_text(outcome: UnitOutcome, facts: &RunFacts) -> String {
     match outcome {
-        Outcome::Clean => "reviewed, nothing to add".to_string(),
-        Outcome::NeedsInput => "awaiting a human reply".to_string(),
-        Outcome::Failed => match &facts.outcome {
-            Signal::Fault(reason) => format!("run did not complete: {reason}"),
+        UnitOutcome::Clean => "reviewed, nothing to add".to_string(),
+        UnitOutcome::NeedsInput => "awaiting a human reply".to_string(),
+        UnitOutcome::Failed => match &facts.outcome {
+            afkd_engine::signal::Signal::Fault(reason) => {
+                format!("run did not complete: {reason}")
+            }
             _ => "run did not complete".to_string(),
         },
     }
@@ -769,12 +505,25 @@ fn brief_text(title: &str, body: &str, feedback: &[FeedbackItem]) -> String {
 #[cfg(test)]
 mod tests {
     //! No network: every test drives the in-memory `MockClient` and a fake clock.
+    //!
+    //! What is proven here is the **vendor half** — eligibility, the claim, the
+    //! `discuss_with` tail gate, the clarification gate's park/backstop, the brief and
+    //! the env. The drive around it (attempt counting, the caught panic, the claim
+    //! journal, the run-name mint, the cadence) is proven once in `afkd_forge::drive`,
+    //! over a scripted `ForgeUnits` double.
 
     use super::*;
     use crate::client::{Action, MockClient};
     use crate::common::lock;
+    use afkd_config::DurationSpec;
+    use afkd_engine::context::RunContext;
+    use afkd_engine::log::LogSink;
+    use afkd_engine::signal::Signal;
+    use afkd_engine::step::StepsRunner;
+    use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
-    use std::sync::Mutex;
+    use afkd_engine::trigger::Trigger;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -858,7 +607,9 @@ mod tests {
     struct Harness {
         _tmp: TempDir,
         client: Arc<MockClient>,
-        capture: Arc<RecordingSink>,
+        /// Installed so the trigger's diagnostic lines stay off the real stderr; the
+        /// assertions read them back through `recorder`'s `service_error` events.
+        _capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
         trigger: GiteaIssueTrigger,
     }
@@ -879,13 +630,10 @@ mod tests {
             Self {
                 _tmp: tmp,
                 client,
-                capture,
+                _capture: capture,
                 recorder,
                 trigger,
             }
-        }
-        fn captured(&self) -> Vec<String> {
-            self.capture.texts()
         }
         fn events(&self) -> Vec<String> {
             self.recorder.snapshot()
@@ -897,6 +645,11 @@ mod tests {
             owner: "acme".into(),
             name: "widgets".into(),
         }
+    }
+
+    /// The claim identity every test drives with (the spine takes it by reference).
+    fn me() -> String {
+        "me".to_string()
     }
 
     fn unit(number: u64) -> Unit {
@@ -912,6 +665,15 @@ mod tests {
 
     // --- Eligibility + the claim ---
 
+    /// The vendor's two constants, which the scripted spine suite cannot speak for:
+    /// each trigger names its own vendor word (the scratch diagnostic) and its own
+    /// run kind (the ADR-0050 §5 name).
+    #[test]
+    fn the_units_name_their_vendor_and_kind() {
+        assert_eq!(<GiteaIssueUnits as ForgeUnits>::VENDOR, "gitea");
+        assert_eq!(<GiteaIssueUnits as ForgeUnits>::RUN_KIND, "issue");
+    }
+
     #[test]
     fn only_open_source_labelled_unclaimed_issues_are_eligible() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
@@ -921,10 +683,10 @@ mod tests {
         h.client
             .add_issue(2, "Other", "", &["afkd/ready", "afkd/claimed"]);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
     }
 
     #[test]
@@ -935,7 +697,7 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue_assigned(1, "Fix", "do it", &[], &["me"]);
 
-        let unit = h.trigger.poll("me").expect("claimed via assignment");
+        let unit = h.trigger.poll(&me()).expect("claimed via assignment");
         assert_eq!(unit.number, 1);
     }
 
@@ -954,7 +716,7 @@ mod tests {
         h.client
             .add_issue_assigned(2, "Mine", "do it", &[], &["me"]);
 
-        let unit = h.trigger.poll("me").expect("claimed the assigned one");
+        let unit = h.trigger.poll(&me()).expect("claimed the assigned one");
         assert_eq!(unit.number, 2);
     }
 
@@ -975,7 +737,7 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
 
-        h.trigger.poll("me").expect("claimed");
+        h.trigger.poll(&me()).expect("claimed");
         // The claim assigned us and added the claimed label (recorded actions).
         assert!(h
             .client
@@ -996,7 +758,7 @@ mod tests {
         // A rival overwrites our claim PATCH: the re-read shows the rival assigned.
         h.client.rival_claims_next("rival");
 
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
         // We released the claim label rather than seizing the issue.
         assert!(!h.client.has_label(1, "afkd/claimed"));
     }
@@ -1021,7 +783,7 @@ mod tests {
         );
         h.client.add_issue(5, "Fix", "do it", &["afkd/ready"]);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         assert_eq!(unit.number, 5);
         // The unit is keyed under the first org repo it was found in.
         assert_eq!(unit.repo.name, "widgets");
@@ -1045,7 +807,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         assert!(h
             .client
@@ -1074,7 +836,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         // on_fail removed the claimed label BY ID (not the all-clearing path) and
         // cleared the assignees.
@@ -1089,32 +851,6 @@ mod tests {
             .iter()
             .any(|a| matches!(a, Action::Assign { assignees, .. } if assignees.is_empty())));
         assert!(!h.client.has_label(1, "afkd/claimed"));
-    }
-
-    #[test]
-    fn attempts_stop_on_first_clean() {
-        let h = Harness::new(
-            cfg(
-                "acme/widgets",
-                3,
-                vec![],
-                vec![LifecycleAction::Close],
-                vec![],
-            ),
-            "me",
-        );
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
-        // Two attempts ran (fault, then clean), then on_done closed.
-        assert_eq!(runner.seen().len(), 2);
-        assert!(h
-            .client
-            .actions()
-            .iter()
-            .any(|a| matches!(a, Action::State { state, .. } if state == "closed")));
     }
 
     // --- The clarification gate (needs-input → park → re-arm on reply) ---
@@ -1140,7 +876,7 @@ mod tests {
         let runner = MarkerRunner::new();
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         // Parked: awaiting added, claim dropped, unassigned — and NOT closed.
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1165,7 +901,7 @@ mod tests {
         let runner = MarkerRunner::new();
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         // The trigger-managed awaiting label AND the user's extra both landed.
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1196,7 +932,7 @@ mod tests {
             .unwrap();
 
         h.trigger
-            .run_unit(&WorktreeRunner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&WorktreeRunner, &StopToken::new(), &unit(1), &me());
 
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(!h.client.has_label(1, "afkd/claimed"));
@@ -1230,7 +966,7 @@ mod tests {
 
         // The run that asks: parked, not closed.
         h.trigger
-            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), "me");
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), &me());
         assert!(h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(!h
             .client
@@ -1241,7 +977,7 @@ mod tests {
         // The re-armed run, which asks nothing: clean, so `on_done` closes the issue.
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
+            .run_unit(&runner, &StopToken::new(), &unit(1), &me());
         assert_eq!(runner.seen().len(), 1, "the clean run took one attempt");
         assert!(h
             .client
@@ -1270,12 +1006,12 @@ mod tests {
             .add_issue(2, "Other", "do that", &["afkd/ready", "afkd/claimed"]);
 
         h.trigger
-            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), "me");
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), &me());
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit(2),
-            "me",
+            &me(),
         );
 
         assert!(h.client.has_label(1, "afkd/awaiting-reply"), "#1 parked");
@@ -1312,11 +1048,11 @@ mod tests {
         h.client.add_comment(1, 10, "me", 100);
 
         // No human reply yet → skipped.
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
 
         // A human replies after the question → re-claimable.
         h.client.add_comment(1, 11, "human", 200);
-        let unit = h.trigger.poll("me").expect("re-claimed");
+        let unit = h.trigger.poll(&me()).expect("re-claimed");
         assert_eq!(unit.number, 1);
         // The awaiting marker is cleared on re-claim and the claim re-applied.
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1373,7 +1109,7 @@ mod tests {
             200,
         );
 
-        let unit = h.trigger.poll("me").expect("re-claimed");
+        let unit = h.trigger.poll(&me()).expect("re-claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
@@ -1409,7 +1145,7 @@ mod tests {
         // A human comment exists, but a non-parked issue never reads them.
         h.client.add_comment_body(1, 10, "alice", "bump", 100);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         assert!(unit.feedback.is_empty());
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
@@ -1441,13 +1177,13 @@ mod tests {
         h.client.add_comment(1, 10, "me", 100); // the bot's question
 
         // Bot's question is the last word → still skipped.
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
 
         // Human replies → found via the awaiting-reply query and re-claimed.
         h.client.add_comment(1, 11, "human", 200);
         let unit = h
             .trigger
-            .poll("me")
+            .poll(&me())
             .expect("re-claimed without source label");
         assert_eq!(unit.number, 1);
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1483,7 +1219,7 @@ mod tests {
             &[],
             &["me"],
         );
-        let unit = h.trigger.poll("me").expect("first sight fires");
+        let unit = h.trigger.poll(&me()).expect("first sight fires");
         assert_eq!(unit.number, 1);
         assert!(unit.feedback.is_empty(), "no comments, no delta");
 
@@ -1493,7 +1229,7 @@ mod tests {
         h.client
             .add_issue_assigned(2, "Flag is misspelled", "", &[], &["me"]);
         h.client.add_comment_body(2, 20, "mallory", "bump", 100);
-        let unit = h.trigger.poll("me").expect("first sight fires regardless");
+        let unit = h.trigger.poll(&me()).expect("first sight fires regardless");
         assert_eq!(unit.number, 2);
         assert!(
             unit.feedback.is_empty(),
@@ -1521,7 +1257,7 @@ mod tests {
         let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
         seed(&h);
         assert!(
-            h.trigger.poll("me").is_none(),
+            h.trigger.poll(&me()).is_none(),
             "afkd had the last word — it must not answer itself"
         );
 
@@ -1529,7 +1265,7 @@ mod tests {
         // last-speaker test at all.
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         seed(&h);
-        assert!(h.trigger.poll("me").is_some(), "unset = today's behaviour");
+        assert!(h.trigger.poll(&me()).is_some(), "unset = today's behaviour");
     }
 
     #[test]
@@ -1542,7 +1278,10 @@ mod tests {
         h.client.add_comment_body(1, 10, "me", ASKED, 100);
         h.client.add_comment_body(1, 11, "alice", REPLY, 200);
 
-        let unit = h.trigger.poll("me").expect("the allowed reply re-fires it");
+        let unit = h
+            .trigger
+            .poll(&me())
+            .expect("the allowed reply re-fires it");
         assert_eq!(
             unit.feedback,
             vec![FeedbackItem {
@@ -1563,7 +1302,7 @@ mod tests {
         h.client.add_comment_body(1, 10, "me", ASKED, 100);
         h.client.add_comment_body(1, 11, "mallory", REPLY, 200);
 
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
         assert!(
             !h.client.has_label(1, "afkd/claimed"),
             "nothing was claimed"
@@ -1585,7 +1324,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll("me")
+            .poll(&me())
             .expect("the buried allowed reply fires");
         assert_eq!(
             unit.feedback,
@@ -1612,11 +1351,11 @@ mod tests {
         h.client
             .add_comment_body(1, 11, "me", "…still thinking about it.", 200);
 
-        assert!(h.trigger.poll("me").is_none(), "`me` allows nobody");
+        assert!(h.trigger.poll(&me()).is_none(), "`me` allows nobody");
 
         // The other named login still counts.
         h.client.add_comment_body(1, 12, "alice", REPLY, 300);
-        assert!(h.trigger.poll("me").is_some());
+        assert!(h.trigger.poll(&me()).is_some());
     }
 
     #[test]
@@ -1634,7 +1373,7 @@ mod tests {
         h.client.add_comment_body(1, 10, "me", ASKED, 100);
         h.client.add_comment_body(1, 11, "alice", REPLY, 200);
 
-        h.trigger.poll("me").expect("re-claimed");
+        h.trigger.poll(&me()).expect("re-claimed");
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "afkd/claimed"));
     }
@@ -1648,7 +1387,7 @@ mod tests {
             .add_issue_assigned(1, "Fix the flag", "It is spelled wrong.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "alice", REPLY, 100);
 
-        assert!(h.trigger.poll("me").is_some());
+        assert!(h.trigger.poll(&me()).is_some());
         assert_eq!(
             h.client.comment_reads(),
             0,
@@ -1665,7 +1404,7 @@ mod tests {
         );
         h.client.add_comment_body(2, 20, "alice", REPLY, 100);
 
-        assert!(h.trigger.poll("me").is_some());
+        assert!(h.trigger.poll(&me()).is_some());
         assert_eq!(h.client.comment_reads(), 1);
     }
 
@@ -1692,17 +1431,17 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit,
-            "me",
+            &me(),
         );
 
         assert_eq!(comments_posted(&h, 1), vec!["reviewed, nothing to add"]);
         // And the issue is quiet on the next poll: afkd now has the last word.
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
     }
 
     #[test]
@@ -1718,12 +1457,12 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
             &unit,
-            "me",
+            &me(),
         );
 
         assert_eq!(comments_posted(&h, 1), vec!["Fixed in 0ms."]);
@@ -1738,9 +1477,9 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         h.trigger
-            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit, "me");
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit, &me());
 
         assert!(h.client.has_label(1, "afkd/awaiting-reply"), "still parked");
         assert_eq!(comments_posted(&h, 1), vec!["awaiting a human reply"]);
@@ -1755,69 +1494,18 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll("me").expect("claimed");
+        let unit = h.trigger.poll(&me()).expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
             &StopToken::new(),
             &unit,
-            "me",
+            &me(),
         );
 
         assert_eq!(
             comments_posted(&h, 1),
             vec!["run did not complete: cargo test: 3 failed"]
         );
-    }
-
-    // --- Unit panic is swallowed + diagnosed, the serial loop survives ---
-
-    #[test]
-    fn a_unit_panic_is_swallowed_and_surfaces_a_service_error() {
-        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        // A forge call panics mid-wind-down (the on_done close), after the run.
-        h.client.panic_on("set state");
-        let cfg_close = cfg(
-            "acme/widgets",
-            1,
-            vec![],
-            vec![LifecycleAction::Close],
-            vec![],
-        );
-        // Rebuild the trigger with an on_done that will hit the panicking stage.
-        let trigger = GiteaIssueTrigger::new(
-            Box::new(Arc::clone(&h.client)),
-            &cfg_close,
-            h._tmp.path().join("work"),
-            h._tmp.path().join("scratch"),
-        )
-        .with_sink(Arc::clone(&h.capture) as Arc<dyn LogSink>)
-        .with_report(h.recorder.handle("svc"));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        trigger.run_unit(&runner, &StopToken::new(), &unit(1), "me");
-
-        // The panic is caught, not propagated: one captured line + one non-fire
-        // service_error; no fire_failed.
-        assert!(h.captured().iter().any(|l| l.contains("panicked")));
-        let events = h.events();
-        assert!(events.iter().any(|e| e.starts_with("service_error:svc:")));
-        assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
-    }
-
-    #[test]
-    fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
-        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
-        let runner = ScriptRunner::panicking("unit body blew up");
-
-        h.trigger
-            .run_unit(&runner, &StopToken::new(), &unit(1), "me");
-
-        assert!(
-            runner.recovering_at_run(),
-            "the unit body must run inside a RecoveryScope so the panic hook stands down"
-        );
-        assert!(h.events().iter().any(|e| e.contains("panicked")));
     }
 
     // --- Env + scratch threading ---
@@ -1829,7 +1517,7 @@ mod tests {
         let (outcome, _facts) = h
             .trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit(4), 1);
-        assert_eq!(outcome, Outcome::Clean);
+        assert_eq!(outcome, UnitOutcome::Clean);
 
         let base = &runner.seen()[0];
         // task.md + the issue number sub-location.
@@ -1863,81 +1551,6 @@ mod tests {
         // every trigger kind (proven in `crates/system` unit tests + e2e).
     }
 
-    #[test]
-    fn an_attempts_run_facts_reach_the_terminal_dispatch() {
-        // The run's already-computed facts (cost/turns/tokens/run name/outcome) ride out of the
-        // attempt into `run_attempts`, which hands them to the `on_done`/`on_fail`
-        // dispatch — the `@{run:…}` seam's endpoint. Compilation proves `apply_actions`
-        // receives them; this asserts they arrive unmangled at that boundary.
-        let h = Harness::new(cfg("acme/widgets", 2, vec![], vec![], vec![]), "me");
-        let runner = ScriptRunner::with_facts(RunFacts {
-            outcome: Signal::Proceed,
-            duration: Duration::from_millis(0),
-            cost: 0.42,
-            turns: Some(3),
-            tokens: Some(120),
-            run_name: Some("260722-141802-issue-4-1".into()),
-        });
-        let (outcome, facts) = h.trigger.run_attempts(&runner, &StopToken::new(), &unit(4));
-        assert_eq!(outcome, Outcome::Clean);
-        assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
-        assert_eq!(facts.turns, Some(3));
-        assert_eq!(facts.tokens, Some(120));
-        assert_eq!(facts.run_name.as_deref(), Some("260722-141802-issue-4-1"));
-    }
-
-    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
-    struct FixedClock(afkd_engine::logclock::StampTime);
-    impl afkd_engine::logclock::LogClock for FixedClock {
-        fn now_local(&self) -> afkd_engine::logclock::StampTime {
-            self.0
-        }
-    }
-
-    #[test]
-    fn a_run_mints_the_grammar_name_and_its_run_log() {
-        // ADR-0050 §3/§5: an issue attempt mints `<yymmdd>-<hhmmss>-issue-<n>-<attempt>`
-        // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a sibling).
-        let tmp = TempDir::new().unwrap();
-        let scratch_root = tmp.path().join("scratch");
-        std::fs::create_dir_all(&scratch_root).unwrap();
-        let client = Arc::new(MockClient::new("me"));
-        let tee = Arc::new(afkd_engine::log::RunFileTee::new(
-            Arc::new(afkd_engine::logclock::EpochLogClock),
-            afkd_engine::log::stdio_sink(),
-        ));
-        let clock = FixedClock(afkd_engine::logclock::StampTime {
-            year: 2026,
-            month: 7,
-            day: 8,
-            hour: 9,
-            minute: 40,
-            second: 0,
-            millis: 0,
-        });
-        let trigger = GiteaIssueTrigger::new(
-            Box::new(Arc::clone(&client)),
-            &cfg("acme/widgets", 1, vec![], vec![], vec![]),
-            tmp.path().join("work"),
-            &scratch_root,
-        )
-        .with_naming_clock(Arc::new(clock))
-        .with_run_log(Some(Arc::clone(&tee)));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        trigger.run_one_attempt(&runner, &StopToken::new(), &unit(3), 1);
-
-        let dir = scratch_root.join("260708-094000-issue-3-1");
-        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
-        assert!(
-            dir.join("run.log").is_file(),
-            "`run.log` sits inside the run dir"
-        );
-        // The log is no longer a sibling of the run dir.
-        assert!(!scratch_root.join("260708-094000-issue-3-1.log").exists());
-        assert_eq!(runner.seen()[0].scratch_dir, dir);
-    }
-
     // --- Error swallowing + the drive loop ---
 
     #[test]
@@ -1946,9 +1559,9 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("list issues");
 
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
         h.client.clear_failure();
-        assert!(h.trigger.poll("me").is_some());
+        assert!(h.trigger.poll(&me()).is_some());
         assert!(h
             .events()
             .iter()
@@ -1987,127 +1600,12 @@ mod tests {
     }
 
     #[test]
-    fn a_forced_fire_polls_immediately() {
-        // An operator `[t]` forces an immediate poll — a `Fired` beat claims and
-        // runs an eligible issue just as an `Elapsed` beat would. A pre-`fire()` turns the
-        // first `Interrupted` tick into a forced poll, then the stop drains.
-        let h = Harness::new(
-            cfg(
-                "acme/widgets",
-                1,
-                vec![
-                    LifecycleAction::AssignMe,
-                    LifecycleAction::LabelAdd("afkd/claimed".into()),
-                ],
-                vec![],
-                vec![],
-            ),
-            "me",
-        );
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = FakeClock::interrupting([]);
-        let stop = StopToken::new();
-
-        h.trigger.fire(); // operator pressed `t`
-        h.trigger.drive(&runner, &clock, &stop);
-        assert_eq!(
-            runner.seen().len(),
-            1,
-            "a forced fire polls and runs one eligible issue"
-        );
-    }
-
-    // --- The poll cadence: a beat that did work re-polls immediately ---
-
-    /// The base config with a distinct 180s poll interval, so a re-poll (`ZERO`) is
-    /// unmistakable from an interval-length wait in the recorded `waits`.
-    fn cadence_cfg(on_claim: Vec<LifecycleAction>, on_done: Vec<LifecycleAction>) -> GiteaConfig {
-        GiteaConfig {
-            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
-            ..cfg("acme/widgets", 3, on_claim, on_done, vec![])
-        }
-    }
-
-    #[test]
-    fn drive_repolls_immediately_after_a_clean_run() {
-        // A poll that claimed and ran an issue to a clean finish re-polls IMMEDIATELY
-        // (a drained backlog keeps flowing) rather than sleeping the interval. With no
-        // settle wait in the forge path, the recorded waits are [poll_interval, re-poll];
-        // the re-poll is ZERO.
-        let h = Harness::new(cadence_cfg(vec![], vec![]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        // poll (Elapsed) → claim + clean run → ZERO re-poll (Interrupted ends the loop).
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(
-            clock.waits(),
-            vec![Duration::from_secs(180), Duration::ZERO],
-            "a clean run re-polls immediately"
-        );
-    }
-
-    #[test]
-    fn drive_repolls_immediately_after_a_needs_input_park() {
-        // The decided edge (scoped to this file, the sole `NeedsInput` trigger): a park
-        // DID run a unit — the "work found ⇒ backlog probably non-empty" signal — and a
-        // parked issue is not immediately re-claimable (the clarification gate excludes
-        // awaiting-reply items), so an immediate re-poll cannot hot-loop on it; it only
-        // drains the rest of the backlog. So `NeedsInput` re-polls, like a clean run.
-        let h = Harness::new(cadence_cfg(vec![], vec![LifecycleAction::Close]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        // MarkerRunner writes the `needs-input` marker → the run parks (not clean/failed).
-        let runner = MarkerRunner::new();
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        // The park is not closed (on_done never ran) yet the beat re-polls immediately.
-        assert!(h.client.has_label(1, "afkd/awaiting-reply"));
-        assert_eq!(
-            clock.waits(),
-            vec![Duration::from_secs(180), Duration::ZERO],
-            "a needs-input park re-polls immediately"
-        );
-    }
-
-    #[test]
-    fn drive_takes_the_interval_after_a_failed_run() {
-        // The failure rule (the card's decided edge): an exhausted issue typically stays
-        // immediately re-claimable, so re-polling on failure would hot-loop the forge API.
-        // A `max_attempts` run of pure `Fault` exhausts the unit, so the next wait is the
-        // full jittered interval (180s here), never ZERO.
-        let config = GiteaConfig {
-            max_attempts: 1,
-            ..cadence_cfg(vec![], vec![])
-        };
-        let h = Harness::new(config, "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(
-            clock.waits(),
-            vec![Duration::from_secs(180), Duration::from_secs(180)],
-            "an exhausted failure takes the full interval, not an immediate re-poll"
-        );
-    }
-
-    #[test]
     fn an_unparseable_repo_claims_nothing() {
         // A `repo` with no `owner/name` shape and no `org` degrades to an empty org
         // target: a poll resolves no repos and claims nothing (rather than panicking).
         let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        assert!(h.trigger.poll("me").is_none());
+        assert!(h.trigger.poll(&me()).is_none());
     }
 
     #[test]
@@ -2128,7 +1626,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("set state");
 
-        let unit = h.trigger.poll("me").expect("claimed anyway");
+        let unit = h.trigger.poll(&me()).expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
             .events()
@@ -2157,24 +1655,5 @@ mod tests {
             std::fs::read_to_string(base.scratch_dir.join(TASK_FILE)).unwrap(),
             "Just a title"
         );
-    }
-
-    #[test]
-    fn drive_with_an_unresolvable_user_claims_nothing() {
-        // If `current_user` fails, the claim identity never resolves, so the loop
-        // polls nothing and drains cleanly (no panic, no claim).
-        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
-        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        h.client.fail("current user");
-        let runner = ScriptRunner::new([]);
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-        assert_eq!(runner.seen().len(), 0);
-        assert!(h
-            .events()
-            .iter()
-            .any(|e| e.starts_with("service_error:svc:")));
     }
 }
