@@ -38,19 +38,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Config, Event, EventKind as NotifyKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::sync::lock;
 use afkd_engine::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use afkd_engine::log::{stdio_sink, LogSink, LogStream};
-use afkd_engine::sync::StopToken;
-
-/// How long a blocked [`SystemFsWatch::next_events`] parks between stop checks, so a
-/// flipped [`StopToken`] is honoured promptly without busy-spinning the CPU.
-const STOP_POLL: Duration = Duration::from_millis(50);
+use afkd_engine::sync::{lock, StopToken, STOP_POLL};
 
 /// A real [`FsWatch`] over the maintained `notify` crate: watches a fixed set of
 /// roots recursively and yields raw, coarse [`PathEvent`]s, applying no filtering.

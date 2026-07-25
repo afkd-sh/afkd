@@ -1,13 +1,18 @@
-//! The cooperative stop primitive shared between the supervisor and a service
-//! loop.
+//! The workspace's synchronization primitives: the cooperative stop token shared
+//! between the supervisor and a service loop, the poison-recovering lock helpers
+//! every crate's guarded state takes its guard through, and the period a
+//! stop-flag loop polls at.
 //!
 //! This is concrete synchronization *implementation* (a `Mutex<bool>` + a
-//! `Condvar`), not a seam the adapters implement, so it lives in its own leaf
-//! module rather than alongside the seam traits (ADR-0005 decision 8 / the
-//! engine SoC critique N1). Both the real and the fake [`crate::clock::Clock`]
-//! build their interruptible wait on it.
+//! `Condvar`, `lock()`, a `Duration`), not a seam the adapters implement, so it
+//! lives in its own leaf module rather than alongside the seam traits (ADR-0005
+//! decision 8 / the engine SoC critique N1). Both the real and the fake
+//! [`crate::clock::Clock`] build their interruptible wait on [`StopToken`], and
+//! every crate above — `system`, `forge`, `app`, and the forge vendors through
+//! `afkd_forge::lock` — takes its guards through [`lock`] here rather than
+//! keeping a copy.
 
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Duration;
 
 use crate::clock::WaitOutcome;
@@ -153,13 +158,33 @@ fn flip(inner: &Arc<StopInner>) {
     }
 }
 
+/// How long a stop-flag loop parks between checks, so a flipped [`StopToken`] or
+/// shutdown flag is honoured promptly without busy-spinning the CPU. The one
+/// number every such loop in the daemon shares — the control-wire accept loop, the
+/// webhook accept/delivery loops, and the filesystem watcher's drain.
+pub const STOP_POLL: Duration = Duration::from_millis(50);
+
 /// Lock a mutex, recovering the guard even if a previous holder panicked.
 ///
-/// The stop state is a flag plus a child list; a poisoned lock carries no torn
-/// invariant, so recovering the guard is correct here and keeps the pure crate
-/// free of `unwrap`/`expect` on a fallible path.
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+/// Every caller's guarded state is plain data — a flag, a `Vec`, a recorded
+/// table — carrying no torn invariant, so recovering the guard is correct rather
+/// than a papered-over bug, and it keeps each
+/// `#![deny(clippy::unwrap_used, clippy::expect_used)]` crate free of
+/// `unwrap`/`expect` on a fallible path.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Read-lock an `RwLock`, recovering the guard even if a previous holder panicked
+/// — the [`lock`] rule for the reader half of a shared table.
+pub fn read_lock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Write-lock an `RwLock`, recovering the guard even if a previous holder
+/// panicked — the [`lock`] rule for the writer half of a shared table.
+pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -298,6 +323,42 @@ mod tests {
         assert!(
             waited < Duration::from_secs(60),
             "the flip cut the wait short, it did not run to term: {waited:?}"
+        );
+    }
+
+    #[test]
+    fn lock_recovers_a_poisoned_guard() {
+        // Poison the mutex: a thread panics while holding it.
+        let m = Arc::new(Mutex::new(7));
+        let poisoner = Arc::clone(&m);
+        std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the lock");
+        })
+        .join()
+        .expect_err("the poisoning thread panics");
+        assert!(m.is_poisoned());
+
+        // The helper still yields the guard, with the data intact.
+        assert_eq!(*lock(&m), 7);
+
+        // The `RwLock` siblings recover the same way: a writer panics holding the
+        // lock, and both halves still hand back a guard over intact data.
+        let rw = Arc::new(RwLock::new(vec!["alpha".to_string()]));
+        let poisoner = Arc::clone(&rw);
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().unwrap();
+            panic!("poison the rwlock");
+        })
+        .join()
+        .expect_err("the poisoning thread panics");
+        assert!(rw.is_poisoned());
+
+        assert_eq!(read_lock(&rw).as_slice(), ["alpha".to_string()]);
+        write_lock(&rw).push("beta".to_string());
+        assert_eq!(
+            read_lock(&rw).as_slice(),
+            ["alpha".to_string(), "beta".to_string()]
         );
     }
 

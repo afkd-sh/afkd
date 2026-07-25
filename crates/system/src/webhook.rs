@@ -41,19 +41,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use tiny_http::{Method, Request, Response, Server};
 
-use crate::sync::lock;
 use afkd_engine::log::{LogSink, LogStream};
-use afkd_engine::sync::StopToken;
+use afkd_engine::secret::ct_eq;
+use afkd_engine::sync::{lock, read_lock, write_lock, StopToken, STOP_POLL};
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
-
-/// How long a blocked [`WebhookRegistration::next_delivery`] — and the accept loop —
-/// parks between stop checks, so a flipped [`StopToken`]/shutdown flag is honoured
-/// promptly without busy-spinning. Mirrors `fswatch::STOP_POLL`.
-const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// The largest request body the server will accept before dispatching (64 KiB). The
 /// body is **ignored** (doorbell), but a client must not tie up the single accept thread
@@ -337,35 +331,6 @@ fn dispatch(routes: &Routes, candidate: &str) -> bool {
     false
 }
 
-/// Constant-time byte-slice equality. Returns `false` immediately on a length mismatch
-/// (the id length is not secret — ids are fixed-ish random), then XORs every byte and
-/// tests the accumulator **once**, so the comparison time does not depend on *where* two
-/// equal-length inputs first differ. Never short-circuits on a differing byte.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Read-lock the routes table, recovering a poisoned lock.
-fn read_lock(
-    m: &RwLock<HashMap<String, Sender<()>>>,
-) -> std::sync::RwLockReadGuard<'_, HashMap<String, Sender<()>>> {
-    m.read().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Write-lock the routes table, recovering a poisoned lock.
-fn write_lock(
-    m: &RwLock<HashMap<String, Sender<()>>>,
-) -> std::sync::RwLockWriteGuard<'_, HashMap<String, Sender<()>>> {
-    m.write().unwrap_or_else(|p| p.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +338,7 @@ mod tests {
     use afkd_engine::testutil::RecordingSink;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::time::Duration;
 
     /// A bound registry on an ephemeral loopback port, **already armed** over the very
     /// listener that grabbed the port, with `ids` registered. Returns the registry, the
@@ -427,14 +393,6 @@ mod tests {
     /// (the awaited request) or an `Interrupted` (stop/disconnect) — so one call suffices.
     fn drain_for_fire(source: &dyn WebhookSource, stop: &StopToken) -> bool {
         matches!(source.next_delivery(stop), DeliveryOutcome::Fired)
-    }
-
-    #[test]
-    fn ct_eq_matches_only_equal_slices() {
-        assert!(ct_eq(b"secret", b"secret"));
-        assert!(!ct_eq(b"secret", b"secreT"));
-        assert!(!ct_eq(b"secret", b"secre")); // length mismatch
-        assert!(ct_eq(b"", b""));
     }
 
     #[test]

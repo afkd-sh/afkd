@@ -43,7 +43,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
@@ -77,12 +77,11 @@ pub const ISSUE_DIR: &str = "issue";
 /// The file under the issue/PR/MR scratch sub-location holding the bare number.
 pub const NUMBER_FILE: &str = "number";
 
-/// Lock a mutex, recovering the guard if a previous holder panicked (the guarded
-/// state is plain data, so a poisoned lock carries no torn invariant). Used by the
-/// triggers' test doubles to serialize their scripted state.
-pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
+// The poison-recovering lock helper is owned by `afkd_engine::sync`; re-exported
+// here because it is the vendor layer's single import surface — the triggers' test
+// doubles reach it as `afkd_forge::lock` (trello) or `crate::common::lock` (the
+// three forge vendors) to serialize their scripted state.
+pub use afkd_engine::sync::lock;
 
 /// Mint the per-attempt run name for a unit-driven fire (ADR-0050 §5): the
 /// `<yymmdd>-<hhmmss>-<kind>-<id>-<attempt>` grammar off `clock`, with the same-second

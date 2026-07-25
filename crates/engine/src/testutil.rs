@@ -52,18 +52,12 @@ use crate::process::ProcessGroups;
 use crate::report::{ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
-use crate::sync::StopToken;
+use crate::sync::{lock, StopToken};
 use crate::wallclock::{CivilTime, WallClock, Weekday};
 use crate::webhooksource::{DeliveryOutcome, WebhookSource};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
 use afkd_config::{Agent, SettingsTree, Step};
 use std::time::Duration as Dur;
-
-/// Lock a mutex, recovering the guard if a previous holder panicked. The mocks
-/// hold plain recorded data, so a poisoned lock carries no torn invariant.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
 
 /// The backstop every barrier below blocks under. It is **not** a timing assumption:
 /// a passing run never reaches it, because the condvar returns the instant the other

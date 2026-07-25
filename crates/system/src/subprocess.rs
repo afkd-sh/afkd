@@ -17,9 +17,9 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::sync::lock;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::{LaunchPlan, SandboxStack, SpawnDirs};
+use afkd_engine::sync::lock;
 use afkd_sandbox::{compose, Confiner};
 use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};

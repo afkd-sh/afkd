@@ -768,6 +768,7 @@ mod mock {
     //! only against the loopback `Stub` below.
 
     use super::*;
+    use crate::common::lock;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -1117,10 +1118,6 @@ mod mock {
             self.guard("list reviews")?;
             Ok(lock(&self.reviews).get(&index).cloned().unwrap_or_default())
         }
-    }
-
-    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        m.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn repo() -> Repo {

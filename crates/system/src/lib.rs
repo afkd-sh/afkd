@@ -65,7 +65,6 @@ pub mod readiness;
 pub mod service;
 pub mod signals;
 pub mod subprocess;
-mod sync;
 pub mod wallclock;
 pub mod webhook;
 pub mod worktree;

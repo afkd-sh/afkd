@@ -14,7 +14,14 @@
 //!
 //! Modules form a one-way internal DAG, leaves first:
 //! - [`signal`] — the [`signal::Signal`] control-flow result vocabulary (leaf).
-//! - [`sync`] — the [`sync::StopToken`] cooperative stop primitive (leaf).
+//! - [`sync`] — the concrete synchronization primitives (leaf): the
+//!   [`sync::StopToken`] cooperative stop flag, the poison-recovering
+//!   [`sync::lock`]/[`sync::read_lock`]/[`sync::write_lock`] guard helpers every
+//!   crate above takes its guards through, and the [`sync::STOP_POLL`] period a
+//!   stop-flag loop parks at.
+//! - [`secret`] — the constant-time [`secret::ct_eq`] compare (leaf): the one
+//!   implementation both authentication paths present a caller-supplied secret
+//!   through (the control wire's TCP password, the webhook capability id).
 //! - [`recover`] — the [`recover::RecoveryScope`] thread-local marker (leaf): a
 //!   self-recovering thread (a trigger catching its own unit panic to keep
 //!   polling) marks its `catch_unwind` window so a process-global panic hook
@@ -115,6 +122,7 @@ pub mod run_ref;
 pub mod runname;
 pub mod sandbox;
 pub mod schedule;
+pub mod secret;
 pub mod signal;
 pub mod skills;
 pub mod step;

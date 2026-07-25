@@ -50,7 +50,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,8 @@ use afkd_engine::control::{
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::report::Reporter;
-use afkd_engine::sync::StopToken;
+use afkd_engine::secret::ct_eq;
+use afkd_engine::sync::{lock, StopToken, STOP_POLL};
 use afkd_engine::trace::{
     NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
@@ -79,10 +80,6 @@ use crate::proto::{
     PROTO_VERSION,
 };
 use crate::{DaemonLog, OrphanStash};
-
-/// How long the accept loop parks between stop checks, so a flipped shutdown flag is
-/// honoured promptly without busy-spinning. Mirrors `webhook::STOP_POLL`.
-const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// How long the daemon waits for a freshly-accepted connection to send its `Hello`
 /// before dropping it. Without this a silent peer (one that connects and never speaks)
@@ -299,23 +296,6 @@ pub(crate) fn parse_tcp_endpoint(
         listen,
         auth: TcpAuth::Password(Arc::from(password)),
     })
-}
-
-/// Constant-time byte-slice equality for the TCP password check (§6, the ADR-0055
-/// discipline). Returns `false` immediately on a length mismatch (the password length is
-/// not the secret), then XORs every byte and tests the accumulator **once** — the compare
-/// time does not depend on *where* two equal-length inputs first differ. Never
-/// short-circuits on a differing byte; mirrors `webhook::ct_eq`, kept crate-local so the
-/// socket host does not reach into the webhook internals.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 /// The bound depth of each client's outbound queue. A client that fills this
@@ -2241,12 +2221,6 @@ fn spawn_ack_watch(
 fn prune_service(inner: &mut Inner, name: &str) {
     inner.services.retain(|s| s.name != name);
     inner.state_entered_at.remove(name);
-}
-
-/// Lock a mutex, recovering the guard if a previous holder panicked. The registry
-/// carries no torn invariant, so recovering is correct (mirrors `webhook::lock`).
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(test)]
@@ -6500,17 +6474,6 @@ mod tests {
             "the UDS ignores a carried password and welcomes auth: none, got {welcome:?}"
         );
         drop(host);
-    }
-
-    #[test]
-    fn ct_eq_matches_only_equal_slices() {
-        // The constant-time compare (§6): equal iff same length and same bytes; a one-byte
-        // diff, a length mismatch, and empty/non-empty all fail; empty/empty matches.
-        assert!(ct_eq(b"hunter2", b"hunter2"));
-        assert!(!ct_eq(b"hunter2", b"hunter3"));
-        assert!(!ct_eq(b"hunter2", b"hunter"));
-        assert!(!ct_eq(b"", b"x"));
-        assert!(ct_eq(b"", b""));
     }
 
     #[test]
