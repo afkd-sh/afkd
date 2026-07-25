@@ -73,7 +73,12 @@ impl FileSystem for RealFileSystem {
 /// keep their exec bit without a manual `set_permissions`. Non-directory,
 /// non-regular entries (an internal symlink, rare in a skill) fall to `fs::copy`
 /// too, which follows and copies content.
-fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
+///
+/// Two callers: skill staging above, and the `persist_runs false` fault relocation in
+/// [`crate::service::ServiceRunner`], which moves a faulted run dir off the ephemeral
+/// temp base onto the persistent runs tree — a **cross-device** move, so a `rename`
+/// would fail with `EXDEV` and this recursive copy is the move.
+pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;

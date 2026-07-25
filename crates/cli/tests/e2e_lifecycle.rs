@@ -22,6 +22,7 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
@@ -597,7 +598,10 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
         "#,
     );
 
-    let out = run_observing(dir.path(), DONE);
+    // `TMPDIR` is pinned into the test's own tree so the opted-out service's ephemeral
+    // scratch is minted there and never in the host's temp dir.
+    let tmp = dir.path().join("tmp");
+    let out = run_observing_with_env(dir.path(), &[("TMPDIR", &tmp.display().to_string())], DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let runs = dir.path().join(".afkd").join("runs");
@@ -614,5 +618,113 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     assert!(
         !run_logs(dir.path(), "keeper").is_empty(),
         "a persist_runs-true service still keeps its lifecycle run dirs",
+    );
+}
+
+/// The `persist_runs false` scratch relocation, end to end through the real binary: an
+/// opted-out service runs **out of `$TMPDIR`** and touches `.afkd/runs/` for exactly one
+/// thing — the run that faulted.
+///
+/// `probe` records the `$AFKD_SCRATCH_DIR` of every fire, then a one-shot guarded block
+/// writes a proof into that scratch and faults. The `touch done.marker` after the block is
+/// unreachable on the faulting fire (a fault ends the body), so `DONE` only appears on a
+/// **later** fire — a happens-after barrier for the faulted fire having fully ended,
+/// relocation included, with no reliance on drain timing. `keeper` beside it is the
+/// untouched default.
+#[test]
+fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
+    let dir = dir_with_config(
+        r#"
+        service probe {
+          persist_runs false
+          trigger interval { every 100ms }
+          run {
+            run_cmd "printf '%s\n' \"$AFKD_SCRATCH_DIR\" >> scratch-paths.txt"
+            if run_cmd "test ! -f fired.marker" {
+              run_cmd "touch fired.marker"
+              run_cmd "printf 'supervise.sh exited 1\n' > \"$AFKD_SCRATCH_DIR/proof\""
+              run_cmd "false"
+            }
+            run_cmd "touch done.marker"
+          }
+        }
+
+        service keeper {
+          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
+          trigger none
+          run { run_cmd "true" }
+          cleanup { run_cmd "true" }
+        }
+        "#,
+    );
+
+    // The OS temp dir the opted-out service's ephemeral scratch anchors on, pinned into
+    // the test's own tree (per-child env, so no `set_var` race with a parallel test).
+    let tmp = dir.path().join("tmp");
+    let out = run_observing_with_env(dir.path(), &[("TMPDIR", &tmp.display().to_string())], DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    // Every fire ran out of `<temp>/afkd/runs/probe/`, so nothing live ever sat on
+    // the persistent tree. Read from inside the fires, not inferred from the leftovers.
+    let ephemeral = tmp.join("afkd").join("runs").join("probe");
+    let recorded = std::fs::read_to_string(dir.path().join("scratch-paths.txt"))
+        .expect("each fire recorded the scratch dir it ran in");
+    assert!(
+        recorded.lines().count() >= 2,
+        "the barrier implies a second fire ran; recorded:\n{recorded}",
+    );
+    for path in recorded.lines() {
+        assert!(
+            std::path::Path::new(path).starts_with(&ephemeral),
+            "a fire ran outside the ephemeral base {ephemeral:?}: {path:?}",
+        );
+    }
+
+    // `.afkd/runs/probe` holds exactly the faulted run — relocated whole, with both
+    // transcripts and the body's own artifact.
+    let persisted = dir.path().join(".afkd").join("runs").join("probe");
+    let mut left: Vec<PathBuf> = std::fs::read_dir(&persisted)
+        .expect("the faulted run was relocated onto the persistent tree")
+        .map(|e| e.unwrap().path())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left.len(),
+        1,
+        "only the faulted run persists; `.afkd/runs/probe` holds {left:?}",
+    );
+    let faulted = &left[0];
+    assert_eq!(
+        std::fs::read_to_string(faulted.join("proof")).unwrap(),
+        "supervise.sh exited 1\n",
+        "the relocated run carries the artifact the faulting body wrote",
+    );
+    assert!(
+        faulted.join("run.log").is_file() && faulted.join("trace.jsonl").is_file(),
+        "…and both transcripts came with it; {faulted:?} holds {:?}",
+        std::fs::read_dir(faulted)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+
+    // The successful fires reaped themselves and the last
+    // one took the emptied ephemeral service root with it — nothing of `probe` in temp.
+    assert!(
+        !ephemeral.exists(),
+        "the ephemeral service root outlived its runs; it holds {:?}",
+        std::fs::read_dir(&ephemeral)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+
+    // The default is entirely unchanged — the control service's run tree is on the
+    // persistent tree and it never went near temp.
+    assert!(
+        !run_logs(dir.path(), "keeper").is_empty(),
+        "a persist_runs-true service still keeps its whole run tree",
+    );
+    assert!(
+        !tmp.join("afkd").join("runs").join("keeper").exists(),
+        "…and never minted anything under the temp anchor",
     );
 }

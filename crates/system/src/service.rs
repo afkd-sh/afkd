@@ -40,7 +40,7 @@ use afkd_engine::worker::Worker;
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
-use crate::fs::RealFileSystem;
+use crate::fs::{copy_dir_all, RealFileSystem};
 use crate::logclock::SystemLogClock;
 use crate::prefix::LinePrefix;
 use crate::subprocess::ChildProcessGroups;
@@ -123,6 +123,17 @@ pub struct ServiceRunner {
     /// path: the runner reaps only the dir it created itself (the vendor `CallerPrepared`
     /// path mints and owns its own dir).
     persist_runs: bool,
+    /// The **ephemeral** per-service scratch base a `persist_runs false` keyless service
+    /// mints its per-run `<stamp>/` under — the OS temp dir's
+    /// `<temp>/afkd/runs/<service>` (the pre-ADR-0050 anchor), so an opted-out service's
+    /// live scratch rides tmpfs and never lands on the persistent runs tree at all. Set
+    /// by the wiring via [`Self::with_ephemeral_scratch_root`] only for a `persist_runs
+    /// false` keyless service; `None` (the default, and every `persist_runs true` or
+    /// `CallerPrepared` service) ⇒ mint under `base.scratch_dir` as today. Read on the
+    /// [`ScratchPolicy::PerRunSubdir`] arm of [`Self::context_for`], and — being `Some`
+    /// — is also what makes [`Self::reap_run_dir`] *relocate* a faulted run onto the
+    /// persistent tree rather than leave it in volatile temp.
+    ephemeral_scratch_root: Option<PathBuf>,
     /// The named confinement policies an `in_sandbox NAME` scoping step resolves
     /// against (ADR-0015 §2). Assembled **key-blind** by the wiring (each entry
     /// pairs a top-level `sandbox` name with its opaque [`SandboxPolicy`]); the
@@ -252,6 +263,8 @@ impl ServiceRunner {
             // Absent ⇒ keep every run, byte-for-byte today's behaviour; the wiring flips
             // it via `with_persist_runs` for a service that opted out.
             persist_runs: true,
+            // Absent ⇒ mint every run under the base's (persistent) scratch dir, as today.
+            ephemeral_scratch_root: None,
             sandboxes: Vec::new(),
             service_env,
             skill_prep: SkillPrep::default(),
@@ -290,6 +303,18 @@ impl ServiceRunner {
     /// `service.persist_runs` here.
     pub fn with_persist_runs(mut self, persist_runs: bool) -> Self {
         self.persist_runs = persist_runs;
+        self
+    }
+
+    /// Point a `persist_runs false` keyless service's per-run scratch at the **ephemeral**
+    /// base `root` (`<temp>/afkd/runs/<service>`) instead of the persistent runs tree, so
+    /// the live scratch never lands under `<home>/.afkd/runs/` at all. The wiring passes
+    /// `Some` only for a `persist_runs false` service on the keyless path; `None` (the
+    /// default) leaves every mint on `base.scratch_dir`, byte-for-byte today's behaviour.
+    /// A faulted run is then relocated from here onto the persistent tree by
+    /// [`Self::reap_run_dir`], so a failure stays debuggable where a human looks for it.
+    pub fn with_ephemeral_scratch_root(mut self, root: Option<PathBuf>) -> Self {
+        self.ephemeral_scratch_root = root;
         self
     }
 
@@ -405,19 +430,26 @@ impl ServiceRunner {
             ScratchPolicy::PerRunSubdir { manual } => {
                 // Mint the run name from the §5 grammar: the keyless case (no kind/id/
                 // attempt), or `-m` in the attempt slot for the manual `t` trigger. The
-                // same-second conflict rule stats the natural name under the base scratch
-                // root and inserts `-<ms>` only on a real collision (uniqueness now comes
-                // from the timestamp + this rule, not a monotonic counter).
+                // same-second conflict rule stats the natural name under the resolved
+                // scratch root and inserts `-<ms>` only on a real collision (uniqueness
+                // now comes from the timestamp + this rule, not a monotonic counter).
                 let kind = if *manual {
                     RunKind::Manual
                 } else {
                     RunKind::Interval
                 };
+                // A `persist_runs false` service mints under the ephemeral temp base
+                // instead of the base context's persistent one — resolved once, so the
+                // collision probe and the join can never disagree about the base.
+                let scratch_base = self
+                    .ephemeral_scratch_root
+                    .as_deref()
+                    .unwrap_or(&base.scratch_dir);
                 let name = run_name(self.naming_clock.now_local(), &kind, |candidate| {
-                    base.scratch_dir.join(candidate).exists()
+                    scratch_base.join(candidate).exists()
                 });
                 let token = RunToken::new(name);
-                let scratch = base.scratch_dir.join(token.as_str());
+                let scratch = scratch_base.join(token.as_str());
                 // The one effect this layer adds: make the per-run scratch area
                 // exist before the steps (and the agent) reference it.
                 // Best-effort: a failure surfaces later as a missing-file fault
@@ -573,28 +605,68 @@ impl ServiceRunner {
         })
     }
 
-    /// Delete a `persist_runs false` service's run dir at run end — the symmetric bookend
-    /// to the `create_dir_all` in [`Self::context_for`]. A no-op unless all three hold:
-    /// the service opted out (`!persist_runs`), this is the keyless
+    /// Dispose of a `persist_runs false` service's run dir at run end — the symmetric
+    /// bookend to the `create_dir_all` in [`Self::context_for`]. A no-op unless the
+    /// service opted out (`!persist_runs`) and this is the keyless
     /// [`ScratchPolicy::PerRunSubdir`] path (so `run_dir` is the `<stamp>/` subdir the
-    /// runner itself minted — never the vendor's `CallerPrepared` dir), and the run
-    /// **succeeded** ([`Signal::Proceed`]/[`Signal::Break`]). A **faulted** run is kept so
-    /// a failure stays debuggable. Applies to every body the runner executes — an
-    /// `on_trigger` fire and an `init`/`cleanup` lifecycle body alike. Best-effort like
-    /// the create it mirrors: a delete error is swallowed, leaving at worst today's kept
-    /// dir.
+    /// runner itself minted — never the vendor's `CallerPrepared` dir). Applies to every
+    /// body the runner executes — an `on_trigger` fire and an `init`/`cleanup` lifecycle
+    /// body alike. Best-effort like the create it mirrors: an error is swallowed, leaving
+    /// at worst the dir where it already sits.
     ///
-    /// The teardown is two steps: the per-run `<stamp>/` goes with `remove_dir_all`, then
-    /// the `runs/<service>/` root above it goes with `remove_dir` — a strict `rmdir` that
-    /// **refuses a non-empty directory**, which is the whole guard. A retained faulted
-    /// sibling, or a concurrent fire that has already minted its own `<stamp>/`, leaves
-    /// the root non-empty, so the removal simply fails and is swallowed; no lock and no
-    /// TOCTOU window. `remove_dir_all` here would delete exactly those dirs.
-    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path) {
-        if self.persist_runs
-            || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. })
-            || !matches!(outcome, Signal::Proceed | Signal::Break)
-        {
+    /// Two arms, on the run's outcome:
+    ///
+    /// - **Success** ([`Signal::Proceed`]/[`Signal::Break`]) — delete, in two steps: the
+    ///   per-run `<stamp>/` goes with `remove_dir_all`, then the `runs/<service>/` root
+    ///   above it goes with `remove_dir` — a strict `rmdir` that **refuses a non-empty
+    ///   directory**, which is the whole guard. A retained faulted sibling, or a
+    ///   concurrent fire that has already minted its own `<stamp>/`, leaves the root
+    ///   non-empty, so the removal simply fails and is swallowed; no lock and no TOCTOU
+    ///   window. `remove_dir_all` here would delete exactly those dirs.
+    /// - **Fault** (anything else) — keep it, so a failure stays debuggable. With an
+    ///   [`ephemeral_scratch_root`](Self::with_ephemeral_scratch_root) the dir is sitting
+    ///   in volatile temp, where it dies on reboot and is not where anyone looks, so it is
+    ///   **relocated** onto `persistent_root` (the service's `runs_base` dir — `runs_dir`
+    ///   when configured, else `<home>/.afkd/runs/<service>`) as `<persistent_root>/<stamp>`.
+    ///   Temp and the persistent tree are different devices by construction, so the move is
+    ///   a recursive copy — [`copy_dir_all`] — then the same two-step delete of the source;
+    ///   the delete runs **only** if the copy succeeded, so a failure leaves the run whole
+    ///   in temp rather than half-copied. With no ephemeral base (`persist_runs true`'s
+    ///   sibling case, and every unit-test runner) there is nothing to relocate *from*: the
+    ///   dir is already on the persistent tree and is simply kept in place.
+    ///
+    /// Called after the inner guard scope dropped the `run.log`/`trace.jsonl` handles, so
+    /// both transcripts are complete before they are copied or removed.
+    fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path, persistent_root: &Path) {
+        if self.persist_runs || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
+            return;
+        }
+        if !matches!(outcome, Signal::Proceed | Signal::Break) {
+            self.relocate_faulted_run_dir(run_dir, persistent_root);
+            return;
+        }
+        let _ = std::fs::remove_dir_all(run_dir);
+        if let Some(service_root) = run_dir.parent() {
+            let _ = std::fs::remove_dir(service_root);
+        }
+    }
+
+    /// Move a faulted ephemeral run dir off temp onto the persistent runs tree — the fault
+    /// arm of [`Self::reap_run_dir`], see there for why. A no-op when the service has no
+    /// ephemeral base (the dir already lives on the persistent tree) or when `run_dir` has
+    /// no final component (`/`, `..`), which leaves the dir untouched rather than inventing
+    /// a destination name.
+    fn relocate_faulted_run_dir(&self, run_dir: &Path, persistent_root: &Path) {
+        if self.ephemeral_scratch_root.is_none() {
+            return;
+        }
+        let Some(stamp) = run_dir.file_name() else {
+            return;
+        };
+        // Cross-device by construction (tmpfs → disk), so a bare `rename` would fail with
+        // `EXDEV`: copy the tree, and only then take the source, so a copy error leaves the
+        // faulted run intact in temp.
+        if copy_dir_all(run_dir, &persistent_root.join(stamp)).is_err() {
             return;
         }
         let _ = std::fs::remove_dir_all(run_dir);
@@ -675,8 +747,8 @@ impl StepsRunner for ServiceRunner {
             Err(msg) => return RunFacts::of(Signal::Fault(msg)),
         };
         // The dir this fire minted (`context_for` created it on the `PerRunSubdir` path):
-        // captured before the guard block so `reap_run_dir` can delete it once the fire
-        // ends, symmetric to that create.
+        // captured before the guard block so `reap_run_dir` can delete (or, faulted and
+        // ephemeral, relocate) it once the fire ends, symmetric to that create.
         let run_dir = ctx.scratch_dir.clone();
         // Interpret inside an inner scope so the `run.log`/`trace.jsonl`/active-run guards
         // drop — closing those files — BEFORE any `persist_runs false` reap removes the
@@ -713,7 +785,7 @@ impl StepsRunner for ServiceRunner {
             // rather than invent a name.
             None => facts,
         };
-        self.reap_run_dir(&facts.outcome, &run_dir);
+        self.reap_run_dir(&facts.outcome, &run_dir, &base.scratch_dir);
         facts
     }
 
@@ -728,8 +800,8 @@ impl StepsRunner for ServiceRunner {
             Err(msg) => return Signal::Fault(msg),
         };
         // The dir this run minted, captured before the guard block so `reap_run_dir` can
-        // delete it once the body ends — `persist_runs false` covers an `init`/`cleanup`
-        // exactly as it covers a fire.
+        // dispose of it once the body ends — `persist_runs false` covers an `init`/
+        // `cleanup` exactly as it covers a fire.
         let run_dir = ctx.scratch_dir.clone();
         // Interpret inside an inner scope so the `run.log`/`trace.jsonl`/active-run guards
         // drop — closing those files — BEFORE any `persist_runs false` reap removes the
@@ -760,7 +832,7 @@ impl StepsRunner for ServiceRunner {
             )
             .run(body, &ctx)
         };
-        self.reap_run_dir(&outcome, &run_dir);
+        self.reap_run_dir(&outcome, &run_dir, &base.scratch_dir);
         outcome
     }
 }
@@ -1263,6 +1335,259 @@ mod tests {
             std::fs::read_dir(dir.path()).unwrap().count(),
             0,
             "and it holds no entry for the service",
+        );
+    }
+
+    // ---- the `persist_runs false` ephemeral base (live scratch in temp, faults relocated) ----
+
+    /// A `persist_runs false` runner whose ephemeral base is `<dir>/tmp` (standing in for
+    /// `<temp>/afkd/runs/<service>`), while `base_in`'s `<dir>/scratch` stays the
+    /// **persistent** per-service root a fault relocates onto. The shared scaffold for the
+    /// ephemeral tests below.
+    fn ephemeral_runner(dir: &TempDir, body: Vec<Step>) -> ServiceRunner {
+        reaping_runner(dir, body)
+            .with_persist_runs(false)
+            .with_ephemeral_scratch_root(Some(dir.path().join("tmp")))
+    }
+
+    /// An opted-out fire's `$AFKD_SCRATCH_DIR` is the **ephemeral** base's
+    /// `<stamp>/`, and the persistent per-service root is never so much as created — the
+    /// whole point of the opt-out ("i shouldn't even see `~/.afkd/runs/<service>`"). The
+    /// path is read back out of the running body rather than inferred from what the
+    /// teardown left, so it pins where the fire actually ran.
+    #[test]
+    fn an_ephemeral_fire_mints_its_scratch_off_the_persistent_tree() {
+        let dir = TempDir::new().unwrap();
+        let runner = ephemeral_runner(
+            &dir,
+            vec![run_cmd(r#"printf '%s' "$AFKD_SCRATCH_DIR" > where.txt"#)],
+        );
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("where.txt")).unwrap(),
+            dir.path()
+                .join(format!("tmp/{FIXED_NAME}"))
+                .display()
+                .to_string(),
+            "the fire ran out of the ephemeral base, not the persistent tree",
+        );
+        assert!(
+            !dir.path().join("scratch").exists(),
+            "the persistent per-service root was never created",
+        );
+    }
+
+    /// The success reap is unchanged in ephemeral mode — the `<stamp>/` goes, then
+    /// the now-empty ephemeral per-service root above it — and nothing was ever written to
+    /// the persistent tree.
+    #[test]
+    fn a_successful_ephemeral_fire_reaps_its_temp_run_dir_and_root() {
+        let dir = TempDir::new().unwrap();
+        let runner = ephemeral_runner(&dir, vec![run_cmd("true")]);
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        assert!(
+            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
+            "a successful ephemeral fire's run dir is deleted",
+        );
+        assert!(
+            !dir.path().join("tmp").exists(),
+            "the now-empty ephemeral service root goes with the last run dir",
+        );
+        assert!(
+            !dir.path().join("scratch").exists(),
+            "and a successful run never touches the persistent tree",
+        );
+    }
+
+    /// The strict-`rmdir` guard, in ephemeral mode. A retained faulted sibling can no
+    /// longer hold the ephemeral root open (a fault is *moved away* now), so the other half
+    /// of the guard is what applies here: a **concurrent fire**'s already-minted `<stamp>/`
+    /// leaves the root non-empty, and the reap must take only its own dir. Widen the
+    /// `remove_dir` to `remove_dir_all` and the concurrent fire's scratch vanishes from
+    /// under it.
+    #[test]
+    fn a_concurrent_sibling_keeps_the_ephemeral_root_alive() {
+        let dir = TempDir::new().unwrap();
+        let sibling = dir.path().join("tmp").join("260626-174209-999");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("run.log"), "a concurrent fire is mid-flight\n").unwrap();
+
+        let runner = ephemeral_runner(&dir, vec![run_cmd("true")]);
+        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+
+        assert!(
+            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
+            "the reaping fire still took its own run dir",
+        );
+        assert_eq!(
+            run_dirs_in(&dir.path().join("tmp")),
+            vec!["260626-174209-999".to_string()],
+            "the non-empty ephemeral root survives, holding the concurrent fire's dir",
+        );
+        assert!(
+            sibling.join("run.log").is_file(),
+            "and the concurrent fire's transcript is untouched",
+        );
+    }
+
+    /// A **faulted** ephemeral fire ends with its run dir on the **persistent** tree —
+    /// relocated, not merely kept — with its contents intact, and nothing left in temp.
+    /// Left in temp a failure dies on the next reboot and is not where anyone looks for it.
+    #[test]
+    fn a_faulted_ephemeral_fire_relocates_its_run_dir_onto_the_persistent_tree() {
+        let dir = TempDir::new().unwrap();
+        let runner = ephemeral_runner(
+            &dir,
+            vec![
+                run_cmd(r#"printf 'exit 1 from supervise.sh\n' > "$AFKD_SCRATCH_DIR/proof""#),
+                run_cmd("false"),
+            ],
+        );
+        assert!(
+            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
+            "the nonzero run_cmd faults the fire",
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("scratch/{FIXED_NAME}/proof")))
+                .expect("the faulted run dir was relocated onto the persistent tree"),
+            "exit 1 from supervise.sh\n",
+        );
+        assert!(
+            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
+            "the temp copy is gone",
+        );
+        assert!(
+            !dir.path().join("tmp").exists(),
+            "and so is the emptied ephemeral service root",
+        );
+    }
+
+    /// The ephemeral twin of
+    /// `persist_runs_false_keeps_a_faulted_lifecycle_run_dir_with_its_transcripts`. A
+    /// faulted `init` run is relocated whole — `run.log` and `trace.jsonl` complete (which
+    /// is what proves the guards closed *before* the copy), plus a nested file of
+    /// multi-line UTF-8 that must survive the recursive copy byte-for-byte. A relocation
+    /// that flattened the tree, truncated at a newline, or ran before the tee closed fails
+    /// here.
+    #[test]
+    fn a_faulted_ephemeral_lifecycle_run_relocates_its_transcripts() {
+        use afkd_engine::log::{stdio_sink, RunFileTee};
+
+        // A file a real agent scratch could plausibly hold, nested a level down: accented
+        // Latin, wide CJK, an empty line, and one long line.
+        let nested = format!(
+            "café — naïve, résumé\n日本語のノート — 全角\n\n{}\n",
+            "a diagnostic line that runs well past any plausible buffer boundary ".repeat(8),
+        );
+
+        let dir = TempDir::new().unwrap();
+        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
+        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
+        let trace_sink = Arc::new(JsonlTraceSink::new());
+        let runner = ephemeral_runner(&dir, Vec::new())
+            .with_sink(Arc::clone(&sink))
+            .with_narration(Some(afkd_engine::log::CapturedOutput {
+                sink: Arc::clone(&sink),
+                prefix: Arc::from(&b"[probe] "[..]),
+                node: None,
+            }))
+            .with_run_log(Some(Arc::clone(&tee)))
+            .with_trace_sink(Some(Arc::clone(&trace_sink)));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "probe",
+            fixed_clock(),
+        );
+        let base = base_in(&dir).with_trace(handle);
+        // An `init` that narrates and writes a nested artifact, then fails to start.
+        let body = vec![
+            run_cmd(r#"printf 'starting supervise.sh\n'"#),
+            run_cmd(r#"mkdir -p "$AFKD_SCRATCH_DIR/sub""#),
+            run_cmd(&format!(
+                r#"printf '%s' '{nested}' > "$AFKD_SCRATCH_DIR/sub/deep.txt""#
+            )),
+            run_cmd("false"),
+        ];
+        assert!(
+            matches!(runner.run_body(&base, &body), Signal::Fault(_)),
+            "the nonzero run_cmd faults the lifecycle body",
+        );
+
+        let run_dir = dir.path().join(format!("scratch/{FIXED_NAME}"));
+        assert!(
+            run_dir.is_dir(),
+            "a faulted ephemeral lifecycle run dir is relocated onto the persistent tree",
+        );
+        let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
+        assert!(
+            log.contains("starting supervise.sh"),
+            "the relocated `run.log` holds the body's narration in full: {log:?}",
+        );
+        let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).unwrap();
+        for line in trace.lines() {
+            assert!(
+                line.starts_with('{') && line.ends_with('}'),
+                "every relocated trace.jsonl line is a complete JSON object: {line:?}",
+            );
+        }
+        assert!(
+            trace.contains("\"kind\":\"cmd\""),
+            "the faulted body's nodes reached the relocated trace.jsonl: {trace}",
+        );
+        assert_eq!(
+            std::fs::read_to_string(run_dir.join("sub/deep.txt")).unwrap(),
+            nested,
+            "the nested multi-line UTF-8 artifact survived the recursive copy byte-for-byte",
+        );
+        assert!(
+            !dir.path().join("tmp").exists(),
+            "nothing is left behind in temp",
+        );
+    }
+
+    /// The `CallerPrepared` vendor path ignores an ephemeral base entirely — the
+    /// dir the trigger prepared is used verbatim, and is neither reaped nor relocated
+    /// afterwards, even with `persist_runs false` **and** an ephemeral base both set (the
+    /// wiring never sets the latter for such a service; this pins the runner's own gate).
+    /// Redirect the mint without gating on the policy and a card-board service's run tree
+    /// moves into temp with no reap and no relocation at all.
+    #[test]
+    fn an_ephemeral_base_is_ignored_on_the_caller_prepared_path() {
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: vec![run_cmd(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#)],
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::CallerPrepared,
+            LinePrefix::plain("selfdev"),
+        )
+        .with_persist_runs(false)
+        .with_ephemeral_scratch_root(Some(dir.path().join("tmp")));
+
+        // The dir the vendor trigger minted and owns.
+        let vendor = dir.path().join("260722-141802-card-IZBI0GeQ-1");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let ctx = RunContext::new(dir.path(), &vendor, RunToken::new("card-IZBI0GeQ-1"));
+
+        assert_eq!(runner.run_once(&ctx), Signal::Proceed);
+        assert_eq!(
+            std::fs::read_to_string(vendor.join("proof")).unwrap(),
+            "x",
+            "the fire ran in the dir the vendor prepared, not under the ephemeral base",
+        );
+        assert!(
+            vendor.is_dir(),
+            "and that dir is left alone — neither reaped nor relocated",
+        );
+        assert!(
+            !dir.path().join("tmp").exists(),
+            "the ephemeral base was never touched on the caller-prepared path",
         );
     }
 

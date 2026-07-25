@@ -842,15 +842,20 @@ pub(crate) fn run_observing_bare(dir: &Path, sentinel: &str) -> Output {
     run_observing(dir, sentinel)
 }
 
-/// The bare `afkd` run/observe/drain cycle with the civil "now" **pinned** to
-/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. The scheduled
-/// (`daily`/`hourly`) tests need it to position the binary's calendar just before a
-/// boundary so a wall-clock trigger fires deterministically without real time passing
-/// (the seam in `crates/system/src/wallclock.rs`). Waits for `sentinel` (10s), sends
-/// `SIGINT`, and asserts the exit-0 drain plus that the sentinel appeared — the same
-/// contract as [`run_observing`], with the pinned-clock env added.
-pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
-    let child = spawn_headless_with_env(dir, &[], &[("AFKD_FAKE_NOW", fake_now)]);
+/// The bare `afkd` run/observe/drain cycle with each `(name, value)` of `extra_env` set
+/// **on the child** — never through `std::env::set_var`, so parallel tests cannot race
+/// over the axis. Two axes need it: `AFKD_FAKE_NOW=<instant>` (see
+/// [`run_observing_bare_at`]) and `TMPDIR=<path>` (pin the OS temp dir a `persist_runs
+/// false` service's ephemeral scratch is minted under into the test's own tree, so the
+/// e2e neither writes into nor reads the host's temp). Waits for `sentinel` (10s), sends
+/// `SIGINT`, and asserts the sentinel appeared — the same contract as [`run_observing`],
+/// with the extra env added.
+pub(crate) fn run_observing_with_env(
+    dir: &Path,
+    extra_env: &[(&str, &str)],
+    sentinel: &str,
+) -> Output {
+    let child = spawn_headless_with_env(dir, &[], extra_env);
     let appeared = wait_for(&dir.join(sentinel), Duration::from_secs(10));
     // `SIGINT` begins the graceful drain (ADR-0026); the supervisor drains → exit 0.
     signal_child(&child, libc::SIGINT);
@@ -861,6 +866,16 @@ pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) 
         String::from_utf8_lossy(&out.stderr)
     );
     out
+}
+
+/// The bare `afkd` run/observe/drain cycle with the civil "now" **pinned** to
+/// `fake_now` (an RFC-3339 instant) via `AFKD_FAKE_NOW` on the child. The scheduled
+/// (`daily`/`hourly`) tests need it to position the binary's calendar just before a
+/// boundary so a wall-clock trigger fires deterministically without real time passing
+/// (the seam in `crates/system/src/wallclock.rs`). A thin delegate to
+/// [`run_observing_with_env`] over that one variable.
+pub(crate) fn run_observing_bare_at(dir: &Path, sentinel: &str, fake_now: &str) -> Output {
+    run_observing_with_env(dir, &[("AFKD_FAKE_NOW", fake_now)], sentinel)
 }
 
 /// The run/observe/drain cycle with explicit `args` — e.g. an explicit `[PATH]`

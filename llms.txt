@@ -500,14 +500,23 @@ is a load error, because a relative path has no well-defined anchor.
 `autostart false` boots the service `Stopped`: it exists, its trigger is un-armed,
 and it waits for the `s` key.
 
-`persist_runs false` deletes a **successful** run's `runs/<service>/<stamp>/` dir at
-run end, but **keeps a faulted one** for debugging. It covers every body the runner
-executes — `init` and `cleanup` as well as an `on_trigger` fire — so a daemon bounce
-leaves nothing behind. The dir is still created and `$AFKD_SCRATCH_DIR` is writable
-during the run; only the successful run is reaped, so a high-frequency probe stops
-flooding the runs tree. Once the last run dir is gone the now-empty `runs/<service>/`
-root is removed too, so a service that never fails has no entry under `runs/` at all
-(a retained faulted dir keeps the root alive). Default `true` keeps every run.
+`persist_runs false` moves the service's scratch **off the runs tree entirely**: each
+run is minted under the OS temp dir instead, at `$TMPDIR/afkd/runs/<service>/<stamp>/`
+(so point `$TMPDIR` at a ramdisk and the scratch rides RAM). `$AFKD_SCRATCH_DIR` is a
+real writable dir during the run, as always; three outcomes at run end:
+
+| | `persist_runs true` (default) | `persist_runs false` |
+| --- | --- | --- |
+| live | `runs/<service>/<stamp>/` | `$TMPDIR/afkd/runs/<service>/<stamp>/` |
+| success | kept | deleted at run end |
+| fault | kept | **moved** to `runs/<service>/<stamp>/` |
+
+So a high-frequency probe stops flooding the runs tree — `runs/<service>/` is never
+even created for it — while a failure is still promoted onto disk where you look for
+it (under `runs_dir` when that is set), transcripts included. It covers every body the
+runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so a daemon
+bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
+gone that root is removed too. Default `true` keeps every run on the runs tree.
 
 `instances N` materializes N independent copies named `name (1)` … `name (N)`, each
 with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
