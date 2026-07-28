@@ -519,6 +519,98 @@ fn top_footer_and_help_show_the_rebound_key() {
     );
 }
 
+/// The operator **ack flash** for the two keys that fold no optimistic edge, on a real screen.
+///
+/// `s`/`x` acknowledge themselves — their optimistic `Starting`/`Stopping` edge flips the row in
+/// the frame that handled the keypress. `t` mints none on purpose (a fire may claim nothing and
+/// start no run, so there is no honest badge to invent) and neither does `r` on a `Stopped`
+/// card, which then waits on `ServiceArmed` — emitted only after `init` returns. Both used to
+/// repaint a byte-identical board. Here the daemon is real, the keys ride the wire, and the
+/// observable is the footer: `t` **replaces** the contextual `x stop …` legend with
+/// `Fired <name>`, which expires back to that legend, and `r` on the stopped row reads
+/// `Restarting <name>`. The service is namespaced with a wide-glyph leaf, so the message is
+/// carried verbatim through the footer's own width accounting.
+#[test]
+fn top_t_and_r_ack_the_keystroke_in_the_footer() {
+    // `trigger none` never self-fires, so the row is `Idle` and quiet until `t`; the run is a
+    // silent `true`, so the fire settles straight back without a log line stealing the frame.
+    let dir = dir_with_config(
+        r#"
+        service lunchbox::デプロイ {
+          trigger none
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // The selected `Idle` row's contextual footer advertises the stop key — the line the flash
+    // has to replace, and the line it has to give back.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("x stop")),
+        "the board never settled Idle with its contextual footer; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `t`: the fire reaches the wire and the footer says so, in place of the legend.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Fired lunchbox::デプロイ")),
+        "`t` never acked itself in the footer; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains("x stop"),
+        "the ack must *replace* the contextual legend, not sit beside it; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and it is transient: past `FLASH_TIMEOUT` the contextual legend is back and no trace of
+    // the ack is left behind.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("x stop") && !s.contains("Fired")),
+        "the ack never expired back to the contextual footer; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `x` parks it, so `r` takes the edge-less re-arm branch.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopped")),
+        "the service never parked; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"r");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Restarting lunchbox::デプロイ")),
+        "`r` on a stopped row never acked itself in the footer; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(
+        client.status.code(),
+        Some(0),
+        "the client detaches with exit 0"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// ADR-0070 Proof-3: the `Next` countdown, end-to-end over the wire, **re-arming live after a
 /// fire**. A daemon runs one autostart `interval { every 5s }` scheduler `svc`; the client
 /// attaches and the snapshot seeds a **bare** next-fire countdown (`\d+s`, no leading `~` —

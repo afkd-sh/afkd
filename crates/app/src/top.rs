@@ -975,10 +975,27 @@ fn event_repaint(event: &Event) -> Repaint {
         // In-progress detail of a running fire: the breadcrumb, and the once-per-fire usage
         // stamp whose cost/turns cells only redraw with the rest of the row anyway.
         Event::StepEntered { .. } | Event::AgentFinished { .. } => Repaint::Coalesced,
-        // Classified at `apply_frame`'s dedicated arm; unreachable through this one.
-        Event::ServiceNextFire { .. } => Repaint::Coalesced,
+        // Classified at `apply_frame`'s dedicated arm; unreachable through this one, but it
+        // shares that arm's classifier so the two cannot hold a split verdict.
+        Event::ServiceNextFire { next_ms, .. } => next_fire_repaint(*next_ms),
         // An unknown event folds to nothing (the §3 skew rule).
         Event::Unknown => Repaint::None,
+    }
+}
+
+/// Classify a next-fire re-anchor by its polarity, for both [`apply_frame`]'s dedicated arm
+/// and [`event_repaint`]'s unreachable twin.
+///
+/// A *clearing* (`None`) next-fire is the visible half of a fire on a poller: the woken poll
+/// loop blanks the countdown before it polls ("an Idle badge with a dead countdown is a lie",
+/// ADR-0070 §5), so it is a state change the operator must see on the frame that carried it,
+/// not one the overview may hold back to the 1 Hz heartbeat. A live re-anchor (`Some`) is the
+/// per-beat countdown stamp the coalescing exists to throttle — `Next` only ticks at the held
+/// render clock anyway.
+fn next_fire_repaint(next_ms: Option<u64>) -> Repaint {
+    match next_ms {
+        None => Repaint::Now,
+        Some(_) => Repaint::Coalesced,
     }
 }
 
@@ -1012,11 +1029,11 @@ where
         // `None` frame clears the deadline. Placed above the general `Event` arm so the
         // reducer never sees it.
         Frame::Event(Event::ServiceNextFire { service, next_ms }) => {
+            let repaint = next_fire_repaint(next_ms);
             let deadline =
                 next_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
             model.stamp_next_fire(&service, deadline);
-            // A countdown re-anchor: `Next` only ticks at the held 1 Hz render clock anyway.
-            Repaint::Coalesced
+            repaint
         }
         Frame::Event(event) => {
             let repaint = event_repaint(&event);
@@ -1384,11 +1401,91 @@ fn command_for_card(
     }
 }
 
+/// The service a per-service wire [`Command`] names — `Reload`, the one global verb, names
+/// none (nor does an unknown tag).
+fn command_service(command: &proto::Command) -> Option<&str> {
+    match command {
+        Command::Start { service }
+        | Command::Stop { service }
+        | Command::Fire { service }
+        | Command::Restart { service }
+        | Command::Force { service } => Some(service.as_str()),
+        Command::Reload | Command::Unknown => None,
+    }
+}
+
+/// The footer acknowledgement one dispatched batch owes the operator, or `None` when
+/// something else on screen already says the key landed.
+///
+/// `s`/`x` acknowledge themselves: their optimistic edge flips the row's badge in the frame
+/// that handled the keypress. `t` mints no edge on purpose (a fire on a poller may claim
+/// nothing and start no run at all, so there is no honest badge to fold), and neither does
+/// `r` on a `Stopped`/`Crashed` card — so those two say it in the footer instead:
+///
+/// - `FireSelected` — always, it never folds an edge.
+/// - `RestartSelected` — only when *no* dispatched command folded one. A group holding a
+///   running member already flipped rows to `Stopping`, and a flash would displace a footer
+///   that is telling the truth.
+/// - everything else — never. `Reload`'s line is the daemon's `Meta::Reloaded`, the confirm
+///   modal already acknowledged `ForceConfirmed`, and an empty batch (a gated no-op, or a
+///   verb refused while the daemon drains) acknowledges nothing because nothing happened.
+///
+/// The wording follows the confirm modal's `{verb} {count} {noun}` shape, with the singular
+/// naming the service. `batch` is the **dispatched**, post-gate set, so the count is what
+/// reached the wire rather than what was selected.
+fn ack_flash(
+    control: &Control,
+    batch: &[(proto::Command, Option<ServiceEvent>)],
+) -> Option<String> {
+    let verb = match control {
+        Control::FireSelected => "Fired",
+        Control::RestartSelected if batch.iter().all(|(_, edge)| edge.is_none()) => "Restarting",
+        _ => return None,
+    };
+    match batch {
+        [] => None,
+        [(command, _)] => command_service(command).map(|name| format!("{verb} {name}")),
+        _ => Some(format!("{verb} {} services", batch.len())),
+    }
+}
+
+/// Write one dispatched batch to the wire, folding each optimistic edge, and acknowledge the
+/// keystroke in the footer when nothing else on screen will ([`ack_flash`]). `Err(())` is a
+/// broken write — the caller's [`Step::Lost`].
+///
+/// Both dispatch sites route through here: a single-row verb comes off the operator arm, a
+/// group verb only ever reaches the wire through the confirm modal's `y`, so one helper is
+/// what keeps the two from drifting. The ack is computed before the loop (which moves the
+/// commands into frames) but posted after it, so a fan-out that died mid-write leaves no
+/// `Fired 3 services` on screen for a session that just ended.
+fn dispatch_commands(
+    control: &Control,
+    commands: Vec<(proto::Command, Option<ServiceEvent>)>,
+    model: &mut DashboardModel,
+    writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
+    now: Instant,
+) -> Result<(), ()> {
+    let ack = ack_flash(control, &commands);
+    for (command, edge) in commands {
+        if writer(&Frame::Command(command)).is_err() {
+            return Err(());
+        }
+        if let Some(edge) = edge {
+            model.apply(edge, now);
+        }
+    }
+    if let Some(message) = ack {
+        model.flash(message, now);
+    }
+    Ok(())
+}
+
 /// The effectful half of the dispatch: apply one polled control's model/wire effect and
 /// return the loop [`Step`] + redraw. `Quit` (and a terminal read error) detach; a pure
 /// selection/filter `Intent` mutates the model; the five operator keys route through
-/// [`top_command`], write the wire command (a broken write signals a lost connection),
-/// and fold the optimistic edge; everything else is a no-op.
+/// [`top_command`] into [`dispatch_commands`], which writes the wire command (a broken write
+/// signals a lost connection), folds the optimistic edge and acks the ack-less verbs in the
+/// footer; everything else is a no-op.
 ///
 /// Whatever the control did, the model's fold state is compared against `last_view`
 /// afterwards and pushed as one [`Frame::View`] when it moved (ADR-0066 amendment) — so an
@@ -1461,8 +1558,8 @@ fn dispatch_top_control(
         // The confirm modal's `y`: read the pending verb, synthesize its emit control, re-gate
         // through `top_command` (honest if a daemon event flipped a member's badge while the
         // modal was up — the dispatched set may be a subset of the displayed one, never a
-        // superset), and write each command, folding any optimistic edge. A broken write is a
-        // lost connection. `take_confirm` closes the modal.
+        // superset), and hand the batch to the shared [`dispatch_commands`]. A broken write is
+        // a lost connection. `take_confirm` closes the modal.
         Ok(Control::ConfirmAccepted) => {
             let control = match model.take_confirm() {
                 Some(PendingConfirm {
@@ -1495,17 +1592,13 @@ fn dispatch_top_control(
                 }
             };
             let commands = top_command(&control, model);
-            for (command, edge) in commands {
-                if writer(&Frame::Command(command)).is_err() {
-                    return Dispatched {
-                        step: Step::Lost,
-                        redraw: false,
-                    };
-                }
-                if let Some(edge) = edge {
-                    model.apply(edge, now);
-                }
+            if dispatch_commands(&control, commands, model, &mut *writer, now).is_err() {
+                return Dispatched {
+                    step: Step::Lost,
+                    redraw: false,
+                };
             }
+            // The modal closed, so the frame moved even when the re-gate dispatched nothing.
             true
         }
         // The confirm modal's `n`/`Esc`: dismiss it, nothing reaches the wire.
@@ -1529,20 +1622,15 @@ fn dispatch_top_control(
                 // reaches the wire and nothing to repaint.
                 false
             } else {
-                // A group op fans out to N per-service commands; write each and fold each
-                // optimistic edge. A broken write on *any* of them is a *lost connection*
-                // (the daemon went away), not a quit: signal `Lost` so the loop reconnects
-                // rather than exiting.
-                for (command, edge) in commands {
-                    if writer(&Frame::Command(command)).is_err() {
-                        return Dispatched {
-                            step: Step::Lost,
-                            redraw: false,
-                        };
-                    }
-                    if let Some(edge) = edge {
-                        model.apply(edge, now);
-                    }
+                // A group op fans out to N per-service commands; write each, fold each
+                // optimistic edge, and ack in the footer when none moved a badge. A broken
+                // write on *any* of them is a *lost connection* (the daemon went away), not a
+                // quit: signal `Lost` so the loop reconnects rather than exiting.
+                if dispatch_commands(control, commands, model, &mut *writer, now).is_err() {
+                    return Dispatched {
+                        step: Step::Lost,
+                        redraw: false,
+                    };
                 }
                 true
             }
@@ -2914,13 +3002,65 @@ mod tests {
             assert_eq!(event_repaint(&event), Repaint::Now, "{event:?} is an edge");
         }
         // The next-fire re-anchor never reaches this function (`apply_frame` matches it
-        // first), but it classifies the same way its own arm does — no split verdict.
+        // first), but it classifies the same way its own arm does — no split verdict, on
+        // **both** polarities (they share `next_fire_repaint`).
         assert_eq!(
             event_repaint(&Event::ServiceNextFire {
                 service: svc(),
                 next_ms: Some(59_000),
             }),
             Repaint::Coalesced
+        );
+        assert_eq!(
+            event_repaint(&Event::ServiceNextFire {
+                service: svc(),
+                next_ms: None,
+            }),
+            Repaint::Now
+        );
+    }
+
+    #[test]
+    fn a_clearing_next_fire_paints_the_overview_now() {
+        // The woken poll loop blanks the countdown before it polls, and that clear is the
+        // visible half of an operator `[t]` on a poller — so `apply_frame` must call it `Now`,
+        // not hold it to the 1 Hz heartbeat the way it holds a live re-anchor. Asserted on
+        // both polarities over the same seeded card, then carried through `should_draw` with
+        // the overview focused (not the run view, no log pane, no keypress, no heartbeat) —
+        // the exact combination that produced the ≈1 s the card was filed for.
+        let mut model = model_with(vec![card("デプロイ", Badge::Idle)]);
+        let sink_for =
+            |_: &str| -> Arc<dyn LogSink> { unreachable!("a next-fire frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut fold = |next_ms| {
+            apply_frame(
+                Frame::Event(Event::ServiceNextFire {
+                    service: "デプロイ".into(),
+                    next_ms,
+                }),
+                &mut model,
+                &sink_for,
+                &mut sinks,
+            )
+        };
+
+        assert_eq!(
+            fold(Some(22_000)),
+            Repaint::Coalesced,
+            "a live re-anchor is the per-beat stamp the coalescing throttles"
+        );
+        assert!(
+            !should_draw(false, Repaint::Coalesced, false, false, false),
+            "…so the overview leaves it to the heartbeat"
+        );
+        assert_eq!(
+            fold(None),
+            Repaint::Now,
+            "the clear is a state change the operator must see"
+        );
+        assert!(
+            should_draw(false, Repaint::Now, false, false, false),
+            "…so the blanked `Next` paints on the frame that cleared it"
         );
     }
 
@@ -5018,18 +5158,287 @@ mod tests {
     /// the wire — the fan-out confirm tests below each need "what did this keystroke write",
     /// several times over the same model.
     fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
+        dispatch_at(control, model, Instant::now()).1
+    }
+
+    /// [`dispatch_recording`] at a **bound** `now`, also handing back the loop outcome — the
+    /// ack tests read `model.flash_message(now)` at the very instant the keystroke was
+    /// handled, and one of them asserts the gated no-op repaints nothing.
+    fn dispatch_at(
+        control: Control,
+        model: &mut DashboardModel,
+        now: Instant,
+    ) -> (Dispatched, Vec<proto::Command>) {
         let mut recorded: Vec<proto::Command> = Vec::new();
-        {
+        let dispatched = {
             let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
                 Ok(control),
                 model,
                 &mut writer,
-                Instant::now(),
+                now,
                 &mut ViewState::default(),
+            )
+        };
+        (dispatched, recorded)
+    }
+
+    /// A selected single-row model over one card, for the ack tests. The name is a real
+    /// namespaced service with a wide-glyph leaf: the flash names it verbatim, so a
+    /// placeholder `a` would only re-encode the blind spot.
+    fn selected_row(badge: Badge) -> DashboardModel {
+        let mut model = model_with(vec![card("lunchbox::デプロイ", badge)]);
+        model.apply_intent(UiIntent::SelectFirst);
+        model
+    }
+
+    #[test]
+    fn firing_a_row_acks_in_the_footer_on_the_keystroke() {
+        // `[t]` folds no optimistic edge on purpose — a poller fire may claim nothing and
+        // start no run, so there is no honest badge to invent — which is why the board used to
+        // repaint byte-identically. The acknowledgement is the footer line, raised in the
+        // *same* dispatch that wrote the `Fire`, with the row itself untouched.
+        let mut model = selected_row(Badge::Idle);
+        model.stamp_next_fire("lunchbox::デプロイ", Some(Instant::now()));
+        let before = model.cards[0].clone();
+        let now = Instant::now();
+        let (dispatched, recorded) = dispatch_at(Control::FireSelected, &mut model, now);
+
+        assert_eq!(
+            recorded,
+            vec![Command::Fire {
+                service: "lunchbox::デプロイ".into()
+            }],
+            "the keypress reached the wire"
+        );
+        assert_eq!(
+            model.flash_message(now),
+            Some("Fired lunchbox::デプロイ"),
+            "…and acked itself in the frame that handled it"
+        );
+        assert!(dispatched.redraw, "the ack is something to paint");
+        assert_eq!(
+            model.cards[0].badge,
+            Badge::Idle,
+            "no badge the daemon may never confirm"
+        );
+        assert_eq!(
+            model.cards[0].next_fire_at, before.next_fire_at,
+            "and no countdown moved locally — the daemon's clear owns that"
+        );
+    }
+
+    #[test]
+    fn restarting_acks_only_when_no_badge_moved() {
+        // `[r]` on a terminal card re-arms with no local edge and waits on `ServiceArmed`,
+        // which the supervisor emits only after `init` returns — so it acks in the footer. On a
+        // *running* card the same key folds `Stopping`, and the badge is the acknowledgement:
+        // a flash there would displace a footer already telling the truth.
+        for badge in [Badge::Stopped, Badge::Crashed] {
+            let mut model = selected_row(badge);
+            let now = Instant::now();
+            let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
+            assert_eq!(
+                recorded,
+                vec![Command::Restart {
+                    service: "lunchbox::デプロイ".into()
+                }],
+                "{badge:?}: the re-arm reached the wire"
+            );
+            assert_eq!(
+                model.flash_message(now),
+                Some("Restarting lunchbox::デプロイ"),
+                "{badge:?}: no edge folded, so the footer acks"
+            );
+            assert_eq!(model.cards[0].badge, badge, "{badge:?}: the badge held");
+        }
+
+        let mut model = selected_row(Badge::Idle);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
+        assert_eq!(
+            recorded.len(),
+            1,
+            "a running card restarts through the stop"
+        );
+        assert_eq!(
+            model.cards[0].badge,
+            Badge::Stopping,
+            "the optimistic edge folded"
+        );
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "…and that badge is the acknowledgement"
+        );
+    }
+
+    #[test]
+    fn a_group_fire_acks_the_dispatched_count_not_the_selected_one() {
+        // A group `[t]` reaches the wire only through the confirm modal's `y`, which
+        // re-gates — so the ack must count what was *dispatched*. Four selected, three
+        // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
+        // `Busy` while the modal is up: only the post-gate count can produce "Fired 2".
+        let mut model = grouped_model(vec![
+            card("lunchbox::デプロイ", Badge::Idle),
+            card("lunchbox::reindex", Badge::Idle),
+            card("lunchbox::trello", Badge::Idle),
+            card("lunchbox::warm", Badge::Starting),
+        ]);
+        let recorded = dispatch_recording(Control::FireSelected, &mut model);
+        assert!(recorded.is_empty(), "the first t writes nothing");
+        let pending = model.pending_confirm().expect("the fire modal is up");
+        assert_eq!(pending.targets.len(), 3, "the Starting member is skipped");
+
+        // A fire starts on one of the listed members while the operator reads the modal.
+        model.apply(
+            ServiceEvent::FireStarted {
+                service: "lunchbox::trello".into(),
+            },
+            Instant::now(),
+        );
+
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
+        assert_eq!(
+            recorded,
+            vec![
+                Command::Fire {
+                    service: "lunchbox::デプロイ".into()
+                },
+                Command::Fire {
+                    service: "lunchbox::reindex".into()
+                },
+            ],
+            "the busy member fell out of the re-gate"
+        );
+        assert_eq!(
+            model.flash_message(now),
+            Some("Fired 2 services"),
+            "selected 4, displayed 3, dispatched 2"
+        );
+    }
+
+    #[test]
+    fn a_group_restart_acks_when_every_member_lacks_an_edge() {
+        // A group of terminal members folds no edge anywhere, so the
+        // footer is the only acknowledgement and it counts the dispatched set. Mix one running
+        // member in and rows start flipping to `Stopping` — the flash stands down.
+        let mut all_terminal = grouped_model(vec![
+            card("lunchbox::デプロイ", Badge::Stopped),
+            card("lunchbox::reindex", Badge::Crashed),
+            card("lunchbox::trello", Badge::Stopped),
+        ]);
+        dispatch_recording(Control::RestartSelected, &mut all_terminal);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut all_terminal, now);
+        assert_eq!(recorded.len(), 3, "every member re-armed");
+        assert_eq!(
+            all_terminal.flash_message(now),
+            Some("Restarting 3 services")
+        );
+
+        let mut mixed = grouped_model(vec![
+            card("lunchbox::デプロイ", Badge::Stopped),
+            card("lunchbox::reindex", Badge::Crashed),
+            card("lunchbox::trello", Badge::Idle),
+        ]);
+        dispatch_recording(Control::RestartSelected, &mut mixed);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut mixed, now);
+        assert_eq!(recorded.len(), 3, "all three restart");
+        assert_eq!(
+            mixed
+                .cards
+                .iter()
+                .filter(|c| matches!(c.badge, Badge::Stopping))
+                .count(),
+            1,
+            "the running member's row flipped"
+        );
+        assert_eq!(
+            mixed.flash_message(now),
+            None,
+            "a moved badge already says the key landed"
+        );
+    }
+
+    #[test]
+    fn an_ack_less_dispatch_flashes_nothing() {
+        //
+        // (a) A gated no-op: `[t]` on a `Starting` row resolves to no command at all — nothing
+        // reaches the wire, nothing repaints, and there is nothing to acknowledge.
+        let mut model = selected_row(Badge::Starting);
+        let now = Instant::now();
+        let (dispatched, recorded) = dispatch_at(Control::FireSelected, &mut model, now);
+        assert!(recorded.is_empty(), "a Starting card cannot fire");
+        assert!(!dispatched.redraw, "a gated no-op paints nothing");
+        assert_eq!(model.flash_message(now), None);
+
+        // (b) Every operator verb refused while the daemon drains: the batch is empty before
+        // it reaches the ack rule, so a refusal never reads as an acknowledgement.
+        let mut draining = selected_row(Badge::Idle);
+        draining.begin_quitting(Instant::now());
+        for control in [
+            Control::FireSelected,
+            Control::RestartSelected,
+            Control::Reload,
+        ] {
+            let now = Instant::now();
+            let (_, recorded) = dispatch_at(control.clone(), &mut draining, now);
+            assert!(recorded.is_empty(), "{control:?} is refused while draining");
+            assert_eq!(
+                draining.flash_message(now),
+                None,
+                "{control:?}: a refusal acks nothing"
             );
         }
-        recorded
+
+        // (c) `Ctrl+R` on a live model does reach the wire — and still flashes nothing: the
+        // daemon's `Meta::Reloaded` owns that footer line, and a local ack would be overwritten
+        // by (or, worse, mistaken for) the real reload summary.
+        let mut live = selected_row(Badge::Idle);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::Reload, &mut live, now);
+        assert_eq!(recorded, vec![Command::Reload]);
+        assert_eq!(
+            live.flash_message(now),
+            None,
+            "Meta::Reloaded still owns the reload line"
+        );
+    }
+
+    #[test]
+    fn a_lost_write_on_a_fire_flashes_nothing() {
+        // The ack is posted only after every write landed, so a fan-out that died
+        // mid-write leaves no "Fired 3 services" on screen for a session that just ended.
+        let mut model = grouped_model(vec![
+            card("lunchbox::デプロイ", Badge::Idle),
+            card("lunchbox::reindex", Badge::Idle),
+        ]);
+        dispatch_recording(Control::FireSelected, &mut model);
+        assert!(model.is_confirming(), "the fire modal is up before y");
+
+        let now = Instant::now();
+        let mut broken = |_: &Frame| -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "daemon went away",
+            ))
+        };
+        let dispatched = dispatch_top_control(
+            Ok(Control::ConfirmAccepted),
+            &mut model,
+            &mut broken,
+            now,
+            &mut ViewState::default(),
+        );
+        assert_eq!(dispatched.step, Step::Lost, "a broken write is a lost link");
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "a broken pipe is not an acknowledgement"
+        );
     }
 
     #[test]
@@ -5313,18 +5722,6 @@ mod tests {
                 !row.is_confirming(),
                 "{control:?}: a service row opens no modal"
             );
-        }
-    }
-
-    /// The service a per-service operator command names, for asserting "what reached the
-    /// wire" without spelling out each `Command` variant.
-    fn command_service(command: &proto::Command) -> Option<&str> {
-        match command {
-            Command::Start { service }
-            | Command::Stop { service }
-            | Command::Fire { service }
-            | Command::Restart { service } => Some(service.as_str()),
-            _ => None,
         }
     }
 

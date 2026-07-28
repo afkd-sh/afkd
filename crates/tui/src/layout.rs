@@ -6278,29 +6278,40 @@ mod tests {
 
     #[test]
     fn flash_replaces_then_reverts_to_the_exact_footer() {
-        let mut m = model();
-        let t0 = m.started;
-        // The baseline is the *same* model with no flash set, read at the expiry instant —
-        // the selected card's state segment carries a live elapsed, so the contextual footer
-        // legitimately ticks across the window. What must hold is that expiry leaves nothing
-        // of the flash behind, not that the clock stood still.
-        let unflashed = m.clone();
-        m.flash("Config unchanged", t0);
-        // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
-        assert_eq!(view(&m, t0).footer_text(), "Config unchanged");
-        assert_eq!(
-            view(
-                &m,
-                t0 + crate::model::FLASH_TIMEOUT - Duration::from_secs(1)
-            )
-            .footer_text(),
-            "Config unchanged"
-        );
-        assert_eq!(
-            view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
-            view(&unflashed, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
-            "expiry reverts to the exact contextual footer of an unflashed model"
-        );
+        // Run over every kind of message that reaches this channel: the daemon's reload
+        // summary, and the client's operator ack for the two keys that fold no optimistic
+        // edge (`afkd top`'s `ack_flash` — `[t]`/`[r]`), including a wide-glyph namespaced
+        // service name and the plural fan-out form.
+        for message in [
+            "Config unchanged",
+            "Fired lunchbox::デプロイ",
+            "Restarting lunchbox::デプロイ",
+            "Fired 3 services",
+        ] {
+            let mut m = model();
+            let t0 = m.started;
+            // The baseline is the *same* model with no flash set, read at the expiry instant —
+            // the selected card's state segment carries a live elapsed, so the contextual footer
+            // legitimately ticks across the window. What must hold is that expiry leaves nothing
+            // of the flash behind, not that the clock stood still.
+            let unflashed = m.clone();
+            m.flash(message, t0);
+            // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
+            assert_eq!(view(&m, t0).footer_text(), message);
+            assert_eq!(
+                view(
+                    &m,
+                    t0 + crate::model::FLASH_TIMEOUT - Duration::from_secs(1)
+                )
+                .footer_text(),
+                message
+            );
+            assert_eq!(
+                view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
+                view(&unflashed, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
+                "{message}: expiry reverts to the exact contextual footer of an unflashed model"
+            );
+        }
     }
 
     #[test]
