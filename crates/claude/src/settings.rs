@@ -46,13 +46,22 @@ pub(crate) const KNOWN_MODELS: &[&str] = &[
     "claude-haiku-4-5",
 ];
 
-/// The permission modes the `claude` CLI accepts (`--permission-mode`).
-pub(crate) const PERMISSION_MODES: [&str; 6] = [
+/// The permission modes the `claude` CLI accepts (`--permission-mode`, verified
+/// v2.1.220).
+///
+/// `default` is **deliberate**, not a leftover: 2.1.220 renamed that choice to
+/// `manual` and dropped `default` from the advertised list, but still accepts it as
+/// an undocumented alias for the same posture (both report `permissionMode =
+/// default` at `system/init`). Keeping the older spelling costs nothing and keeps
+/// every conf already on disk loading — do not tidy it away. afkd never rewrites one
+/// into the other; the value forwards verbatim (see [`crate::args::build_args`]).
+pub(crate) const PERMISSION_MODES: [&str; 7] = [
     "acceptEdits",
     "auto",
     "bypassPermissions",
     "default",
     "dontAsk",
+    "manual",
     "plan",
 ];
 
@@ -270,6 +279,22 @@ mod tests {
         assert_eq!(cfg.effort.as_deref(), Some("high"));
         assert_eq!(cfg.permission_mode.as_deref(), Some("acceptEdits"));
         assert!(warnings.is_empty(), "a recognized model is silent");
+    }
+
+    #[test]
+    fn manual_and_default_permission_modes_both_load_verbatim() {
+        // claude 2.1.220 renamed the `default` choice to `manual` and kept `default`
+        // as an undocumented alias, so both spellings must load — and each must read
+        // back as itself: afkd forwards the string, it does not canonicalize one into
+        // the other (the CLI is the judge of what the string means).
+        for mode in ["manual", "default"] {
+            let agent = agent_with(vec![scalar("permission_mode", mode)]);
+            let (cfg, warnings) = validate(&agent).unwrap_or_else(|err| {
+                panic!("`permission_mode {mode}` must load: {}", err.problem)
+            });
+            assert_eq!(cfg.permission_mode.as_deref(), Some(mode));
+            assert!(warnings.is_empty(), "`{mode}` is silent, not deprecated");
+        }
     }
 
     #[test]

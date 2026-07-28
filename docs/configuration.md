@@ -1166,7 +1166,7 @@ agent reviewer {
 |--------------------|----------------------------------------------------------------------|
 | `model`            | free scalar (no enum), e.g. `opus`, `sonnet`                          |
 | `effort`           | one of `low`, `medium`, `high`, `xhigh`, `max`                       |
-| `permission_mode`  | one of `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan` |
+| `permission_mode`  | one of `acceptEdits`, `auto`, `bypassPermissions`, `dontAsk`, `manual`, `plan`; `default` is the pre-2.1.220 spelling of `manual` and still loads |
 | `tools`            | the tool universe the agent loads (`--tools`)                        |
 | `allowed_tools`    | permission rules that enable a tool (`--allowed-tools`)              |
 | `disallowed_tools` | permission rules that block a tool (`--disallowed-tools`)            |

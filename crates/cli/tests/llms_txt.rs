@@ -346,6 +346,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     // capitals and never match the token regex.
     "auto",
     "default",
+    "manual",
     "plan", // `model` values (`crates/claude/src/settings.rs` `KNOWN_MODELS`).
     "opus",
     "sonnet",

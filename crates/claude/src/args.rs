@@ -211,6 +211,23 @@ mod tests {
     }
 
     #[test]
+    fn forwards_either_permission_mode_spelling_verbatim() {
+        // `manual` (claude 2.1.220) and `default` (its pre-rename spelling, still an
+        // accepted alias) are both passed through untouched: whichever string cleared
+        // `settings::PERMISSION_MODES` is the string that reaches argv, immediately
+        // after the flag. Located by index rather than compared as a whole vector —
+        // the flag order is `maps_validated_flags_with_prompt_last`'s to own.
+        for mode in ["manual", "default"] {
+            let args = build_args(&cfg(None, None, Some(mode)), "go", &[], None, None);
+            let flag_at = args
+                .iter()
+                .position(|a| a == "--permission-mode")
+                .unwrap_or_else(|| panic!("`{mode}`: --permission-mode emitted"));
+            assert_eq!(args[flag_at + 1], mode);
+        }
+    }
+
+    #[test]
     fn separates_prompt_from_variadic_add_dir() {
         // The variadic `--add-dir <directories...>` must not swallow the prompt:
         // a `--` has to sit immediately before the prompt, which stays last.

@@ -1280,7 +1280,7 @@ it. The only worker kind is `claude`.
 |---------------------|------------------------------------------------------------------|
 | `model`             | free scalar, e.g. `opus`, `sonnet`, `haiku`, `opusplan`; an unknown one warns but is forwarded |
 | `effort`            | one of `low`, `medium`, `high`, `xhigh`, `max`                    |
-| `permission_mode`   | one of `acceptEdits`, `auto`, `bypassPermissions`, `default`, `dontAsk`, `plan` |
+| `permission_mode`   | one of `acceptEdits`, `auto`, `bypassPermissions`, `dontAsk`, `manual`, `plan`; `default` is the pre-2.1.220 spelling of `manual` and still loads |
 | `tools`             | the tool universe the agent loads at all                          |
 | `allowed_tools`     | permission rules that enable a tool                               |
 | `disallowed_tools`  | permission rules that block a tool                                |
