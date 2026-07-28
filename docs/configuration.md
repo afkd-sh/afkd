@@ -1473,7 +1473,7 @@ is an error. The full table, with the stock chord each action ships with:
 | `overview` | `group_expand` | `l right` | expand it |
 | `overview` | `group_collapse_all` | `H` | collapse every group |
 | `overview` | `group_expand_all` | `L` | expand every group |
-| `overview` | `flat` | `f` | toggle between the grouped and flat (no group headers) list |
+| `overview` | `view` | `v` | switch to the grouped tree, or back to the flat (no group headers) list |
 | `overview` | `up` / `down` | `k up` / `j down` | move the cursor |
 | `overview` | `first` / `last` | `g` / `G` | jump to the first / last row |
 | `overview` | `filter` | `"/"` | start filtering the list |

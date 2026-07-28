@@ -120,24 +120,25 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
     }
 }
 
-/// Attach `afkd top` and expand the leading namespace group header so its member rows
-/// render. Groups default **collapsed** (ADR-0066) and boot selects the header, so the
-/// client opens on a `⊞ 📦 grp` header with its members hidden — most render/control
-/// cases need the members visible. Waiting for the collapsed chevron confirms the attach
-/// rendered, then `l` (GroupExpand) on the boot-selected header opens it. A case that drives
-/// a per-service key (`o`/`i`/`t`, or a footer that names the selected service) follows
-/// with `j` to step off the header onto the first member (`o` drills into the run tree).
-fn attach_and_expand(dir: &std::path::Path) -> CapturedTui {
+/// Attach `afkd top` and wait for the painted board. The overview boots **flat** (ADR-0066
+/// amendment), so every service is already a top-level, fully-qualified row and the boot cursor
+/// is on the first one — there is no header to expand and **no key is sent**. A case that needs
+/// the grouped tree sends `v` itself (which enters *expanded*, since `seed` seeds every group
+/// path); one that needs a *collapsed* chevron sends `v` then `H`.
+///
+/// The wait is two signals, not one: the `Service` column header proves the list painted, and the
+/// footer's `▸ <icon> <name> · ` prefix — which the contextual footer emits only on a selected
+/// **service** row (a group header's arm leads with `⊞ 📦 name`, and the no-selection arm has no
+/// prefix at all) — proves a row exists *and* is selected. That is the guarantee the retired
+/// chevron wait gave for free, so a caller's prologue keys can never race an unpainted model. The
+/// prefix is the *leading* glued hint, so it survives footer truncation on the pinned grid.
+fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
-    // Either chevron proves the attach rendered: a *second* client on a daemon an earlier one
-    // already folded attaches with that fold restored (ADR-0066 amendment), so the header may
-    // already read `⊟`. `l` is GroupExpand, not a toggle, so it expands either way.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
-        "the group header never rendered on attach; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Service") && s.contains('▸')),
+        "the board never painted a selected service row on attach; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"l");
     tui
 }
 
@@ -165,7 +166,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // Attach + snapshot seed + the arm event fold: the service renders `Idle` under its
     // (now-expanded) group header.
     assert!(
@@ -250,8 +251,8 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    tui.send(b"j"); // step off the group header onto the service row
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
         "the parked svc row never rendered Stopped; last screen:\n{}",
@@ -329,8 +330,8 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    tui.send(b"j"); // step off the group header onto the service row
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
         "the parked svc row never rendered Stopped; last screen:\n{}",
@@ -404,7 +405,7 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the client never rendered the svc row as Idle; last screen:\n{}",
@@ -464,7 +465,7 @@ fn top_footer_and_help_show_the_rebound_key() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // The contextual footer for the selected `Idle` service names the *bound* stop key.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("d stop")),
@@ -554,7 +555,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // Whether the svc row (Idle) currently shows the given bare sub-5 s countdown token in its
     // `Next` cell (no poller `~` — this is a scheduler). `Next` is the **rightmost** column, so
     // the Idle row's line ends with the bare token; matching `ends_with` (not a screen-wide
@@ -628,7 +629,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // The `Next` cell is the rightmost column, so the Idle row's trimmed line *ends with* the
     // countdown token. The column gutter is 3 cells (COLUMN_SPACING) while the two-unit token's
     // own separator is a single space, so the last run of 2+ blanks bounds the cell — that is
@@ -656,10 +657,9 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
     );
     let listed = next_cell(&tui.screen()).expect("the Idle svc row carries a Next cell");
 
-    // The same card's info view (`j` steps off the group header onto the member, `i` opens it):
-    // its `Next run` row reads `HH:MM (in <countdown>)` through the one shared formatter, so it
-    // must carry a token of the same two-unit shape.
-    tui.send(b"j");
+    // The same card's info view (`i` on the boot-selected service): its `Next run` row reads
+    // `HH:MM (in <countdown>)` through the one shared formatter, so it must carry a token of the
+    // same two-unit shape.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Next run")
@@ -716,15 +716,14 @@ fn top_split_shows_header_tree_and_log_and_tab_switches_focus() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // Attach + seed: the service renders (Idle between the fast fires, or Busy mid-fire).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member, then open the combined run view (`o`).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `o` opens the combined run view for it.
     tui.send(b"o");
     // The split shows the header (the `svc` row), a tree node label, and a streamed log line
     // (`FAILOUT`, the output) all at once — the tree pane top, the log pane bottom. The
@@ -795,14 +794,13 @@ fn top_zoom_maximizes_the_focused_pane_and_toggles_back() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member, then open the combined run view (`o`).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `o` opens the combined run view for it.
     tui.send(b"o");
     // (1) split: both panes + the log line show, and the footer advertises `z zoom` — no pane
     // is maximized yet.
@@ -899,14 +897,13 @@ fn top_scope_follows_the_tree_cursor_across_nodes() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step onto the svc member and open the combined run view (`o`, tree pane focused).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment): `o` opens the combined run view (tree pane focused).
     tui.send(b"o");
     // Unscoped: the log pane shows the WHOLE service — both leaves' output — and titles `Log ·
     // all`. This also proves both leaves have fired (A closed, B echoed then wedged).
@@ -1008,19 +1005,14 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
 
     // A short PTY (14 rows) so the body cannot hold the ~15 leaves → the tree overflows.
     let tui = spawn_captured_sized(dir.path(), &["top"], &[], 100, 14);
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains('⊞')),
-        "the collapsed group header never rendered on attach; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"l");
+    // The board boots flat (ADR-0066 amendment): the service is a top-level qualified row and the
+    // boot cursor is already on it, so no header has to be opened or stepped off.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member, then open its run-tree view (`o`).
-    tui.send(b"j");
+    // Open the selected service's run-tree view (`o`).
     tui.send(b"o");
     // A fire's trace crosses the wire; the tree pane, taller than its half of the body, paints
     // the `░`/`█` scrollbar gutter (the thumb `█` is always present when a scrollbar shows).
@@ -1081,7 +1073,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_fire() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // On attach — before any fire has faulted — the default-icon svc row wears the clean 🔹.
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -1164,7 +1156,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
             .map(std::string::ToString::to_string)
     };
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // Both default-icon services arm and park: two 🔹 rows, indistinguishable — which is exactly
     // the state the stop has to break.
     assert!(
@@ -1175,9 +1167,9 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
         tui.screen()
     );
 
-    // Step off the group header onto the first member, so `x` is a *service* stop (a stop on the
-    // header would fan out to both rows and confirm through a modal) and the sibling stays armed.
-    tui.send(b"j");
+    // The flat boot cursor is already on the first service (ADR-0066 amendment), so `x` is a
+    // *service* stop — no header to step off, and none to fan out over — and the sibling stays
+    // armed.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("▸ 🔹 grp::svc")),
         "the cursor never landed on the svc row; last screen:\n{}",
@@ -1262,7 +1254,7 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // Parked and clean on attach: a `none` service never self-fires, so the default-icon svc row
     // renders the small 🔹 and settles `Idle`.
     assert!(
@@ -1280,7 +1272,6 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     // anchor once, then emits nothing — so the freeze holds: the `Last Activity` age blanks
     // (NOT a climbing `… ago`), because an executing command is not dead air, while the badge
     // keeps ticking `Busy Ns`.
-    tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("svc")
@@ -1360,7 +1351,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // The Last Activity header renders, and the never-fired `none` svc settles `Idle`.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Last Activity")
@@ -1386,7 +1377,6 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     // Force-fire it (`t` on the selected member): the `run` echoes a line from inside the fire,
     // so both the daemon's sinks and the client's folds stamp the anchor — the cell fills with
     // the freshest possible reading, `now`.
-    tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, shows_an_age),
@@ -1471,7 +1461,7 @@ fn top_last_activity_survives_a_daemon_restart() {
         wait_for(&socket_path(dir.path()), BUDGET),
         "the first daemon never bound its control socket"
     );
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -1479,7 +1469,6 @@ fn top_last_activity_survives_a_daemon_restart() {
         "the svc row never settled Idle under the first daemon; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -1512,7 +1501,7 @@ fn top_last_activity_survives_a_daemon_restart() {
         wait_for(&socket_path(dir.path()), BUDGET),
         "the restarted daemon never bound its control socket"
     );
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -1579,13 +1568,12 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
 
     // A first client force-fires the `none` service once, then detaches — the run completes
     // and its trace.jsonl + run.log land on disk, with no client left watching.
-    let firing = attach_and_expand(dir.path());
+    let firing = attach_and_wait_for_board(dir.path());
     assert!(
         firing.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         firing.screen()
     );
-    firing.send(b"j");
     firing.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
     // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
@@ -1636,13 +1624,12 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
 
     // A fresh client attaches **cold** — it never saw the fire live. Its run tree seeds from
     // the persisted trace.jsonl: `o` renders the `echo COLD''OUT` leaf.
-    let cold = attach_and_expand(dir.path());
+    let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("svc")),
         "the cold client never rendered the svc row; last screen:\n{}",
         cold.screen()
     );
-    cold.send(b"j");
     cold.send(b"o");
     // The combined run view (ADR-0071) seeds BOTH panes from disk at once: the **tree** pane
     // from the persisted `trace.jsonl` (the `echo COLD''OUT` leaf *label*) and the **log** pane
@@ -1721,13 +1708,12 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
 
     // A first client force-fires the `none` service once — a *fire* run (a cmd node, id 2) in
     // a **separate** run dir — then detaches. Both runs are now history, no client watching.
-    let firing = attach_and_expand(dir.path());
+    let firing = attach_and_wait_for_board(dir.path());
     assert!(
         firing.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         firing.screen()
     );
-    firing.send(b"j");
     firing.send(b"t");
     wait_disk("\"kind\":\"cmd\"");
     firing.send(b"q");
@@ -1741,13 +1727,12 @@ fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     // with `o`, the multi-run backfill has unioned the init and fire run dirs, so the tree
     // shows **both** the init guard (which the latest-dir-only backfill dropped) and the fire
     // cmd leaf.
-    let cold = attach_and_expand(dir.path());
+    let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("svc")),
         "the cold client never rendered the svc row; last screen:\n{}",
         cold.screen()
     );
-    cold.send(b"j");
     cold.send(b"o");
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("Tab switch")
@@ -1820,8 +1805,7 @@ fn wedged_busy_daemon_with(
     // A throwaway client force-fires the `none` service, then detaches once it is genuinely
     // wedged — the `echo PRE''MARK` node has closed and the `cat wedge.fifo` node is on disk
     // (so the cold client below has a real in-progress tree to backfill).
-    let firing = attach_and_expand(dir.path());
-    firing.send(b"j");
+    let firing = attach_and_wait_for_board(dir.path());
     assert!(
         firing.wait_until(BUDGET, |s| s.contains("busy")
             && s.contains("Idle")
@@ -1899,13 +1883,12 @@ fn top_busy_reattach_backfills_the_in_progress_tree() {
     // tree-only `o log` footer is the discriminator), the on-attach backfill has folded the
     // in-progress `trace.jsonl`, so both the closed PRE-attach `echo PRE''MARK` leaf and the
     // still-open `cat wedge.fifo` leaf render — the tree is NOT empty.
-    let cold = attach_and_expand(dir.path());
+    let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("busy")),
         "the cold client never rendered the busy row; last screen:\n{}",
         cold.screen()
     );
-    cold.send(b"j");
     cold.send(b"o");
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("Tab switch")
@@ -1934,13 +1917,12 @@ fn top_busy_reattach_backfills_the_in_progress_tree() {
 fn top_busy_reattach_backfills_the_in_progress_log() {
     let (dir, fifo, daemon) = wedged_busy_daemon();
 
-    let cold = attach_and_expand(dir.path());
+    let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("busy")),
         "the cold client never rendered the busy row; last screen:\n{}",
         cold.screen()
     );
-    cold.send(b"j");
     cold.send(b"o");
     // The split run view's log pane holds the pre-attach output line, stamped and `[busy]`-tagged
     // as the persisted transcript wrote it.
@@ -2011,18 +1993,13 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
 
     let client_home = tcp_client_home();
     let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
-    assert!(
-        remote.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
-        "the remote client never attached over TCP; last screen:\n{}",
-        remote.screen()
-    );
-    remote.send(b"l");
+    // The board boots flat (ADR-0066 amendment): the service is a top-level qualified row with the
+    // boot cursor on it, so `o` drills in with no header to open or step off.
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("busy")),
         "the remote client never rendered the busy row; last screen:\n{}",
         remote.screen()
     );
-    remote.send(b"j");
     remote.send(b"o");
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("Tab switch")
@@ -2085,23 +2062,17 @@ fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
         "the daemon never bound its TCP endpoint"
     );
 
-    // The primer: expand the group (`l`), step onto `busy` (`j`), open its inline peek
-    // (`Space`), and wait until the peek shows the wedged `cat wedge` node — proving the peek
-    // is genuinely populated before it detaches. `q` pushes the fold+peek to the daemon.
+    // The primer: open the boot-selected service's inline peek (`Space`) and wait until the peek
+    // shows the wedged `cat wedge` node — proving the peek is genuinely populated before it
+    // detaches. The board boots flat (ADR-0066 amendment), so `busy` is already the selected
+    // top-level row: no `l`, no `j`. `q` pushes the peek to the daemon.
     let client_home = tcp_client_home();
     let primer = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
     assert!(
-        primer.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
-        "the primer never attached over TCP; last screen:\n{}",
-        primer.screen()
-    );
-    primer.send(b"l");
-    assert!(
         primer.wait_until(BUDGET, |s| s.contains("busy")),
-        "the primer never rendered the busy row under the expanded group; last screen:\n{}",
+        "the primer never rendered the busy row; last screen:\n{}",
         primer.screen()
     );
-    primer.send(b"j");
     primer.send(b" ");
     assert!(
         primer.wait_until(BUDGET, |s| s.contains("cat wedge")),
@@ -2169,7 +2140,7 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     let client_home = tcp_client_home();
     let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
     assert!(
-        remote.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
+        remote.wait_until(BUDGET, |s| s.contains("Service") && s.contains('▸')),
         "the remote client never attached over TCP; last screen:\n{}",
         remote.screen()
     );
@@ -2200,20 +2171,14 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     );
     assert!(
         remote.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
-            && s.contains('⊞')),
+            && s.contains("busy")),
         "the remote client never re-attached; last screen:\n{}",
         remote.screen()
     );
 
-    // The reseeded board is collapsed and its trees are empty — so the run's nodes appearing
-    // again is the reconnect's *served* backfill, not a leftover render.
-    remote.send(b"l");
-    assert!(
-        remote.wait_until(BUDGET, |s| s.contains("busy")),
-        "the reconnected client never rendered the busy row; last screen:\n{}",
-        remote.screen()
-    );
-    remote.send(b"j");
+    // The reseeded board's trees are empty — so the run's nodes appearing again is the
+    // reconnect's *served* backfill, not a leftover render. The reseed re-boots flat (ADR-0066
+    // amendment) with the cursor on the `busy` row, so `o` drills straight in.
     remote.send(b"o");
     assert!(
         remote.wait_until(BUDGET, |s| s.contains("Tab switch")
@@ -2237,13 +2202,12 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
 fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     let (dir, fifo, daemon) = wedged_busy_daemon();
 
-    let cold = attach_and_expand(dir.path());
+    let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("busy")),
         "the cold client never rendered the busy row; last screen:\n{}",
         cold.screen()
     );
-    cold.send(b"j");
     cold.send(b"o");
     // The backfilled tree shows the still-open `cat wedge.fifo` leaf as Running (its `⋯` ST
     // glyph), alongside the closed `echo PRE''MARK` leaf.
@@ -2321,15 +2285,14 @@ fn top_o_opens_the_run_view_tab_switches_focus_and_esc_backs_out() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the client never rendered the svc row; last screen:\n{}",
         tui.screen()
     );
-    // Step onto the svc member, then `o` — the combined run view opens tree-focused (both the
-    // `Tree` and `Log` panes on screen; the tree-nav footer `collapse/expand` is the discriminator).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `o` — the combined run view — opens tree-focused (both the `Tree` and
+    // `Log` panes on screen; the tree-nav footer `collapse/expand` is the discriminator).
     tui.send(b"o");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Tree")
@@ -2407,13 +2370,17 @@ fn top_group_key_fans_out_to_every_member() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Both members settle `Idle` under the (now-expanded) `grp` namespace group header.
+    let tui = attach_and_wait_for_board(dir.path());
+    // A group header only exists in the grouped tree, so flip out of the flat board this client
+    // boots on (ADR-0066 amendment); the boot seed opens `grp` for free, so both members are
+    // visible with no `L`.
+    tui.send(b"v");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha")
+        tui.wait_until(BUDGET, |s| s.contains("📦 grp")
+            && s.contains("alpha")
             && s.contains("beta")
             && s.matches("Idle").count() >= 2),
-        "the client never rendered both members Idle; last screen:\n{}",
+        "the client never rendered both members Idle under their header; last screen:\n{}",
         tui.screen()
     );
 
@@ -2477,16 +2444,16 @@ fn top_group_key_fans_out_to_every_member() {
     );
 }
 
-/// The flat-view toggle over the wire: `f` flips the overview between the grouped tree and a
-/// flat, header-free list of fully-qualified names, and back. The fixture is the ambiguity the
-/// flat view exists for — `lunchbox::refine` and `internal::refine` share the leaf `refine`, so
-/// the grouped board shows two rows a leaf-only spelling cannot tell apart — plus a bare
-/// un-namespaced service and a three-level nested one. Grouped, the members boot hidden under
-/// two collapsed headers; `f` renders all four services, qualified, with no header row and a
-/// footer that reads `f grouped`; `f` again restores exactly the collapsed board. `q` detaches
-/// cleanly and the daemon drains on SIGINT.
+/// The view toggle over the wire (ADR-0066 amendment): the overview **boots flat** — every
+/// service a top-level, fully-qualified row, no header — and `v` flips to the grouped tree and
+/// back. The fixture is the ambiguity the flat view exists for: `lunchbox::refine` and
+/// `internal::refine` share the leaf `refine`, so a leaf-only spelling could not tell them apart
+/// — plus a bare un-namespaced service and a nested one. The first `v` renders the tree with
+/// **every group expanded** (the boot seed, no `L` needed) and a footer that reads `v flat`; `v`
+/// again returns to the flat board with `v grouped`. `q` detaches cleanly and the daemon drains on
+/// SIGINT.
 #[test]
-fn top_f_toggles_the_flat_overview() {
+fn top_v_toggles_the_grouped_tree() {
     let dir = dir_with_config(
         r#"
         service lunchbox::refine {
@@ -2515,53 +2482,53 @@ fn top_f_toggles_the_flat_overview() {
     );
 
     let tui = spawn_captured(dir.path(), &["top"]);
-    // Grouped (the boot state, ADR-0066): two collapsed headers, every member hidden, and the
-    // bare `standalone` as a root peer row.
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("lunchbox")
-            && s.contains("internal")
-            && s.contains("standalone")
-            && !s.contains("refine")
-            && !s.contains("promo")),
-        "the client never rendered the collapsed grouped board; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("f flat")),
-        "the grouped footer never advertised `f flat`; last screen:\n{}",
-        tui.screen()
-    );
-
-    // `f` flattens: every service on its own row, fully qualified — the two `refine`s are now
-    // distinguishable — with no group header (no chevron) anywhere on screen.
-    tui.send(b"f");
+    // Frame one is the **flat** board: every service on its own row, fully qualified — the two
+    // `refine`s distinguishable — with the footer naming the tree as the destination.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("lunchbox::refine")
             && s.contains("lunchbox::promo")
             && s.contains("internal::refine")
             && s.contains("standalone")
-            && s.contains("f grouped")),
-        "`f` never rendered the flat, fully-qualified list; last screen:\n{}",
+            && s.contains("v grouped")),
+        "the client never booted on the flat, fully-qualified list; last screen:\n{}",
         tui.screen()
     );
-    let flat = tui.screen();
+    let boot = tui.screen();
     for chevron in ['⊟', '⊞'] {
         assert!(
-            !flat.contains(chevron),
-            "a group header survived the flatten; last screen:\n{flat}"
+            !boot.contains(chevron),
+            "the flat boot board paints no group header; last screen:\n{boot}"
         );
     }
 
-    // `f` again restores the grouped board exactly as it was — the collapse state was never
-    // touched, so both groups are folded again and their members hidden.
-    tui.send(b"f");
+    // `v` enters the grouped tree **expanded** — both headers open with their members under them,
+    // with no `L` — and the footer flips to name flat as the destination.
+    tui.send(b"v");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("lunchbox")
-            && s.contains("internal")
-            && !s.contains("refine")
-            && !s.contains("promo")
-            && s.contains("f flat")),
-        "`f` never restored the collapsed grouped board; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
+            && s.contains("⊟ 📦 internal")
+            && s.contains("refine")
+            && s.contains("promo")
+            && s.contains("standalone")
+            && s.contains("v flat")),
+        "`v` never rendered the expanded grouped tree; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !tui.screen().contains('⊞'),
+        "the first entry into grouped view opens every group; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `v` again returns to the flat board — byte-for-byte the one it booted on.
+    tui.send(b"v");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox::refine")
+            && s.contains("internal::refine")
+            && s.contains("v grouped")
+            && !s.contains('⊟')
+            && !s.contains('⊞')),
+        "`v` never restored the flat board; last screen:\n{}",
         tui.screen()
     );
 
@@ -2612,7 +2579,16 @@ fn top_l_and_h_bulk_fold_every_group() {
     );
 
     let tui = spawn_captured(dir.path(), &["top"]);
-    // Both groups boot collapsed (ADR-0066): the two headers render, every member hidden.
+    // The board boots flat (ADR-0066 amendment), where `H`/`L` are inert — there are no headers to
+    // fold. `v` enters the grouped tree, which the boot seed opens **expanded**, so `H` puts it in
+    // the two-collapsed-headers state this test drives `L` from.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("alpha::one")),
+        "the client never booted on the flat board; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"v");
+    tui.send(b"H");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("alpha")
             && s.contains("beta")
@@ -2702,10 +2678,10 @@ fn top_two_clients_concurrently_control_a_service() {
         "the daemon never bound its control socket"
     );
 
-    // Two independent client processes under the same HOME attach to the one daemon; each
-    // expands its own view of the (collapsed-by-default) group.
-    let a = attach_and_expand(dir.path());
-    let b = attach_and_expand(dir.path());
+    // Two independent client processes under the same HOME attach to the one daemon; each boots on
+    // the flat board (ADR-0066 amendment), where `grp::svc` is the selected top-level row.
+    let a = attach_and_wait_for_board(dir.path());
+    let b = attach_and_wait_for_board(dir.path());
     for (tui, who) in [(&a, "A"), (&b, "B")] {
         assert!(
             tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
@@ -2899,7 +2875,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("a") && s.contains("Idle")),
         "the client never rendered service `a` as Idle; last screen:\n{}",
@@ -3014,15 +2990,14 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
         "the client never rendered both services; last screen:\n{}",
         tui.screen()
     );
-    // Step off the header onto `victim` (the first member) so the footer names it after the
-    // reload orphans it — the selection persists across the reload fold.
-    tui.send(b"j");
+    // The flat boot cursor already sits on `victim` (the first row, ADR-0066 amendment), so the
+    // footer names it after the reload orphans it — the selection persists across the reload fold.
 
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped — and its row survives on the client.
@@ -3091,16 +3066,15 @@ fn top_stopping_an_orphan_drops_its_row() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Both members Idle under a `grp` header that counts them both.
+    let tui = attach_and_wait_for_board(dir.path());
+    // Both services Idle on the flat board it boots on, with the cursor already on `victim` — the
+    // row about to be orphaned (ADR-0066 amendment).
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim")
-            && s.contains("keep")
-            && s.contains("grp (2)")),
-        "the client never rendered the two-member group; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("grp::victim")
+            && s.contains("grp::keep")),
+        "the client never rendered both services; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j"); // step off the header onto `victim`, the row about to be orphaned
 
     // Orphan it: rewrite the config without `victim` and reload. It keeps running, so its row
     // survives with the 🪦 marker — the state this change starts from.
@@ -3124,14 +3098,21 @@ fn top_stopping_an_orphan_drops_its_row() {
     );
 
     // `x` on the orphan sends a wire `Stop`. The daemon settles it and, on that same stop edge,
-    // drops it: the row disappears — no reload, no reattach — and `grp` counts one member.
+    // drops it: the row disappears — no reload, no reattach — leaving only `keep`.
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| !s.contains("victim")
             && !s.contains('🪦')
-            && s.contains("grp (1)")
-            && s.contains("keep")),
+            && s.contains("grp::keep")),
         "stopping the orphan never dropped its row; last screen:\n{}",
+        tui.screen()
+    );
+    // …and the grouped tree agrees: the `grp` header now counts one member. `v` reads the same
+    // card set through the other view, so the drop is in the model, not in one render.
+    tui.send(b"v");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("grp (1)") && !s.contains("victim")),
+        "the grouped header never re-counted its members after the drop; last screen:\n{}",
         tui.screen()
     );
 
@@ -3181,14 +3162,14 @@ fn top_late_attach_snapshots_an_orphan() {
 
     // Warm client A: the sentinel. It attaches at the reload instant, so its `(orphan)` comes
     // from the live broadcast and confirms the reconcile actually orphaned `victim`.
-    let warm = attach_and_expand(dir.path());
+    let warm = attach_and_wait_for_board(dir.path());
     assert!(
         warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
         "the warm client never rendered both services; last screen:\n{}",
         warm.screen()
     );
-    // Select `victim` (the first member) so the footer names it once orphaned.
-    warm.send(b"j");
+    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once
+    // orphaned.
 
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped.
@@ -3222,7 +3203,7 @@ fn top_late_attach_snapshots_an_orphan() {
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received
     // the orphan broadcast, so its 🪦/`(orphan)` can only come from the snapshot's durable
     // bit. Without the fix `victim` snapshots unmarked and this fails (the exact regression).
-    let late = attach_and_expand(dir.path());
+    let late = attach_and_wait_for_board(dir.path());
     // Select `victim` so the footer names it from the snapshot's marker. It is the **second**
     // member now: the reload re-sorted the registry into config order (ADR-0066) and an orphan
     // — a name the config no longer holds, so with no config position — sorts after the
@@ -3264,14 +3245,14 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
         "the client never rendered both services; last screen:\n{}",
         tui.screen()
     );
-    // Select `victim` (the first member) so the footer names it once the reload marks it stale.
-    tui.send(b"j");
+    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once
+    // the reload marks it stale.
 
     // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
     // reload. `victim` is still running, so it is staged + marked stale, never restarted.
@@ -3369,14 +3350,14 @@ fn top_late_attach_snapshots_a_stale_service() {
 
     // Warm client A: the sentinel. Its `(stale)` comes from the live broadcast and confirms the
     // reconcile actually marked `victim` stale before A detaches.
-    let warm = attach_and_expand(dir.path());
+    let warm = attach_and_wait_for_board(dir.path());
     assert!(
         warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("keep")),
         "the warm client never rendered both services; last screen:\n{}",
         warm.screen()
     );
-    // Select `victim` so the footer names it once it goes stale.
-    warm.send(b"j");
+    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once it
+    // goes stale.
 
     // Rewrite `victim`'s run body only (a stale-only drift), then reload.
     std::fs::write(
@@ -3411,9 +3392,9 @@ fn top_late_attach_snapshots_a_stale_service() {
 
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received the
     // stale broadcast, so its 🕸️/`(stale)` can only come from the snapshot's durable bit.
-    let late = attach_and_expand(dir.path());
-    // Select `victim` so the footer names it from the snapshot's marker.
-    late.send(b"j");
+    let late = attach_and_wait_for_board(dir.path());
+    // The flat boot cursor already sits on `victim` (the first row), so the footer names it from
+    // the snapshot's marker.
     assert!(
         late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
         "a late attach never lit the stale marker from the snapshot; last screen:\n{}",
@@ -3455,7 +3436,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("keep") && s.contains("ghost")),
         "the client never rendered both services; last screen:\n{}",
@@ -3487,7 +3468,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     // after the reload seeds from the daemon's registry — which the prune emptied of `ghost`.
     // Without the retain this re-seeds the ghost row straight back (the exact regression a
     // live-event-only fix leaks).
-    let late = attach_and_expand(dir.path());
+    let late = attach_and_wait_for_board(dir.path());
     assert!(
         late.wait_until(BUDGET, |s| s.contains("keep") && !s.contains("ghost")),
         "a late attach re-seeded the pruned-away ghost row; last screen:\n{}",
@@ -3522,15 +3503,8 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
         wait_for(&socket_path(dir.path()), BUDGET),
         "the second daemon never re-bound the control socket"
     );
-    // A reconnect reseeds a fresh, fully-collapsed model (ADR-0066), so wait for the banner
-    // to clear, then re-expand the group before reading the member row.
-    assert!(
-        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
-            && s.contains('⊞')),
-        "the client never re-attached (the reconnecting banner never cleared); last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"l");
+    // A reconnect reseeds a fresh model, which re-boots the flat board (ADR-0066 amendment), so
+    // the service row is on screen the moment the banner clears.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("keep")
             && !s.contains("ghost")
@@ -3570,21 +3544,26 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // `alpha::svc` settles Idle beneath its (now-expanded) `alpha` namespace header — as a
-    // connector-indented `svc` leaf row, the header alone carrying the namespace.
+    let tui = attach_and_wait_for_board(dir.path());
+    // The leaf-only member spelling lives in the grouped tree, so flip out of the flat board
+    // (ADR-0066 amendment); the boot seed opens the `alpha` header for free.
+    tui.send(b"v");
+    // `g` parks the cursor on the header row: the contextual footer legitimately spells the
+    // *selected service*'s qualified name, so the whole-screen negatives below only mean "no row
+    // spells it" while the cursor is on a header.
+    tui.send(b"g");
+    // `alpha::svc` settles Idle beneath its `alpha` namespace header — as a connector-indented
+    // `svc` leaf row spelling only its leaf, the header alone carrying the namespace. Both halves
+    // are one wait: the flat board this client booted on satisfies neither, so a scrape mid-flip
+    // cannot pass either.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha")
+        tui.wait_until(BUDGET, |s| s.contains("📦 alpha")
             && s.contains("Idle")
+            && !s.contains("alpha::svc")
             && s.lines().any(
                 |l| l.contains("svc") && (l.contains("├─") || l.contains("└─"))
             )),
-        "the client never rendered `svc` Idle under the `alpha` group; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        !tui.screen().contains("alpha::svc"),
-        "the member row repeats its group's namespace; last screen:\n{}",
+        "the client never rendered `svc` Idle as a leaf under the `alpha` group; last screen:\n{}",
         tui.screen()
     );
 
@@ -3671,11 +3650,15 @@ fn top_bare_service_renders_at_the_top_level() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // `groomed` settles under its (now-expanded) `chores` header; `nightly` settles at the
-    // top level (a bare, un-namespaced row is always visible — it has no header to collapse).
+    let tui = attach_and_wait_for_board(dir.path());
+    // The header/top-level-peer geometry lives in the grouped tree, so flip out of the flat board
+    // (ADR-0066 amendment); the boot seed opens the `chores` header for free.
+    tui.send(b"v");
+    // `groomed` settles under its `chores` header; `nightly` settles at the top level (a bare,
+    // un-namespaced row is always visible — it has no header to collapse). The `📦` needle is what
+    // distinguishes the grouped board from the flat one this client booted on.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("chores")
+        tui.wait_until(BUDGET, |s| s.contains("📦 chores")
             && s.contains("groomed")
             && s.contains("nightly")
             && s.matches("Idle").count() >= 2),
@@ -3735,9 +3718,10 @@ fn top_bare_service_renders_at_the_top_level() {
         "the grouped `groomed` row lost its tree connector; line: {groomed_line:?}"
     );
 
-    // Select the top-level `nightly` row (the selection sits on the `chores` header; two `j`
-    // step down past `groomed` onto `nightly`) and `x` it. Only `nightly` settles `Stopped` —
-    // it is its own service target, not a group.
+    // Select the top-level `nightly` row and `x` it. Only `nightly` settles `Stopped` — it is its
+    // own service target, not a group. `g` re-seats the cursor on row 0 (the `chores` header,
+    // whatever the flat boot cursor left behind) and two `j` step down past `groomed`.
+    tui.send(b"g");
     tui.send(b"j");
     tui.send(b"j");
     tui.send(b"x");
@@ -3787,21 +3771,29 @@ fn top_renders_a_nested_namespace_tree() {
         "the daemon never bound its control socket"
     );
 
-    // Boot is fully collapsed: the root `a` header and the bare `loose` row, nothing else.
+    // The board boots flat (ADR-0066 amendment); `v` enters the grouped tree, which the boot seed
+    // opens **expanded**, so `H` folds it back to the fully-collapsed start this test walks out
+    // from: the root `a` header and the bare `loose` row, nothing else.
     let tui = spawn_captured(dir.path(), &["top"]);
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 a") && s.contains("loose")),
-        "the collapsed root header never rendered on attach; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("a::b::svc") && s.contains("loose")),
+        "the flat board never rendered on attach; last screen:\n{}",
         tui.screen()
     );
+    tui.send(b"v");
+    tui.send(b"H");
     assert!(
-        !tui.screen().contains("svc"),
-        "the member is visible under a collapsed root; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 a")
+            && s.contains("loose")
+            && !s.contains("svc")),
+        "the collapsed root header never rendered; last screen:\n{}",
         tui.screen()
     );
 
     // `l` on the root opens exactly one level: the `b` header appears, connector-indented and
-    // spelling only its leaf (never `a::b`), and its own member stays hidden.
+    // spelling only its leaf (never `a::b`), and its own member stays hidden. (`H` left the cursor
+    // where it was; `g` re-seats it on the root header.)
+    tui.send(b"g");
     tui.send(b"l");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 b")),
@@ -3900,9 +3892,11 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // `alpha` settles under its (now-expanded) `grp` namespace header (a connectored
-    // member).
+    let tui = attach_and_wait_for_board(dir.path());
+    // The header geometry lives in the grouped tree, so flip out of the flat board (ADR-0066
+    // amendment); the boot seed opens the `grp` header for free.
+    tui.send(b"v");
+    // `alpha` settles under its `grp` namespace header (a connectored member).
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -3977,7 +3971,7 @@ fn top_reload_added_service_lands_at_its_config_position() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("workshop") && s.contains("zeta")),
         "the client never rendered the boot config; last screen:\n{}",
@@ -4055,7 +4049,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("a") && s.contains("Idle")),
         "the client never rendered service `a` as Idle; last screen:\n{}",
@@ -4120,7 +4114,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
         "the first daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the client never rendered the svc row as Idle; last screen:\n{}",
@@ -4154,15 +4148,8 @@ fn top_survives_a_daemon_restart_and_resumes() {
     );
 
     // The client re-attaches and resumes: the overlay clears — reachable only via a fresh
-    // reconnect+reseed (the cleared overlay is what proves the resume). The reseed builds a
-    // fresh, fully-collapsed model (ADR-0066), so re-expand the group before reading the row.
-    assert!(
-        tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
-            && s.contains('⊞')),
-        "the client never re-attached (the reconnecting overlay never cleared); last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"l");
+    // reconnect+reseed (the cleared overlay is what proves the resume). The reseed re-boots the
+    // flat board (ADR-0066 amendment), so the service row is there with no key.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")
             && s.contains("Idle")
@@ -4555,7 +4542,7 @@ fn top_renders_both_service_rows() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
         "both service rows never rendered over the wire; last screen:\n{}",
@@ -4583,7 +4570,7 @@ fn top_start_key_starts_a_stopped_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
         "svc never rendered Stopped (autostart false seed); last screen:\n{}",
@@ -4622,7 +4609,7 @@ fn top_restart_key_restarts_a_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     let marker = dir.path().join("armed.marker");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")) && marker.exists(),
@@ -4666,11 +4653,9 @@ fn top_trigger_key_fires_a_none_service_once() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     let log = dir.path().join("fires.log");
-    // Step off the group header onto the svc member — `t trigger` is a per-service footer
-    // hint, inert on a group header.
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service `t trigger` footer hint is up with no navigation step.
 
     // The `none` service arms `Idle` and advertises `t trigger` (the selected member), but
     // fires nothing on its own: the log must not exist yet.
@@ -4743,15 +4728,19 @@ fn top_group_t_confirms_then_fires_every_member() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     let one = dir.path().join("svc_one.log");
     let two = dir.path().join("svc_two.log");
+    // A group header only exists in the grouped tree, so flip out of the flat board this client
+    // boots on (ADR-0066 amendment); the boot seed opens `grp` for free.
+    tui.send(b"v");
     // Both `none` services arm `Idle` and fire nothing on their own — neither log exists.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc_one")
+        tui.wait_until(BUDGET, |s| s.contains("📦 grp")
+            && s.contains("svc_one")
             && s.contains("svc_two")
             && s.matches("Idle").count() >= 2),
-        "both members never armed Idle; last screen:\n{}",
+        "both members never armed Idle under their header; last screen:\n{}",
         tui.screen()
     );
     assert!(
@@ -4830,9 +4819,8 @@ fn top_force_stops_a_wedged_stopping_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Step onto the service member (the group header carries no per-service footer keys).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service footer keys are live from frame one.
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("wedged")
             && s.contains("Idle")
@@ -4952,19 +4940,10 @@ fn top_activity_column_survives_narrow() {
         |s: &str| s.contains("Service") && s.contains("Last Activity") && s.contains("svc");
 
     // At 86 and 87 cols alike: the full set renders — `Last Activity`/`Trigger` present, the removed
-    // `Runs`/`Errors` absent. Groups default collapsed (ADR-0066), so expand the leading header
-    // (`l`) to reveal the svc row.
+    // `Runs`/`Errors` absent. The board boots flat (ADR-0066 amendment), so the svc row is on
+    // screen with no key sent.
     for cols in [86u16, 87u16] {
         let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
-        // Either chevron: the second pass attaches to the daemon the first pass already
-        // expanded, which restores that fold on attach (ADR-0066 amendment). `l` expands
-        // either way.
-        assert!(
-            tui.wait_until(BUDGET, |s| s.contains('⊞') || s.contains('⊟')),
-            "the group header never rendered at {cols} cols; last screen:\n{}",
-            tui.screen()
-        );
-        tui.send(b"l");
         assert!(
             tui.wait_until(BUDGET, |s| painted(s) && s.contains("Last Activity")),
             "the list never painted with Last Activity at {cols} cols; last screen:\n{}",
@@ -5026,16 +5005,14 @@ fn top_run_view_opens_both_panes_even_when_empty() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Arm the row first, then step off the group header onto the svc member (`j`) so `o`
-    // lands on a rendered, selected service rather than racing the first frame or firing on
-    // the header (where it is inert).
+    let tui = attach_and_wait_for_board(dir.path());
+    // Arm the row first so `o` lands on a rendered service rather than racing the first frame.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `o` opens the combined run view: even with an empty tree + empty log, both pane titles
     // and the focus-aware footer (`f follow`, `Tab switch`) render — run-view chrome the list
@@ -5087,14 +5064,14 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Step off the group header onto the svc member so the service-row footer renders.
+    let tui = attach_and_wait_for_board(dir.path());
+    // The flat boot cursor is already on the svc row (ADR-0066 amendment), so the service-row
+    // footer is up with no navigation step.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // AC: a selected service row advertises the peek toggle — the discoverability fix.
     assert!(
@@ -5125,8 +5102,8 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
 /// attach snapshot: the member row and the `empty` peek row render with **no keys sent**,
 /// while the neighbouring `afkd` group — never expanded — is still collapsed, so this is the
 /// restored fold and not an "expand everything" fallback. Then the daemon is killed and a
-/// fresh one started: the third client boots fully collapsed, which is the observable proof
-/// the blob lived in that process's memory and nowhere on disk.
+/// fresh one started: the third client boots on the plain **flat** board, which is the observable
+/// proof the blob lived in that process's memory and nowhere on disk.
 #[test]
 fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
     let dir = dir_with_config(
@@ -5148,15 +5125,25 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
         "the daemon never bound its control socket"
     );
 
-    // Client 1: expand the *second* group (`j` down to it, `l` to expand), step onto its
-    // member and open the peek. `afkd` is left alone.
+    // Client 1: enter the grouped tree (`v`) and fold it back (`H`) — the board boots flat and
+    // grouped view opens pre-expanded (ADR-0066 amendment), so `H` is what produces the
+    // two-collapsed-headers start this case needs. Then expand the *second* group (`g` to row 0,
+    // `j` down to it, `l` to expand), step onto its member and open the peek. `afkd` is left alone.
     let first = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("afkd::prune_runs")),
+        "the flat board never rendered on attach; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"v");
+    first.send(b"H");
     assert!(
         first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
             && s.contains("⊞ 📦 lunchbox")),
-        "the two collapsed group headers never rendered on attach; last screen:\n{}",
+        "the two collapsed group headers never rendered; last screen:\n{}",
         first.screen()
     );
+    first.send(b"g");
     first.send(b"j");
     first.send(b"l");
     assert!(
@@ -5199,7 +5186,7 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
         "the second client detaches with exit 0"
     );
 
-    // The daemon holds it in memory only: restart it and the board boots fully collapsed.
+    // The daemon holds it in memory only: restart it and the board boots plain flat.
     signal_child(&daemon1, libc::SIGINT);
     let out = wait_or_kill(daemon1, BUDGET);
     assert_eq!(
@@ -5216,34 +5203,35 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
 
     let third = spawn_captured(dir.path(), &["top"]);
     assert!(
-        third.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
-            && s.contains("⊞ 📦 lunchbox")),
-        "a restarted daemon's client never rendered the collapsed board; last screen:\n{}",
+        third.wait_until(BUDGET, |s| s.contains("afkd::prune_runs")
+            && s.contains("lunchbox::reports_📈_début")),
+        "a restarted daemon's client never rendered the flat boot board; last screen:\n{}",
         third.screen()
     );
+    let screen = third.screen();
     assert!(
-        !third.screen().contains("reports_📈_début") && !third.screen().contains("empty"),
-        "a daemon restart resurrected a fold it cannot have held; last screen:\n{}",
-        third.screen()
+        !screen.contains('⊞') && !screen.contains('⊟') && !screen.contains("empty"),
+        "a daemon restart resurrected a view/fold state it cannot have held; last screen:\n{screen}",
     );
 
     detach_and_drain(third, daemon2);
 }
 
-/// **Observed end to end**: the `f` flat/grouped choice is daemon-held across a
-/// re-attach exactly like the fold beside it (ADR-0066 2026-07-22 amendment) — and coming
+/// **Observed end to end**: the `v` view choice is daemon-held across a re-attach exactly like
+/// the fold beside it (ADR-0066 2026-07-22 amendment, inverted by the 2026-07-28 one) — and coming
 /// home flat does not cost the folds the client left.
 ///
-/// Same two-group fixture as the fold test above (a namespaced, emoji, wide member name is
-/// what a flat row has to spell out in full). Client 1 expands `lunchbox`, opens its member's
-/// peek, then presses `f`. Client 2, **with no keys**, must show the fully-qualified
-/// `lunchbox::reports_📈_début` with **no** group header anywhere — a screen no un-attached
-/// client can paint, so the negative cannot pass vacuously — then presses `f` back to grouped.
-/// Client 3, again with no keys, is back on the grouped board with `lunchbox` still expanded,
-/// its peek still open, and `afkd` still collapsed: the flag travelled without clobbering the
-/// fold.
+/// Same two-group fixture as the fold test above (a namespaced, emoji, wide member name is what a
+/// flat row has to spell out in full). Client 1 boots **flat**, presses `v` into the grouped tree
+/// and `H` to fold it, expands `lunchbox` and opens its member's peek — so the pushed blob says
+/// *grouped* with exactly one group open. Client 2, **with no keys**, must come back on that
+/// grouped board — `⊟ 📦 lunchbox` with its member and peek, `⊞ 📦 afkd` still folded — then
+/// presses `v` back to flat. Client 3, again with no keys, boots on the flat board with the peek
+/// still open and **no** group header anywhere (a screen no un-attached client can paint, so the
+/// negative cannot pass vacuously), and one `v` brings the folds back exactly as client 1 left
+/// them: the flag travelled without clobbering `expanded`.
 #[test]
-fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
+fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
     let dir = dir_with_config(
         r#"
         service afkd::prune_runs {
@@ -5263,14 +5251,24 @@ fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
         "the daemon never bound its control socket"
     );
 
-    // Client 1: expand `lunchbox`, open its member's peek, then flatten.
+    // Client 1: boots flat, `v` into the grouped tree (which opens expanded) and `H` to fold it,
+    // then `g`/`j`/`l` to expand `lunchbox` alone and `j`/`Space` to peek its member.
     let first = spawn_captured(dir.path(), &["top"]);
+    assert!(
+        first.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
+            && s.contains("afkd::prune_runs")),
+        "the flat board never rendered on attach; last screen:\n{}",
+        first.screen()
+    );
+    first.send(b"v");
+    first.send(b"H");
     assert!(
         first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
             && s.contains("⊞ 📦 lunchbox")),
-        "the two collapsed group headers never rendered on attach; last screen:\n{}",
+        "the two collapsed group headers never rendered; last screen:\n{}",
         first.screen()
     );
+    first.send(b"g");
     first.send(b"j");
     first.send(b"l");
     first.send(b"j");
@@ -5281,12 +5279,6 @@ fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
         "the member's peek never opened under the expanded group; last screen:\n{}",
         first.screen()
     );
-    first.send(b"f");
-    assert!(
-        first.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")),
-        "`f` never flattened the board; last screen:\n{}",
-        first.screen()
-    );
     first.send(b"q");
     assert_eq!(
         first.wait_exit(BUDGET).status.code(),
@@ -5294,22 +5286,28 @@ fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
         "the first client detaches with exit 0"
     );
 
-    // Client 2, **no keys**: the flat board comes back with the attach snapshot — the
-    // qualified name present *and* every group header gone, in the same screen.
+    // Client 2, **no keys**: the *grouped* board comes back with the attach snapshot — the one
+    // expanded group with its member and peek, the other still folded.
     let second = spawn_captured(dir.path(), &["top"]);
     assert!(
-        second.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
-            && s.contains("afkd::prune_runs")
-            && !s.contains('⊞')
-            && !s.contains('⊟')),
-        "a re-attach did not restore the flat view; last screen:\n{}",
+        second.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
+            && s.contains("reports_📈_début")
+            && s.contains("empty")),
+        "a re-attach did not restore the grouped view and its fold; last screen:\n{}",
         second.screen()
     );
-    // …and flip back to grouped for the next client.
-    second.send(b"f");
     assert!(
-        second.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")),
-        "`f` never restored the grouped board; last screen:\n{}",
+        second.screen().contains("⊞ 📦 afkd") && !second.screen().contains("prune_runs"),
+        "the group that was never expanded came back expanded; last screen:\n{}",
+        second.screen()
+    );
+    // …and flip back to flat for the next client.
+    second.send(b"v");
+    assert!(
+        second.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
+            && !s.contains('⊞')
+            && !s.contains('⊟')),
+        "`v` never restored the flat board; last screen:\n{}",
         second.screen()
     );
     second.send(b"q");
@@ -5319,19 +5317,26 @@ fn top_flat_view_survives_a_reattach_and_grouped_comes_back_with_its_folds() {
         "the second client detaches with exit 0"
     );
 
-    // Client 3, **no keys**: grouped again, and the folds the flat leg carried along are all
-    // still there — `lunchbox` expanded with its peek open, `afkd` untouched.
+    // Client 3, **no keys**: flat again — the qualified names present *and* every group header
+    // gone, in the same screen — with the peek still open. One `v` brings the folds back whole:
+    // `lunchbox` expanded, `afkd` untouched. The flat leg never clobbered `expanded`.
     let third = spawn_captured(dir.path(), &["top"]);
     assert!(
-        third.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
-            && s.contains("reports_📈_début")
-            && s.contains("empty")),
-        "the grouped board came back without the fold it left with; last screen:\n{}",
+        third.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
+            && s.contains("afkd::prune_runs")
+            && s.contains("empty")
+            && !s.contains('⊞')
+            && !s.contains('⊟')),
+        "a re-attach did not restore the flat view; last screen:\n{}",
         third.screen()
     );
+    third.send(b"v");
     assert!(
-        third.screen().contains("⊞ 📦 afkd") && !third.screen().contains("prune_runs"),
-        "the group that was never expanded came back expanded; last screen:\n{}",
+        third.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
+            && s.contains("empty")
+            && s.contains("⊞ 📦 afkd")
+            && !s.contains("prune_runs")),
+        "the folds did not survive the round trip through flat; last screen:\n{}",
         third.screen()
     );
 
@@ -5367,15 +5372,14 @@ fn top_open_peek_renders_a_fired_nodes_activity_in_band() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `Space` peeks a
-    // rendered, selected service.
+    let tui = attach_and_wait_for_board(dir.path());
+    // The flat boot cursor is already on the svc row (ADR-0066 amendment), so `Space` peeks a
+    // rendered, selected service with no navigation step.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `Space` opens the inline peek; the repeating fire folds `wf pulse → ⚙ echo peek-node-abc`
     // over the wire, and `refresh_peek_for` (beside the age stamp) paints the node's label into
@@ -5426,14 +5430,13 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Step off the group header onto the svc row so `Space`/`t` act on a selected service.
+    let tui = attach_and_wait_for_board(dir.path());
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `Space`/`t` act on a selected service with no navigation step.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // Open the inline peek, then force one fire (`interval 1h` never auto-fires, so this is the
     // only run). The fire folds `outer → { inner → tools, ⊘ false }`; once it finishes the
@@ -5490,13 +5493,12 @@ fn top_open_peek_holds_the_last_content_fire_across_childless_ones() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // The first fire nests: guard → deep → four tool leaves, all painted in the open peek.
     tui.send(b" ");
@@ -5571,15 +5573,14 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
-    // rendered, selected service.
+    let tui = attach_and_wait_for_board(dir.path());
+    // Wait for the svc row so `o` lands on a rendered service rather than racing the first frame.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `o` opens the run view (tree pane focused); a real fire folds `wf greet → ⚙ false(Failed)`
     // over the wire, so the tree pane redraws with the connector, a chevron, and the failing `✗`.
@@ -5631,15 +5632,14 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
-    // rendered, selected service.
+    let tui = attach_and_wait_for_board(dir.path());
+    // Wait for the svc row so `o` lands on a rendered service rather than racing the first frame.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `o` opens the run tree; a real fire folds `wf silent → ⚙ true(Ok)` over the wire, so the
     // tree redraws with the silent command's `OUT` reading a real `0 ln` (never `─`).
@@ -5683,13 +5683,12 @@ fn top_tree_view_shows_a_running_loops_pass_and_settles_on_the_break() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
     tui.send(b"o");
 
     // The loop node reads the pass it is executing, and the number advances as passes run.
@@ -6248,7 +6247,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_fire() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     // The client attaches and folds `worker`'s fire: it renders `Busy`.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Busy")),
@@ -6335,15 +6334,14 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // The client attaches and folds `worker`'s blocked fire: it renders `Busy`. Step off the
-    // group header onto the `worker` member (`j`) so `x` mints its per-service optimistic edge.
+    let tui = attach_and_wait_for_board(dir.path());
+    // The client attaches and folds `worker`'s blocked fire: it renders `Busy`. // The board boots flat with the cursor on the one service (ADR-0066 amendment),
+    // so `x` mints its per-service optimistic edge with no navigation step.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("worker") && s.contains("Busy")),
         "worker never rendered Busy; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `x` sends a wire `Stop`; the client paints an optimistic `Stopping` and the engine
     // announces its own `service_stopping` at the token flip — both fold to the same badge.
@@ -6388,14 +6386,13 @@ fn top_info_view_opens_and_renders_the_service_detail() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
-    // Step off the group header onto the svc member so `i` opens its detail view.
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so `i` opens its detail view directly.
 
     // `i` opens the info view: `Total run time` + `Diagnostics (swallowed)` are detail rows
     // the list never renders.
@@ -6452,14 +6449,13 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("watcher")),
         "the watcher row never rendered; last screen:\n{}",
         tui.screen()
     );
-    // Step onto the member and open its info view.
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment): open its info view.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
@@ -6505,17 +6501,16 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
         "the svc row never armed Idle; last screen:\n{}",
         tui.screen()
     );
 
-    // Step onto the svc member, force-fire it (the slow `run` holds it `Busy`), then open the
-    // info view: `Last run` shows the in-flight run `(running, …)` — never `none` — and `State`
-    // ends `(running)`. The old `Last fire` / `(fire in flight)` wording is gone.
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment): force-fire it (the slow `run` holds it `Busy`), then open the info view.
+    // `Last run` shows the in-flight run `(running, …)` — never `none` — and `State` ends
+    // `(running)`. The old `Last fire` / `(fire in flight)` wording is gone.
     tui.send(b"t");
     tui.send(b"i");
     assert!(
@@ -6586,15 +6581,14 @@ fn top_late_attach_shows_the_true_state_dwell() {
     let dwell = Duration::from_secs(5);
     std::thread::sleep(dwell);
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
         "the svc row never rendered Stopped; last screen:\n{}",
         tui.screen()
     );
-    // Step onto the member and open its info view — the `State` row is the surface that shows
-    // a dwell for a terminal badge (`<Word> since <HH:MM> (<elapsed> ago)`).
-    tui.send(b"j");
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment): open its info view — the `State` row is the surface that shows a dwell for
+    // a terminal badge (`<Word> since <HH:MM> (<elapsed> ago)`).
     tui.send(b"i");
     /// The `(<elapsed> ago)` on the row carrying `label`, in seconds. A minute-scale form
     /// (`1m 4s ago`, a very slow runner) rounds down to whole minutes — the bound below only
@@ -6923,15 +6917,14 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
-    // Wait for the svc row, then step off the group header onto it (`j`) so `o` lands on a
-    // rendered, selected service.
+    let tui = attach_and_wait_for_board(dir.path());
+    // Wait for the svc row so `o` lands on a rendered service rather than racing the first frame.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("svc")),
         "the svc row never rendered; last screen:\n{}",
         tui.screen()
     );
-    tui.send(b"j");
 
     // `o` opens the run tree; a real fire folds `wf → 🤖 poster` over the wire with the
     // agent's rolled-up cost, so the tree redraws with a `$`-prefixed OUT cell.
@@ -6998,15 +6991,15 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         "the daemon never bound its control socket"
     );
 
-    let tui = attach_and_expand(dir.path());
+    let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
         "both service rows never rendered; last screen:\n{}",
         tui.screen()
     );
-    // `j` off the group header onto alpha, `Space` opens its peek, `j` again onto beta —
-    // which is now below a peek block whose height moves on its own.
-    tui.send(b"j");
+    // The flat boot cursor already sits on alpha (row 0, ADR-0066 amendment): `Space` opens its
+    // peek, then `j` steps onto beta — which is now below a peek block whose height moves on its
+    // own.
     tui.send(b" ");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("tick-")),
@@ -7014,8 +7007,11 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         tui.screen()
     );
     tui.send(b"j");
+    // The footer's *selection prefix* must name beta — not merely "beta is somewhere on screen",
+    // which the alpha-selected frame satisfies too and would let the sampling loop start before
+    // the `j` landed.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("▸ ") && s.contains("grp::beta")),
+        tui.wait_until(BUDGET, |s| s.contains("▸ 🔹 grp::beta")),
         "the footer never named the newly-selected beta; last screen:\n{}",
         tui.screen()
     );
@@ -7034,14 +7030,16 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
     let mut samples = 0;
     while std::time::Instant::now() < deadline {
         let screen = tui.screen();
-        // The footer's selected-service prefix must name beta on EVERY frame — the whole
-        // point of the card is that no operator key was pressed between them.
+        // The footer's selected-service *prefix* must name beta on EVERY frame — the whole
+        // point of the card is that no operator key was pressed between them. Scoped to the
+        // prefix, not to the bare name: the flat board spells both services' qualified names on
+        // their own rows (ADR-0066 amendment), so `grp::alpha` on screen means nothing by itself.
         assert!(
-            screen.contains("grp::beta"),
+            screen.contains("▸ 🔹 grp::beta"),
             "the footer stopped naming grp::beta after {samples} samples; screen:\n{screen}"
         );
         assert!(
-            !screen.contains("grp::alpha"),
+            !screen.contains("▸ 🔹 grp::alpha"),
             "the cursor wandered onto alpha after {samples} samples; screen:\n{screen}"
         );
         // …and the selection bar must sit on beta's row, not on a peek line or on alpha.

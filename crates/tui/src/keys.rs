@@ -60,8 +60,8 @@ pub(crate) mod act {
     pub(crate) const LIST_COLLAPSE_ALL: Action = (Scope::Overview, "group_collapse_all");
     /// Expand every group.
     pub(crate) const LIST_EXPAND_ALL: Action = (Scope::Overview, "group_expand_all");
-    /// Flip the overview between the grouped tree and the flat, fully-qualified list.
-    pub(crate) const LIST_FLAT: Action = (Scope::Overview, "flat");
+    /// Flip the overview between the flat, fully-qualified list and the grouped tree.
+    pub(crate) const LIST_VIEW: Action = (Scope::Overview, "view");
     /// Move the list selection up.
     pub(crate) const LIST_UP: Action = (Scope::Overview, "up");
     /// Move the list selection down.
@@ -152,7 +152,7 @@ pub(crate) mod act {
         LIST_GROUP_EXPAND,
         LIST_COLLAPSE_ALL,
         LIST_EXPAND_ALL,
-        LIST_FLAT,
+        LIST_VIEW,
         LIST_UP,
         LIST_DOWN,
         LIST_FIRST,

@@ -1737,7 +1737,10 @@ pub(crate) fn seed_from_snapshot(
     }
     // Restore the fold the daemon was holding (ADR-0066 amendment). After `begin_quitting`,
     // which resets the *view mode* but never the fold sets — so a re-attach mid-drain keeps
-    // both. Names the config has since dropped are inert.
+    // both. Names the config has since dropped are inert. The restore **replaces**
+    // `expanded`, so it wins over `seed`'s boot expansion — correct: it is the fold the
+    // operator left. The daemon holds `None` until some client pushes, so a first attach
+    // keeps the seed.
     if let Some(view) = view {
         model.restore_view_state(&view_from_wire(view));
     }
@@ -1751,7 +1754,7 @@ fn view_to_wire(view: &ViewState) -> proto::ViewState {
     proto::ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
-        flat: view.flat,
+        grouped: view.grouped,
     }
 }
 
@@ -1762,7 +1765,7 @@ fn view_from_wire(view: &proto::ViewState) -> ViewState {
     ViewState {
         expanded: view.expanded.clone(),
         peeked: view.peeked.clone(),
-        flat: view.flat,
+        grouped: view.grouped,
     }
 }
 
@@ -3216,9 +3219,11 @@ mod tests {
             .collect()
     }
 
-    /// [`row_labels`] with every group expanded first, so the comparison covers members as
-    /// well as group placement.
+    /// [`row_labels`] over the **grouped** tree with every group expanded, so the comparison
+    /// covers members as well as group placement. The board boots flat (ADR-0066 amendment), so
+    /// the view toggle comes first — the group folds are inert while flat.
     fn expanded_row_labels(model: &mut DashboardModel) -> Vec<String> {
+        model.apply_intent(UiIntent::ViewToggle);
         model.apply_intent(UiIntent::GroupExpandAll);
         row_labels(model)
     }
@@ -3271,6 +3276,9 @@ mod tests {
         // with the group the operator had open and the peek they were watching. Over the
         // realistic config fixture (nested groups, an emoji member, a bare top-level
         // service), and with one name the config has since dropped riding along.
+        //
+        // The board below therefore proves the restore replaced the seed rather than merging with
+        // it — `afkd` comes back **collapsed**, which the seed alone would never do.
         let services = reloaded_config();
         let view = proto::ViewState {
             expanded: vec!["lunchbox".into()],
@@ -3278,7 +3286,7 @@ mod tests {
                 "lunchbox::reports_📈_début".into(),
                 "a_service_the_config_dropped".into(),
             ],
-            flat: false,
+            grouped: true,
         };
         let seed = classify_snapshot(Ok(Frame::Meta(Meta::Snapshot {
             services: services.clone(),
@@ -3315,9 +3323,10 @@ mod tests {
             "the restored fold opens `lunchbox` and its member's peek, leaves `afkd` \
              collapsed, and the dropped service's peek adds nothing",
         );
-        // Nothing was restored that the seed did not carry: a fresh seed with no held state
-        // is the fully-collapsed board a daemon restart legitimately falls back to.
-        let cold = seed_from_snapshot(
+        // Nothing was restored that the seed did not carry: a fresh seed with no held state is
+        // the **flat** board a daemon restart legitimately falls back to — every service a
+        // top-level qualified row, no header, no peek.
+        let mut cold = seed_from_snapshot(
             &seed.services,
             "9.9.9",
             &Target::Uds("/tmp/sock".into()),
@@ -3325,7 +3334,27 @@ mod tests {
             0,
             None,
         );
-        assert_eq!(row_labels(&cold), vec!["[afkd]", "[lunchbox]", "printouts"]);
+        assert_eq!(
+            row_labels(&cold),
+            services.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        );
+        // …and the seed did expand both groups, which is what makes the restore above
+        // discriminating: one `v` on the cold board opens *both* headers with no `L`.
+        cold.apply_intent(UiIntent::ViewToggle);
+        assert_eq!(
+            row_labels(&cold),
+            vec![
+                "[afkd]",
+                "afkd::selfdev",
+                "afkd::prune_runs",
+                "[lunchbox]",
+                "lunchbox::develop",
+                "lunchbox::reports_📈_début",
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                "printouts",
+            ],
+            "the boot seed opens every group the cards imply",
+        );
     }
 
     #[test]
@@ -3335,7 +3364,10 @@ mod tests {
         // dedupe against the last pushed value). A *close* is carried too — the daemon holds
         // the whole state, not a growing set of opens.
         let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Idle)]);
-        let mut last_view = ViewState::default();
+        // As production does (`session`'s `last_view = model.view_state()`): the dedupe starts
+        // from the state the model is already in, so the fixture's own parking never shows up as
+        // a push.
+        let mut last_view = model.view_state();
         let mut recorded: Vec<Frame> = Vec::new();
         {
             let mut writer = |frame: &Frame| -> io::Result<()> {
@@ -3366,17 +3398,17 @@ mod tests {
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: Vec::new(),
-                    flat: false,
+                    grouped: true,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: vec!["a".into()],
-                    flat: false,
+                    grouped: true,
                 }),
                 Frame::View(proto::ViewState {
                     expanded: Vec::new(),
                     peeked: vec!["a".into()],
-                    flat: false,
+                    grouped: true,
                 }),
             ],
             "one push per real fold change, none for a selection move",
@@ -3384,8 +3416,8 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_toggle_pushes_the_view_state() {
-        // The 2026-07-22 amendment's push half: `f` is a pure `UiIntent`, not a dispatched
+    fn a_view_toggle_pushes_the_view_state() {
+        // The 2026-07-22 amendment's push half: `v` is a pure `UiIntent`, not a dispatched
         // *control*, so this pins that it still reaches the change-detected push — in both
         // directions, and without dropping the fold it flipped away from. Over a realistic
         // group whose members are the wide/emoji and long names a flat board has to spell out
@@ -3397,7 +3429,10 @@ mod tests {
                 Badge::Busy,
             ),
         ]);
-        let mut last_view = ViewState::default();
+        // As production does (`session`'s `last_view = model.view_state()`): the dedupe starts
+        // from the state the model is already in, so the fixture's own parking never shows up as
+        // a push.
+        let mut last_view = model.view_state();
         let mut recorded: Vec<Frame> = Vec::new();
         {
             let mut writer = |frame: &Frame| -> io::Result<()> {
@@ -3413,20 +3448,20 @@ mod tests {
                     &mut last_view,
                 )
             };
-            // Build a fold worth carrying (the group open, a member peeked), then flip flat
-            // and back — a selection move in between still writes nothing.
+            // Build a fold worth carrying (the group open, a member peeked), then flip out to
+            // flat and back — a selection move in between still writes nothing.
             press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
             press(Control::Intent(UiIntent::SelectDown), &mut model);
             press(Control::Intent(UiIntent::ToggleCollapse), &mut model);
-            press(Control::Intent(UiIntent::FlatToggle), &mut model);
+            press(Control::Intent(UiIntent::ViewToggle), &mut model);
             press(Control::Intent(UiIntent::SelectDown), &mut model);
-            press(Control::Intent(UiIntent::FlatToggle), &mut model);
+            press(Control::Intent(UiIntent::ViewToggle), &mut model);
         }
-        let fold = |flat: bool| {
+        let fold = |grouped: bool| {
             Frame::View(proto::ViewState {
                 expanded: vec!["grp".into()],
                 peeked: vec!["lunchbox::reports_📈_début".into()],
-                flat,
+                grouped,
             })
         };
         assert_eq!(
@@ -3435,13 +3470,13 @@ mod tests {
                 Frame::View(proto::ViewState {
                     expanded: vec!["grp".into()],
                     peeked: Vec::new(),
-                    flat: false,
+                    grouped: true,
                 }),
-                fold(false),
                 fold(true),
                 fold(false),
+                fold(true),
             ],
-            "each `f` pushes the flag it flipped to, fold intact and no push for the move",
+            "each `v` pushes the flag it flipped to, fold intact and no push for the move",
         );
     }
 
@@ -4402,14 +4437,24 @@ mod tests {
         );
     }
 
-    /// A grouped model: `cards`, each stamped into group `grp`, with the selection moved
-    /// onto the group header (`SelectFirst` lands on row 0, the group's header row).
+    /// A grouped model: `cards`, each stamped into group `grp`, with the selection moved onto the
+    /// group header (`SelectFirst` lands on row 0, the group's header row).
+    ///
+    /// Parked **grouped and collapsed** deliberately. The board boots flat (ADR-0066 amendment)
+    /// and the group is stamped *before* `seed`, so `seed_expanded_groups` already opened `grp` —
+    /// hence the explicit `GroupCollapseAll` after the toggle. This suite is about command
+    /// fan-out and push dedupe, not about which view boots, and every caller's sequence (a fold
+    /// toggle from a collapsed start, a `SelectDown` onto the member it reveals) is written
+    /// against that state. `GroupCollapseAll` writes only the group set — never the cursor, never
+    /// per-service state — so the parked model is exactly what these tests have always read.
     fn grouped_model(cards: Vec<CardModel>) -> DashboardModel {
         let mut cards = cards;
         for c in &mut cards {
             c.group = "grp".to_string();
         }
         let mut m = model_with(cards);
+        m.apply_intent(UiIntent::ViewToggle);
+        m.apply_intent(UiIntent::GroupCollapseAll);
         m.apply_intent(UiIntent::SelectFirst);
         m
     }
@@ -5081,6 +5126,9 @@ mod tests {
             c.group = group.to_string();
         }
         let mut model = model_with(cards);
+        // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
+        // flip into the grouped tree this test is about.
+        model.apply_intent(UiIntent::ViewToggle);
         model.apply_intent(UiIntent::SelectFirst); // the `afkd` root header
         let recorded = dispatch_recording(Control::StopSelected, &mut model);
         assert!(recorded.is_empty(), "the first x writes no stop");

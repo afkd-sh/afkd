@@ -1540,7 +1540,7 @@ fn footer(
                     keys.hint_pair(act::LIST_COLLAPSE_ALL, act::LIST_EXPAND_ALL, "fold all"),
                     // A group header only exists in grouped view, so this arm's flat hint
                     // always names the direction it can go: `flat`.
-                    keys.hint(act::LIST_FLAT, "flat"),
+                    keys.hint(act::LIST_VIEW, "flat"),
                     keys.hint(act::RELOAD, "reload"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
                     keys.hint(act::LIST_FILTER, "find"),
@@ -1644,7 +1644,7 @@ fn footer(
                     // precedent, `docs/tui-style.md` §7), so it reads as a destination rather
                     // than a state.
                     keys.hint(
-                        act::LIST_FLAT,
+                        act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },
                     ),
                     keys.hint(act::LIST_FILTER, "find"),
@@ -1788,9 +1788,11 @@ mod tests {
         for card in &mut m.cards {
             card.group = "afkd.conf".to_string();
         }
-        // Groups default to collapsed (ADR-0066); these tests read member rows and pin the
-        // historical boot selection on the first service, so expand the leading header and
-        // step onto its first member.
+        // The board boots flat (ADR-0066 amendment) and these tests read the grouped board, so
+        // flip it; the groups were stamped after `seed`, so the collapse set is empty. These
+        // tests read member rows and pin the historical boot selection on the first service, so
+        // expand the leading header and step onto its first member.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the afkd.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         m.apply_intent(crate::model::UiIntent::SelectDown); // land on the first service (row 1)
@@ -2339,9 +2341,11 @@ mod tests {
         m.cards[0].group = "web.conf".to_string();
         m.cards[1].group = "workers.conf".to_string();
         m.cards[2].group = "web.conf".to_string();
-        // Groups default to collapsed (ADR-0066); these tests read member rows, so expand
-        // both headers. Expand workers first (while web is still collapsed it sits at row 1),
-        // then web, leaving the selection on the leading header.
+        // Flip to the grouped board these tests are about (the boot default is flat, ADR-0066
+        // amendment); the post-`seed` group stamps leave the collapse set empty. These tests
+        // read member rows, so expand both headers. Expand workers first (while web is still
+        // collapsed it sits at row 1), then web, leaving the selection on the leading header.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — web.conf header
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand workers.conf
@@ -2369,6 +2373,9 @@ mod tests {
             card.group = "afkd".to_string();
         }
         park(&mut m);
+        // Grouped, since that is the view these tests render; the boot default is flat
+        // (ADR-0066 amendment) and the post-`seed` stamp leaves the collapse set empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `afkd` group header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         m
@@ -2503,9 +2510,11 @@ mod tests {
             card.group = "root.conf".to_string();
         }
         park(&mut m); // small 🔹 members (seeds are `Starting` → large diamond otherwise)
-
-        // Default seed → the group is collapsed (ADR-0066): only the header renders, so a
-        // visible-only measurement would see none of the long member names.
+                      // Grouped view is what this measurement is about (the boot default is flat, ADR-0066
+                      // amendment), and the post-`seed` stamp leaves the collapse set empty — so the group is
+                      // collapsed (ADR-0066): only the header renders, so a visible-only measurement would see
+                      // none of the long member names.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         let now = m.started;
         let collapsed = view(&m, now);
         assert!(
@@ -3009,7 +3018,7 @@ mod tests {
         );
 
         // (b) flat view — same cards, qualified spelling, no group header.
-        m.apply_intent(crate::model::UiIntent::FlatToggle);
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         let flat = view(&m, m.started);
         assert!(
             !flat
@@ -3020,7 +3029,7 @@ mod tests {
         );
         assert_eq!(only_glyph(&flat, "afkd::self_develop"), STOPPED_ICON);
         assert_eq!(only_glyph(&flat, "afkd::宽字符服务_夜间构建"), STOPPED_ICON);
-        m.apply_intent(crate::model::UiIntent::FlatToggle);
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
 
         // (c) the run view's pinned header, through the shared `service_row` seam — and its
         // ▪️ still leads the cell at column 0, exactly as the list row's does after its indent.
@@ -3226,6 +3235,9 @@ mod tests {
         park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         m.cards[0].orphan = true;
         m.cards[1].stale = true;
+        // Grouped view (the boot default is flat, ADR-0066 amendment); the post-`seed` stamp
+        // leaves the collapse set empty, so the header opens on the `ToggleCollapse` below.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `afkd` group header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
 
@@ -3651,7 +3663,7 @@ mod tests {
             .orphan = true;
         for flat in [false, true] {
             if flat {
-                m.apply_intent(crate::model::UiIntent::FlatToggle);
+                m.apply_intent(crate::model::UiIntent::ViewToggle);
             }
             let v = view(&m, m.started);
             let mut services = 0;
@@ -3807,7 +3819,7 @@ mod tests {
     fn flat_open() -> DashboardModel {
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
-        m.apply_intent(crate::model::UiIntent::FlatToggle);
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m
     }
 
@@ -3885,32 +3897,33 @@ mod tests {
     }
 
     #[test]
-    fn the_flat_hint_names_the_view_the_key_switches_to() {
+    fn the_view_hint_names_the_view_the_key_switches_to() {
         // Both footer arms advertise the toggle, keymap-sourced, labelled
         // with the *destination* view. The group-header arm exists only while grouped, so it
-        // always reads `flat`; the service arm flips to `grouped` once the board is flat.
+        // always reads `flat`; the service arm reads `grouped` on the flat board it boots on and
+        // `flat` once the tree is up.
         let mut grouped = crate::model::testkit::ambiguous_leaves();
         park(&mut grouped);
         grouped.apply_intent(crate::model::UiIntent::GroupExpandAll);
         let header = select_named(&mut grouped, "lunchbox").footer_text();
-        assert!(header.contains("f flat"), "group-row footer: {header:?}");
+        assert!(header.contains("v flat"), "group-row footer: {header:?}");
         let service = select_named(&mut grouped, "lunchbox::refine").footer_text();
         assert!(
-            service.contains("f flat"),
+            service.contains("v flat"),
             "service-row footer: {service:?}"
         );
 
         let mut m = flat_open();
         let flat = select_named(&mut m, "ops::db::backup::夜間").footer_text();
-        assert!(flat.contains("f grouped"), "flat footer: {flat:?}");
-        assert!(!flat.contains("f flat"), "flat footer: {flat:?}");
+        assert!(flat.contains("v grouped"), "flat footer: {flat:?}");
+        assert!(!flat.contains("v flat"), "flat footer: {flat:?}");
     }
 
     #[test]
-    fn a_rebound_flat_key_moves_on_both_footer_arms() {
-        // `keys { overview { flat "F" } }` moves the glyph on every surface
-        // that names it — nothing hardcodes `f`.
-        let keymap = keymap_of("keys { overview { flat \"F\" } }");
+    fn a_rebound_view_key_moves_on_both_footer_arms() {
+        // `keys { overview { view "F" } }` moves the glyph on every surface
+        // that names it — nothing hardcodes `v`.
+        let keymap = keymap_of("keys { overview { view \"F\" } }");
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
@@ -3919,7 +3932,65 @@ mod tests {
             let footer =
                 crate::legend::render_text(&list_view(&m, m.started, Keys::from(&keymap)).footer);
             assert!(footer.contains("F flat"), "{name}: {footer:?}");
-            assert!(!footer.contains("f flat"), "{name}: {footer:?}");
+            assert!(!footer.contains("v flat"), "{name}: {footer:?}");
+        }
+    }
+
+    #[test]
+    fn the_footer_and_the_legend_name_the_same_view_key() {
+        // The contextual footer and the `?` legend fold the *same* `is_flat()`
+        // datum through the *same* `Keys` table, so they must never disagree about the glyph or
+        // the destination they advertise. Asserted over one shared fixture — the production boot
+        // model (`testkit::namespaced_boot`, colliding leaves, a bare service between namespaces
+        // and a depth-3 wide-CJK name) — read on both sides of one `ViewToggle`, rather than two
+        // hand-written expected strings.
+        let mut m = crate::model::testkit::namespaced_boot();
+        park(&mut m);
+        let keys = stock();
+        // The glyph is keymap-sourced on both surfaces, so take it from the table rather than
+        // hardcoding `v` — a rebind must move both together.
+        let glyph = match keys
+            .hint(crate::keys::act::LIST_VIEW, "x")
+            .expect("the view toggle is bound")
+        {
+            crate::legend::Hint::Key { keys, .. } => keys,
+            other => panic!("the view hint is a pressable key: {other:?}"),
+        };
+
+        for (want_footer, want_legend, group_rows_present) in [
+            ("grouped", "Grouped view", false),
+            ("flat", "Flat view (no group headers)", true),
+        ] {
+            // Boot lands on the first service, so the service arm of the footer is up without a
+            // navigation step; in grouped view re-seat the cursor on a *service* so both passes
+            // read the same footer arm (the header arm has its own literal label).
+            select_named(&mut m, "lunchbox::refine");
+            let footer = view(&m, m.started).footer_text();
+            let legend = crate::legend::render_text(&crate::help::help_lines(
+                m.ui.view(),
+                m.is_flat(),
+                keys,
+            ));
+            assert!(
+                footer.contains(&format!("{glyph} {want_footer}")),
+                "footer names the destination: {footer:?}"
+            );
+            assert!(
+                legend.contains(&format!("{glyph} {want_legend}")),
+                "legend names the same key and destination: {legend:?}"
+            );
+            for fold in [
+                "Collapse group",
+                "Expand group",
+                "Expand all / collapse all groups",
+            ] {
+                assert_eq!(
+                    legend.contains(fold),
+                    group_rows_present,
+                    "fold row {fold:?} presence in {legend:?}"
+                );
+            }
+            m.apply_intent(crate::model::UiIntent::ViewToggle);
         }
     }
 
@@ -6817,7 +6888,9 @@ mod tests {
         ] {
             m.apply(event, t);
         }
-        // Groups default to collapsed (ADR-0066); expand both so a cursor can reach a member.
+        // Grouped view (the boot default is flat — ADR-0066 amendment); the post-`seed` stamp
+        // leaves the collapse set empty, so expand both so a cursor can reach a member.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — web.conf header
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — workers.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);

@@ -291,7 +291,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "group_expand",
             "group_collapse_all",
             "group_expand_all",
-            "flat",
+            "view",
             "up",
             "down",
             "first",
@@ -418,6 +418,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "g",
     "z",
     "f",
+    "v",
     "y",
     "empty", // the placeholder a peeked service with no captured activity shows
     // Markdown fence info strings the doc talks about.

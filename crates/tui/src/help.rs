@@ -76,7 +76,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             .chain(group_rows)
             .chain([
                 keys.hint(
-                    act::LIST_FLAT,
+                    act::LIST_VIEW,
                     if flat {
                         "Grouped view"
                     } else {
@@ -177,23 +177,32 @@ mod tests {
 
     /// The legend rendered to plain text (the bracket-free `keys label` / `glyph label`
     /// projection the shell paints), joined one row per line — for substring scans over the
-    /// content that stay indifferent to the exact column padding.
+    /// content that stay indifferent to the exact column padding. The **flat** overview, which
+    /// is what the board boots on (ADR-0066 amendment), so this is the default help screen;
+    /// [`joined_grouped`] is the opt-in tree's twin.
     fn joined(view: &ViewMode) -> String {
-        joined_with(view, stock())
+        joined_raw(view, true, stock())
     }
 
-    /// The legend rendered to plain text against an arbitrary keymap — the rebind tests'
-    /// seam. Grouped view; [`joined_flat`] is the flat-overview twin.
+    /// [`joined`] against an arbitrary keymap — the rebind tests' seam.
     fn joined_with(view: &ViewMode, keys: Keys<'_>) -> String {
-        joined_flat_with(view, false, keys)
+        joined_raw(view, true, keys)
     }
 
-    /// The **flat**-overview legend, rendered to plain text against the stock keymap.
-    fn joined_flat(view: &ViewMode) -> String {
-        joined_flat_with(view, true, stock())
+    /// The **grouped**-overview legend (the one that carries the four group-fold rows),
+    /// rendered to plain text against the stock keymap.
+    fn joined_grouped(view: &ViewMode) -> String {
+        joined_raw(view, false, stock())
     }
 
-    fn joined_flat_with(view: &ViewMode, flat: bool, keys: Keys<'_>) -> String {
+    /// [`joined_grouped`] against an arbitrary keymap.
+    fn joined_grouped_with(view: &ViewMode, keys: Keys<'_>) -> String {
+        joined_raw(view, false, keys)
+    }
+
+    /// The shared body: `flat` mirrors [`crate::model::DashboardModel::is_flat`], the one datum
+    /// `help_lines` folds.
+    fn joined_raw(view: &ViewMode, flat: bool, keys: Keys<'_>) -> String {
         help_lines(view, flat, keys)
             .iter()
             .map(|h| crate::legend::render_text(std::slice::from_ref(h)))
@@ -207,7 +216,7 @@ mod tests {
         // legend names start/stop/restart and the new g/G + reload, the log legend names
         // the scroll/paging keys, the info legend the back/quit pair. The check is a
         // substring scan over the joined legend so the exact column spacing can drift.
-        let list = joined(&ViewMode::List);
+        let list = joined_grouped(&ViewMode::List);
         for needle in [
             "Start",
             "Stop",
@@ -361,7 +370,7 @@ mod tests {
                 focus: Pane::Tree,
             },
         ] {
-            let legend = joined(&view);
+            let legend = joined_grouped(&view);
             for gone in [
                 "ctrl-r",
                 "ctrl-u/d",
@@ -534,7 +543,7 @@ mod tests {
         // full list legend throughout — it drops only the rows the input side refuses
         // (`top_command`'s start/stop/trigger/restart/reload), and keeps everything the
         // operator can still press while they wait.
-        let quitting = joined_with(&ViewMode::List, stock().quitting(true));
+        let quitting = joined_grouped_with(&ViewMode::List, stock().quitting(true));
         for live in [
             "Move selection",
             "First / last",
@@ -632,11 +641,11 @@ mod tests {
     #[test]
     fn the_flat_legend_drops_the_group_rows_and_flips_its_own_label() {
         // While grouped the legend advertises the
-        // flat view and the four group folds; while flat the folds are gone — the model holds
-        // them inert there, and a legend must never name a dead key — the peek row sheds its
-        // "toggle group" half, and the flat row names the way back.
-        let grouped = joined(&ViewMode::List);
-        assert!(grouped.contains("f Flat view (no group headers)"));
+        // flat view and the four group folds; on the flat board it boots on the folds are gone —
+        // the model holds them inert there, and a legend must never name a dead key — the peek
+        // row sheds its "toggle group" half, and the view row names the way into the tree.
+        let grouped = joined_grouped(&ViewMode::List);
+        assert!(grouped.contains("v Flat view (no group headers)"));
         for needle in [
             "h/← Collapse group",
             "l/→ Expand group",
@@ -646,8 +655,8 @@ mod tests {
             assert!(grouped.contains(needle), "grouped legend: {grouped}");
         }
 
-        let flat = joined_flat(&ViewMode::List);
-        assert!(flat.contains("f Grouped view"), "flat legend: {flat}");
+        let flat = joined(&ViewMode::List);
+        assert!(flat.contains("v Grouped view"), "flat legend: {flat}");
         assert!(
             flat.contains("Peek service activity") && !flat.contains("Toggle group"),
             "flat legend: {flat}"
@@ -662,20 +671,20 @@ mod tests {
     }
 
     #[test]
-    fn a_rebound_flat_key_shows_in_the_help_overlay() {
-        // The legend's flat row is keymap-sourced in **both** labels, so a
+    fn a_rebound_view_key_shows_in_the_help_overlay() {
+        // The legend's view row is keymap-sourced in **both** labels, so a
         // `keys {}` block that moves the action moves the glyph on the grouped and flat legends
-        // alike, and the default `f` survives on neither.
-        let keymap = keymap_of("keys { overview { flat \"F\" } }");
-        let grouped = joined_with(&ViewMode::List, Keys::from(&keymap));
+        // alike, and the default `v` survives on neither.
+        let keymap = keymap_of("keys { overview { view \"F\" } }");
+        let grouped = joined_grouped_with(&ViewMode::List, Keys::from(&keymap));
         assert!(
             grouped.contains("F Flat view (no group headers)"),
             "{grouped}"
         );
-        assert!(!grouped.contains("f Flat view"), "{grouped}");
-        let flat = joined_flat_with(&ViewMode::List, true, Keys::from(&keymap));
+        assert!(!grouped.contains("v Flat view"), "{grouped}");
+        let flat = joined_with(&ViewMode::List, Keys::from(&keymap));
         assert!(flat.contains("F Grouped view"), "{flat}");
-        assert!(!flat.contains("f Grouped view"), "{flat}");
+        assert!(!flat.contains("v Grouped view"), "{flat}");
     }
 
     #[test]

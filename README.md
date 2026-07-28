@@ -384,7 +384,7 @@ In the service list, plus the keys that work everywhere:
 | `h` / `←`   | Collapse the group (from a member, folds its parent) |
 | `l` / `→`   | Expand the group                                   |
 | `H` / `L`   | Collapse all / expand all groups                   |
-| `f`         | Toggle the flat, fully-qualified list (no group headers) |
+| `v`         | Switch to the grouped tree, or back to the flat, fully-qualified list |
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `s` / `x`   | Start / stop the selected service                  |
 | `t`         | Force one run of an idle service now (the only way to fire a `none` service) |

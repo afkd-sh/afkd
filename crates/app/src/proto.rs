@@ -582,10 +582,10 @@ impl Meta {
 }
 
 /// The client's dashboard view state on the wire (ADR-0066 amendment): which groups are
-/// expanded, which services' activity peeks are open, and whether the overview renders
-/// flat. Pushed inbound as a [`Frame::View`] whenever it changes and replayed on the attach
-/// [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
-/// such blob in memory and never interprets it — neither the names nor the flat flag — the
+/// expanded, which services' activity peeks are open, and whether the overview renders the
+/// grouped tree. Pushed inbound as a [`Frame::View`] whenever it changes and replayed on the
+/// attach [`Snapshot`](Meta::Snapshot), so the fold survives a reconnect. The daemon holds one
+/// such blob in memory and never interprets it — neither the names nor the view flag — the
 /// names being the client's identities (group **paths** like `a::b`, service **names**),
 /// and a name the config has since dropped is simply inert on the restoring client. Both
 /// vectors are sorted by construction on the sending side (they come off a `BTreeSet`), so
@@ -598,15 +598,16 @@ pub struct ViewState {
     /// The service names whose activity peek is open (absent ⇒ closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peeked: Vec<String>,
-    /// Whether the overview renders flat — every service a top-level row, fully qualified,
-    /// no group headers (absent ⇒ grouped, today's default).
+    /// Whether the overview renders the grouped tree — one header per namespace segment over
+    /// its members — instead of the flat, fully-qualified list with no group headers at all
+    /// (absent ⇒ flat, today's default).
     #[serde(default, skip_serializing_if = "is_false")]
-    pub flat: bool,
+    pub grouped: bool,
 }
 
-/// Skip predicate for [`ViewState::flat`], the bool twin of the `"Vec::is_empty"` beside
-/// it: the grouped case is the default, so it stays silent on the wire and a grouped
-/// client's frame is byte-identical to one from a peer that never knew the field.
+/// Skip predicate for [`ViewState::grouped`], the bool twin of the `"Vec::is_empty"` beside
+/// it: the flat case is the default, so it stays silent on the wire and a flat client's frame
+/// is byte-identical to one from a peer that never knew the field.
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -1827,7 +1828,7 @@ mod tests {
                 "研究 · агенты 🧪::wörker".into(),
                 "top-level-service".into(),
             ],
-            flat: true,
+            grouped: true,
         };
         // (a) The inbound push survives the codec whole.
         let frame = Frame::View(view.clone());
@@ -1849,43 +1850,55 @@ mod tests {
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
 
         // (c) The older-daemon decode direction: a snapshot with no `view` key decodes to
-        // `None`, which leaves the client at its fully-collapsed default.
+        // `None`, which leaves the client at its boot default — the flat board (ADR-0066
+        // amendment).
         let older = r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}],"uptime_ms":0}"#;
         let Frame::Meta(Meta::Snapshot { view, .. }) = from_line::<Frame>(older).unwrap() else {
             panic!("expected a snapshot frame");
         };
         assert_eq!(view, None, "no `view` key ⇒ no daemon-held fold state");
-        // An empty blob is not spelled on the wire at all (both vecs skip when empty, and a
-        // grouped board skips `flat`), so a daemon holding a fully-collapsed grouped board
-        // sends the same short line an older one does.
+        // The *default* board costs no bytes. An empty blob is not spelled on the wire at
+        // all (both vecs skip when empty, and a flat board skips `grouped`), so a daemon holding
+        // a default flat board sends the same short line an older one does.
         let empty = to_line(&Frame::View(ViewState::default()));
         assert!(
             !empty.contains("expanded"),
             "an empty fold state carries no keys"
         );
         assert!(
-            !empty.contains("flat"),
-            "and a grouped board is silent about the view"
+            !empty.contains("grouped"),
+            "and a flat board is silent about the view"
         );
         assert!(
             !to_line(&Frame::View(ViewState {
                 expanded: vec!["infra".into()],
                 ..ViewState::default()
             }))
-            .contains("flat"),
-            "a grouped board with folds is still silent about the view"
+            .contains("grouped"),
+            "a flat board with folds is still silent about the view"
         );
 
-        // (c2) The other half of that skew: a pre-2026-07-22 blob has no `flat` key, which
-        // decodes to grouped — today's behaviour, the right default.
         assert_eq!(
             from_line::<Frame>(r#"{"type":"view","expanded":["infra"]}"#).unwrap(),
             Frame::View(ViewState {
                 expanded: vec!["infra".into()],
                 peeked: Vec::new(),
-                flat: false,
+                grouped: false,
             }),
-            "no `flat` key ⇒ the restored board is grouped"
+            "no view key ⇒ the restored board is flat"
+        );
+        // …and a *stale* blob still spelling the retired `flat` key decodes to that same flat
+        // board: `ViewState` carries no `deny_unknown_fields`, so the dead key is ignored rather
+        // than faulting the frame. No compat shim (ADR-0069) — the old spelling simply has no
+        // meaning any more.
+        assert_eq!(
+            from_line::<Frame>(r#"{"type":"view","expanded":["infra"],"flat":true}"#).unwrap(),
+            Frame::View(ViewState {
+                expanded: vec!["infra".into()],
+                peeked: Vec::new(),
+                grouped: false,
+            }),
+            "the retired `flat` key is an unknown field, not a view choice"
         );
 
         // (d) The older-*daemon* skew for the push itself: a `type` a peer does not know

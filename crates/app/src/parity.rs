@@ -1185,6 +1185,11 @@ fn orphan_group_model() -> DashboardModel {
             now,
         );
     }
+    // The board boots **flat** (ADR-0066 amendment), which has no group headers at all, and this
+    // parity reads the group rollups — so park the fixture in the grouped tree. The cards arrive
+    // as post-seed `Added` folds, so nothing seeded the collapse set; the rollup count is
+    // transitive either way.
+    model.apply_intent(afkd_tui::model::UiIntent::ViewToggle);
     model
 }
 

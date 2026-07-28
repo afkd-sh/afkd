@@ -2802,9 +2802,9 @@ fn overview_control(action: &str) -> Control {
         "group_expand" => Control::Intent(UiIntent::GroupExpand),
         "group_collapse_all" => Control::Intent(UiIntent::GroupCollapseAll),
         "group_expand_all" => Control::Intent(UiIntent::GroupExpandAll),
-        // `f` flips the whole list between the grouped tree and the flat, fully-qualified
-        // list — a pure view toggle, so it needs no selection.
-        "flat" => Control::Intent(UiIntent::FlatToggle),
+        // `v` flips the whole list between the flat, fully-qualified list it boots on and the
+        // grouped tree — a pure view toggle, so it needs no selection.
+        "view" => Control::Intent(UiIntent::ViewToggle),
         "up" => Control::Intent(UiIntent::SelectUp),
         "down" => Control::Intent(UiIntent::SelectDown),
         // The list is a **static** table, so `last` is the last row here — unlike a tail-able
@@ -3434,16 +3434,18 @@ mod tests {
     }
 
     #[test]
-    fn f_toggles_the_flat_overview_and_moves_with_a_rebind() {
-        // `f` — unbound in the overview until now — emits the view
-        // toggle, and a `keys {}` block that moves the action takes the glyph with it: the old
-        // `f` goes inert (no alias, ADR-0069) and the new one fires.
-        assert_eq!(list(key('f')), Control::Intent(UiIntent::FlatToggle));
-        let km = keymap_of("keys { overview { flat \"F\" } }");
-        assert_eq!(list_with(&km, key('f')), Control::Continue);
+    fn v_toggles_the_view_and_moves_with_a_rebind() {
+        // `v` emits the view toggle, and `f` — which used to carry it — is now
+        // inert in the overview (no alias, ADR-0069; it stays `follow` in the two output scopes,
+        // pinned below). A `keys {}` block that moves the action takes the glyph with it: the
+        // stock `v` goes inert and the new one fires.
+        assert_eq!(list(key('v')), Control::Intent(UiIntent::ViewToggle));
+        assert_eq!(list(key('f')), Control::Continue);
+        let km = keymap_of("keys { overview { view \"F\" } }");
+        assert_eq!(list_with(&km, key('v')), Control::Continue);
         assert_eq!(
             list_with(&km, key('F')),
-            Control::Intent(UiIntent::FlatToggle)
+            Control::Intent(UiIntent::ViewToggle)
         );
     }
 
@@ -4559,9 +4561,11 @@ mod tests {
             // executing diamond 🔷; this test pins the small 🔹, so hold them armed/idle.
             card.badge = crate::model::Badge::Idle;
         }
-        // Groups default to collapsed (ADR-0066); expand the header so its members render.
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -4719,8 +4723,9 @@ mod tests {
         // two-level name, an n-level one, and a wide-unicode/orphan-marked one, under both
         // colour values. The spans are a byte partition of the cell, so the measured Service
         // width is untouched.
-        let mut flat = namespaced_fixture();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
+        // name — no toggle needed.
+        let flat = namespaced_fixture();
         for (name, want_seps) in [
             ("lunchbox::digest", 1),
             ("lunchbox::promo::develop", 2),
@@ -4780,8 +4785,12 @@ mod tests {
         // to the connector peel it renders today (the guide span, then one raw body). Asserted
         // over both an ASCII and a wide-unicode leaf, against the *empty-range* rendering of
         // the same cell rather than a hand-written span list.
+        // Grouped view is where a `Leaf` row exists at all, so flip out of the flat board the
+        // model boots on (ADR-0066 amendment). No `GroupExpandAll` is needed: the fixture stamps
+        // its groups *before* `seed`, so `seed_expanded_groups` already put `lunchbox` and
+        // `lunchbox::promo` in the collapse set and the first entry into the tree is expanded.
         let mut m = namespaced_fixture();
-        m.apply_intent(crate::model::UiIntent::GroupExpandAll);
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         for name in ["lunchbox::digest", "lunchbox::promo::develop"] {
             for color in [false, true] {
                 let row = crate::layout::list_view(&m, m.started, stock())
@@ -4814,8 +4823,9 @@ mod tests {
         // With colour unavailable the recede carries no fg at all, so the `::` is
         // still *painted* — `DIM` alone mutes it — and the cell still spells the whole
         // qualified name. A vanished or blanked separator would make the name unparseable.
-        let mut flat = namespaced_fixture();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
+        // name — no toggle needed.
+        let flat = namespaced_fixture();
         let spans = service_spans(&flat, "lunchbox::promo::develop", false, false);
         let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
         assert_eq!(seps.len(), 2, "both separators still get their own span");
@@ -4843,8 +4853,9 @@ mod tests {
         // sink into the steel-blue) and **cancels** the row's BOLD instead, so it reads quieter
         // than its neighbours without being repainted — exactly the shared recede's selected leg,
         // asserted against that helper rather than a second hand-written style.
-        let mut flat = namespaced_fixture();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
+        // name — no toggle needed.
+        let flat = namespaced_fixture();
         let spans = service_spans(&flat, "lunchbox::promo::develop", true, true);
         let seps: Vec<_> = spans.iter().filter(|s| s.content == SEP).collect();
         assert_eq!(seps.len(), 2, "both separators are their own span");
@@ -4918,9 +4929,17 @@ mod tests {
     fn a_qualified_name_dims_its_separator_in_list_flat_and_run_header() {
         // On every `:` cell: DIM + the recede's DarkGray; on the name glyphs either side of it:
         // neither.
-        let m = namespaced_fixture();
-        let mut flat = m.clone();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        //
+        // The board boots **flat** (ADR-0066 amendment), so it is the *grouped* term that takes
+        // the toggle — keeping the two list surfaces genuinely distinct rather than collapsing
+        // both onto the same render. Grouped view opens expanded (the fixture stamps its groups
+        // before `seed`), which only adds the `lunchbox`/`lunchbox::promo` headers and their leaf
+        // members above the needle: the orphan `harbour::夜間_backup` has no group, so it renders
+        // top-level and qualified with its 🪦 marker either way, and all five rows still fit the
+        // 120×12 grid.
+        let flat = namespaced_fixture();
+        let mut m = flat.clone();
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         let (w, h) = (120u16, 12u16);
 
         // Each surface as (what it is, its buffer, the row carrying the qualified name).
@@ -4991,8 +5010,9 @@ mod tests {
         // carry its meaning through the recede's `DIM` — a blanked or vanished `::` would leave
         // `lunchboxpromodevelop` on screen, unparseable. Same shared fixture, flat view (which
         // spells every name in full).
-        let mut flat = namespaced_fixture();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
+        // The board boots flat (ADR-0066 amendment), so every row already spells its qualified
+        // name — no toggle needed.
+        let flat = namespaced_fixture();
         let (w, h) = (120u16, 12u16);
         let term = render_list_buf(&flat, w, h, false);
         let buf = term.backend().buffer();
@@ -5022,9 +5042,10 @@ mod tests {
         // blanked, not repainted), carry DIM, and drop the row's BOLD, while the name glyphs on
         // the same row keep that BOLD. This is `recede_style`'s selected leg used mid-string for
         // the first time, so it is asserted through the buffer, not just the helper.
-        let mut flat = namespaced_fixture();
-        flat.apply_intent(crate::model::UiIntent::FlatToggle);
-        flat.select_initial(); // flat view has no headers — row 0 is the first service
+        // The board boots flat (ADR-0066 amendment) with the cursor already on row 0 — the first
+        // service, since flat view has no headers — so every row spells its qualified name and
+        // the selection is where this test wants it, with no key pressed.
+        let flat = namespaced_fixture();
         let (w, h) = (120u16, 12u16);
         let term = render_list_buf(&flat, w, h, true);
         let buf = term.backend().buffer();
@@ -5079,6 +5100,9 @@ mod tests {
         for card in &mut m.cards {
             card.group = "harbour.conf".to_string();
         }
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the harbour.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
@@ -5160,6 +5184,9 @@ mod tests {
             for card in &mut m.cards {
                 card.group = "harbour.conf".to_string();
             }
+            // The board boots flat (ADR-0066 amendment) and this test renders the grouped
+            // tree, so flip it; the group stamps land after `seed`, so the collapse set is empty.
+            m.apply_intent(crate::model::UiIntent::ViewToggle);
             m.select_initial(); // row 0 — the harbour.conf header
             m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
             while m.selected_card().map(|c| c.name.as_str()) != Some(name) {
@@ -5225,6 +5252,9 @@ mod tests {
             card.group = long.to_string();
             card.badge = crate::model::Badge::Idle;
         }
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the group header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let now = m.started;
@@ -5350,8 +5380,11 @@ mod tests {
             c.group = "lunchbox.conf".to_string();
             c.badge = Badge::Idle;
         }
-        // Groups default to collapsed (ADR-0066); expand from the header, then step the cursor
-        // down onto the first member so the group header itself is *not* the selected row.
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty. Expand from
+        // the header, then step the cursor down onto the first member so the group header itself
+        // is *not* the selected row.
+        m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the lunchbox.conf header
         m.apply_intent(UiIntent::ToggleCollapse);
         m.apply_intent(UiIntent::SelectDown); // onto deploy_lunchbox, a member row
@@ -5400,6 +5433,9 @@ mod tests {
             c.group = "lunchbox.conf".to_string();
             c.badge = Badge::Idle;
         }
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the lunchbox.conf header stays selected
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, true);
@@ -5437,6 +5473,9 @@ mod tests {
         for c in &mut m.cards {
             c.group = "web.conf".to_string();
         }
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         // Forward-only anchors off `m.started`, rendered 90s later: `a` last emitted 90s ago
         // (⇒ "1m"), `b` 30s ago (⇒ "30s", the newer). The group rolls up to `b`'s "30s".
         m.cards[0].last_activity_at = Some(m.started); // 90s old at render
@@ -5481,7 +5520,10 @@ mod tests {
         }
         // A member last emitted 90s ago ⇒ the group Liveness reads "1m 30s ago" — the "1m" needle.
         m.cards[0].last_activity_at = Some(m.started);
-        // Groups default to collapsed (ADR-0066); expand so a member connector renders.
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        // Expand so a member connector renders.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the web.conf header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse);
         let h = 12u16;
@@ -9473,6 +9515,9 @@ mod tests {
                 },
             },
         );
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `web.conf` header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
         while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
@@ -9591,6 +9636,9 @@ mod tests {
                 },
             },
         );
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the `web.conf` header
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
         while m.selected_card().map(|c| c.name.as_str()) != Some("déploy") {
@@ -9657,6 +9705,9 @@ mod tests {
             card.group = "web.conf".to_string();
             card.badge = Badge::Idle;
         }
+        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
         m.select_initial();
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
         while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
@@ -11320,9 +11371,10 @@ mod tests {
     #[test]
     fn content_fills_the_reclaimed_edges() {
         // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // `g/G first/last` nav key pushes it past 100 cols — so the footer pins to the last row
-        // below.
-        let (w, h) = (120u16, 24u16);
+        // `g/G first/last` nav key pushes it past 100 cols, and the flat board it boots on
+        // advertises the longer `v grouped` destination label (ADR-0066 amendment) — so the footer
+        // pins to the last row below.
+        let (w, h) = (130u16, 24u16);
         let terminal = render_list_buf(&one_service_model(), w, h, false);
         let buf = terminal.backend().buffer();
 

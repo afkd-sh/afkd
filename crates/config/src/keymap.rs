@@ -264,7 +264,7 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "group_expand", "l right"),
     (Scope::Overview, "group_collapse_all", "H"),
     (Scope::Overview, "group_expand_all", "L"),
-    (Scope::Overview, "flat", "f"),
+    (Scope::Overview, "view", "v"),
     (Scope::Overview, "up", "k up"),
     (Scope::Overview, "down", "j down"),
     (Scope::Overview, "first", "g"),
@@ -734,6 +734,22 @@ mod tests {
             Some("half_up")
         );
         assert_eq!(keymap.action_for(Scope::Overview, chord("ctrl-u")), None);
+        // ADR-0066 amendment: the overview's view toggle lives on `v`, and `f` — which used to
+        // carry it — is unbound there (no alias, ADR-0069) while staying `follow` in the two
+        // output scopes.
+        assert_eq!(
+            keymap.action_for(Scope::Overview, chord("v")),
+            Some("view"),
+            "`v` toggles the overview's view"
+        );
+        assert_eq!(
+            keymap.action_for(Scope::Overview, chord("f")),
+            None,
+            "`f` is unbound in the overview"
+        );
+        for scope in [Scope::OutputTree, Scope::OutputLog] {
+            assert_eq!(keymap.action_for(scope, chord("f")), Some("follow"));
+        }
     }
 
     /// `parse_chord` accepts named keys, single ASCII chars, and `ctrl-<key>`
