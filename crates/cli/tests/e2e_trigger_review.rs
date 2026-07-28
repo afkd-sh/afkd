@@ -196,7 +196,7 @@ const GITEA_HUMAN_COMMENT: &str = r#"[{"id":1,"body":"please rename the flag","u
 const GITLAB_HUMAN_NOTE: &str = r#"[{"id":1,"body":"please rename the flag","author":{"id":99,"username":"human"},"updated_at":"2026-06-27T12:34:56Z"}]"#;
 
 /// The **idle** fixture: the bot's own comment is *newer* than the human's, so the
-/// watermark is at/after the human feedback ⇒ `pr_has_new_feedback` is false and the
+/// watermark is at/after the human feedback ⇒ `feedback::has_new` is false and the
 /// PR drops out before any claim (test 5).
 const GITEA_IDLE_COMMENTS: &str = r#"[{"id":1,"body":"please rename the flag","user":{"login":"human"},"updated_at":"2026-06-27T12:34:56Z"},{"id":2,"body":"done","user":{"login":"bot"},"updated_at":"2026-06-28T00:00:00Z"}]"#;
 
@@ -334,7 +334,7 @@ fn pr_review_no_eligible_pr_does_not_fire() {
 }
 
 /// An idle / already-handled PR (the bot's own comment is the newest, so
-/// `pr_has_new_feedback` is false) is filtered out **before any claim**: the forge
+/// `feedback::has_new` is false) is filtered out **before any claim**: the forge
 /// is polled, but no assignee/claim write is captured and no fire runs.
 ///
 /// The review path has no claimed-label filter (that is the issue trigger's

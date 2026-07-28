@@ -1,0 +1,363 @@
+//! The **feedback decision**: the pure functions over a unit's comments and reviews
+//! that decide whether a PR carries something new to answer, which of it to deliver,
+//! and how it reads in the brief.
+//!
+//! The rule is one sentence — a PR is eligible when a human has spoken *after the
+//! bot's last word* — and it is the same sentence at every forge whose API models a
+//! review thread as comments plus reviews, so it lives here once rather than once
+//! per vendor, where a drift in the watermark could refire (or fail to refire) a run
+//! at one forge and not the other.
+//!
+//! Nothing here reaches the network or the clock: a [`SystemTime`] arrives already
+//! decoded from the wire ([`crate::rfc3339`]) on the [`units`](crate::units) the
+//! vendor's client handed back.
+
+use std::time::SystemTime;
+
+use crate::units::{IssueComment, Review};
+
+/// One piece of human feedback delivered to the brief: the commenter's name
+/// alongside what they said. The forges each parse an author at the filter site
+/// (`login` / `username`) and used to discard it, leaving the agent an
+/// undifferentiated stream; carrying it here is what lets a brief read as a thread
+/// with speakers. `author` is a display handle, not an identity key — nothing
+/// routes or gates on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackItem {
+    /// Who said it, as the vendor names them.
+    pub author: String,
+    /// What they said, verbatim.
+    pub body: String,
+}
+
+/// The watermark: the newest timestamp among the bot's **own** comments
+/// (`updated_at`) and reviews (`submitted_at`). `None` when the bot has said
+/// nothing yet — every human comment then counts as new feedback (first round).
+pub fn watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> Option<SystemTime> {
+    comments
+        .iter()
+        .filter(|c| c.user.login == me)
+        .map(|c| c.updated_at)
+        .chain(
+            reviews
+                .iter()
+                .filter(|r| r.user.login == me)
+                .map(|r| r.submitted_at),
+        )
+        .max()
+}
+
+/// The human-feedback delta to deliver this run: others' comments/reviews with a
+/// timestamp strictly after the watermark (or all of them, first round), each
+/// carrying its author, **oldest-first** so a review thread reads chronologically.
+/// A review still collapses to its id — recovering the reviewer's prose is a
+/// separate concern — but it gains the reviewer's name from the same filter site.
+pub fn delta(comments: &[IssueComment], reviews: &[Review], me: &str) -> Vec<FeedbackItem> {
+    let watermark = watermark(comments, reviews, me);
+    let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
+    let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
+    for c in comments {
+        if c.user.login != me && after(c.updated_at) {
+            items.push((
+                c.updated_at,
+                FeedbackItem {
+                    author: c.user.login.clone(),
+                    body: c.body.clone(),
+                },
+            ));
+        }
+    }
+    for r in reviews {
+        if r.user.login != me && after(r.submitted_at) {
+            items.push((
+                r.submitted_at,
+                FeedbackItem {
+                    author: r.user.login.clone(),
+                    body: format!("(review {})", r.id),
+                },
+            ));
+        }
+    }
+    items.sort_by_key(|(t, _)| *t);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Whether a PR carries human feedback newer than the bot's last word.
+pub fn has_new(comments: &[IssueComment], reviews: &[Review], me: &str) -> bool {
+    !delta(comments, reviews, me).is_empty()
+}
+
+/// The PR-review brief written to `task.md`: a header naming the PR, then the
+/// feedback delta (oldest-first, each line attributed to its author). Empty feedback
+/// (claimed mid-race) still writes the header.
+pub fn pr_brief(number: u64, feedback: &[FeedbackItem]) -> String {
+    let mut s = format!("Address review feedback on PR #{number}.");
+    s.push_str(&render_feedback_section("New feedback", feedback));
+    s
+}
+
+/// An empty slice renders `""`, so a brief with no new comments is byte-identical
+/// to one written before attribution existed.
+///
+/// The three forge vendors share this one implementation so their briefs cannot
+/// drift; Trello renders the same line shape from its own `render_comment` (it is
+/// not a forge vendor and its brief has a different section structure).
+pub fn render_feedback_section(heading: &str, items: &[FeedbackItem]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut s = format!("\n\n## {heading}\n");
+    for item in items {
+        s.push('\n');
+        s.push_str(&format!("**{}:** {}", item.author, item.body.trim_end()));
+        s.push('\n');
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::units::User;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
+        IssueComment {
+            id,
+            body: format!("comment {id}"),
+            user: User {
+                login: author.into(),
+            },
+            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    fn review(id: u64, author: &str, secs: u64) -> Review {
+        Review {
+            id,
+            user: User {
+                login: author.into(),
+            },
+            submitted_at: UNIX_EPOCH + Duration::from_secs(secs),
+        }
+    }
+
+    /// The delta's bodies alone — lets the ordering/exclusion assertions that
+    /// predate attribution keep their exact meaning while the element type widens.
+    fn bodies(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.body.clone()).collect()
+    }
+
+    fn authors(delta: &[FeedbackItem]) -> Vec<String> {
+        delta.iter().map(|i| i.author.clone()).collect()
+    }
+
+    fn item(author: &str, body: &str) -> FeedbackItem {
+        FeedbackItem {
+            author: author.to_string(),
+            body: body.to_string(),
+        }
+    }
+
+    // --- The watermark and the delta ---
+
+    #[test]
+    fn watermark_is_the_newest_of_the_bots_own_comments_and_reviews() {
+        let comments = [comment(1, "human", 100), comment(2, "me", 200)];
+        let reviews = [review(3, "me", 150), review(4, "human", 250)];
+        // The bot's own newest is the comment at t=200.
+        assert_eq!(
+            watermark(&comments, &reviews, "me"),
+            Some(UNIX_EPOCH + Duration::from_secs(200))
+        );
+        // With nothing said by the bot, there is no watermark.
+        assert_eq!(watermark(&[comment(1, "human", 100)], &[], "me"), None);
+    }
+
+    #[test]
+    fn new_feedback_only_after_the_bots_last_word() {
+        // bot@200; a human comment at 300 is new, one at 150 is already addressed.
+        let comments = [
+            comment(1, "human", 150),
+            comment(2, "me", 200),
+            comment(3, "human", 300),
+        ];
+        assert!(has_new(&comments, &[], "me"));
+        assert_eq!(
+            bodies(&delta(&comments, &[], "me")),
+            vec!["comment 3".to_string()]
+        );
+
+        // No human comment newer than the bot's last word ⇒ idle.
+        let addressed = [comment(1, "human", 150), comment(2, "me", 200)];
+        assert!(!has_new(&addressed, &[], "me"));
+    }
+
+    #[test]
+    fn feedback_delta_is_oldest_first_and_excludes_the_bots_own() {
+        let comments = [
+            comment(2, "human", 300),
+            comment(1, "human", 100),
+            comment(9, "me", 50),
+        ];
+        let reviews = [review(5, "human", 200)];
+        let delta = delta(&comments, &reviews, "me");
+        // Oldest-first across comments + reviews; the bot's own comment is dropped.
+        assert_eq!(
+            bodies(&delta),
+            vec![
+                "comment 1".to_string(),
+                "(review 5)".to_string(),
+                "comment 2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn first_round_keeps_all_human_feedback() {
+        // No prior bot comment: every human comment is new.
+        let comments = [comment(1, "human", 100), comment(2, "human", 200)];
+        assert_eq!(
+            bodies(&delta(&comments, &[], "me")),
+            vec!["comment 1".to_string(), "comment 2".to_string()]
+        );
+    }
+
+    /// Two distinct humans in one thread, out of order, with the bot interleaved:
+    /// the delta keeps each speaker's name attached to their own body, stays
+    /// oldest-first, and still excludes the bot's own word.
+    #[test]
+    fn the_feedback_delta_carries_each_comments_author() {
+        let comments = [
+            comment(2, "bob", 300),
+            comment(9, "me", 50),
+            comment(1, "alice", 100),
+        ];
+        let reviews = [review(5, "carol", 200)];
+        let delta = delta(&comments, &reviews, "me");
+        assert_eq!(authors(&delta), vec!["alice", "carol", "bob"]);
+        assert_eq!(
+            bodies(&delta),
+            vec!["comment 1", "(review 5)", "comment 2"],
+            "each author keeps their own body"
+        );
+        assert!(!authors(&delta).contains(&"me".to_string()));
+    }
+
+    // --- The brief ---
+
+    /// The whole PR brief over the shapes a real review thread carries — the shared
+    /// [`review_thread`](crate::testutil::review_thread) fixture: a multi-line body
+    /// with an indented code block and trailing whitespace, a non-ASCII handle, and a
+    /// wide-CJK + emoji body. This is where that text is pinned; each vendor's
+    /// end-to-end test asserts the brief it writes *equals this renderer's* output
+    /// over the same fixture, so the two forges' briefs cannot drift apart.
+    #[test]
+    fn the_pr_brief_heads_the_thread_and_attributes_every_speaker() {
+        assert_eq!(
+            pr_brief(412, &crate::testutil::review_thread()),
+            "Address review feedback on PR #412.\n\n## New feedback\n\
+             \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
+             \n**bob-döner:** disagree — the retry path already handles that, see #412\n\
+             \n**陳大文:** 看起来不对 🚨 — the **bold** claim in §2 is wrong\n"
+        );
+    }
+
+    /// A PR claimed mid-race carries no delta: the brief is the bare header, with no
+    /// dangling `## New feedback` rule under it.
+    #[test]
+    fn an_empty_delta_briefs_the_bare_header() {
+        assert_eq!(pr_brief(7, &[]), "Address review feedback on PR #7.");
+    }
+
+    /// The delta a real thread produces is what the brief renders — the eligibility
+    /// decision and the brief read the same items, so a comment that makes a PR fire
+    /// is a comment the agent is shown.
+    #[test]
+    fn the_brief_renders_exactly_the_delta_that_made_the_pr_eligible() {
+        let comments = [
+            comment(1, "alice", 100),
+            comment(2, "me", 200),
+            IssueComment {
+                id: 3,
+                body: "still broken\n\n    retry(1);\n".into(),
+                user: User {
+                    login: "bob-döner".into(),
+                },
+                updated_at: UNIX_EPOCH + Duration::from_secs(300),
+            },
+        ];
+        let reviews = [review(5, "carol", 400)];
+        assert!(has_new(&comments, &reviews, "me"));
+        let delta = delta(&comments, &reviews, "me");
+        assert_eq!(
+            pr_brief(9, &delta),
+            "Address review feedback on PR #9.\n\n## New feedback\n\
+             \n**bob-döner:** still broken\n\n    retry(1);\n\
+             \n**carol:** (review 5)\n"
+        );
+    }
+
+    // --- The section renderer ---
+
+    /// An empty delta renders nothing at all — not a bare heading — so a brief
+    /// claimed mid-race stays byte-identical to its pre-attribution shape.
+    #[test]
+    fn an_empty_delta_renders_no_section() {
+        assert_eq!(render_feedback_section("New feedback", &[]), "");
+    }
+
+    /// Two speakers in a disagreeing thread: each line is attributed, and the slice
+    /// order (oldest-first, as the vendors sort it) is the rendered order.
+    #[test]
+    fn two_commenters_each_get_their_own_attributed_line() {
+        let s = render_feedback_section(
+            "New feedback",
+            &[
+                item("alice", "this breaks the retry path when the token expires"),
+                item(
+                    "bob",
+                    "disagree, the retry path already handles that — see #412",
+                ),
+            ],
+        );
+        assert_eq!(
+            s,
+            "\n\n## New feedback\n\
+             \n**alice:** this breaks the retry path when the token expires\n\
+             \n**bob:** disagree, the retry path already handles that — see #412\n"
+        );
+    }
+
+    /// The inputs that actually break a formatter: a multi-line body (whose interior
+    /// newlines must survive), trailing whitespace (normalized to exactly one blank
+    /// line between paragraphs), wide CJK + emoji, a body that itself contains `**`
+    /// so the prefix is not confusable with the body's own markup, and an author
+    /// whose handle is not ASCII.
+    #[test]
+    fn adversarial_bodies_keep_their_shape_and_gain_only_the_prefix() {
+        let s = render_feedback_section(
+            "New comments",
+            &[
+                item(
+                    "alice",
+                    "first line\nsecond line\n\nthird after a gap   \n\n\n",
+                ),
+                item(
+                    "陳大文",
+                    "看起来不对 🚨 — the **bold** claim in §2 is wrong",
+                ),
+                item("bob", ""),
+            ],
+        );
+        assert_eq!(
+            s,
+            "\n\n## New comments\n\
+             \n**alice:** first line\nsecond line\n\nthird after a gap\n\
+             \n**陳大文:** 看起来不对 🚨 — the **bold** claim in §2 is wrong\n\
+             \n**bob:** \n"
+        );
+        // The interior blank line is the body's own; it is not swallowed.
+        assert!(s.contains("second line\n\nthird after a gap"), "{s}");
+    }
+}

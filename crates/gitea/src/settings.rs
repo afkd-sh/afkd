@@ -558,8 +558,9 @@ mod tests {
 
     #[test]
     fn pr_review_rejects_discuss_with() {
-        // The tail gate is issue-only: the PR-review loop runs off `pr_watermark`, a
-        // different signal, so under its allow-list the key is unknown.
+        // The tail gate is issue-only: the PR-review loop runs off the forge's
+        // feedback watermark, a different signal, so under its allow-list the key is
+        // unknown.
         let err = pr_review_config(&tree(vec![
             scalar("repo", "acme/widgets"),
             scalar("discuss_with", "anyone"),

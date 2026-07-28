@@ -19,7 +19,7 @@
 //! friends, [`parse_rfc3339`]) that are unit-tested with no network. The HTTP
 //! layer itself is exercised only against a loopback `Stub` (no external host).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use afkd_forge::http::{
     Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
@@ -31,43 +31,11 @@ use thiserror::Error;
 /// same instant here as at the two sibling forges.
 pub use afkd_forge::rfc3339::parse_rfc3339;
 
-/// A repository coordinate: the `(owner, name)` pair parsed once from the
-/// `repo "owner/name"` setting (or each entry of an org's repo list).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repo {
-    /// The repository owner (a user or org login).
-    pub owner: String,
-    /// The repository name.
-    pub name: String,
-}
-
-impl Repo {
-    /// Parse an `"owner/name"` string into a [`Repo`], or `None` if it is not
-    /// exactly two non-empty slash-separated segments.
-    pub fn parse(full: &str) -> Option<Repo> {
-        let (owner, name) = full.split_once('/')?;
-        if owner.is_empty() || name.is_empty() || name.contains('/') {
-            return None;
-        }
-        Some(Repo {
-            owner: owner.to_string(),
-            name: name.to_string(),
-        })
-    }
-
-    /// The `"owner/name"` rendering (the `GITEA_REPO` env value the run carries).
-    pub fn full_name(&self) -> String {
-        format!("{}/{}", self.owner, self.name)
-    }
-}
-
-/// A Gitea user, identified by login. The PAT's own login (from
-/// [`GiteaClient::current_user`]) is the claim identity and the `author_me` filter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    /// The user's login handle.
-    pub login: String,
-}
+/// The PR/issue data vocabulary, re-exported so a `GiteaClient` signature names the
+/// same [`Repo`]/[`Issue`]/[`PullRequest`]/[`IssueComment`]/[`Review`] the two forges
+/// with this API shape share. This crate owns the endpoints, payloads and decoders;
+/// the units they carry are `afkd_forge`'s.
+pub use afkd_forge::units::{Issue, IssueComment, PullRequest, Repo, Review, User};
 
 /// A repository label: a name and the numeric id needed to remove it from an issue
 /// (the bare `DELETE …/labels` clears *all* labels, so removal must name the id).
@@ -77,79 +45,6 @@ pub struct Label {
     pub id: u64,
     /// The label's display name (e.g. `afkd/claimed`).
     pub name: String,
-}
-
-/// An issue: the unit of work the issue trigger turns into a run. Gitea models a
-/// PR as an issue too, so the claim fields (`assignees`/`labels`) apply to both.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Issue {
-    /// The per-repo issue number (`{index}`), the natural work-unit id.
-    pub number: u64,
-    /// The issue title (the first line of the task brief).
-    pub title: String,
-    /// The issue body (the task brief; empty when absent).
-    pub body: String,
-    /// The issue state (`open`/`closed`).
-    pub state: String,
-    /// The labels currently on the issue.
-    pub labels: Vec<Label>,
-    /// The users currently assigned to the issue.
-    pub assignees: Vec<User>,
-}
-
-impl Issue {
-    /// Whether the issue carries a label named `name`.
-    pub fn has_label(&self, name: &str) -> bool {
-        self.labels.iter().any(|l| l.name == name)
-    }
-
-    /// Whether `login` is one of the issue's assignees. The assignment-gated
-    /// eligibility fallback used when a repo does not define the source label.
-    pub(crate) fn assigned_to(&self, login: &str) -> bool {
-        self.assignees.iter().any(|u| u.login == login)
-    }
-}
-
-/// A pull request: the unit of work the PR-review trigger iterates. `head_branch`
-/// is threaded into the run so a prompted `git fetch`/checkout reconstructs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequest {
-    /// The per-repo PR number (`{index}`).
-    pub number: u64,
-    /// The PR title.
-    pub title: String,
-    /// The PR body.
-    pub body: String,
-    /// The PR's head branch (the pushed branch the iteration run checks out).
-    pub head_branch: String,
-    /// The PR author (matched against the bot's own login for `author_me`).
-    pub user: User,
-}
-
-/// A top-level issue/PR discussion comment, with its author and last-update time
-/// (the `updated_at` the watermark compares).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueComment {
-    /// The comment's stable id.
-    pub id: u64,
-    /// The comment body.
-    pub body: String,
-    /// The comment author.
-    pub user: User,
-    /// When the comment was last updated, as the forge reports it (RFC-3339).
-    pub updated_at: SystemTime,
-}
-
-/// A pull-request review, with its author and submission time (the `submitted_at`
-/// the watermark compares alongside comment `updated_at`s).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Review {
-    /// The review's stable id.
-    pub id: u64,
-    /// The review author.
-    pub user: User,
-    /// When the review was submitted, as the forge reports it (RFC-3339).
-    pub submitted_at: SystemTime,
 }
 
 /// A failure reaching Gitea, tagged with the stage it struck so a swallowed poll
@@ -645,10 +540,17 @@ fn value_to_label(v: &Value) -> Option<Label> {
 
 fn value_to_issue(v: &Value) -> Option<Issue> {
     let number = v.get("number")?.as_u64()?;
+    // A unit carries label *names*; the id an unlabel needs is resolved separately
+    // through `label_id`, so it is dropped here rather than threaded onto the issue.
     let labels = v
         .get("labels")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(value_to_label).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(value_to_label)
+                .map(|l| l.name)
+                .collect()
+        })
         .unwrap_or_default();
     let assignees = v
         .get("assignees")
@@ -858,7 +760,13 @@ mod mock {
             labels: &[&str],
             assignees: &[&str],
         ) {
-            let labels = labels.iter().map(|n| self.label(n)).collect::<Vec<_>>();
+            // `self.label` is called for its side effect — registering the name in
+            // the repo's label set, which `list_issues` reads to model real Gitea's
+            // degenerate `labels=` filter — while the issue carries only the name.
+            let labels = labels
+                .iter()
+                .map(|n| self.label(n).name)
+                .collect::<Vec<_>>();
             let assignees = assignees
                 .iter()
                 .map(|l| User {
@@ -1120,10 +1028,12 @@ mod mock {
 
         fn add_label(&self, _repo: &Repo, index: u64, name: &str) -> Result<(), GiteaError> {
             self.guard("add label")?;
+            // Registered in the repo's label set first (so `label_id` resolves it),
+            // then named on the issue.
             let label = self.label(name);
             if let Some(issue) = lock(&self.issues).iter_mut().find(|i| i.number == index) {
                 if !issue.has_label(name) {
-                    issue.labels.push(label);
+                    issue.labels.push(label.name);
                 }
             }
             lock(&self.actions).push(Action::Label {
@@ -1135,8 +1045,12 @@ mod mock {
 
         fn remove_label(&self, _repo: &Repo, index: u64, id: &str) -> Result<(), GiteaError> {
             self.guard("remove label")?;
+            let name = lock(&self.labels)
+                .iter()
+                .find(|l| l.id.to_string() == id)
+                .map(|l| l.name.clone());
             if let Some(issue) = lock(&self.issues).iter_mut().find(|i| i.number == index) {
-                issue.labels.retain(|l| l.id.to_string() != id);
+                issue.labels.retain(|l| Some(l) != name.as_ref());
             }
             lock(&self.actions).push(Action::Unlabel {
                 index,
@@ -1323,20 +1237,6 @@ mod parse_tests {
         assert_eq!(err.stage(), "list issues");
         let err = parse_repos("list org repos", r#"{"not":"array"}"#).unwrap_err();
         assert!(matches!(err, GiteaError::Decode { .. }));
-    }
-
-    #[test]
-    fn repo_parse_rejects_malformed() {
-        assert_eq!(
-            Repo::parse("a/b"),
-            Some(Repo {
-                owner: "a".into(),
-                name: "b".into()
-            })
-        );
-        assert!(Repo::parse("no-slash").is_none());
-        assert!(Repo::parse("a/b/c").is_none());
-        assert!(Repo::parse("/b").is_none());
     }
 
     #[test]

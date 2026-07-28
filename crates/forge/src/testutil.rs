@@ -1,5 +1,6 @@
-//! A **multi-request loopback forge** the vendor integration suites drive their real
-//! HTTP clients against.
+//! The test scaffolding the vendor suites share: a **multi-request loopback forge**
+//! they drive their real HTTP clients against, and the **review-thread fixture** the
+//! brief assertions on either side of the vendor boundary read.
 //!
 //! Each vendor's in-src `Stub` is `#[cfg(test)]` and answers exactly one request, and
 //! a `tests/common` helper cannot cross a crate boundary — so driving a trigger's
@@ -29,6 +30,40 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+
+use crate::feedback::FeedbackItem;
+
+/// One review thread, adversarial on purpose: a multi-line body with an indented
+/// code block and trailing whitespace, a non-ASCII handle, and a wide-CJK + emoji
+/// body that carries its own `**` markup.
+///
+/// Both forges' PR briefs are rendered by [`crate::feedback::pr_brief`], so the
+/// brief each vendor writes through its own `scratch_layout` is asserted against
+/// that renderer over **this** thread rather than against a hand-written string per
+/// vendor — the two surfaces read one value, and its literal shape is pinned once,
+/// in `feedback`'s own tests.
+pub fn review_thread() -> Vec<FeedbackItem> {
+    [
+        (
+            "alice",
+            "this breaks the retry path when the token expires\n\n    let x = 1;\n  ",
+        ),
+        (
+            "bob-döner",
+            "disagree — the retry path already handles that, see #412",
+        ),
+        (
+            "陳大文",
+            "看起来不对 🚨 — the **bold** claim in §2 is wrong",
+        ),
+    ]
+    .into_iter()
+    .map(|(author, body)| FeedbackItem {
+        author: author.to_string(),
+        body: body.to_string(),
+    })
+    .collect()
+}
 
 /// One captured request: method, target (`path?query`), headers, and body.
 #[derive(Clone, Debug)]

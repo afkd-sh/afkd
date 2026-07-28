@@ -201,7 +201,7 @@ pub(crate) fn park_issue(
 
 /// The watermark: the newest `updated_at` among the bot's **own** comments, or
 /// `None` when the bot has said nothing yet (every human comment then counts as
-/// new). The comment-only analogue of the PR trigger's `pr_watermark`.
+/// new). The comment-only analogue of `afkd_forge::feedback::watermark`.
 pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTime> {
     comments
         .iter()
@@ -214,7 +214,7 @@ pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<S
 /// **oldest-first** and each carrying its author — the signal that a parked issue's
 /// question has been answered and it may be re-claimed (non-empty), *and* the answer
 /// itself, so the regenerated brief can show the agent what it parked on rather than
-/// making it re-derive it. Mirrors the PR trigger's `pr_feedback_delta` over issue
+/// making it re-derive it. Mirrors `afkd_forge::feedback::delta` over issue
 /// comments only (no reviews).
 ///
 /// `allows` is the `discuss_with` allow-list (`|_| true` on the awaiting-reply

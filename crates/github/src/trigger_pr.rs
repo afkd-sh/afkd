@@ -16,22 +16,21 @@
 //! the brief and the env vocabulary, as [`GithubPrUnits`]; the poll/attempt/lifecycle
 //! drive around it is `afkd_forge`'s, shared with the other five forge triggers.
 //!
-//! The watermark/feedback-delta decision is in pure, unit-tested helpers
-//! ([`pr_watermark`]/[`pr_has_new_feedback`]/[`pr_feedback_delta`]); all
+//! The watermark/feedback-delta decision is `afkd_forge::feedback`'s, shared with
+//! the sibling forge whose API models a review thread the same way; all
 //! eligibility/claim/lifecycle logic is unit-tested with **no network** by driving
 //! the [`MockClient`](crate::client::MockClient) and a fake clock.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
 
 use afkd_engine::step::RunFacts;
-use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{feedback, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
-use crate::client::{GithubClient, GithubError, IssueComment, Repo, Review};
+use crate::client::{GithubClient, GithubError, Repo};
 use crate::common::{
-    apply_actions, claim_issue, creds_env, release_claim, render_feedback_section, unit_key,
-    FeedbackItem, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
+    apply_actions, claim_issue, creds_env, release_claim, unit_key, FeedbackItem, ENV_PR_BRANCH,
+    ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GithubConfig, LifecycleAction};
 
@@ -112,7 +111,7 @@ impl ForgeUnits for GithubPrUnits {
                 }
                 let comments = self.client.list_issue_comments(&repo, pr.number)?;
                 let reviews = self.client.list_pull_reviews(&repo, pr.number)?;
-                if !pr_has_new_feedback(&comments, &reviews, me) {
+                if !feedback::has_new(&comments, &reviews, me) {
                     continue;
                 }
                 if claim_issue(&*self.client, &repo, pr.number, me)? {
@@ -131,7 +130,7 @@ impl ForgeUnits for GithubPrUnits {
                         repo,
                         number: pr.number,
                         head_branch: pr.head_branch,
-                        feedback: pr_feedback_delta(&comments, &reviews, me),
+                        feedback: feedback::delta(&comments, &reviews, me),
                     }));
                 }
             }
@@ -175,7 +174,7 @@ impl ForgeUnits for GithubPrUnits {
         vec![
             (
                 PathBuf::from(TASK_FILE),
-                brief_text(unit.number, &unit.feedback),
+                feedback::pr_brief(unit.number, &unit.feedback),
             ),
             (
                 PathBuf::from(PR_DIR).join(NUMBER_FILE),
@@ -206,78 +205,6 @@ impl ForgeUnits for GithubPrUnits {
     }
 }
 
-// --- Pure watermark/feedback helpers (no seam). ------------------------------
-
-/// The watermark: the newest timestamp among the bot's **own** comments
-/// (`updated_at`) and reviews (`submitted_at`). `None` when the bot has said
-/// nothing yet — every human comment then counts as new feedback (first round).
-pub fn pr_watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> Option<SystemTime> {
-    comments
-        .iter()
-        .filter(|c| c.user.login == me)
-        .map(|c| c.updated_at)
-        .chain(
-            reviews
-                .iter()
-                .filter(|r| r.user.login == me)
-                .map(|r| r.submitted_at),
-        )
-        .max()
-}
-
-/// The human-feedback delta to deliver this run: others' comments/reviews with a
-/// timestamp strictly after the watermark (or all of them, first round), each
-/// carrying its author, **oldest-first** so a review thread reads chronologically.
-/// A review still collapses to its id — recovering the reviewer's prose is a
-/// separate concern — but it gains the reviewer's name from the same filter site.
-pub fn pr_feedback_delta(
-    comments: &[IssueComment],
-    reviews: &[Review],
-    me: &str,
-) -> Vec<FeedbackItem> {
-    let watermark = pr_watermark(comments, reviews, me);
-    let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
-    let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
-    for c in comments {
-        if c.user.login != me && after(c.updated_at) {
-            items.push((
-                c.updated_at,
-                FeedbackItem {
-                    author: c.user.login.clone(),
-                    body: c.body.clone(),
-                },
-            ));
-        }
-    }
-    for r in reviews {
-        if r.user.login != me && after(r.submitted_at) {
-            items.push((
-                r.submitted_at,
-                FeedbackItem {
-                    author: r.user.login.clone(),
-                    body: format!("(review {})", r.id),
-                },
-            ));
-        }
-    }
-    items.sort_by_key(|(t, _)| *t);
-    items.into_iter().map(|(_, item)| item).collect()
-}
-
-/// Whether a PR carries human feedback newer than the bot's last word.
-pub fn pr_has_new_feedback(comments: &[IssueComment], reviews: &[Review], me: &str) -> bool {
-    !pr_feedback_delta(comments, reviews, me).is_empty()
-}
-
-/// The brief written to `task.md`: a header naming the PR, then the feedback delta
-/// (oldest-first, each line attributed to its author). Empty feedback (claimed
-/// mid-race) still writes the header.
-fn brief_text(number: u64, feedback: &[FeedbackItem]) -> String {
-    let mut s = format!("Address review feedback on PR #{number}.");
-    s.push_str(&render_feedback_section("New feedback", feedback));
-    s
-}
-
 #[cfg(test)]
 mod tests {
     //! No network: every test drives the in-memory `MockClient` and a fake clock.
@@ -288,7 +215,7 @@ mod tests {
     //! in `afkd_forge::drive`, over a scripted `ForgeUnits` double.
 
     use super::*;
-    use crate::client::{Action, MockClient, User};
+    use crate::client::{Action, MockClient};
     use afkd_config::DurationSpec;
     use afkd_engine::log::LogSink;
     use afkd_engine::signal::Signal;
@@ -296,7 +223,7 @@ mod tests {
     use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
     use std::sync::Arc;
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn cfg(repo: &str) -> GithubConfig {
@@ -363,121 +290,6 @@ mod tests {
         }
     }
 
-    fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
-        IssueComment {
-            id,
-            body: format!("comment {id}"),
-            user: User {
-                login: author.into(),
-            },
-            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
-        }
-    }
-
-    /// The delta's bodies alone — lets the ordering/exclusion assertions that
-    /// predate attribution keep their exact meaning while the element type widens.
-    fn bodies(delta: &[FeedbackItem]) -> Vec<String> {
-        delta.iter().map(|i| i.body.clone()).collect()
-    }
-
-    fn authors(delta: &[FeedbackItem]) -> Vec<String> {
-        delta.iter().map(|i| i.author.clone()).collect()
-    }
-
-    fn review(id: u64, author: &str, secs: u64) -> Review {
-        Review {
-            id,
-            user: User {
-                login: author.into(),
-            },
-            submitted_at: UNIX_EPOCH + Duration::from_secs(secs),
-        }
-    }
-
-    // --- Pure helpers ---
-
-    #[test]
-    fn watermark_is_the_newest_of_the_bots_own_comments_and_reviews() {
-        let comments = [comment(1, "human", 100), comment(2, "me", 200)];
-        let reviews = [review(3, "me", 150), review(4, "human", 250)];
-        // The bot's own newest is the comment at t=200.
-        assert_eq!(
-            pr_watermark(&comments, &reviews, "me"),
-            Some(UNIX_EPOCH + Duration::from_secs(200))
-        );
-        // With nothing said by the bot, there is no watermark.
-        assert_eq!(pr_watermark(&[comment(1, "human", 100)], &[], "me"), None);
-    }
-
-    #[test]
-    fn new_feedback_only_after_the_bots_last_word() {
-        // bot@200; a human comment at 300 is new, one at 150 is already addressed.
-        let comments = [
-            comment(1, "human", 150),
-            comment(2, "me", 200),
-            comment(3, "human", 300),
-        ];
-        assert!(pr_has_new_feedback(&comments, &[], "me"));
-        let delta = pr_feedback_delta(&comments, &[], "me");
-        assert_eq!(bodies(&delta), vec!["comment 3".to_string()]);
-
-        // No human comment newer than the bot's last word ⇒ idle.
-        let addressed = [comment(1, "human", 150), comment(2, "me", 200)];
-        assert!(!pr_has_new_feedback(&addressed, &[], "me"));
-    }
-
-    #[test]
-    fn feedback_delta_is_oldest_first_and_excludes_the_bots_own() {
-        let comments = [
-            comment(2, "human", 300),
-            comment(1, "human", 100),
-            comment(9, "me", 50),
-        ];
-        let reviews = [review(5, "human", 200)];
-        let delta = pr_feedback_delta(&comments, &reviews, "me");
-        // Oldest-first across comments + reviews; the bot's own comment is dropped.
-        assert_eq!(
-            bodies(&delta),
-            vec![
-                "comment 1".to_string(),
-                "(review 5)".to_string(),
-                "comment 2".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn first_round_keeps_all_human_feedback() {
-        // No prior bot comment: every human comment is new.
-        let comments = [comment(1, "human", 100), comment(2, "human", 200)];
-        let delta = pr_feedback_delta(&comments, &[], "me");
-        assert_eq!(
-            bodies(&delta),
-            vec!["comment 1".to_string(), "comment 2".to_string()]
-        );
-    }
-
-    /// Two distinct humans in one thread, out of order, with the bot interleaved:
-    /// the delta keeps each speaker's name attached to their own body, stays
-    /// oldest-first, and still excludes the bot's own word.
-    #[test]
-    fn the_feedback_delta_carries_each_comments_author() {
-        let comments = [
-            comment(2, "bob", 300),
-            comment(9, "me", 50),
-            comment(1, "alice", 100),
-        ];
-        let reviews = [review(5, "carol", 200)];
-        let delta = pr_feedback_delta(&comments, &reviews, "me");
-        assert_eq!(authors(&delta), vec!["alice", "carol", "bob"]);
-        assert_eq!(
-            bodies(&delta),
-            vec!["comment 1", "(review 5)", "comment 2"],
-            "each author keeps their own body"
-        );
-        assert!(!authors(&delta).contains(&"me".to_string()));
-    }
-
     /// The vendor's two constants, which the scripted spine suite cannot speak for:
     /// each trigger names its own vendor word (the scratch diagnostic) and its own
     /// run kind (the ADR-0050 §5 name).
@@ -487,39 +299,30 @@ mod tests {
         assert_eq!(<GithubPrUnits as ForgeUnits>::RUN_KIND, "pr");
     }
 
-    /// The brief a two-human thread produces: each line is attributed by name, over
-    /// a multi-line body with trailing whitespace and non-ASCII text — the shapes a
-    /// real review thread carries.
+    /// The brief this vendor writes is the **shared** renderer's text (parity, not a
+    /// second hand-written string): `scratch_layout` is driven for real over the
+    /// adversarial `review_thread` fixture — a multi-line body with an indented code
+    /// block and trailing whitespace, a non-ASCII handle, wide CJK + emoji — and what
+    /// lands in `task.md` must equal `afkd_forge::feedback::pr_brief` over the same
+    /// thread, which is where that text is pinned. The sibling forge asserts the same
+    /// equality, so neither can drift.
     #[test]
-    fn the_brief_attributes_each_comment_to_its_author() {
+    fn the_brief_written_to_scratch_is_the_shared_renderers_text() {
         let h = Harness::new(cfg("acme/widgets"));
         let runner = ScriptRunner::new([Signal::Proceed]);
         let unit = Unit {
             repo: repo(),
             number: 7,
             head_branch: "feature/x".into(),
-            feedback: vec![
-                FeedbackItem {
-                    author: "alice".into(),
-                    body: "this breaks the retry path when the token expires\n\n    let x = 1;\n  "
-                        .into(),
-                },
-                FeedbackItem {
-                    author: "bob-döner".into(),
-                    body: "disagree — the retry path already handles that, see #412".into(),
-                },
-            ],
+            feedback: afkd_forge::testutil::review_thread(),
         };
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
 
         let brief = std::fs::read_to_string(runner.seen()[0].scratch_dir.join(TASK_FILE)).unwrap();
-        assert_eq!(
-            brief,
-            "Address review feedback on PR #7.\n\n## New feedback\n\
-             \n**alice:** this breaks the retry path when the token expires\n\n    let x = 1;\n\
-             \n**bob-döner:** disagree — the retry path already handles that, see #412\n"
-        );
+        assert_eq!(brief, feedback::pr_brief(7, &unit.feedback));
+        // Not vacuous: the thread really did reach the file, attributed by speaker.
+        assert!(brief.contains("**bob-döner:**"), "{brief}");
     }
 
     // --- Eligibility + claim ---

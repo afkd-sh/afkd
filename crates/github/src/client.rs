@@ -26,7 +26,7 @@
 //! bare `…/labels` path). A pull request is an issue for label/assignee/comment
 //! purposes, exactly as on Gitea.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use afkd_forge::http::{
     encode_segment, Auth, HttpClient, HttpError, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
@@ -38,111 +38,11 @@ use thiserror::Error;
 /// same instant here as at the two sibling forges.
 pub use afkd_forge::rfc3339::parse_rfc3339;
 
-/// A repository coordinate: the `(owner, name)` pair parsed once from the
-/// `repo "owner/name"` setting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repo {
-    /// The repository owner (a user or org login).
-    pub owner: String,
-    /// The repository name.
-    pub name: String,
-}
-
-impl Repo {
-    /// Parse an `"owner/name"` string into a [`Repo`], or `None` if it is not
-    /// exactly two non-empty slash-separated segments.
-    pub fn parse(full: &str) -> Option<Repo> {
-        let (owner, name) = full.split_once('/')?;
-        if owner.is_empty() || name.is_empty() || name.contains('/') {
-            return None;
-        }
-        Some(Repo {
-            owner: owner.to_string(),
-            name: name.to_string(),
-        })
-    }
-
-    /// The `"owner/name"` rendering (the `GITHUB_REPO` env value the run carries).
-    pub fn full_name(&self) -> String {
-        format!("{}/{}", self.owner, self.name)
-    }
-}
-
-/// A GitHub user, identified by login. The token's own login (from
-/// [`GithubClient::current_user`]) is the claim identity and the `author_me` filter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    /// The user's login handle.
-    pub login: String,
-}
-
-/// An issue: the unit of work the issue trigger turns into a run. GitHub models a
-/// PR as an issue too, so the claim fields (`assignees`/`labels`) apply to both.
-/// Labels are held by **name** — removal is by name, so no numeric id is needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Issue {
-    /// The per-repo issue number, the natural work-unit id.
-    pub number: u64,
-    /// The issue title (the first line of the task brief).
-    pub title: String,
-    /// The issue body (the task brief; empty when absent).
-    pub body: String,
-    /// The issue state (`open`/`closed`).
-    pub state: String,
-    /// The names of the labels currently on the issue.
-    pub labels: Vec<String>,
-    /// The users currently assigned to the issue.
-    pub assignees: Vec<User>,
-}
-
-impl Issue {
-    /// Whether the issue carries a label named `name`.
-    pub fn has_label(&self, name: &str) -> bool {
-        self.labels.iter().any(|l| l == name)
-    }
-}
-
-/// A pull request: the unit of work the PR-review trigger iterates. `head_branch`
-/// is threaded into the run so a prompted `git fetch`/checkout reconstructs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequest {
-    /// The per-repo PR number.
-    pub number: u64,
-    /// The PR title.
-    pub title: String,
-    /// The PR body.
-    pub body: String,
-    /// The PR's head branch (the pushed branch the iteration run checks out).
-    pub head_branch: String,
-    /// The PR author (matched against the bot's own login for `author_me`).
-    pub user: User,
-}
-
-/// A top-level issue/PR discussion comment, with its author and last-update time
-/// (the `updated_at` the watermark compares).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueComment {
-    /// The comment's stable id.
-    pub id: u64,
-    /// The comment body.
-    pub body: String,
-    /// The comment author.
-    pub user: User,
-    /// When the comment was last updated, as the forge reports it (RFC-3339).
-    pub updated_at: SystemTime,
-}
-
-/// A pull-request review, with its author and submission time (the `submitted_at`
-/// the watermark compares alongside comment `updated_at`s).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Review {
-    /// The review's stable id.
-    pub id: u64,
-    /// The review author.
-    pub user: User,
-    /// When the review was submitted, as the forge reports it (RFC-3339).
-    pub submitted_at: SystemTime,
-}
+/// The PR/issue data vocabulary, re-exported so a `GithubClient` signature names the
+/// same [`Repo`]/[`Issue`]/[`PullRequest`]/[`IssueComment`]/[`Review`] the two forges
+/// with this API shape share. This crate owns the endpoints, payloads and decoders;
+/// the units they carry are `afkd_forge`'s.
+pub use afkd_forge::units::{Issue, IssueComment, PullRequest, Repo, Review, User};
 
 /// A failure reaching GitHub, tagged with the stage it struck so a swallowed poll
 /// error logs *where* it happened (mirroring Gitea's `GiteaError`).
@@ -1315,20 +1215,6 @@ mod parse_tests {
         assert_eq!(err.stage(), "list issues");
         let err = parse_issues("list issues", r#"{"not":"array"}"#).unwrap_err();
         assert!(matches!(err, GithubError::Decode { .. }));
-    }
-
-    #[test]
-    fn repo_parse_rejects_malformed() {
-        assert_eq!(
-            Repo::parse("a/b"),
-            Some(Repo {
-                owner: "a".into(),
-                name: "b".into()
-            })
-        );
-        assert!(Repo::parse("no-slash").is_none());
-        assert!(Repo::parse("a/b/c").is_none());
-        assert!(Repo::parse("/b").is_none());
     }
 
     #[test]
