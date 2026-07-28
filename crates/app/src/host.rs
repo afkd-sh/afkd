@@ -79,7 +79,8 @@ use crate::proto::{
     NodeStatus, OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, MAX_LINE,
     PROTO_VERSION,
 };
-use crate::{DaemonLog, OrphanStash};
+use crate::reconcile::OrphanStash;
+use crate::DaemonLog;
 
 /// How long the daemon waits for a freshly-accepted connection to send its `Hello`
 /// before dropping it. Without this a silent peer (one that connects and never speaks)
@@ -3244,9 +3245,10 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    /// Build a [`StopEdge`]. The stashed defs are the **real** [`crate::EffectiveDef`]s the
-    /// reload path stores, computed from a loaded config by the same `effective_def` — not a
-    /// stand-in — so the stash under test holds what the daemon's really holds.
+    /// Build a [`StopEdge`]. The stashed defs are the **real**
+    /// [`crate::reconcile::EffectiveDef`]s the reload path stores, computed from a loaded
+    /// config by the same `effective_def` — not a stand-in — so the stash under test holds
+    /// what the daemon's really holds.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         use afkd_config::{ConfigLoader, MemoryLoader};
 
@@ -3269,7 +3271,10 @@ mod tests {
                     .iter()
                     .find(|s| s.name == *name)
                     .expect("the fixture defines every stashed name");
-                ((*name).to_string(), crate::effective_def(&config, svc))
+                (
+                    (*name).to_string(),
+                    crate::reconcile::effective_def(&config, svc),
+                )
             })
             .collect();
 
@@ -3376,7 +3381,7 @@ mod tests {
     fn stopping_an_orphan_releases_its_stash_entry() {
         // The daemon-side retained recipe/stash is released at the *same* moment the card
         // is dropped, not at some later reload — so a reload that does come has nothing left to
-        // prune (its half is asserted over `reconcile` in `lib.rs`).
+        // prune (its half is asserted over `reconcile` in `reconcile.rs`).
         let fx = stop_edge(&[STOPPED_ORPHAN]);
         assert!(
             fx.orphans.snapshot().contains_key(STOPPED_ORPHAN),

@@ -4363,8 +4363,8 @@ mod props {
     // `cfg` flag that disables a correctness fix — would put a "break me" switch in
     // production code.
     //
-    // Reproduce any of them by applying the hunk to `lib.rs`, running
-    // `cargo test -p afkd-app reconcile_matrix`, then `git checkout crates/app/src/lib.rs
+    // Reproduce any of them by applying the hunk to `reconcile.rs`, running
+    // `cargo test -p afkd-app reconcile_matrix`, then `git checkout crates/app/src/reconcile.rs
     // crates/app/proptest-regressions/` — a failing property writes a regression seed.
     //
     // **Control 1 — the `sandbox`-key fold.** A service confined only by the whole-service
@@ -4411,7 +4411,7 @@ mod props {
     // sides identically, which deletes the very thing P2 is for.
     //
     // **Control 3 — the orphan-def comparison.** Restore the presumption an adopted id used
-    // to carry, i.e. replace the loop over `adopted` in `reconcile` (`lib.rs`) with the two
+    // to carry, i.e. replace the loop over `adopted` in `reconcile` (`reconcile.rs`) with the two
     // lines it grew out of:
     //
     // ```diff

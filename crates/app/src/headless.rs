@@ -46,12 +46,12 @@ use afkd_system::{ChildProcessGroups, SignalListener, SignalObserver, SystemLogC
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
 use crate::proto::ServiceState;
+use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
-    behaves_the_same, build_first, build_reload, outcome_of, reconcile, sandbox_registry,
-    status_file_path, uses_in_sandbox, ConfigOfRecord, DaemonLog, FirstBuild, InstanceLock,
-    LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND,
-    MONTHLY_KIND,
+    build_first, build_reload, outcome_of, sandbox_registry, status_file_path, uses_in_sandbox,
+    DaemonLog, FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND,
+    HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -196,7 +196,7 @@ pub fn run_headless(
     // The run's orphan stash (ADR-0028), minted here because it is shared by the two halves
     // that write it: the config-of-record a reload reconciles into, and the broadcasting
     // reporter, which releases a stopped orphan's entry and drops its card on that edge.
-    let orphans = Arc::new(crate::OrphanStash::default());
+    let orphans = Arc::new(crate::reconcile::OrphanStash::default());
     // The reload seam (ADR-0060 §2): a client's `reload` command feeds the SAME
     // coalescing reload channel a SIGHUP does, so a wire reload is indistinguishable
     // downstream from a signal one — it lands on `headless_reload` unchanged. The

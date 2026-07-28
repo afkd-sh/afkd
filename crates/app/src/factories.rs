@@ -278,8 +278,8 @@ const WORKER_DURATION_KEYS: &[(&str, &[&str])] =
     &[(afkd_claude::WORKER_KIND, afkd_claude::DURATION_KEYS)];
 
 /// The production [`SettingsSchema`]: the two tables above, looked up by kind. A ZST, since a
-/// declaration is `&'static` data — which is why [`reconcile`](crate::reconcile) can take a
-/// schema and still be pure, and why it never needs the registry itself.
+/// declaration is `&'static` data — which is why [`reconcile`](crate::reconcile::reconcile)
+/// can take a schema and still be pure, and why it never needs the registry itself.
 pub(crate) struct BuiltinSchema;
 
 impl SettingsSchema for BuiltinSchema {
