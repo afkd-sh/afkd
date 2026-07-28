@@ -24,7 +24,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
+use afkd_engine::sync::StopToken;
 use afkd_forge::{feedback, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Repo};
@@ -124,7 +126,13 @@ impl ForgeUnits for GiteaPrUnits {
     }
 
     /// Claim the next PR with feedback newer than the bot's last word.
-    fn try_claim_next(&self, me: &String, diag: &Diagnostics) -> Result<Option<Unit>, GiteaError> {
+    fn try_claim_next(
+        &self,
+        me: &String,
+        diag: &Diagnostics,
+        _clock: &dyn Clock,
+        _stop: &StopToken,
+    ) -> Result<Option<Unit>, GiteaError> {
         for repo in self.repos()? {
             for pr in self.client.list_open_pulls(&repo)? {
                 if self.author_me && pr.user.login != *me {
@@ -360,7 +368,10 @@ mod tests {
         h.client.add_pull(8, "other", "feature/y");
         h.client.add_comment(8, 2, "human", 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.number, 7);
         assert_eq!(unit.head_branch, "feature/x");
         // The claim assigned us + labelled (on_claim).
@@ -378,7 +389,10 @@ mod tests {
         // The bot already replied last (t=200) and nothing newer arrived.
         h.client.add_comment(7, 1, "human", 100);
         h.client.add_comment(7, 2, "me", 200);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -386,7 +400,10 @@ mod tests {
         // Modelled by the PR simply not being in `list_open_pulls`: a poll over an
         // empty open set claims nothing (no special "until closed" case).
         let h = Harness::new(cfg("acme/widgets"));
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     // --- Run threading + terminal lifecycle ---
@@ -470,7 +487,10 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets"));
         h.client.add_pull(8, "other", "feature/y");
         h.client.add_comment(8, 2, "human", 100);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             h.client.actions().is_empty(),
             "a filtered-out PR is never claimed"
@@ -487,7 +507,10 @@ mod tests {
         h.client.add_comment(7, 1, "human", 100);
         h.client.rival_claims_next("rival");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             h.client
                 .actions()
@@ -509,7 +532,10 @@ mod tests {
         h.client.add_comment(7, 1, "human", 100);
         h.client.fail("set state");
 
-        let unit = h.trigger.poll(&me()).expect("claimed anyway");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed anyway");
         assert_eq!(unit.number, 7);
         assert!(
             sink.text().contains("mock failure"),
@@ -524,7 +550,10 @@ mod tests {
         let (h, sink) = Harness::recording(cfg("acme/widgets"));
         h.client.fail("list pulls");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             sink.text().contains("list pulls"),
             "the forge error names its stage"
@@ -542,7 +571,10 @@ mod tests {
         h.client.add_pull(7, "me", "feature/x");
         h.client.add_comment(7, 1, "human", 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed from org");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed from org");
         assert_eq!(unit.repo, repo());
     }
 
@@ -553,7 +585,10 @@ mod tests {
         let h = Harness::new(cfg("not-a-repo"));
         h.client.add_pull(7, "me", "feature/x");
         h.client.add_comment(7, 1, "human", 100);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]

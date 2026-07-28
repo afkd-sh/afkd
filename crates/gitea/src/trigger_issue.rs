@@ -32,7 +32,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
+use afkd_engine::sync::StopToken;
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
@@ -276,7 +278,13 @@ impl ForgeUnits for GiteaIssueUnits {
     }
 
     /// Find the first eligible issue across the polled repos and claim it.
-    fn try_claim_next(&self, me: &String, diag: &Diagnostics) -> Result<Option<Unit>, GiteaError> {
+    fn try_claim_next(
+        &self,
+        me: &String,
+        diag: &Diagnostics,
+        _clock: &dyn Clock,
+        _stop: &StopToken,
+    ) -> Result<Option<Unit>, GiteaError> {
         // Resolve the `discuss_with` gate once per poll, never per issue. `None`
         // (the unset key) reads no comments outside the awaiting-reply re-arm.
         let gate = self
@@ -683,10 +691,16 @@ mod tests {
         h.client
             .add_issue(2, "Other", "", &["afkd/ready", "afkd/claimed"]);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -697,7 +711,10 @@ mod tests {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue_assigned(1, "Fix", "do it", &[], &["me"]);
 
-        let unit = h.trigger.poll(&me()).expect("claimed via assignment");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed via assignment");
         assert_eq!(unit.number, 1);
     }
 
@@ -716,7 +733,10 @@ mod tests {
         h.client
             .add_issue_assigned(2, "Mine", "do it", &[], &["me"]);
 
-        let unit = h.trigger.poll(&me()).expect("claimed the assigned one");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed the assigned one");
         assert_eq!(unit.number, 2);
     }
 
@@ -737,7 +757,9 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
 
-        h.trigger.poll(&me()).expect("claimed");
+        h.trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         // The claim assigned us and added the claimed label (recorded actions).
         assert!(h
             .client
@@ -758,7 +780,10 @@ mod tests {
         // A rival overwrites our claim PATCH: the re-read shows the rival assigned.
         h.client.rival_claims_next("rival");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         // We released the claim label rather than seizing the issue.
         assert!(!h.client.has_label(1, "afkd/claimed"));
     }
@@ -783,7 +808,10 @@ mod tests {
         );
         h.client.add_issue(5, "Fix", "do it", &["afkd/ready"]);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.number, 5);
         // The unit is keyed under the first org repo it was found in.
         assert_eq!(unit.repo.name, "widgets");
@@ -1048,11 +1076,17 @@ mod tests {
         h.client.add_comment(1, 10, "me", 100);
 
         // No human reply yet → skipped.
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
 
         // A human replies after the question → re-claimable.
         h.client.add_comment(1, 11, "human", 200);
-        let unit = h.trigger.poll(&me()).expect("re-claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("re-claimed");
         assert_eq!(unit.number, 1);
         // The awaiting marker is cleared on re-claim and the claim re-applied.
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1109,7 +1143,10 @@ mod tests {
             200,
         );
 
-        let unit = h.trigger.poll(&me()).expect("re-claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("re-claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
             .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
@@ -1145,7 +1182,10 @@ mod tests {
         // A human comment exists, but a non-parked issue never reads them.
         h.client.add_comment_body(1, 10, "alice", "bump", 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert!(unit.feedback.is_empty());
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
@@ -1177,13 +1217,16 @@ mod tests {
         h.client.add_comment(1, 10, "me", 100); // the bot's question
 
         // Bot's question is the last word → still skipped.
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
 
         // Human replies → found via the awaiting-reply query and re-claimed.
         h.client.add_comment(1, 11, "human", 200);
         let unit = h
             .trigger
-            .poll(&me())
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
             .expect("re-claimed without source label");
         assert_eq!(unit.number, 1);
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1219,7 +1262,10 @@ mod tests {
             &[],
             &["me"],
         );
-        let unit = h.trigger.poll(&me()).expect("first sight fires");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("first sight fires");
         assert_eq!(unit.number, 1);
         assert!(unit.feedback.is_empty(), "no comments, no delta");
 
@@ -1229,7 +1275,10 @@ mod tests {
         h.client
             .add_issue_assigned(2, "Flag is misspelled", "", &[], &["me"]);
         h.client.add_comment_body(2, 20, "mallory", "bump", 100);
-        let unit = h.trigger.poll(&me()).expect("first sight fires regardless");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("first sight fires regardless");
         assert_eq!(unit.number, 2);
         assert!(
             unit.feedback.is_empty(),
@@ -1257,7 +1306,9 @@ mod tests {
         let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
         seed(&h);
         assert!(
-            h.trigger.poll(&me()).is_none(),
+            h.trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .is_none(),
             "afkd had the last word — it must not answer itself"
         );
 
@@ -1265,7 +1316,12 @@ mod tests {
         // last-speaker test at all.
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         seed(&h);
-        assert!(h.trigger.poll(&me()).is_some(), "unset = today's behaviour");
+        assert!(
+            h.trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .is_some(),
+            "unset = today's behaviour"
+        );
     }
 
     #[test]
@@ -1280,7 +1336,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me())
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
             .expect("the allowed reply re-fires it");
         assert_eq!(
             unit.feedback,
@@ -1302,7 +1358,10 @@ mod tests {
         h.client.add_comment_body(1, 10, "me", ASKED, 100);
         h.client.add_comment_body(1, 11, "mallory", REPLY, 200);
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             !h.client.has_label(1, "afkd/claimed"),
             "nothing was claimed"
@@ -1324,7 +1383,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me())
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
             .expect("the buried allowed reply fires");
         assert_eq!(
             unit.feedback,
@@ -1351,11 +1410,19 @@ mod tests {
         h.client
             .add_comment_body(1, 11, "me", "…still thinking about it.", 200);
 
-        assert!(h.trigger.poll(&me()).is_none(), "`me` allows nobody");
+        assert!(
+            h.trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .is_none(),
+            "`me` allows nobody"
+        );
 
         // The other named login still counts.
         h.client.add_comment_body(1, 12, "alice", REPLY, 300);
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
     }
 
     #[test]
@@ -1373,7 +1440,9 @@ mod tests {
         h.client.add_comment_body(1, 10, "me", ASKED, 100);
         h.client.add_comment_body(1, 11, "alice", REPLY, 200);
 
-        h.trigger.poll(&me()).expect("re-claimed");
+        h.trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("re-claimed");
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "afkd/claimed"));
     }
@@ -1387,7 +1456,10 @@ mod tests {
             .add_issue_assigned(1, "Fix the flag", "It is spelled wrong.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "alice", REPLY, 100);
 
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
         assert_eq!(
             h.client.comment_reads(),
             0,
@@ -1404,7 +1476,10 @@ mod tests {
         );
         h.client.add_comment_body(2, 20, "alice", REPLY, 100);
 
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
         assert_eq!(h.client.comment_reads(), 1);
     }
 
@@ -1431,7 +1506,10 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
@@ -1441,7 +1519,10 @@ mod tests {
 
         assert_eq!(comments_posted(&h, 1), vec!["reviewed, nothing to add"]);
         // And the issue is quiet on the next poll: afkd now has the last word.
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -1457,7 +1538,10 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
             &StopToken::new(),
@@ -1477,7 +1561,10 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         h.trigger
             .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit, &me());
 
@@ -1494,7 +1581,10 @@ mod tests {
             .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
         h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
             &StopToken::new(),
@@ -1559,9 +1649,15 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("list issues");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         h.client.clear_failure();
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
         assert!(h
             .events()
             .iter()
@@ -1605,7 +1701,10 @@ mod tests {
         // target: a poll resolves no repos and claims nothing (rather than panicking).
         let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -1626,7 +1725,10 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("set state");
 
-        let unit = h.trigger.poll(&me()).expect("claimed anyway");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
             .events()

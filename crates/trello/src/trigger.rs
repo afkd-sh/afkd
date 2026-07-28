@@ -1,11 +1,14 @@
-//! The card-board trigger: an effectful provider adapter implementing the engine's
-//! [`Trigger`] seam (ADR-0005 decision 6).
+//! The card-board trigger's **vendor half**: the Trello-specific side of the
+//! forge's shared unit-drive spine ([`UnitTrigger`]).
 //!
-//! It polls a board through the mockable [`BoardClient`] seam and, on each poll,
-//! claims one source card and runs it to completion inline before polling again —
-//! strictly one card at a time, no fan-out. Its logic — the comment-based claim
-//! lock, attempt counting, lifecycle actions — is unit-tested with no network by
-//! driving it against an in-memory mock board (`board::MockBoard`) and a fake clock.
+//! The drive shape — poll, claim, mint a scratch, run up to `max_attempts`
+//! attempts, dispatch the terminal lifecycle, journal and release the claim, pace
+//! the next beat — is [`afkd_forge::drive`]'s, written once and shared with the six
+//! forge triggers. What lives here is what only a board can answer: the
+//! comment-based claim lock, the eligibility gates, the brief, the attempt markers
+//! and the lifecycle actions. It reaches the board through the mockable
+//! [`BoardClient`] seam, so that logic is unit-tested with no network by driving it
+//! against an in-memory mock board (`board::MockBoard`) and a fake clock.
 //!
 //! Work is only ever *claimed from the source list*; a card already in the
 //! in-progress list is never picked up. That card may be a human's work, or one
@@ -13,11 +16,14 @@
 //! its `on_claim` destination list.
 //!
 //! A card *this* daemon claimed and then crashed on is recovered without a human:
-//! the claim is journaled (ADR-0059) before its `on_claim` moves it, so the next
-//! start reads the frozen victim set, prunes the stale claim comment, and moves
-//! the card back to the source list where the poll loop finds it again. Only a
-//! claim this daemon never journaled — another host's, or a crash before the
-//! journal write — still needs a human to move it back.
+//! the spine journals the claim (ADR-0059) once [`try_claim_next`] returns — and so
+//! after its `on_claim` moved the card — and the next start reads the frozen victim
+//! set, prunes the stale claim comment, and moves the card back to the source list
+//! where the poll loop finds it again. The window that placement leaves open is a
+//! crash *between* the `on_claim` move and the journal write, which strands the
+//! card exactly as it does for the three forge vendors. Only a claim this daemon
+//! never journaled — another host's, or a crash in that window — still needs a
+//! human to move it back.
 //!
 //! The claim win is the *commit point*. Before it — abandon: delete the claim
 //! comment, claim nothing, let `drive` break. After it — drain: run the claimed
@@ -27,31 +33,23 @@
 //! the guarantee is "we never *begin* a unit after *observing* a stop," not "a
 //! stop never starts a unit."
 //!
-//! SoC: the *board protocol* lives behind [`BoardClient`]; *running the steps*
-//! lives behind [`StepsRunner`]; this module owns only the trigger's own
-//! control flow. The pure decision helpers (claim tie-break, task-text
-//! assembly, marker formatting) sit at the bottom of the file, free of any seam.
+//! SoC: the *board protocol* lives behind [`BoardClient`]; the *drive* and
+//! *running the steps* live behind the spine; this module owns only the vendor
+//! decisions. The pure decision helpers (claim tie-break, task-text assembly,
+//! marker formatting) sit at the bottom of the file, free of any seam.
+//!
+//! [`try_claim_next`]: ForgeUnits::try_claim_next
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use afkd_config::DurationSpec;
-use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
-use afkd_engine::context::{RunContext, RunToken};
-use afkd_engine::fire::FireGate;
-use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
-use afkd_engine::logclock::{EpochLogClock, LogClock};
-use afkd_engine::report::ReportHandle;
 use afkd_engine::run_ref;
-use afkd_engine::runname::{run_name, RunKind};
 use afkd_engine::signal::Signal;
-use afkd_engine::step::{RunFacts, StepsRunner};
+use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{drive_poll_loop, Trigger};
-use afkd_forge::{panic_message, RunFileLog};
+use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
@@ -85,7 +83,7 @@ const DEFAULT_SETTLE: Duration = Duration::from_secs(1);
 
 /// The Markdown brief written at the scratch directory's root. The shared
 /// spelling: `run.log` and `trace.jsonl` land beside it under the same two forge
-/// constants, reached through [`RunFileLog`] rather than named here.
+/// constants, minted by the spine rather than named here.
 pub use afkd_forge::TASK_FILE;
 
 // --- Environment merged into the worker child (credential + locator names are
@@ -101,7 +99,7 @@ pub(crate) const ENV_BOARD_ID: &str = "TRELLO_BOARD_ID";
 pub(crate) const ENV_CARD_ID: &str = "TRELLO_CARD_ID";
 
 /// One card taken on as a unit of work.
-struct Unit {
+pub struct Unit {
     card: Card,
     /// Our claim comment id, to delete on lease release.
     claim_id: String,
@@ -132,17 +130,38 @@ struct DiscussGate {
     allowed: HashSet<String>,
 }
 
-/// The outcome of a unit's attempts: a clean run, or exhaustion carrying the last
-/// fault reason so the `discuss_with` backstop can state why the run did not finish.
-enum RunOutcome {
-    /// An attempt returned `Proceed`/`Break`.
-    Clean,
-    /// Every attempt faulted; carries the last fault's reason.
-    Exhausted(String),
+/// The card-board trigger's **constructor namespace**.
+///
+/// Deliberately not a `pub type TrelloTrigger = UnitTrigger<TrelloCardUnits>` alias
+/// like the six forge vendors': [`UnitTrigger::new`] takes four arguments and this
+/// one takes five — the trailing `owner` is this process's claim identity, which is
+/// genuinely per-construction — and Rust forbids an inherent impl on the foreign
+/// [`UnitTrigger`]. So the fifth argument is folded into the vendor half's client
+/// seam here, and everything downstream (the `.with_sink(…)…` chain, `Arc::new`) is
+/// [`UnitTrigger`]'s, unchanged.
+pub struct TrelloTrigger;
+
+impl TrelloTrigger {
+    /// Build a trigger for `cfg`, talking to the board through `board`.
+    ///
+    /// `working_dir` is the service root each run uses; `scratch_root` is where
+    /// per-card-attempt scratch directories are created; `owner` is this
+    /// process's claim identity.
+    #[allow(clippy::new_ret_no_self)] // a constructor namespace: `Self` is a unit struct
+    pub fn new(
+        board: Box<dyn BoardClient>,
+        cfg: &BoardConfig,
+        working_dir: impl Into<PathBuf>,
+        scratch_root: impl Into<PathBuf>,
+        owner: impl Into<String>,
+    ) -> UnitTrigger<TrelloCardUnits> {
+        UnitTrigger::new((board, owner.into()), cfg, working_dir, scratch_root)
+    }
 }
 
-/// The card-board trigger.
-pub struct TrelloTrigger {
+/// The card-board trigger's vendor half: the board seam, the intake gates, the
+/// comment-lock claim, the brief, and the three lifecycle action lists.
+pub struct TrelloCardUnits {
     board: Box<dyn BoardClient>,
     board_id: String,
     /// Source list new work is claimed from.
@@ -169,67 +188,206 @@ pub struct TrelloTrigger {
     /// skipped this poll, so a card still being written is left alone. Measured from
     /// the card's creation only. `Duration::ZERO` applies no filter.
     min_age: Duration,
-    /// The board poll cadence; a range spec is re-sampled each poll (jitter).
-    poll_interval: DurationSpec,
     settle: Duration,
     claim_lifetime: Duration,
-    max_attempts: u32,
     on_claim: Vec<LifecycleAction>,
     on_done: Vec<LifecycleAction>,
     on_fail: Vec<LifecycleAction>,
     /// This process's claim owner identity.
     owner: String,
-    /// Root the per-card-attempt scratch directories are created under.
-    scratch_root: PathBuf,
-    /// Working directory each run uses (the service root).
-    working_dir: PathBuf,
-    /// Credentials merged into every run's environment (board key/token/id).
-    creds_env: BTreeMap<String, String>,
-    /// Where this trigger's own diagnostics (poll/claim/lifecycle/scratch faults) go:
-    /// the per-service scrollback under `run -i`, the byte-for-byte console default
-    /// ([`StdioSink`](afkd_engine::log::StdioSink)) headless. Stamped at wiring time via
-    /// [`with_sink`](Self::with_sink), exactly as `LazyFsWatch` stores its arm-time sink.
-    sink: Arc<dyn LogSink>,
-    /// The status-signal destination for those same diagnostics: a non-fire
-    /// `service_error` so the dashboard card reads visibly non-idle. The no-op handle
-    /// headless, the observer-bound handle under `run -i`.
-    report: ReportHandle,
-    /// The civil-time clock the per-attempt run names are minted against (ADR-0050 §5).
-    naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee each attempt's `run.log` is installed into (§4).
-    run_log: Option<Arc<RunFileTee>>,
-    /// The per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068),
-    /// the vendor-seam sibling of `run_log`.
-    trace_sink: Option<Arc<JsonlTraceSink>>,
-    /// The operator force-fire gate (`[t]`): a `request` wakes the poll wait for an
-    /// immediate forced poll (a card is claimed/run iff one is eligible right then).
-    gate: FireGate,
-    /// The claim journal (ADR-0059): records each won card in-flight and, at the
-    /// first poll, reaps a crashed previous run's stranded claims. `None` off the
-    /// headless run path (no journal installed), leaving the claim path unchanged.
-    claim_journal: Option<ClaimTracker>,
 }
 
-/// The kind label this trigger stamps into a run name (ADR-0050 §5).
-const RUN_KIND: &str = "card";
+impl TrelloCardUnits {
+    /// Resolve the `discuss_with` gate's identities once per poll: afkd's own member
+    /// id (the tail boundary), and — for a member allow-list — each named member
+    /// resolved to an id, with self always removed. `None` when the gate is unset (no
+    /// resolves, no comment reads: the default path is untouched). A member that does
+    /// not resolve propagates as a `BoardError`, logged and "claims nothing" exactly
+    /// like `require_member`'s unknown-username path.
+    fn resolve_discuss_gate(&self) -> Result<Option<DiscussGate>, BoardError> {
+        let Some(dw) = &self.discuss_with else {
+            return Ok(None);
+        };
+        let self_id = self
+            .board
+            .resolve_member(&self.board_id, &MemberRef::SelfMember)?;
+        let (anyone, mut allowed) = match dw {
+            DiscussWith::Anyone => (true, HashSet::new()),
+            DiscussWith::Members(refs) => {
+                let mut set = HashSet::new();
+                for who in refs {
+                    set.insert(self.board.resolve_member(&self.board_id, who)?);
+                }
+                (false, set)
+            }
+        };
+        // Self is never an allowed author, however it was named — afkd must not
+        // answer itself.
+        allowed.remove(&self_id);
+        Ok(Some(DiscussGate {
+            self_id,
+            anyone,
+            allowed,
+        }))
+    }
 
-impl TrelloTrigger {
-    /// Build a trigger for `cfg`, talking to the board through `board`.
+    /// Whether card `card_id` passes the `discuss_with` claim gate. The boundary is
+    /// afkd's own last comment (keyed on `Comment.author`, so any comment afkd
+    /// authored — a control marker, an `[afkd-note]`, or the backstop — bounds it,
+    /// independent of marker text). On first sight (afkd never commented) the card
+    /// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
+    /// grooms on the next poll even with a description and no comments — and even if
+    /// the only comment is from a disallowed author. Once afkd has spoken, fire iff
+    /// a comment posted after that boundary is from an allowed, non-self author. The
+    /// whole tail is scanned, not just the newest comment, so a disallowed author
+    /// commenting after an allowed one cannot mask the still-unanswered allowed one.
+    fn discuss_tail_passes(&self, card_id: &str, gate: &DiscussGate) -> Result<bool, BoardError> {
+        let comments = self.board.card_comments(card_id)?;
+        let Some(boundary) = comments
+            .iter()
+            .filter(|c| c.author == gate.self_id)
+            .map(|c| c.posted_at)
+            .max()
+        else {
+            // First sight: afkd has never commented, so the card is freshly
+            // assigned and never groomed — fire regardless of the allow-list.
+            return Ok(true);
+        };
+        Ok(comments.iter().any(|c| {
+            c.posted_at > boundary
+                && c.author != gate.self_id
+                && (gate.anyone || gate.allowed.contains(&c.author))
+        }))
+    }
+
+    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
+    /// Re-read the card's comments (the "after") and compare against the claim-time
+    /// snapshot (the "before"): if no comment authored by afkd this turn is new, the
+    /// agent said nothing, so post one backstop comment to reclaim last-speaker. The
+    /// diff keys on comment id + author (never timestamp/newest), so an attempt
+    /// marker afkd posted *does* count as speaking and a human straggler that landed
+    /// during the run does *not*. If the after-read fails, post anyway — a rare
+    /// redundant comment beats risking the re-fire loop.
+    fn post_backstop_if_silent(
+        &self,
+        unit: &Unit,
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
+        let spoke = match self.board.card_comments(&unit.card.id) {
+            Ok(after) => {
+                let before_ids: HashSet<&str> =
+                    unit.comments.iter().map(|c| c.id.as_str()).collect();
+                after
+                    .iter()
+                    .any(|c| c.author == unit.self_author && !before_ids.contains(c.id.as_str()))
+            }
+            Err(e) => {
+                diag.err(&e);
+                false
+            }
+        };
+        if !spoke {
+            if let Err(e) = self
+                .board
+                .post_comment(&unit.card.id, &backstop_text(outcome, facts))
+            {
+                diag.err(&e);
+            }
+        }
+    }
+
+    /// Run a lifecycle moment's actions in order, surfacing and stopping on the
+    /// first failure. Returns whether every action succeeded.
     ///
-    /// `working_dir` is the service root each run uses; `scratch_root` is where
-    /// per-card-attempt scratch directories are created; `owner` is this
-    /// process's claim identity.
-    pub fn new(
-        board: Box<dyn BoardClient>,
-        cfg: &BoardConfig,
-        working_dir: impl Into<PathBuf>,
-        scratch_root: impl Into<PathBuf>,
-        owner: impl Into<String>,
-    ) -> Self {
-        let mut creds_env = BTreeMap::new();
-        creds_env.insert(ENV_API_KEY.to_string(), cfg.api_key.clone());
-        creds_env.insert(ENV_TOKEN.to_string(), cfg.token.clone());
-        creds_env.insert(ENV_BOARD_ID.to_string(), cfg.board_id.clone());
+    /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
+    /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch
+    /// hands them in so an action can read what the run actually did. The pre-run
+    /// `on_claim` dispatch (no run yet) passes [`RunFacts::none`]. A `comment` action
+    /// interpolates its `@{run:…}` references against them in [`Self::do_action`]
+    /// (ADR-0064).
+    pub(crate) fn apply_actions(
+        &self,
+        actions: &[LifecycleAction],
+        card: &Card,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) -> bool {
+        for action in actions {
+            if let Err(e) = self.do_action(action, card, facts, diag) {
+                diag.err(&e);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Carry out one (already-flattened) lifecycle action against a card, and on
+    /// success narrate it into the service log. Each fallible board call is
+    /// `?`-propagated *before* the narration, so a failing action returns `Err`
+    /// and emits no success line — the error path stays the caller's `diag.err`.
+    ///
+    /// `facts` are the finishing run's [`RunFacts`], read by a `comment`'s `@{run:…}`
+    /// interpolation (ADR-0064); `on_claim`'s dispatch passes [`RunFacts::none`].
+    fn do_action(
+        &self,
+        action: &LifecycleAction,
+        card: &Card,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) -> Result<(), BoardError> {
+        match action {
+            LifecycleAction::MarkComplete => self.board.complete_card(&card.id)?,
+            LifecycleAction::Archive => self.board.archive_card(&card.id)?,
+            LifecycleAction::MoveTo { list, position } => {
+                let list_id = self.board.resolve_list(&self.board_id, list)?;
+                self.board.move_card(&card.id, &list_id, *position)?;
+            }
+            LifecycleAction::AddLabel { name } => {
+                self.board.add_label(&self.board_id, &card.id, name)?;
+            }
+            LifecycleAction::RemoveLabel { name } => {
+                self.board.remove_label(&self.board_id, &card.id, name)?;
+            }
+            LifecycleAction::AddMember(member) => {
+                self.board.add_member(&self.board_id, &card.id, member)?;
+            }
+            LifecycleAction::RemoveMember(member) => {
+                self.board.remove_member(&self.board_id, &card.id, member)?;
+            }
+            LifecycleAction::Comment(text) => {
+                // A comment beside afkd's own `[afkd-ran]` watermark, with `@{run:…}`
+                // interpolated against the run's facts (ADR-0064); the settings parser
+                // proved every reference legal for this moment. The created comment is
+                // discarded (nothing downstream reads it).
+                self.board
+                    .post_comment(&card.id, &run_ref::substitute(text, facts))?;
+            }
+        }
+        diag.narrate(&action_line(action, card));
+        Ok(())
+    }
+}
+
+impl ForgeUnits for TrelloCardUnits {
+    /// The board seam plus this process's claim owner: `owner` is
+    /// per-construction, not per-config, so it rides in beside the client.
+    type Client = (Box<dyn BoardClient>, String);
+    type Config = BoardConfig;
+    /// Trello resolves **no** drive-scoped identity: afkd's own member id comes free
+    /// as the author of the claim it just posted, and each gate's identities are
+    /// resolved inside the poll only when that gate is set. A drive-start resolve
+    /// would add a `/members/me` round-trip to the default path.
+    type Identity = ();
+    type Unit = Unit;
+    type Error = BoardError;
+
+    /// The kind label this trigger stamps into a run name (ADR-0050 §5).
+    const RUN_KIND: &'static str = "card";
+    const VENDOR: &'static str = "trello";
+
+    fn new((board, owner): Self::Client, cfg: &BoardConfig) -> Self {
         Self {
             board,
             board_id: cfg.board_id.clone(),
@@ -239,144 +397,30 @@ impl TrelloTrigger {
             without_label: cfg.without_label.clone(),
             discuss_with: cfg.discuss_with.clone(),
             min_age: cfg.min_age,
-            poll_interval: cfg.poll_interval,
             settle: DEFAULT_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
-            max_attempts: cfg.max_attempts.max(1),
             on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
             on_fail: cfg.on_fail.clone(),
-            owner: owner.into(),
-            scratch_root: scratch_root.into(),
-            working_dir: working_dir.into(),
-            creds_env,
-            // Default to the headless no-ops so `new` keeps its current behaviour: the
-            // wiring stamps the real per-service destinations via the builders below.
-            sink: stdio_sink(),
-            report: ReportHandle::noop(),
-            naming_clock: Arc::new(EpochLogClock),
-            run_log: None,
-            trace_sink: None,
-            gate: FireGate::new(),
-            claim_journal: None,
+            owner,
         }
     }
 
-    /// Set the civil-time clock the per-attempt run names are minted against
-    /// (ADR-0050 §5): the shared [`SystemLogClock`] in production, a fixed clock in
-    /// tests.
-    pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
-        self.naming_clock = clock;
-        self
-    }
-
-    /// Set the per-service file-log tee each attempt's `run.log` is installed into
-    /// (ADR-0050 §4).
-    pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
-        self.run_log = run_log;
-        self
-    }
-
-    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on (ADR-0068).
-    pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
-        self.trace_sink = trace_sink;
-        self
-    }
-
-    /// Bind the claim journal (ADR-0059) so the trigger records its claimed cards
-    /// and, at its first poll, reaps a crashed previous run's leftover claims
-    /// (mirrors the forge triggers' `with_claim_journal`).
-    pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
-        self.claim_journal = tracker;
-        self
-    }
-
-    /// Reap a crashed previous run's stranded claims (ADR-0059): for each in-flight
-    /// key the journal remembers, reverse the claim's effect on the board — prune the
-    /// stale `[afkd-claim]` comment and move the card back to `pick_from`, the list the
-    /// trigger polls — so it is re-claimed from the top, then clear the journal entry.
-    ///
-    /// Runs once at the top of `drive`, on the journal's frozen startup snapshot, so it
-    /// never touches a claim made this run. Best-effort per the ADR-0059 contract: a
-    /// board failure is logged and the entry is cleared regardless, matching the forge's
-    /// `release_claim` (which swallows and clears) — avoiding a reap-retry loop on a
-    /// persistently-failing board at the cost of that card's automatic recovery.
-    fn reap_stale_claims(&self) {
-        let Some(tracker) = &self.claim_journal else {
-            return;
-        };
-        for key in tracker.in_flight() {
-            let Some((card_id, claim_id)) = split_card_key(&key) else {
-                // An unparseable key names no card to release; drop it so it is not retried.
-                tracker.release(&key);
-                continue;
-            };
-            // Prune the stale claim comment: while it is still within `CLAIM_LIFETIME` it
-            // out-orders the next process's claim and blocks re-claim, so it must go.
-            if let Err(e) = self.board.delete_comment(card_id, claim_id) {
-                self.log_board(&e);
-            }
-            // Move the card back to `pick_from` — a config's `on_claim` typically moved it
-            // into a list the trigger never polls, so without this it stays stranded. Land
-            // it at the bottom so a repeatedly-crashing card cannot starve the queue head.
-            match self.board.resolve_list(&self.board_id, &self.pick_from) {
-                Ok(list_id) => {
-                    if let Err(e) = self
-                        .board
-                        .move_card(card_id, &list_id, ListPosition::Bottom)
-                    {
-                        self.log_board(&e);
-                    }
-                }
-                Err(e) => self.log_board(&e),
-            }
-            self.diagnose(&format!(
-                "afkd: released a stale claim on {key} left by a previous run"
-            ));
-            tracker.release(&key);
+    fn spine(cfg: &BoardConfig) -> SpineSettings {
+        SpineSettings {
+            poll_interval: cfg.poll_interval,
+            max_attempts: cfg.max_attempts,
+            creds_env: BTreeMap::from([
+                (ENV_API_KEY.to_string(), cfg.api_key.clone()),
+                (ENV_TOKEN.to_string(), cfg.token.clone()),
+                (ENV_BOARD_ID.to_string(), cfg.board_id.clone()),
+            ]),
         }
     }
 
-    /// Route this trigger's own diagnostics into `sink` — the per-service scrollback
-    /// under `run -i` (mirrors `LazyFsWatch::with_sink`). The headless default is the
-    /// console [`StdioSink`](afkd_engine::log::StdioSink), so omitting this is byte-for-byte
-    /// the prior `eprintln!` behaviour.
-    pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
-        self.sink = sink;
-        self
-    }
-
-    /// Raise this trigger's own diagnostics as non-fire `service_error` signals on
-    /// `report` so the dashboard card reads non-idle. The headless default is the no-op
-    /// handle (no observer attached).
-    pub fn with_report(mut self, report: ReportHandle) -> Self {
-        self.report = report;
-        self
-    }
-
-    /// Surface one of afkd's own trigger diagnostics: byte-for-byte the old `eprintln!`
-    /// line under the default [`StdioSink`](afkd_engine::log::StdioSink) (headless),
-    /// captured into the service's scrollback under an interactive sink, AND a non-fire
-    /// error signal so the dashboard card reads non-idle. Never a raw terminal write.
-    fn diagnose(&self, msg: &str) {
-        self.sink
-            .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
-        self.report.service_error(msg);
-    }
-
-    /// One poll's bookkeeping: claim the next source card. Returns the unit to
-    /// run, or `None`. A card already in progress is never picked up — only cards
-    /// this process can claim from the source list are worked, so a human's
-    /// in-progress card (or one a crashed run left mid-flight) is left untouched.
-    /// Board failures are logged with their stage and swallowed (returning `None`).
-    fn poll(&self, clock: &dyn Clock, stop: &StopToken) -> Option<Unit> {
-        match self.try_claim_next(clock, stop) {
-            Ok(unit) => unit,
-            Err(e) => {
-                self.log_board(&e);
-                None
-            }
-        }
+    /// Nothing to resolve: see [`Identity`](Self::Identity).
+    fn resolve_me(&self) -> Result<(), BoardError> {
+        Ok(())
     }
 
     /// Claim the next source card via the comment lock: post a claim, settle,
@@ -395,6 +439,8 @@ impl TrelloTrigger {
     /// `discuss_with` tail — an old card fires on a two-second-old reply.
     fn try_claim_next(
         &self,
+        _me: &(),
+        diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
     ) -> Result<Option<Unit>, BoardError> {
@@ -475,7 +521,7 @@ impl TrelloTrigger {
         // abandons the attempt and releases our claim.
         if clock.wait(self.settle, stop) == WaitOutcome::Interrupted {
             if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                self.log_board(&e);
+                diag.err(&e);
             }
             return Ok(None);
         }
@@ -483,7 +529,7 @@ impl TrelloTrigger {
             Ok(c) => c,
             Err(e) => {
                 if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                    self.log_board(&e);
+                    diag.err(&e);
                 }
                 return Err(e);
             }
@@ -496,24 +542,17 @@ impl TrelloTrigger {
             // `drive` breaks (see the commit-point contract in the module doc).
             if stop.is_stopped() {
                 if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                    self.log_board(&e);
+                    diag.err(&e);
                 }
                 return Ok(None);
             }
-            // Record the claim in-flight (ADR-0059) BEFORE `on_claim` runs — which
-            // typically moves the card out of `pick_from` — so a crash between the
-            // journal write and the fire's completion leaves an entry the next start
-            // reaps and re-queues. Journaling before the move (unlike the forge's
-            // after-`on_claim` placement) closes the moved-but-unrecorded window; it is
-            // still after the stop-abandon check, so an abandoned claim is never journaled.
-            if let Some(tracker) = &self.claim_journal {
-                tracker.claim(&card_key(&card.id, &claim.id));
-            }
             // First claim of this card: narrate the win, then the on_claim
-            // lifecycle runs now (its own success lines follow this one).
-            self.narrate(&claimed_line(&card));
+            // lifecycle runs now (its own success lines follow this one). The spine
+            // journals the returned claim (ADR-0059) once this call comes back, so
+            // — as for the three forge vendors — the entry lands after `on_claim`.
+            diag.narrate(&claimed_line(&card));
             // on_claim runs before any fire, so neutral facts.
-            self.apply_actions(&self.on_claim, &card, &RunFacts::none());
+            self.apply_actions(&self.on_claim, &card, &RunFacts::none(), diag);
             // The human-feedback delta for this run, computed once from the
             // comment read that judged the claim (no extra board read). Our
             // just-posted claim is present but dropped by `is_afkd` (it is
@@ -533,141 +572,120 @@ impl TrelloTrigger {
             }))
         } else {
             if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
-                self.log_board(&e);
+                diag.err(&e);
             }
             Ok(None)
         }
     }
 
-    /// Resolve the `discuss_with` gate's identities once per poll: afkd's own member
-    /// id (the tail boundary), and — for a member allow-list — each named member
-    /// resolved to an id, with self always removed. `None` when the gate is unset (no
-    /// resolves, no comment reads: the default path is untouched). A member that does
-    /// not resolve propagates as a `BoardError`, logged and "claims nothing" exactly
-    /// like `require_member`'s unknown-username path.
-    fn resolve_discuss_gate(&self) -> Result<Option<DiscussGate>, BoardError> {
-        let Some(dw) = &self.discuss_with else {
-            return Ok(None);
-        };
-        let self_id = self
-            .board
-            .resolve_member(&self.board_id, &MemberRef::SelfMember)?;
-        let (anyone, mut allowed) = match dw {
-            DiscussWith::Anyone => (true, HashSet::new()),
-            DiscussWith::Members(refs) => {
-                let mut set = HashSet::new();
-                for who in refs {
-                    set.insert(self.board.resolve_member(&self.board_id, who)?);
-                }
-                (false, set)
-            }
-        };
-        // Self is never an allowed author, however it was named — afkd must not
-        // answer itself.
-        allowed.remove(&self_id);
-        Ok(Some(DiscussGate {
-            self_id,
-            anyone,
-            allowed,
-        }))
-    }
-
-    /// Whether card `card_id` passes the `discuss_with` claim gate. The boundary is
-    /// afkd's own last comment (keyed on `Comment.author`, so any comment afkd
-    /// authored — a control marker, an `[afkd-note]`, or the backstop — bounds it,
-    /// independent of marker text). On first sight (afkd never commented) the card
-    /// fires unconditionally: assignment is the opt-in, so a freshly-assigned card
-    /// grooms on the next poll even with a description and no comments — and even if
-    /// the only comment is from a disallowed author. Once afkd has spoken, fire iff
-    /// a comment posted after that boundary is from an allowed, non-self author. The
-    /// whole tail is scanned, not just the newest comment, so a disallowed author
-    /// commenting after an allowed one cannot mask the still-unanswered allowed one.
-    fn discuss_tail_passes(&self, card_id: &str, gate: &DiscussGate) -> Result<bool, BoardError> {
-        let comments = self.board.card_comments(card_id)?;
-        let Some(boundary) = comments
-            .iter()
-            .filter(|c| c.author == gate.self_id)
-            .map(|c| c.posted_at)
-            .max()
-        else {
-            // First sight: afkd has never commented, so the card is freshly
-            // assigned and never groomed — fire regardless of the allow-list.
-            return Ok(true);
-        };
-        Ok(comments.iter().any(|c| {
-            c.posted_at > boundary
-                && c.author != gate.self_id
-                && (gate.anyone || gate.allowed.contains(&c.author))
-        }))
-    }
-
-    /// Run one unit, returning whether it **did work**: a clean run (a caught panic or
-    /// an exhausted unit is *not* work). The poll loop re-polls immediately on `true`,
-    /// so a drained backlog keeps flowing without an idle interval between cards. A
-    /// caught panic is surfaced as a non-fire diagnostic so the poll loop keeps going
-    /// rather than the panic propagating out of `drive`. The `catch_unwind` runs inside
-    /// a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so an interactive
-    /// front-end's global panic hook stands down — the swallowed panic must not
-    /// tear the live dashboard's terminal down mid-session.
-    fn run_unit(&self, runner: &(dyn StepsRunner + Sync), stop: &StopToken, unit: &Unit) -> bool {
-        // `AssertUnwindSafe` is sound here: the run touches no shared mutable
-        // state (the loop is strictly serial), so a panic leaves no torn
-        // invariant to observe.
-        //
-        // Mark this `catch_unwind` window as a recovery scope: the panic hook runs
-        // mid-unwind, before the `Err` lands here, so an interactive front-end's
-        // global terminal-restoring hook would otherwise tear the live session's
-        // screen down for a panic we are about to swallow. The marker tells that
-        // hook to stand down (ADR-0024); headless runs are unaffected (the default
-        // hook does not consult it).
-        let outcome = {
-            let _recover = afkd_engine::recover::RecoveryScope::enter();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.run_unit_inner(runner, stop, unit)
-            }))
-        };
-        let did_work = match outcome {
-            Ok(did_work) => did_work,
-            Err(payload) => {
-                self.diagnose(&format!(
-                    "afkd: unit panicked during run/wind-down: {}",
-                    panic_message(payload.as_ref())
-                ));
-                // A caught panic is not work: take the interval, do not re-poll.
-                false
-            }
-        };
-        // The fire completed (success, failure, or a caught panic): the process is no
-        // longer in-flight on this card, so clear its journal entry (ADR-0059). Placed
-        // after the `catch_unwind` so a caught panic still releases.
-        if let Some(tracker) = &self.claim_journal {
-            tracker.release(&card_key(&unit.card.id, &unit.claim_id));
+    /// Reverse a stranded claim's effect on the board (ADR-0059): prune the stale
+    /// `[afkd-claim]` comment — while it is still within [`CLAIM_LIFETIME`] it
+    /// out-orders the next process's claim and blocks re-claim — and move the card
+    /// back to `pick_from`, the list the trigger polls, since a config's `on_claim`
+    /// typically moved it into a list the trigger never polls. It lands at the
+    /// **bottom**, so a repeatedly-crashing card cannot starve the queue head.
+    ///
+    /// The whole-key override rather than the halves seam: a trello journal key is
+    /// `<card_id>#<claim_comment_id>`, two opaque ObjectIds, so the spine's default
+    /// `<location>#<number>` split would drop every entry unparsed.
+    ///
+    /// Best-effort per the ADR-0059 contract: a board failure is logged and the entry
+    /// still cleared (`Some(true)`), matching the forge's `release_claim` — avoiding a
+    /// reap-retry loop on a persistently-failing board at the cost of that card's
+    /// automatic recovery.
+    fn release_stale(&self, key: &str, _me: &(), diag: &Diagnostics) -> Option<bool> {
+        let (card_id, claim_id) = split_card_key(key)?;
+        if let Err(e) = self.board.delete_comment(card_id, claim_id) {
+            diag.err(&e);
         }
-        did_work
+        match self.board.resolve_list(&self.board_id, &self.pick_from) {
+            Ok(list_id) => {
+                if let Err(e) = self
+                    .board
+                    .move_card(card_id, &list_id, ListPosition::Bottom)
+                {
+                    diag.err(&e);
+                }
+            }
+            Err(e) => diag.err(&e),
+        }
+        Some(true)
     }
 
-    /// The unit body: attempts until clean or exhausted, then the terminal
-    /// lifecycle and lease release. Returns whether the run **did work** (a clean
-    /// run; an exhausted unit does not).
-    fn run_unit_inner(
+    /// Never called: [`release_stale`](Self::release_stale) is overridden, because a
+    /// trello journal key has no `<location>#<number>` halves to hand here.
+    fn release_stale_claim(&self, _location: &str, _number: u64, _me: &()) -> bool {
+        false
+    }
+
+    fn unit_key(&self, unit: &Unit) -> String {
+        card_key(&unit.card.id, &unit.claim_id)
+    }
+
+    /// The card's human-legible short link (ADR-0067, decision 6): stable across
+    /// every fire of this card, distinct across cards. Deliberately **not** the
+    /// [`unit_key`](Self::unit_key), which carries the per-claim comment id and so
+    /// changes on every claim.
+    fn unit_thread(&self, unit: &Unit) -> String {
+        unit.card.short_link.clone()
+    }
+
+    /// The card's short link — the id in its `trello.com/c/<…>` URL, not the
+    /// internal one — slugified for a filesystem-safe path component.
+    fn unit_id(&self, unit: &Unit) -> String {
+        sanitize(&unit.card.short_link)
+    }
+
+    fn unit_env(&self, unit: &Unit) -> BTreeMap<String, String> {
+        BTreeMap::from([(ENV_CARD_ID.to_string(), unit.card.id.clone())])
+    }
+
+    /// The brief alone: the card id travels via [`ENV_CARD_ID`], so no `card/id`
+    /// file is written.
+    fn scratch_layout(&self, unit: &Unit) -> Vec<(PathBuf, String)> {
+        vec![(
+            PathBuf::from(TASK_FILE),
+            brief_text(&unit.card, &unit.comments, &unit.self_author),
+        )]
+    }
+
+    /// A faulting attempt leaves a marked comment on the card, so the budget spent
+    /// on it is legible from the board itself.
+    fn attempt_failed(&self, unit: &Unit, n: u32, max: u32, facts: &RunFacts, diag: &Diagnostics) {
+        let Signal::Fault(reason) = &facts.outcome else {
+            return;
+        };
+        if let Err(e) = self
+            .board
+            .post_comment(&unit.card.id, &attempt_text(n, max, reason))
+        {
+            diag.err(&e);
+        }
+    }
+
+    /// The terminal lifecycle: the moment's actions, the lease release, and then
+    /// either the durable `[afkd-ran]` watermark (the default path) or the
+    /// last-speaker backstop (the `discuss_with` grooming path).
+    fn finish(
         &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
         unit: &Unit,
-    ) -> bool {
-        let (outcome, facts) = self.run_attempts(runner, stop, unit);
-        // The fire is over (timed by the runner's own span). The last attempt's `facts`
-        // ride into the terminal dispatch.
+        _me: &(),
+        outcome: UnitOutcome,
+        facts: &RunFacts,
+        diag: &Diagnostics,
+    ) {
         // Terminal lifecycle: run the moment's actions; release the lease only
-        // if they all succeeded (else leave the claim to age out).
-        let clean = matches!(outcome, RunOutcome::Clean);
+        // if they all succeeded (else leave the claim to age out). Trello runs the
+        // spine's default `classify`, so `NeedsInput` cannot arise here — it folds
+        // into the clean arm rather than inventing a third lifecycle moment.
+        let clean = !matches!(outcome, UnitOutcome::Failed);
         let actions = if clean { &self.on_done } else { &self.on_fail };
-        if self.apply_actions(actions, &unit.card, &facts) {
+        if self.apply_actions(actions, &unit.card, facts, diag) {
             // Release the lease; narrate it only when the delete actually
             // succeeds (mirroring the success-only contract of the action lines).
             match self.board.delete_comment(&unit.card.id, &unit.claim_id) {
-                Ok(()) => self.narrate(&released_line(&unit.card)),
-                Err(e) => self.log_board(&e),
+                Ok(()) => diag.narrate(&released_line(&unit.card)),
+                Err(e) => diag.err(&e),
             }
         }
         match &self.discuss_with {
@@ -696,288 +714,19 @@ impl TrelloTrigger {
                     Ok(_) => {
                         for prior in unit.comments.iter().filter(|c| is_ran(&c.text)) {
                             if let Err(e) = self.board.delete_comment(&unit.card.id, &prior.id) {
-                                self.log_board(&e);
+                                diag.err(&e);
                             }
                         }
                     }
-                    Err(e) => self.log_board(&e),
+                    Err(e) => diag.err(&e),
                 }
             }
             // Grooming path: no `[afkd-ran]` watermark — afkd's own last comment IS
             // the tail boundary. The backstop instead guarantees afkd is the last
             // speaker, so a silent turn cannot leave an allowed comment unanswered and
             // re-fire every poll.
-            Some(_) => self.post_backstop_if_silent(unit, &outcome),
+            Some(_) => self.post_backstop_if_silent(unit, outcome, facts, diag),
         }
-        // A clean run did work; an exhausted unit did not (re-polling on failure would
-        // hot-loop on an immediately-re-claimable card).
-        clean
-    }
-
-    /// Run up to `max_attempts` attempts, stopping on the first clean run. A
-    /// faulting attempt posts a marked comment. Returns [`RunOutcome::Clean`] on the
-    /// first clean run, else [`RunOutcome::Exhausted`] carrying the last fault reason,
-    /// paired with the [`RunFacts`] of the attempt that decided the outcome (the clean
-    /// run's, or the last failed attempt's) so the terminal dispatch sees what the run
-    /// did.
-    fn run_attempts(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        unit: &Unit,
-    ) -> (RunOutcome, RunFacts) {
-        let mut last_reason = String::new();
-        let mut last = RunFacts::none();
-        for n in 1..=self.max_attempts {
-            let facts = self.run_one_attempt(
-                runner,
-                stop,
-                &unit.card,
-                &unit.comments,
-                &unit.self_author,
-                n,
-            );
-            match &facts.outcome {
-                Signal::Proceed | Signal::Break => return (RunOutcome::Clean, facts),
-                Signal::Fault(reason) => {
-                    let text = attempt_text(n, self.max_attempts, reason);
-                    if let Err(e) = self.board.post_comment(&unit.card.id, &text) {
-                        self.log_board(&e);
-                    }
-                    last_reason.clone_from(reason);
-                    last = facts;
-                }
-            }
-        }
-        (RunOutcome::Exhausted(last_reason), last)
-    }
-
-    /// On the `discuss_with` path, guarantee afkd is the last speaker after a turn.
-    /// Re-read the card's comments (the "after") and compare against the claim-time
-    /// snapshot (the "before"): if no comment authored by afkd this turn is new, the
-    /// agent said nothing, so post one backstop comment to reclaim last-speaker. The
-    /// diff keys on comment id + author (never timestamp/newest), so an attempt
-    /// marker afkd posted *does* count as speaking and a human straggler that landed
-    /// during the run does *not*. If the after-read fails, post anyway — a rare
-    /// redundant comment beats risking the re-fire loop.
-    fn post_backstop_if_silent(&self, unit: &Unit, outcome: &RunOutcome) {
-        let spoke = match self.board.card_comments(&unit.card.id) {
-            Ok(after) => {
-                let before_ids: HashSet<&str> =
-                    unit.comments.iter().map(|c| c.id.as_str()).collect();
-                after
-                    .iter()
-                    .any(|c| c.author == unit.self_author && !before_ids.contains(c.id.as_str()))
-            }
-            Err(e) => {
-                self.log_board(&e);
-                false
-            }
-        };
-        if !spoke {
-            if let Err(e) = self
-                .board
-                .post_comment(&unit.card.id, &backstop_text(outcome))
-            {
-                self.log_board(&e);
-            }
-        }
-    }
-
-    /// Prepare a fresh per-card-attempt scratch directory (task text + card id),
-    /// then run the service workflow once against it.
-    fn run_one_attempt(
-        &self,
-        runner: &(dyn StepsRunner + Sync),
-        stop: &StopToken,
-        card: &Card,
-        comments: &[Comment],
-        self_id: &str,
-        n: u32,
-    ) -> RunFacts {
-        // Mint the §5 run name (`…-card-<id>-<attempt>`) once, shared by the dir and the
-        // run token; the card's short link — the id in its URL, not the internal one — is
-        // slugified for a filesystem-safe path component.
-        let name = run_name(
-            self.naming_clock.now_local(),
-            &RunKind::Unit {
-                kind: RUN_KIND,
-                id: sanitize(&card.short_link),
-                attempt: n,
-            },
-            |candidate| self.scratch_root.join(candidate).exists(),
-        );
-        let scratch = self.prepare_scratch(card, comments, self_id, &name);
-        let _run_log = RunFileLog::open(
-            self.run_log.as_ref(),
-            self.trace_sink.as_ref(),
-            &self.scratch_root,
-            &name,
-        );
-        let token = RunToken::new(name);
-        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
-        ctx.extra_env = self.creds_env.clone();
-        ctx.extra_env
-            .insert(ENV_CARD_ID.to_string(), card.id.clone());
-        // Stamp the stable claimed-unit thread (ADR-0067, decision 6): the card's
-        // human-legible short link — already the id in the run name — stable across
-        // every fire of this card, distinct across cards. Deliberately **not**
-        // `card.id`, nor the ClaimJournal `card_key` (`<card_id>#<claim_comment_id>`,
-        // which changes on every claim and so is not stable across fires).
-        ctx.thread = Some(card.short_link.clone());
-        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
-        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
-        // Stamp the trigger loop's cooperative stop onto the run (ADR-0009 §8) so
-        // the interpreter can observe a graceful-shutdown flip — the same token
-        // `drive` waits on.
-        ctx = ctx.with_stop(stop.clone());
-        runner.run_once_facts(&ctx)
-    }
-
-    /// Create the scratch directory and write the task text into it. The card id
-    /// now travels only via [`ENV_CARD_ID`], so no `card/id` file is written.
-    /// Best-effort: a write failure is logged and surfaces later as a step fault.
-    fn prepare_scratch(
-        &self,
-        card: &Card,
-        comments: &[Comment],
-        self_id: &str,
-        name: &str,
-    ) -> PathBuf {
-        let dir = self.scratch_root.join(name);
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(dir.join(TASK_FILE), brief_text(card, comments, self_id)))
-        {
-            let msg = format!(
-                "afkd: trello could not prepare scratch for card '{}': {e}",
-                card.id
-            );
-            self.diagnose(&msg);
-        }
-        dir
-    }
-
-    /// Run a lifecycle moment's actions in order, surfacing and stopping on the
-    /// first failure. Returns whether every action succeeded.
-    ///
-    /// `facts` are the [`RunFacts`] the run that just finished produced (duration,
-    /// cost, turns, tokens, outcome) — the terminal `on_done`/`on_fail` dispatch
-    /// hands them in so an action can read what the run actually did. The pre-run
-    /// `on_claim` dispatch (no run yet) passes [`RunFacts::none`]. A `comment` action
-    /// interpolates its `@{run:…}` references against them in [`Self::do_action`]
-    /// (ADR-0064).
-    fn apply_actions(&self, actions: &[LifecycleAction], card: &Card, facts: &RunFacts) -> bool {
-        for action in actions {
-            if let Err(e) = self.do_action(action, card, facts) {
-                self.log_board(&e);
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Carry out one (already-flattened) lifecycle action against a card, and on
-    /// success narrate it into the service log. Each fallible board call is
-    /// `?`-propagated *before* the narration, so a failing action returns `Err`
-    /// and emits no success line — the error path stays the caller's `log_board`.
-    ///
-    /// `facts` are the finishing run's [`RunFacts`], read by a `comment`'s `@{run:…}`
-    /// interpolation (ADR-0064); `on_claim`'s dispatch passes [`RunFacts::none`].
-    fn do_action(
-        &self,
-        action: &LifecycleAction,
-        card: &Card,
-        facts: &RunFacts,
-    ) -> Result<(), BoardError> {
-        match action {
-            LifecycleAction::MarkComplete => self.board.complete_card(&card.id)?,
-            LifecycleAction::Archive => self.board.archive_card(&card.id)?,
-            LifecycleAction::MoveTo { list, position } => {
-                let list_id = self.board.resolve_list(&self.board_id, list)?;
-                self.board.move_card(&card.id, &list_id, *position)?;
-            }
-            LifecycleAction::AddLabel { name } => {
-                self.board.add_label(&self.board_id, &card.id, name)?;
-            }
-            LifecycleAction::RemoveLabel { name } => {
-                self.board.remove_label(&self.board_id, &card.id, name)?;
-            }
-            LifecycleAction::AddMember(member) => {
-                self.board.add_member(&self.board_id, &card.id, member)?;
-            }
-            LifecycleAction::RemoveMember(member) => {
-                self.board.remove_member(&self.board_id, &card.id, member)?;
-            }
-            LifecycleAction::Comment(text) => {
-                // A comment beside afkd's own `[afkd-ran]` watermark, with `@{run:…}`
-                // interpolated against the run's facts (ADR-0064); the settings parser
-                // proved every reference legal for this moment. The created comment is
-                // discarded (nothing downstream reads it).
-                self.board
-                    .post_comment(&card.id, &run_ref::substitute(text, facts))?;
-            }
-        }
-        self.narrate(&action_line(action, card));
-        Ok(())
-    }
-
-    /// Surface one of afkd's own trigger success lines: a human-readable account of
-    /// a completed lifecycle action, routed through the same `self.sink` `diagnose`
-    /// uses (so it wears the per-service stamping and reaches both the interactive
-    /// `l` view and the headless console). Unlike `diagnose`, a success is
-    /// informational: it goes on [`LogStream::Stdout`] and raises no `service_error`
-    /// signal, so a successful action never marks the dashboard card non-idle.
-    fn narrate(&self, line: &str) {
-        self.sink
-            .write_line(LogStream::Stdout, format!("{line}\n").as_bytes());
-    }
-
-    fn log_board(&self, err: &BoardError) {
-        let msg = format!("afkd: {err}");
-        self.diagnose(&msg);
-    }
-}
-
-impl Trigger for TrelloTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
-        // Strictly serial: each poll claims at most one card and runs it to completion
-        // inline before the next `wait`, so a service provably has one live unit at a
-        // time. The shared `drive_poll_loop` owns the cadence — a poll that ran a card to
-        // a clean finish re-polls immediately (a drained backlog keeps flowing), an empty
-        // poll or an exhausted card takes the jittered interval. A native tick and an
-        // operator `[t]` force-fire both poll now (a forced fire is an immediate poll);
-        // the nested settle wait inside `poll` stays on the raw `stop`, so a fire never
-        // aborts an in-flight claim.
-        // Whether the one-time stale-claim reap has run this `drive` (ADR-0059). It
-        // rides the first poll tick (not startup) so the frozen victim snapshot never
-        // touches a live claim, exactly as the forge triggers place it.
-        let mut reaped = false;
-        drive_poll_loop(
-            &self.gate,
-            clock,
-            stop,
-            &self.poll_interval,
-            &self.report,
-            || {
-                // Release a crashed previous run's leftover claims once, before the first
-                // real poll, so a stranded card is pruned and moved back to `pick_from` and
-                // re-claimed. No `me`/network resolve is needed — the claim is identified by
-                // the journaled `claim_id` and the move target is the static `pick_from`.
-                if !reaped {
-                    self.reap_stale_claims();
-                    reaped = true;
-                }
-                let unit = self.poll(clock, stop);
-                match unit {
-                    Some(unit) => self.run_unit(runner, stop, &unit),
-                    None => false,
-                }
-            },
-        );
-    }
-
-    fn fire(&self) {
-        self.gate.request();
     }
 }
 
@@ -1189,10 +938,22 @@ fn ran_text(owner: &str, upto: SystemTime) -> String {
 /// counted as afkd speaking and rendered as afkd's own reply rather than mistaken
 /// for human feedback. A clean-but-silent turn states there was nothing to add;
 /// an exhausted run states why it did not finish.
-fn backstop_text(outcome: &RunOutcome) -> String {
+fn backstop_text(outcome: UnitOutcome, facts: &RunFacts) -> String {
     match outcome {
-        RunOutcome::Clean => "reviewed, nothing to add".to_string(),
-        RunOutcome::Exhausted(reason) => format!("run did not complete: {reason}"),
+        // Trello runs the spine's default `classify`, so `NeedsInput` is unreachable
+        // here; it reads as the clean, nothing-to-add turn rather than a third line.
+        UnitOutcome::Clean | UnitOutcome::NeedsInput => "reviewed, nothing to add".to_string(),
+        UnitOutcome::Failed => {
+            // The deciding attempt is the last failed one, so its fault reason is the
+            // exhaustion reason. A `Failed` paired with a non-fault signal cannot arise
+            // from `UnitOutcome::from_facts`; it states the outcome with no reason
+            // rather than inventing one.
+            let reason = match &facts.outcome {
+                Signal::Fault(reason) => reason.as_str(),
+                Signal::Proceed | Signal::Break => "",
+            };
+            format!("run did not complete: {reason}")
+        }
     }
 }
 
@@ -1409,7 +1170,13 @@ mod tests {
     use super::*;
     use crate::board::{Action, MockBoard, SELF_ID};
     use crate::settings::ListPosition;
+    use afkd_config::DurationSpec;
+    use afkd_engine::claimjournal::ClaimTracker;
+    use afkd_engine::context::RunContext;
+    use afkd_engine::log::{LogSink, LogStream};
+    use afkd_engine::step::StepsRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
+    use afkd_engine::trigger::Trigger;
     use afkd_forge::lock;
     use std::sync::{Arc, Mutex};
     use std::time::UNIX_EPOCH;
@@ -1480,11 +1247,14 @@ mod tests {
     }
 
     /// A trigger over a shared [`MockBoard`], with a settle of zero ticks unless
-    /// the test scripts one via the clock.
+    /// the test scripts one via the clock. `diag` is the spine's own diagnostics
+    /// destination, for the vendor-half seams a test drives directly (the trigger
+    /// keeps its own copy, wired the same way).
     struct Harness {
         _tmp: TempDir,
         board: Arc<MockBoard>,
-        trigger: TrelloTrigger,
+        diag: Diagnostics,
+        trigger: UnitTrigger<TrelloCardUnits>,
     }
     impl Harness {
         fn new(cfg: BoardConfig, owner: &str) -> Self {
@@ -1500,6 +1270,7 @@ mod tests {
             Self {
                 _tmp: tmp,
                 board,
+                diag: Diagnostics::new(),
                 trigger,
             }
         }
@@ -2292,7 +2063,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(!unit.claim_id.is_empty());
         // on_claim moved the card into In Progress.
@@ -2330,7 +2101,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         // The gate runs strictly before the claim is posted, so the skipped card
         // never receives — and so never has to have deleted — a claim comment.
@@ -2348,7 +2122,8 @@ mod tests {
 
         let claimed = h
             .trigger
-            .try_claim_next(&clock, &StopToken::new())
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
             .expect("an empty eligible set is not an error");
         assert!(claimed.is_none());
         assert!(h.board.comments_on("card1").is_empty());
@@ -2365,7 +2140,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.resolve_count(), 0);
     }
@@ -2383,7 +2161,7 @@ mod tests {
         let stop = StopToken::new();
 
         for _ in 0..3 {
-            let _ = h.trigger.poll(&clock, &stop);
+            let _ = h.trigger.poll(&(), &clock, &stop);
         }
         assert_eq!(h.board.resolve_count(), 3);
     }
@@ -2400,105 +2178,14 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed; 2]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&clock, &stop).is_none());
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
 
         assert_eq!(
             stderr_lines(&h),
             ["afkd: trello resolve member: no member named 'ghost'"; 2]
         );
         assert!(h.board.comments_on("card1").is_empty());
-    }
-
-    #[test]
-    fn drive_resamples_a_range_poll_interval_each_cycle() {
-        // A `2m..3m` poll_interval draws a fresh wait per cycle, so successive waits
-        // land in `[2m,3m]` and vary. The board is empty, so each poll returns
-        // without a settle wait — every recorded wait is a fresh poll_interval sample.
-        let cfg = BoardConfig {
-            poll_interval: DurationSpec::Range {
-                lo: Duration::from_secs(120),
-                hi: Duration::from_secs(180),
-            },
-            ..cfg(1, vec![], vec![], vec![])
-        };
-        let h = Harness::new(cfg, "me");
-        let runner = ScriptRunner::new([]);
-        // Enough elapsed cycles that all-equal draws are effectively impossible,
-        // then an interrupt ends the loop.
-        let mut ticks: Vec<Tick> = vec![Tick::Elapsed; 16];
-        ticks.push(Tick::Interrupted);
-        let clock = FakeClock::interrupting(ticks);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        let waits = clock.waits();
-        let lo = Duration::from_secs(120);
-        let hi = Duration::from_secs(180);
-        for w in &waits {
-            assert!(
-                (lo..=hi).contains(w),
-                "sampled poll gap out of range: {w:?}"
-            );
-        }
-        let distinct = waits.iter().collect::<std::collections::HashSet<_>>().len();
-        assert!(distinct > 1, "poll gap never varied: {waits:?}");
-    }
-
-    #[test]
-    fn drive_repolls_immediately_after_a_card_runs_clean() {
-        // A poll that claimed and ran a card to a clean finish re-polls IMMEDIATELY
-        // (a drained backlog keeps flowing) rather than sleeping the interval. The
-        // recorded waits are [poll_interval, settle, re-poll]; the re-poll is ZERO.
-        let cfg = BoardConfig {
-            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
-            ..cfg(1, vec![], vec![], vec![])
-        };
-        let h = Harness::new(cfg, "me");
-        seed_source_card(&h.board, "card1");
-        h.board.set_clock(1000);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        // poll (Elapsed) → settle (Elapsed) → claim + clean run → ZERO re-poll (Interrupted).
-        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        let waits = clock.waits();
-        assert_eq!(
-            *waits.last().unwrap(),
-            Duration::ZERO,
-            "a clean run re-polls immediately: {waits:?}"
-        );
-    }
-
-    #[test]
-    fn drive_takes_the_interval_after_a_card_is_exhausted() {
-        // The failure rule (the card's decided edge): an exhausted card typically
-        // returns to the board immediately re-claimable, so re-polling on failure would
-        // hot-loop the vendor API. A `max_attempts=1` + `Fault` run exhausts the card, so
-        // the next wait is the full jittered interval (180s here), never ZERO.
-        let cfg = BoardConfig {
-            poll_interval: DurationSpec::Fixed(Duration::from_secs(180)),
-            ..cfg(1, vec![], vec![], vec![])
-        };
-        let h = Harness::new(cfg, "me");
-        seed_source_card(&h.board, "card1");
-        h.board.set_clock(1000);
-        let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
-        // poll (Elapsed) → settle (Elapsed) → claim + exhausted run → interval (Interrupted).
-        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        let waits = clock.waits();
-        assert_eq!(
-            *waits.last().unwrap(),
-            Duration::from_secs(180),
-            "an exhausted card takes the full interval, not an immediate re-poll: {waits:?}"
-        );
     }
 
     // --- The claim journal + stale-claim reaper (ADR-0059) ---
@@ -2550,7 +2237,7 @@ mod tests {
         _tmp: TempDir,
         board: Arc<MockBoard>,
         journal: Arc<MockJournal>,
-        trigger: TrelloTrigger,
+        trigger: UnitTrigger<TrelloCardUnits>,
     }
     impl JournalHarness {
         fn new(cfg: BoardConfig, owner: &str, journal: MockJournal) -> Self {
@@ -2660,7 +2347,7 @@ mod tests {
         h.board
             .seed_comment("card1", "claim1", &claim_text("me"), 500);
 
-        h.trigger.reap_stale_claims();
+        h.trigger.reap_stale_claims(&());
 
         // Exactly the two reversal ops, in order: prune the claim, then move the card back.
         assert_eq!(
@@ -2744,7 +2431,7 @@ mod tests {
         );
         h.board.add_list("Up for Grabs");
 
-        h.trigger.reap_stale_claims();
+        h.trigger.reap_stale_claims(&());
 
         assert!(
             h.board.actions().is_empty(),
@@ -2759,7 +2446,7 @@ mod tests {
         // no-op, so the board is never touched (byte-for-byte the prior behaviour).
         let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         seed_source_card(&h.board, "card1");
-        h.trigger.reap_stale_claims();
+        h.trigger.reap_stale_claims(&());
         assert!(h.board.actions().is_empty());
     }
 
@@ -2785,7 +2472,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         // The gate runs strictly before the claim is posted, so the skipped card
         // never receives a claim comment.
@@ -2804,7 +2494,8 @@ mod tests {
 
         let claimed = h
             .trigger
-            .try_claim_next(&clock, &StopToken::new())
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
             .expect("an empty eligible set is not an error");
         assert!(claimed.is_none());
         assert!(h.board.comments_on("card1").is_empty());
@@ -2831,7 +2522,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "both");
         assert!(h.board.comments_on("label-only").is_empty());
         assert!(h.board.comments_on("member-only").is_empty());
@@ -2854,7 +2548,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(
             h.board.actions().iter().any(
@@ -2894,7 +2591,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         assert!(h.board.comments_on("card1").is_empty());
     }
@@ -2915,7 +2615,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "redo-only");
         assert!(h.board.comments_on("both").is_empty());
     }
@@ -2935,7 +2638,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "clean");
         assert!(h.board.comments_on("wip").is_empty());
     }
@@ -2975,7 +2681,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.created_at_calls(), 0);
     }
@@ -2998,7 +2707,8 @@ mod tests {
 
         let claimed = h
             .trigger
-            .try_claim_next(&clock, &StopToken::new())
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
             .expect("a card that is merely young is not an error");
         assert!(claimed.is_none());
         assert!(h.board.comments_on("card1").is_empty(), "no claim comment");
@@ -3008,7 +2718,10 @@ mod tests {
 
         // The same card, now past the threshold.
         h.board.seed_card_created_at("card1", born_ago(660));
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(h
             .board
@@ -3031,7 +2744,8 @@ mod tests {
 
         assert!(h
             .trigger
-            .try_claim_next(&clock, &StopToken::new())
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
             .expect("not an error")
             .is_none());
         assert!(h.board.comments_on("card1").is_empty());
@@ -3051,7 +2765,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "settled");
         assert!(h.board.comments_on("fresh").is_empty());
     }
@@ -3088,7 +2805,10 @@ mod tests {
         h.board.set_clock(now_secs);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3125,7 +2845,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "eligible");
         for skipped in ["young", "unlabelled", "denied", "unassigned"] {
             assert!(
@@ -3155,7 +2878,8 @@ mod tests {
 
         let claimed = h
             .trigger
-            .try_claim_next(&clock, &StopToken::new())
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
             .expect("the comment read must never happen");
         assert!(claimed.is_none());
     }
@@ -3176,7 +2900,8 @@ mod tests {
 
             let picked = h
                 .trigger
-                .try_claim_next(&clock, &StopToken::new())
+                .units()
+                .try_claim_next(&(), &h.diag, &clock, &StopToken::new())
                 .expect("not an error")
                 .is_some();
             assert_eq!(picked, claimed, "a {age}s-old card");
@@ -3196,11 +2921,15 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let Err(err) = h.trigger.try_claim_next(&clock, &stop) else {
+        let Err(err) = h
+            .trigger
+            .units()
+            .try_claim_next(&(), &h.diag, &clock, &stop)
+        else {
             panic!("a board fault is an error, not an eligible card");
         };
         assert_eq!(err.stage(), "read card created");
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
         assert_eq!(
             stderr_lines(&h),
             ["afkd: trello read card created: no response (mock failure)"]
@@ -3229,7 +2958,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3254,12 +2986,12 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&clock, &stop).is_none(), "quiet poll 1");
-        assert!(h.trigger.poll(&clock, &stop).is_none(), "quiet poll 2");
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none(), "quiet poll 1");
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none(), "quiet poll 2");
         // A newer allowed comment lands, after afkd's last word.
         h.board
             .seed_comment_by("card1", "h2", "one more thing", "human", 300);
-        let unit = h.trigger.poll(&clock, &stop).expect("refires");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("refires");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3278,12 +3010,12 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claims once");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claims once");
         assert_eq!(unit.card.id, "card1");
         // The claim afkd just posted (author self, t=1000) now bounds the tail, so a
         // second poll collapses the two humans into the one turn already taken.
         assert!(
-            h.trigger.poll(&clock, &stop).is_none(),
+            h.trigger.poll(&(), &clock, &stop).is_none(),
             "both human comments were the one turn"
         );
     }
@@ -3320,7 +3052,7 @@ mod tests {
         bob.board
             .seed_comment_by("card1", "b1", "bob says", "mb", 100);
         assert!(
-            bob.trigger.poll(&clock(), &StopToken::new()).is_none(),
+            bob.trigger.poll(&(), &clock(), &StopToken::new()).is_none(),
             "a disallowed author does not fire the gate"
         );
 
@@ -3332,7 +3064,7 @@ mod tests {
         assert_eq!(
             alice
                 .trigger
-                .poll(&clock(), &StopToken::new())
+                .poll(&(), &clock(), &StopToken::new())
                 .expect("alice fires")
                 .card
                 .id,
@@ -3348,7 +3080,7 @@ mod tests {
             .seed_comment_by("card1", "b1", "bob says", "mb", 200);
         assert_eq!(
             both.trigger
-                .poll(&clock(), &StopToken::new())
+                .poll(&(), &clock(), &StopToken::new())
                 .expect("bob-after-alice still fires")
                 .card
                 .id,
@@ -3365,7 +3097,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3381,7 +3116,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3401,7 +3139,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -3420,7 +3161,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         assert!(
-            h.trigger.poll(&clock, &StopToken::new()).is_none(),
+            h.trigger.poll(&(), &clock, &StopToken::new()).is_none(),
             "a self-authored comment bounds the tail even without a marker"
         );
     }
@@ -3435,7 +3176,10 @@ mod tests {
         h.board.set_clock(1000);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
-        let unit = h.trigger.poll(&clock, &StopToken::new()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.resolve_count(), 0);
     }
@@ -3454,7 +3198,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         let comments = h.board.comments_on("card1");
         let replies: Vec<&Comment> = comments
@@ -3515,7 +3259,7 @@ mod tests {
         };
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         let comments = h.board.comments_on("card1");
         let replies: Vec<&Comment> = comments
@@ -3545,10 +3289,16 @@ mod tests {
         // A clean-but-silent turn says there was nothing to add; an exhausted run
         // states the failure reason. Neither carries a marker: afkd posts them, so
         // author=self already tells the tail boundary and the brief they are afkd's.
-        let clean = backstop_text(&RunOutcome::Clean);
+        let clean = backstop_text(UnitOutcome::Clean, &RunFacts::none());
         assert!(!clean.contains(NOTE_MARKER), "{clean}");
         assert!(clean.contains("reviewed, nothing to add"), "{clean}");
-        let exhausted = backstop_text(&RunOutcome::Exhausted("compile failed".into()));
+        let exhausted = backstop_text(
+            UnitOutcome::Failed,
+            &RunFacts {
+                outcome: Signal::Fault("compile failed".into()),
+                ..RunFacts::none()
+            },
+        );
         assert!(!exhausted.contains(NOTE_MARKER), "{exhausted}");
         assert!(exhausted.contains("compile failed"), "{exhausted}");
     }
@@ -3565,7 +3315,7 @@ mod tests {
         let stop = StopToken::new();
 
         assert!(
-            h.trigger.poll(&clock, &stop).is_none(),
+            h.trigger.poll(&(), &clock, &stop).is_none(),
             "an interrupted settle claims nothing"
         );
         let acts = h.board.actions();
@@ -3597,7 +3347,7 @@ mod tests {
         stop.stop(); // but a stop was observed after the win
 
         assert!(
-            h.trigger.poll(&clock, &stop).is_none(),
+            h.trigger.poll(&(), &clock, &stop).is_none(),
             "a stop observed at the commit point claims nothing"
         );
         let acts = h.board.actions();
@@ -3625,7 +3375,7 @@ mod tests {
         let stop = StopToken::new();
         stop.stop();
 
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
         assert!(
             stderr_lines(&h)
                 .iter()
@@ -3647,7 +3397,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
         // The unit carries the full claim-read set; the delta is derived from it.
         let delta = feedback_comments(&unit.comments, &unit.self_author);
         let texts: Vec<&str> = delta.iter().map(|c| c.text.as_str()).collect();
@@ -3671,7 +3421,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
         // Our own claim comment was deleted; the rival's remains.
         let ids: Vec<String> = h
             .board
@@ -3692,7 +3442,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&clock, &stop).is_some());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_some());
     }
 
     // --- A card already in progress is never picked up ---
@@ -3712,11 +3462,23 @@ mod tests {
 
         // Nothing to claim from the source list, so the poll yields no unit and
         // the in-progress card stays put and unclaimed.
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
         assert!(h.board.comments_on("card1").is_empty());
     }
 
     // --- Attempts + lifecycle (run_unit) ---
+
+    /// The claimed [`Unit`] a card + its claim-read comment set makes, for the
+    /// attempt-level seams that take one.
+    fn unit_of(card: Card, comments: Vec<Comment>, self_id: &str) -> Unit {
+        Unit {
+            card,
+            claim_id: "myclaim".into(),
+            comments,
+            delivered_upto: UNIX_EPOCH,
+            self_author: self_id.into(),
+        }
+    }
 
     fn claimed_unit(id: &str) -> Unit {
         Unit {
@@ -3746,7 +3508,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         // Two attempts ran (fault, then clean); one marked failure comment.
         assert_eq!(runner.seen().len(), 2);
@@ -3777,7 +3539,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Fault("a".into()), Signal::Fault("b".into())]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         assert_eq!(runner.seen().len(), 2);
         let acts = h.board.actions();
@@ -3801,7 +3563,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Fault("a".into()), Signal::Fault("b".into())]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         assert_eq!(runner.seen().len(), 2);
         let acts = h.board.actions();
@@ -3838,7 +3600,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         // The clean run reached on_done and moved the card to Review at the bottom.
         assert!(
@@ -3866,7 +3628,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         assert!(
             h.board
@@ -3908,7 +3670,7 @@ mod tests {
         });
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         assert!(
             h.board.comments_on("card1").iter().any(|c| c.text
@@ -3929,7 +3691,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         // The terminal move failed first, so the claim comment is NOT deleted.
         assert!(h
@@ -3955,7 +3717,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         let comments = h.board.comments_on("card1");
         // The watermark is present and not removed; the claim is gone.
@@ -4000,7 +3762,7 @@ mod tests {
         unit.delivered_upto = UNIX_EPOCH + Duration::from_secs(20);
         let runner = ScriptRunner::new([Signal::Proceed]);
 
-        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
 
         let comments = h.board.comments_on("card1");
         let survivors: Vec<Comment> = comments
@@ -4045,7 +3807,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
 
         // Best-effort swallow: the run returns normally despite the delete failures.
-        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
 
         let comments = h.board.comments_on("card1");
         // The prior survived the failed prune (>= 2 markers), yet the boundary
@@ -4074,7 +3836,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
 
         h.trigger
-            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"));
+            .run_unit(&runner, &StopToken::new(), &claimed_unit("card1"), &());
 
         // The full in-memory budget ran (fault, then clean) despite three stale
         // attempt markers on the card.
@@ -4100,9 +3862,12 @@ mod tests {
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
         };
-        let facts = h
-            .trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
+        let (_, facts) = h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit_of(card, vec![], SELF_ID),
+            1,
+        );
         assert_eq!(facts.outcome, Signal::Proceed);
 
         let base = &runner.seen()[0];
@@ -4162,13 +3927,15 @@ mod tests {
             short_link: "sl-card2".into(),
             ..card.clone()
         };
+        let unit = unit_of(card, vec![], SELF_ID);
+        let other = unit_of(other, vec![], SELF_ID);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
         h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 2);
+            .run_one_attempt(&runner, &StopToken::new(), &unit, 2);
         let runner2 = ScriptRunner::new([Signal::Proceed]);
         h.trigger
-            .run_one_attempt(&runner2, &StopToken::new(), &other, &[], SELF_ID, 1);
+            .run_one_attempt(&runner2, &StopToken::new(), &other, 1);
 
         let seen = runner.seen();
         // Stable across the two same-card fires.
@@ -4183,7 +3950,7 @@ mod tests {
     #[test]
     fn an_attempts_run_facts_reach_the_terminal_dispatch() {
         // The run's already-computed facts (cost/turns/tokens/run name/outcome) ride out of the
-        // attempt into `run_attempts`, beside the `RunOutcome`, so the `on_done`/`on_fail`
+        // attempt into `run_attempts`, beside the `UnitOutcome`, so the `on_done`/`on_fail`
         // dispatch is handed what the run did — the `@{run:…}` seam's endpoint.
         // Compilation proves `apply_actions` receives them; this asserts they arrive
         // unmangled at that boundary.
@@ -4199,7 +3966,7 @@ mod tests {
         let (outcome, facts) =
             h.trigger
                 .run_attempts(&runner, &StopToken::new(), &claimed_unit("card1"));
-        assert!(matches!(outcome, RunOutcome::Clean));
+        assert!(matches!(outcome, UnitOutcome::Clean));
         assert!((facts.cost - 0.42).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(3));
         assert_eq!(facts.tokens, Some(120));
@@ -4209,85 +3976,46 @@ mod tests {
         );
     }
 
-    /// A [`LogClock`] pinned to a fixed instant, so the §5 run name is deterministic.
-    struct FixedClock(afkd_engine::logclock::StampTime);
-    impl afkd_engine::logclock::LogClock for FixedClock {
-        fn now_local(&self) -> afkd_engine::logclock::StampTime {
-            self.0
-        }
-    }
-
     #[test]
-    fn a_run_mints_the_grammar_name_and_its_run_log() {
-        // ADR-0050 §3/§5: a card attempt mints `<yymmdd>-<hhmmss>-card-<id>-<attempt>`
-        // as its scratch dir, holding the attempt's `run.log` INSIDE it (never a sibling).
-        // The `<id>` segment is the card's SHORT LINK — the id in its `trello.com/c/<…>`
-        // URL — not the internal 24-hex id.
+    fn a_units_name_key_and_thread_are_three_distinct_reads_of_one_card() {
+        // The three names the spine takes off a card, over one card whose every pair
+        // of them differs — the shape that catches a seam wired to the wrong one:
         //
-        // That name is also the `RunToken` asserted below — the sole input to
-        // `afkd_system::worktree::branch_for`/`dir_for`, so it names the branch an
-        // `in_worktree` run cuts. The end-to-end witness for that fourth consumer is
-        // `trello_names_run_dir_and_worktree_branch_from_the_short_link`
-        // (`crates/cli/tests/e2e_trigger_forge.rs`), which cuts a real git branch.
-        let tmp = TempDir::new().unwrap();
-        let scratch_root = tmp.path().join("scratch");
-        std::fs::create_dir_all(&scratch_root).unwrap();
-        let board = Arc::new(MockBoard::new());
-        let tee = Arc::new(RunFileTee::new(
-            Arc::new(afkd_engine::logclock::EpochLogClock),
-            afkd_engine::log::stdio_sink(),
-        ));
-        let clock = FixedClock(afkd_engine::logclock::StampTime {
-            year: 2026,
-            month: 7,
-            day: 8,
-            hour: 6,
-            minute: 52,
-            second: 12,
-            millis: 0,
-        });
-        let trigger = TrelloTrigger::new(
-            Box::new(Arc::clone(&board)),
-            &cfg(1, vec![], vec![], vec![]),
-            tmp.path().join("work"),
-            &scratch_root,
-            "me",
-        )
-        .with_naming_clock(Arc::new(clock))
-        .with_run_log(Some(Arc::clone(&tee)));
-        let runner = ScriptRunner::new([Signal::Proceed]);
+        //   `unit_id`     the §5 run-name id: the SANITISED short link (never the
+        //                 internal 24-hex `card.id`), so the scratch dir and the
+        //                 worktree branch it names are filesystem-safe;
+        //   `unit_key`    the ADR-0059 journal key: `<card_id>#<claim_comment_id>`,
+        //                 both halves the reaper needs;
+        //   `unit_thread` the ADR-0067 run thread: the RAW short link, stable across
+        //                 every fire because it carries no per-claim component.
+        //
+        // The short link is deliberately adversarial — a slash, a space, a wide CJK
+        // glyph and an emoji — so `unit_id` cannot pass by echoing it through.
+        let h = Harness::new(cfg(1, vec![], vec![], vec![]), "me");
         let card = Card {
             id: "6a4dd5de1234abcd5678ef90".into(),
-            short_link: "9Ywonlbz".into(),
-            title: "Fix".into(),
-            description: "do x".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
+            short_link: "1Rk/el ydw 修 🚨".into(),
+            ..claimed_unit("ignored").card
         };
+        let unit = unit_of(card, vec![], SELF_ID);
+        let units = h.trigger.units();
 
-        trigger.run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
-
-        let dir = scratch_root.join("260708-065212-card-9Ywonlbz-1");
-        assert!(dir.is_dir(), "the grammar-named scratch dir exists");
-        assert!(
-            dir.join("run.log").is_file(),
-            "`run.log` sits inside the run dir"
-        );
-        // The log is no longer a sibling of the run dir.
-        assert!(!scratch_root
-            .join("260708-065212-card-9Ywonlbz-1.log")
-            .exists());
-        // Nothing is ever named from the internal 24-hex id.
-        assert!(!scratch_root
-            .join("260708-065212-card-6a4dd5de1234abcd5678ef90-1")
-            .exists());
-        assert_eq!(runner.seen()[0].scratch_dir, dir);
+        // One `-` per unsafe CHAR, so the wide glyph and the emoji each fold to one.
+        assert_eq!(units.unit_id(&unit), "1Rk-el-ydw----");
         assert_eq!(
-            runner.seen()[0].run_token.as_str(),
-            "260708-065212-card-9Ywonlbz-1"
+            units.unit_key(&unit),
+            "6a4dd5de1234abcd5678ef90#myclaim",
+            "the journal key joins the card id and the claim comment id"
         );
+        assert_eq!(
+            units.unit_thread(&unit),
+            "1Rk/el ydw 修 🚨",
+            "the thread is the raw short link, not the per-claim journal key"
+        );
+        // Not a vacuous trio: no two of them agree, and none is the internal card id.
+        assert_ne!(units.unit_id(&unit), units.unit_thread(&unit));
+        assert_ne!(units.unit_key(&unit), units.unit_thread(&unit));
+        assert!(!units.unit_id(&unit).contains("6a4dd5de"));
     }
 
     #[test]
@@ -4307,9 +4035,13 @@ mod tests {
             labels: Vec::new(),
             created_at: Some(UNIX_EPOCH),
         };
-        let comments = [comment("h1", "also handle empty input", 100)];
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &comments, SELF_ID, 1);
+        let comments = vec![comment("h1", "also handle empty input", 100)];
+        h.trigger.run_one_attempt(
+            &runner,
+            &StopToken::new(),
+            &unit_of(card, comments, SELF_ID),
+            1,
+        );
 
         let base = &runner.seen()[0];
         assert_eq!(
@@ -4357,16 +4089,9 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
-        h.trigger.run_one_attempt(
-            &runner,
-            &stop,
-            &unit.card,
-            &unit.comments,
-            &unit.self_author,
-            1,
-        );
+        h.trigger.run_one_attempt(&runner, &stop, &unit, 1);
 
         // The whole chain, end to end: `poll` resolves the self id off the claim it
         // posted, `Unit.self_author` carries it, and the brief keys on it — Alice and
@@ -4406,10 +4131,10 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
         // No panic, no card.
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
         // After the transient failure clears, a later poll claims as normal.
         h.board.clear_failure();
-        assert!(h.trigger.poll(&clock, &stop).is_some());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_some());
     }
 
     // --- The trigger's own diagnostics route to the sink + status signal -------
@@ -4421,7 +4146,10 @@ mod tests {
         board: Arc<MockBoard>,
         capture: Arc<RecordingSink>,
         recorder: Arc<RecordingReporter>,
-        trigger: TrelloTrigger,
+        /// The same capture + recorder the trigger's own diagnostics reach, for the
+        /// vendor-half seams a test drives directly.
+        diag: Diagnostics,
+        trigger: UnitTrigger<TrelloCardUnits>,
     }
     impl DiagHarness {
         fn new(cfg: BoardConfig, owner: &str) -> Self {
@@ -4438,11 +4166,15 @@ mod tests {
             )
             .with_sink(Arc::clone(&capture) as Arc<dyn LogSink>)
             .with_report(recorder.handle("svc"));
+            let mut diag = Diagnostics::new();
+            diag.set_sink(Arc::clone(&capture) as Arc<dyn LogSink>);
+            diag.set_report(recorder.handle("svc"));
             Self {
                 _tmp: tmp,
                 board,
                 capture,
                 recorder,
+                diag,
                 trigger,
             }
         }
@@ -4488,7 +4220,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&clock, &stop).is_none());
+        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
 
         let lines = h.captured();
         assert_eq!(lines.len(), 1);
@@ -4655,7 +4387,10 @@ mod tests {
             .map(|(action, _)| action)
             .collect();
 
-        assert!(h.trigger.apply_actions(&actions, &card, &RunFacts::none()));
+        assert!(h
+            .trigger
+            .units()
+            .apply_actions(&actions, &card, &RunFacts::none(), &h.diag));
 
         assert_eq!(
             stdout_lines(&h),
@@ -4725,10 +4460,11 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
         };
 
-        assert!(!h.trigger.apply_actions(
+        assert!(!h.trigger.units().apply_actions(
             &[add_member_named("marisa"), move_to("In Progress")],
             &card,
-            &RunFacts::none()
+            &RunFacts::none(),
+            &h.diag
         ));
 
         assert!(stdout_lines(&h).is_empty());
@@ -4765,9 +4501,12 @@ mod tests {
             created_at: Some(UNIX_EPOCH),
         };
 
-        assert!(!h
-            .trigger
-            .apply_actions(&[move_to("In Progress")], &card, &RunFacts::none()));
+        assert!(!h.trigger.units().apply_actions(
+            &[move_to("In Progress")],
+            &card,
+            &RunFacts::none(),
+            &h.diag
+        ));
 
         // No success narration on Stdout.
         assert!(stdout_lines(&h).is_empty());
@@ -4793,7 +4532,7 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        h.trigger.poll(&clock, &stop).expect("claimed");
+        h.trigger.poll(&(), &clock, &stop).expect("claimed");
 
         let outs = stdout_lines(&h);
         assert_eq!(outs, vec![format!("{ACTION_TAG} claimed card \"Title\"")]);
@@ -4826,7 +4565,7 @@ mod tests {
             self_author: SELF_ID.into(),
         };
 
-        h.trigger.run_unit(&runner, &StopToken::new(), &unit);
+        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &());
 
         let outs = stdout_lines(&h);
         assert_eq!(
@@ -4854,15 +4593,15 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
         assert_eq!(unit.card.id, "card1");
 
         // A board call panics mid-wind-down, after the claim.
         h.board.panic_on("delete comment");
         // `run_unit` catches the panic; it must not propagate out here.
-        h.trigger.run_unit(&runner, &stop, &unit);
+        h.trigger.run_unit(&runner, &stop, &unit, &());
 
-        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
+        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
@@ -4889,10 +4628,10 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
-        h.trigger.run_unit(&runner, &stop, &unit);
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
+        h.trigger.run_unit(&runner, &stop, &unit, &());
 
-        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
+        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
         // The clean path raises no diagnostics.
         assert!(h.events().is_empty());
@@ -4908,12 +4647,12 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
+        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
         h.board.fail("delete comment");
-        h.trigger.run_unit(&runner, &stop, &unit);
+        h.trigger.run_unit(&runner, &stop, &unit, &());
         h.board.clear_failure();
 
-        let next = h.trigger.poll(&clock, &stop).expect("claimed card2");
+        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Filter to the diagnostic stream this test is about: the claimed/on_claim
@@ -4926,72 +4665,6 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].starts_with("service_error:svc:"));
         assert!(!events.iter().any(|e| e.starts_with("fire_failed")));
-    }
-
-    #[test]
-    fn a_recovered_unit_panic_runs_under_a_recovery_scope() {
-        // The trigger/TUI seam: a unit panic that `run_unit` swallows must run
-        // inside a panic `RecoveryScope`, so the interactive front-end's
-        // process-global terminal-restoring panic hook stands down (consulting
-        // `recover::recovering()`) instead of tearing the live dashboard down
-        // mid-poll. Observed on-thread at panic time (race-free, no global hook):
-        // the marker is thread-local and stable from scope entry through the
-        // panic, so reading it in the panicking body is what the hook would read.
-        let h = DiagHarness::new(cfg(1, vec![move_to("In Progress")], vec![], vec![]), "me");
-        seed_source_card(&h.board, "card1");
-        h.board.set_clock(1000);
-        let runner = ScriptRunner::panicking("unit body blew up");
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
-        let stop = StopToken::new();
-
-        let unit = h.trigger.poll(&clock, &stop).expect("claimed card1");
-        // The panic during the run is caught; it must not propagate out here.
-        h.trigger.run_unit(&runner, &stop, &unit);
-
-        assert!(
-            runner.recovering_at_run(),
-            "the unit body must run inside a RecoveryScope so the panic hook stands down"
-        );
-        // And the swallowed panic still surfaces as a service_error.
-        let events = h.events();
-        assert_eq!(events.len(), 1);
-        assert!(events[0].starts_with("service_error:svc:afkd:"));
-        assert!(events[0].contains("panicked"));
-    }
-
-    #[test]
-    fn scratch_prep_failure_routes_through_sink_and_report() {
-        // A scratch-prep failure surfaces the same way: one captured line + one
-        // service_error. Force the failure by planting a FILE where the per-attempt
-        // scratch directory must be created, so `create_dir_all` faults.
-        let mut h = DiagHarness::new(cfg(1, vec![], vec![], vec![]), "me");
-        // Poison the scratch root: point it under an existing regular file so
-        // `create_dir_all` faults (ENOTDIR), independent of the §5 run name.
-        let file = h._tmp.path().join("not-a-dir");
-        std::fs::write(&file, b"x").unwrap();
-        h.trigger.scratch_root = file.join("scratch");
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        let card = Card {
-            id: "card1".into(),
-            short_link: "sl-card1".into(),
-            title: "T".into(),
-            description: "B".into(),
-            checklists: Vec::new(),
-            members: Vec::new(),
-            labels: Vec::new(),
-            created_at: Some(UNIX_EPOCH),
-        };
-
-        h.trigger
-            .run_one_attempt(&runner, &StopToken::new(), &card, &[], SELF_ID, 1);
-
-        assert!(h
-            .captured()
-            .iter()
-            .any(|(s, l)| *s == LogStream::Stderr && l.contains("could not prepare scratch")));
-        assert!(h.events().iter().any(
-            |e| e.starts_with("service_error:svc:") && e.contains("could not prepare scratch")
-        ));
     }
 
     #[test]
@@ -5061,96 +4734,5 @@ mod tests {
         assert!(acts
             .iter()
             .any(|a| matches!(a, Action::DeleteComment { .. })));
-    }
-
-    #[test]
-    fn a_forced_fire_polls_immediately() {
-        // An operator `[t]` forces an immediate poll — a `Fired` beat claims and
-        // runs an eligible card just as an `Elapsed` beat would. A pre-`fire()` turns the
-        // first `Interrupted` tick into a forced poll; the settle wait (raw `stop`) then
-        // elapses, the card runs, and the next `Interrupted` drains the loop.
-        let h = Harness::new(
-            cfg(
-                1,
-                vec![move_to("In Progress")],
-                vec![move_to("Review")],
-                vec![],
-            ),
-            "me",
-        );
-        seed_source_card(&h.board, "card1");
-        h.board.set_clock(1000);
-        let runner = ScriptRunner::new([Signal::Proceed]);
-        // forced poll (Interrupted+pending fire) -> settle (Elapsed) -> run; next poll Interrupt.
-        let clock = FakeClock::interrupting([Tick::Interrupted, Tick::Elapsed, Tick::Interrupted]);
-        let stop = StopToken::new();
-
-        h.trigger.fire(); // operator pressed `t`
-        h.trigger.drive(&runner, &clock, &stop);
-
-        assert_eq!(
-            runner.seen().len(),
-            1,
-            "a forced fire polls and runs one eligible card"
-        );
-    }
-
-    #[test]
-    fn drive_runs_two_cards_strictly_one_after_another() {
-        // The serialization lock: with the fan-out gone, two claimable cards over
-        // two poll ticks are run STRICTLY sequentially — the first card's full
-        // lifecycle (its on_done move to Review) lands before the second is even
-        // claimed (its on_claim move to In Progress). No `scope.spawn`, so the two
-        // units provably never overlap. Observed via the run order the runner
-        // records AND the board action log's ordering.
-        let h = Harness::new(
-            cfg(
-                1,
-                vec![move_to("In Progress")],
-                vec![move_to("Review")],
-                vec![],
-            ),
-            "me",
-        );
-        seed_source_card(&h.board, "card1");
-        seed_second_source_card(&h.board, "card2");
-        h.board.set_clock(1000);
-        let runner = ScriptRunner::new([Signal::Proceed, Signal::Proceed]);
-        // Two full poll+claim cycles (each consumes a poll-interval tick then a
-        // settle tick), then a stop.
-        let clock = FakeClock::interrupting([
-            Tick::Elapsed,
-            Tick::Elapsed,
-            Tick::Elapsed,
-            Tick::Elapsed,
-            Tick::Interrupted,
-        ]);
-        let stop = StopToken::new();
-
-        h.trigger.drive(&runner, &clock, &stop);
-
-        // Both units ran, in claim order: card1's run_once precedes card2's.
-        let ran: Vec<String> = runner
-            .seen()
-            .iter()
-            .map(|c| c.extra_env.get(ENV_CARD_ID).cloned().unwrap_or_default())
-            .collect();
-        assert_eq!(ran, vec!["card1".to_string(), "card2".to_string()]);
-
-        // card1 completed (its on_done Review move) before card2 was claimed (its
-        // on_claim In Progress move) — the units never overlapped.
-        let acts = h.board.actions();
-        let card1_done = acts
-            .iter()
-            .position(|a| matches!(a, Action::Move { card, list, .. } if card == "card1" && list == "Review"))
-            .expect("card1 reached on_done");
-        let card2_started = acts
-            .iter()
-            .position(|a| matches!(a, Action::Move { card, list, .. } if card == "card2" && list == "In Progress"))
-            .expect("card2 reached on_claim");
-        assert!(
-            card1_done < card2_started,
-            "card1 must finish before card2 begins: {acts:?}"
-        );
     }
 }

@@ -1,9 +1,12 @@
 //! afkd **Trello** board+trigger provider (ADR-0006 §3).
 //!
 //! The real [`afkd_engine::trigger::Trigger`] for a Trello board: it claims
-//! cards over the Trello REST API, drives the claim/resume/attempt/lifecycle
-//! logic, and fires the service's [`afkd_engine::step::StepsRunner`] once per
-//! claimed card. The network REST mapping lives behind a mockable
+//! cards over the Trello REST API and fires the service's
+//! [`afkd_engine::step::StepsRunner`] once per claimed card. The poll → claim →
+//! attempt → terminal *drive* around that is [`afkd_forge`]'s, shared with the six
+//! forge triggers; what this crate owns is the vendor half — the comment-lock
+//! claim, the eligibility gates, the brief and the lifecycle actions
+//! ([`trigger::TrelloCardUnits`]). The network REST mapping lives behind a mockable
 //! [`board::BoardClient`] seam (with an in-memory `MockBoard` for offline tests), so
 //! the trigger's logic is unit-tested with no network. This is the single
 //! Trello-aware crate — the engine and config never name it; only the wiring
@@ -42,7 +45,7 @@ pub use settings::{
     board_config, derive_board_id, settings_keys, BoardConfig, DiscussWith, LifecycleAction,
     ListPosition, MemberRef, DURATION_KEYS,
 };
-pub use trigger::TrelloTrigger;
+pub use trigger::{TrelloCardUnits, TrelloTrigger};
 
 /// The trigger-kind token this provider serves (ADR-0006 §3). The config root
 /// stores only an opaque `kind` string; this literal lives in the vendor crate.

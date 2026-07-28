@@ -81,6 +81,15 @@ impl Diagnostics {
     pub fn err(&self, err: &dyn std::fmt::Display) {
         self.diagnose(&format!("afkd: {err}"));
     }
+
+    /// Surface one of a vendor's own **success** lines — a claim won, a lease
+    /// released, a lifecycle action carried out. Unlike [`diagnose`](Self::diagnose)
+    /// a success is informational: it goes on [`LogStream::Stdout`] and raises no
+    /// `service_error` signal, so it never marks the dashboard card non-idle.
+    pub fn narrate(&self, line: &str) {
+        self.sink
+            .write_line(LogStream::Stdout, format!("{line}\n").as_bytes());
+    }
 }
 
 impl Default for Diagnostics {
@@ -171,10 +180,17 @@ pub trait ForgeUnits: Send + Sync {
     /// Owns the vendor's whole intake: target iteration, eligibility, the
     /// race-detecting claim, and the `on_claim` moment (whose failure it logs through
     /// `diag` rather than propagating).
+    ///
+    /// `clock` and `stop` are the beat's own, for a claim that must **settle** before
+    /// it is decided: an optimistic claim posts its marker, waits on `clock`, re-reads,
+    /// and re-checks `stop` at the commit point. A claim decided in one round-trip
+    /// ignores both.
     fn try_claim_next(
         &self,
         me: &Self::Identity,
         diag: &Diagnostics,
+        clock: &dyn Clock,
+        stop: &StopToken,
     ) -> Result<Option<Self::Unit>, Self::Error>;
 
     /// Release one stale claim named by a journal key already split into its halves
@@ -183,9 +199,29 @@ pub trait ForgeUnits: Send + Sync {
     /// reconstruct).
     fn release_stale_claim(&self, location: &str, number: u64, me: &Self::Identity) -> bool;
 
-    /// The unit's in-flight journal key, which is also its stable run thread
-    /// (ADR-0059/ADR-0067): `<location>#<number>`.
+    /// Release one stale claim named by the **whole** journal key (ADR-0059).
+    /// `None` means the key names nothing releasable, so the entry is dropped
+    /// unreleased; `Some(false)` leaves it to retry on the next arm.
+    ///
+    /// The default splits [`unit_key`](Self::unit_key)'s `<location>#<number>` shape
+    /// and defers to [`release_stale_claim`](Self::release_stale_claim). A vendor
+    /// whose key is not that shape — a claim keyed on two opaque ids, say — overrides
+    /// this one instead, and its own diagnostics go through `diag`.
+    fn release_stale(&self, key: &str, me: &Self::Identity, _diag: &Diagnostics) -> Option<bool> {
+        let (location, number) = afkd_engine::claimjournal::split_unit_key(key)?;
+        Some(self.release_stale_claim(location, number, me))
+    }
+
+    /// The unit's in-flight journal key (ADR-0059): `<location>#<number>`.
     fn unit_key(&self, unit: &Self::Unit) -> String;
+
+    /// The unit's stable run thread (ADR-0067). Defaults to
+    /// [`unit_key`](Self::unit_key), which is the right answer whenever the journal
+    /// key does not carry a per-claim component — a vendor whose key changes on every
+    /// claim overrides this with something stable across fires.
+    fn unit_thread(&self, unit: &Self::Unit) -> String {
+        self.unit_key(unit)
+    }
 
     /// The id half of the unit's run name (ADR-0050 §5) — the bare issue/PR/MR number.
     fn unit_id(&self, unit: &Self::Unit) -> String;
@@ -204,6 +240,20 @@ pub trait ForgeUnits: Send + Sync {
     /// a clarification gate overrides it to read its own marker out of `scratch`.
     fn classify(&self, _unit: &Self::Unit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
         UnitOutcome::from_facts(facts)
+    }
+
+    /// One attempt out of `max` faulted, and another will follow unless `n == max`.
+    /// The vendor's hook for a per-attempt mark on the unit itself (a failed-attempt
+    /// comment, say); the default does nothing. Failures are logged through `diag`,
+    /// never propagated.
+    fn attempt_failed(
+        &self,
+        _unit: &Self::Unit,
+        _n: u32,
+        _max: u32,
+        _facts: &RunFacts,
+        _diag: &Diagnostics,
+    ) {
     }
 
     /// The unit's terminal lifecycle, run once after the attempts: the vendor's
@@ -334,9 +384,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
-    /// Forge failures are logged with their stage and swallowed (no fire).
-    pub fn poll(&self, me: &U::Identity) -> Option<U::Unit> {
-        let unit = match self.units.try_claim_next(me, &self.diag) {
+    /// Forge failures are logged with their stage and swallowed (no fire). `clock` and
+    /// `stop` are the beat's own, for a claim that settles before it is decided.
+    pub fn poll(&self, me: &U::Identity, clock: &dyn Clock, stop: &StopToken) -> Option<U::Unit> {
+        let unit = match self.units.try_claim_next(me, &self.diag, clock, stop) {
             Ok(unit) => unit?,
             Err(e) => {
                 self.diag.err(&e);
@@ -356,17 +407,18 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// unit is retried from the top, then clear the journal entry. Runs once at the top
     /// of `drive` (release-and-retry). Best-effort: a release the vendor declines
     /// leaves the entry to retry on the next arm.
-    fn reap_stale_claims(&self, me: &U::Identity) {
+    pub fn reap_stale_claims(&self, me: &U::Identity) {
         let Some(tracker) = &self.claim_journal else {
             return;
         };
         for key in tracker.in_flight() {
-            let Some((location, number)) = afkd_engine::claimjournal::split_unit_key(&key) else {
-                // An unparseable key cannot be released; drop it so it is not retried.
+            let Some(released) = self.units.release_stale(&key, me, &self.diag) else {
+                // A key that names nothing releasable cannot be released; drop it so
+                // it is not retried.
                 tracker.release(&key);
                 continue;
             };
-            if self.units.release_stale_claim(location, number, me) {
+            if released {
                 self.diag.diagnose(&format!(
                     "afkd: released a stale claim on {key} left by a previous run"
                 ));
@@ -448,7 +500,12 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             let (outcome, facts) = self.run_one_attempt(runner, stop, unit, n);
             match outcome {
                 UnitOutcome::Clean | UnitOutcome::NeedsInput => return (outcome, facts),
-                UnitOutcome::Failed => last = facts,
+                UnitOutcome::Failed => {
+                    // The vendor's per-attempt mark, before the next attempt runs.
+                    self.units
+                        .attempt_failed(unit, n, self.max_attempts, &facts, &self.diag);
+                    last = facts;
+                }
             }
         }
         (UnitOutcome::Failed, last)
@@ -487,9 +544,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env.extend(self.units.unit_env(unit));
-        // Stamp the stable claimed-unit thread (ADR-0067): the `unit_key` is stable
-        // across every fire of this unit and distinct across units.
-        ctx.thread = Some(self.units.unit_key(unit));
+        // Stamp the stable claimed-unit thread (ADR-0067): stable across every fire of
+        // this unit and distinct across units — the `unit_key` unless the vendor's key
+        // carries a per-claim component.
+        ctx.thread = Some(self.units.unit_thread(unit));
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
         ctx = ctx.with_stop(stop.clone());
@@ -572,7 +630,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                     self.reap_stale_claims(&me);
                     reaped = true;
                 }
-                match self.poll(&me) {
+                match self.poll(&me, clock, stop) {
                     Some(unit) => self.run_unit(runner, stop, &unit, &me),
                     None => false,
                 }
@@ -729,6 +787,8 @@ mod tests {
             &self,
             me: &Me,
             diag: &Diagnostics,
+            _clock: &dyn Clock,
+            _stop: &StopToken,
         ) -> Result<Option<ScriptUnit>, String> {
             if self.script.poll_error.load(Ordering::SeqCst) {
                 return Err("list issues: 502 bad gateway".into());
@@ -1052,7 +1112,9 @@ mod tests {
         let h = Harness::new(Arc::clone(&script));
         let trigger = h.trigger.with_claim_journal(Some(tracker));
 
-        let unit = trigger.poll(&me()).expect("claimed");
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(
             journal.in_flight("svc"),
             vec!["acme/widgets#7".to_string()],
@@ -1081,7 +1143,9 @@ mod tests {
         let h = Harness::new(Arc::clone(&script));
         let trigger = h.trigger.with_claim_journal(Some(tracker));
 
-        let unit = trigger.poll(&me()).expect("claimed");
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         trigger.run_unit(
             &ScriptRunner::panicking("boom in the unit body"),
             &StopToken::new(),
@@ -1285,7 +1349,10 @@ mod tests {
         script.poll_error.store(true, Ordering::SeqCst);
         let h = Harness::new(Arc::clone(&script));
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             h.capture.saw("afkd: list issues: 502 bad gateway"),
             "the forge error names its stage: {:?}",
@@ -1294,7 +1361,10 @@ mod tests {
 
         // Not a vacuous assertion: the same poll claims once the forge recovers.
         script.poll_error.store(false, Ordering::SeqCst);
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
     }
 
     // --- The drive loop: forced fire + the cadence contract ---

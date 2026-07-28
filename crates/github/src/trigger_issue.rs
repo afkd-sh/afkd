@@ -25,7 +25,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
+use afkd_engine::sync::StopToken;
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GithubClient, GithubError, Issue, Repo};
@@ -109,7 +111,13 @@ impl ForgeUnits for GithubIssueUnits {
     }
 
     /// Find the first eligible issue in the polled repo and claim it.
-    fn try_claim_next(&self, me: &String, diag: &Diagnostics) -> Result<Option<Unit>, GithubError> {
+    fn try_claim_next(
+        &self,
+        me: &String,
+        diag: &Diagnostics,
+        _clock: &dyn Clock,
+        _stop: &StopToken,
+    ) -> Result<Option<Unit>, GithubError> {
         for repo in self.repos() {
             let issues = self.client.list_issues(&repo, "open", &self.source_label)?;
             for issue in issues {
@@ -336,10 +344,16 @@ mod tests {
         h.client
             .add_issue(2, "Other", "", &["afkd/ready", "afkd/claimed"]);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -359,7 +373,9 @@ mod tests {
         );
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
 
-        h.trigger.poll(&me()).expect("claimed");
+        h.trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         // The claim assigned us and added the claimed label (recorded actions).
         assert!(h
             .client
@@ -380,7 +396,10 @@ mod tests {
         // A rival lands alongside our claim add: the re-read shows a rival assigned.
         h.client.rival_claims_next("rival");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         // We released the claim label rather than seizing the issue.
         assert!(!h.client.has_label(1, "afkd/claimed"));
         // And removed only ourselves; the rival keeps their assignment.
@@ -526,9 +545,15 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("list issues");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         h.client.clear_failure();
-        assert!(h.trigger.poll(&me()).is_some());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_some());
         assert!(h
             .events()
             .iter()
@@ -572,7 +597,10 @@ mod tests {
         // nothing (rather than panicking).
         let h = Harness::new(cfg("not-a-repo", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -593,7 +621,10 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         h.client.fail("set state");
 
-        let unit = h.trigger.poll(&me()).expect("claimed anyway");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
             .events()

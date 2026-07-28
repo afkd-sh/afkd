@@ -27,7 +27,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
+use afkd_engine::sync::StopToken;
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
@@ -98,7 +100,13 @@ impl ForgeUnits for GitlabMrUnits {
     }
 
     /// Claim the next MR with a note newer than the bot's last word.
-    fn try_claim_next(&self, me: &User, diag: &Diagnostics) -> Result<Option<Unit>, GitlabError> {
+    fn try_claim_next(
+        &self,
+        me: &User,
+        diag: &Diagnostics,
+        _clock: &dyn Clock,
+        _stop: &StopToken,
+    ) -> Result<Option<Unit>, GitlabError> {
         for mr in self.client.list_open_mrs(&self.project)? {
             if self.author_me && mr.author.username != me.username {
                 continue;
@@ -493,7 +501,10 @@ mod tests {
         h.client.add_mr(8, 2, "other", "feature/y");
         h.client.add_note(8, 2, 99, "human", 100);
 
-        let unit = h.trigger.poll(&me()).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed");
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
         // The claim assigned us + labelled (on_claim), on the MR path.
@@ -510,7 +521,10 @@ mod tests {
         // The bot already replied last (t=200) and nothing newer arrived.
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.add_note(7, 2, 1, "me", 200);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     #[test]
@@ -518,7 +532,10 @@ mod tests {
         // Modelled by the MR simply not being in `list_open_mrs`: a poll over an
         // empty open set claims nothing (no special "until closed" case).
         let h = Harness::new(cfg("group/widgets"), 1, "me");
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
     }
 
     // --- Run threading + terminal lifecycle ---
@@ -600,7 +617,10 @@ mod tests {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(8, 2, "other", "feature/y");
         h.client.add_note(8, 2, 99, "human", 100);
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             h.client.actions().is_empty(),
             "a filtered-out MR is never claimed"
@@ -617,7 +637,10 @@ mod tests {
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.rival_claims_next(99);
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             h.client
                 .actions()
@@ -639,7 +662,10 @@ mod tests {
         h.client.add_note(7, 1, 99, "human", 100);
         h.client.fail("set state");
 
-        let unit = h.trigger.poll(&me()).expect("claimed anyway");
+        let unit = h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("claimed anyway");
         assert_eq!(unit.iid, 7);
         assert!(
             sink.text().contains("mock failure"),
@@ -658,7 +684,9 @@ mod tests {
         h.client.fail("set assignees");
 
         assert!(
-            h.trigger.poll(&me()).is_none(),
+            h.trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .is_none(),
             "a claim fault claims nothing"
         );
         assert!(
@@ -673,7 +701,10 @@ mod tests {
         let (h, sink) = Harness::recording(cfg("group/widgets"), 1, "me");
         h.client.fail("list merge requests");
 
-        assert!(h.trigger.poll(&me()).is_none());
+        assert!(h
+            .trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .is_none());
         assert!(
             sink.text().contains("list merge requests"),
             "the forge error names its stage"
