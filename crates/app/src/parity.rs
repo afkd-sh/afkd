@@ -49,6 +49,12 @@
 //!     rather than its own disk read, so the served read + the wire hop + the fold must reach the
 //!     ring as byte-identical text to the local backfill, over one adversarial `run.log` written
 //!     through the real `StampingSink`.
+//! 11. [`reconnected_tree_equals_tree_connected_since_the_generation_began`] — the on-attach
+//!     backfill's whole contract as an assertion: attaching at any instant must yield the tree a
+//!     client connected since the generation began is holding. Over one fixture spanning a daemon
+//!     **re-mint**, the disk window read back must equal the same events streamed live — which
+//!     the recent-8-dir window and the collision-only generation trim both failed, the latter by
+//!     wiping the live run's own ancestors mid-fold.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -658,7 +664,7 @@ fn remote_served_tree_equals_local_backfilled_tree() {
     // One shared on-disk fixture covering both shapes the reader has to get right: a busy
     // service mid-fire (`web`, the adversarial `parity_events` in a single in-progress run dir,
     // with still-open ancestors) *and* a service whose init and fire persist in **separate** run
-    // dirs (`selfupdate`), which is what makes the shared recent-N bound and the oldest→newest
+    // dirs (`selfupdate`), which is what makes the shared window bound and the oldest→newest
     // ordering load-bearing rather than incidental.
     let home = tempfile::tempdir().expect("tempdir");
     let busy = run_dir(home.path(), "web", "260716-175936-m");
@@ -1411,4 +1417,160 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
             "a blank wire value stays blank on the {label} path, over a trace-bearing disk",
         );
     }
+}
+
+/// The shared fixture ([`parity_events`]) with every id shifted by `offset` — one run of the
+/// adversarial shapes, minted from a different point in a service's id sequence. The per-service
+/// allocator is monotonic within a generation and re-minted across one, so a fixture spanning a
+/// re-mint needs the *same* nodes at two different id bases; rebasing keeps every label, detail
+/// and stamp identical so a difference between the two folds below can only be structural.
+fn rebased_parity_events(offset: u64) -> Vec<TraceEvent> {
+    parity_events()
+        .into_iter()
+        .map(|ev| match ev {
+            TraceEvent::Opened { node, at } => TraceEvent::Opened {
+                node: TraceNode {
+                    id: node.id + offset,
+                    parent: node.parent.map(|p| p + offset),
+                    ..node
+                },
+                at,
+            },
+            TraceEvent::Relabeled { id, label } => TraceEvent::Relabeled {
+                id: id + offset,
+                label,
+            },
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms,
+                out,
+                cost,
+                turns,
+                tokens,
+            } => TraceEvent::Closed {
+                id: id + offset,
+                status,
+                elapsed_ms,
+                out,
+                cost,
+                turns,
+                tokens,
+            },
+        })
+        .collect()
+}
+
+#[test]
+fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
+    // Criterion 11: "connect `afkd top` at any instant and see exactly what you would
+    // have, had you been connected from the first millisecond" is the whole contract, so it is
+    // asserted directly rather than approximated by two hand-written expected trees.
+    //
+    // One disk spanning a daemon **re-mint**: gen A's surviving fire carries the *high* ids a
+    // long-lived generation ends on (115..122 — its low-id runs having aged off the window), then
+    // the fresh allocator's two fires (1..8, 9..16). Folded two ways over that one fixture:
+    //
+    //   (a) **streamed live**, event by event in disk order — the client that never disconnected.
+    //       It is wiped at the re-mint by `TraceTree::open`'s generation guard, so what it holds
+    //       is, by construction, the newest generation only;
+    //   (b) **read back from disk** through the real on-attach `backfill_latest_runs` — the client
+    //       that just reconnected.
+    //
+    // They must be structurally equal. Both halves of this change's bug break it: without the fold
+    // guard, (a) keeps gen A's higher ids as its frontier while (b) does not; with the fold guard
+    // but a collision-only reader, (b) ships gen A's events and the fold wipes *mid-run*, leaving
+    // the newest fire as a set of parentless leaves. The runs are all real fires, no fire-less
+    // lifecycle dir — that one narrow exception (a reload's lone `sandbox` wrapper keeps the
+    // previous generation on screen) is deliberately outside the contract, and is covered where it
+    // is made, in `backfill::the_seed_falls_through_a_fire_less_lifecycle_to_the_last_fire`.
+    let gen_a = rebased_parity_events(114);
+    let gen_b_first = rebased_parity_events(0);
+    let gen_b_second = rebased_parity_events(8);
+
+    // (a) The client connected since before gen A: every event, in disk order, off the wire.
+    let mut live = seed_model("discuss");
+    for ev in gen_a
+        .iter()
+        .chain(gen_b_first.iter())
+        .chain(gen_b_second.iter())
+    {
+        live.apply_trace("discuss", ev.clone());
+    }
+
+    // (b) The client that just attached: the same runs on disk, in three run dirs with ascending
+    // mtimes, read through the real on-attach path.
+    let home = tempfile::tempdir().expect("tempdir");
+    for (i, (run, events)) in [
+        ("260725-085816-card-WOvS53gF-1", &gen_a),
+        ("260726-071130-card-XpQlJp0g-1", &gen_b_first),
+        ("260726-073813-card-0i36mqOA-1", &gen_b_second),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = run_dir(home.path(), "discuss", run);
+        write_trace_jsonl(&dir, events);
+        set_mtime(&dir, 1_000 + i as u64);
+    }
+    let mut reconnected = seed_model("discuss");
+    backfill_latest_runs(
+        &mut reconnected,
+        &[service_state_busy("discuss", 4200)],
+        Some(home.path()),
+    );
+
+    let live_tree = card_trace(&live, "discuss");
+    let reconnected_tree = card_trace(&reconnected, "discuss");
+
+    // Legible failures first, then the whole-tree structural equality.
+    assert_eq!(
+        live_tree.roots(),
+        reconnected_tree.roots(),
+        "the reconnecting client holds the same runs, no more and no fewer",
+    );
+    assert_eq!(
+        all_nodes(live_tree),
+        all_nodes(reconnected_tree),
+        "a reconnected tree equals the tree of a client connected since the generation began",
+    );
+
+    // Not vacuous: both really did trim to gen B's two fires, ancestors intact — not two empties,
+    // and not two trees that agree on a decapitated shape.
+    assert_eq!(
+        reconnected_tree.roots(),
+        &[1, 9],
+        "gen B's two fires are the tree; gen A is out of the window by design",
+    );
+    assert_eq!(
+        all_nodes(reconnected_tree).len(),
+        16,
+        "both runs fold whole"
+    );
+    assert_eq!(
+        reconnected_tree
+            .get(9)
+            .expect("the newest fire's root")
+            .children,
+        vec![10, 11, 12, 13, 14, 15, 16],
+        "the newest fire keeps its own children — the decapitation signature is absent",
+    );
+    // Gen A is absent from the tree, but its trace is still on disk for `afkd trace`.
+    assert!(
+        reconnected_tree.get(115).is_none(),
+        "no gen A node is retained on either side",
+    );
+    let gen_a_back = read_trace_events(
+        &home
+            .path()
+            .join(RUNS_SUBDIR)
+            .join("discuss")
+            .join("260725-085816-card-WOvS53gF-1")
+            .join(TRACE_FILE),
+    );
+    assert_eq!(
+        gen_a_back.len(),
+        gen_a.len(),
+        "the skipped generation's run still reads back in full",
+    );
 }

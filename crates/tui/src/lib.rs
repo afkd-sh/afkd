@@ -65,7 +65,7 @@ pub use model::{
     RunState, UiIntent, UiState, ViewMode, ViewState,
 };
 pub use shell::{quitting_refuses, Control, Shell};
-pub use tracetree::TraceTree;
+pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, Connector, Guide, TreeRow};
 
 /// Build the dashboard observer and its event channel: the `Arc<dyn Reporter>` the

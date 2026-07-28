@@ -2708,6 +2708,44 @@ mod tests {
     }
 
     #[test]
+    fn active_branch_peek_after_a_generation_wipe_shows_the_live_branch() {
+        // The re-mint case, and the one an id *collision* cannot see: the tree already holds the
+        // tail of an older daemon generation (two finished fires based at 100 and 110, ids
+        // 101..120 — a long-lived generation's *high* ids) when the daemon restarts and the fresh
+        // fire opens at id 1. Nothing collides, so before `TraceTree::open`'s generation guard no
+        // reset fired at all here: `peek_container` anchored on the old generation's agent (113,
+        // the greatest id with children) and the screen showed yesterday's run while today's fire
+        // streamed. The guard wipes on the regressed root, so the peek renders the **live**
+        // branch — identical to that fire peeked with no history at all.
+        let mut tree = TraceTree::default();
+        selfdev_commit_fire(&mut tree, 100, false);
+        selfdev_commit_fire(&mut tree, 110, false);
+        assert_eq!(
+            tree.peek_container(),
+            Some(113),
+            "the old generation's agent anchors the peek while it is all the tree has"
+        );
+
+        selfdev_commit_fire(&mut tree, 0, true);
+        assert_eq!(
+            tree.roots(),
+            &[1],
+            "the regressed root wiped the old generation — one live run remains"
+        );
+        assert_eq!(
+            tree.peek_container(),
+            Some(3),
+            "the live fire's own agent, not the older generation's higher id"
+        );
+        let (live_alone, _) = selfdev_commit_tree(true);
+        assert_eq!(
+            peek_block(&active_branch_peek(&tree, PEEK_LINES)),
+            peek_block(&active_branch_peek(&live_alone, PEEK_LINES)),
+            "the ancestor chain and rolling leaves, not a degraded single row"
+        );
+    }
+
+    #[test]
     fn active_branch_peek_live_fire_after_prior_fires_is_unchanged() {
         // The common path — a live fire, agent open, tools streaming — is byte-identical
         // with two fires of history retained behind it. The fix must not touch the growing edge.

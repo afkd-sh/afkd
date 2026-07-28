@@ -32,7 +32,13 @@ use afkd_engine::trace::{
 /// root. Mirrors [`LOG_RING_CAPACITY`](crate::logring::LOG_RING_CAPACITY): generous
 /// enough for a deep run's tree, bounded so a chatty agent cannot grow memory without
 /// limit. The bound may be transiently exceeded rather than half-evict a live run.
-pub(crate) const TRACE_TREE_CAPACITY: usize = 2000;
+///
+/// It is also the **reader's** window bound: the on-attach disk backfill
+/// (`afkd_app::backfill::tree_backfill_window`) walks a service's run dirs newest→oldest
+/// until the kept nodes reach this same number, so a reconnecting client folds the runs a
+/// client that stayed connected still retains — one bound, not a second constant that can
+/// drift from it (which is why this is `pub` and re-exported from the crate root).
+pub const TRACE_TREE_CAPACITY: usize = 2000;
 
 /// A node's status in the folded tree: the engine's five terminal/transient states plus
 /// the **client-only** [`Unknown`](NodeStatus::Unknown) — the reconciliation status the
@@ -299,6 +305,29 @@ impl TraceTree {
             {
                 return;
             }
+        }
+        // **The generation guard.** An exact id *collision* is the wrong detector for a
+        // re-minted allocator, and it is the id **regression at a root** that is the real
+        // one: the per-service id allocator is re-minted on every daemon boot and every cold
+        // reload (`TraceHandle::new`), and within one generation ids strictly increase in
+        // open order — an invariant `newest`/`recent`/`peek_container` all read as "opened
+        // later". So a root whose id is at or below the frontier can only come from a fresh
+        // allocator. Detecting it by collision alone misses two ways: the older generation's
+        // *low* ids age out of the reader's window, so its first collision lands wherever the
+        // new counter re-enters the retained range — **mid-run**, wiping the live run's own
+        // ancestors and leaving every later event to re-root as an orphan; and two
+        // generations whose retained ranges do not overlap collide not at all, so yesterday's
+        // high ids masquerade as the newest nodes and the peek anchors on yesterday's run.
+        //
+        // Scoped to **declared** roots (`node.parent`, not rule 2's resolved parent): a
+        // re-mint always begins with a fresh fire root, while an orphan whose parent was lost
+        // must never wipe the tree, and a lower id arriving *inside* a run could only come
+        // from an emit-order race between `in_parallel` branches (`TraceHandle::opened`'s
+        // `fetch_add` and `sink.emit` are not one atomic step) — never seen in a real trace,
+        // and not worth risking a full-tree wipe over.
+        let regressed_root =
+            node.parent.is_none() && self.newest().is_some_and(|newest| node.id <= newest);
+        if regressed_root || self.nodes.contains_key(&node.id) {
             self.nodes.clear();
             self.roots.clear();
         }
@@ -1008,6 +1037,135 @@ mod tests {
         assert_eq!(tree.roots(), &[1], "the stale run was cleared");
         assert_eq!(tree.len(), 1, "only the fresh root remains");
         assert_eq!(tree.get(1).expect("fresh root").at, later);
+    }
+
+    #[test]
+    fn a_regressed_root_id_resets_the_tree_to_the_new_generation() {
+        // The generation guard, on the case an id *collision* cannot see at all: the retained
+        // window holds the tail of an older daemon generation (its low ids aged out of the
+        // reader's window, so it starts at 115), and the fresh generation's first fire opens
+        // root id 2. Nothing collides — under reset-on-reopen alone the two generations would
+        // simply coexist, and `newest`/`peek_container` would keep anchoring on the *older*
+        // one's higher ids. A parentless `Opened` at or below the frontier is a re-minted
+        // allocator, so the tree wipes and rebuilds from it.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(115, None, "genA-wf"));
+        tree.apply(opened(116, Some(115), "genA-agent"));
+        tree.apply(opened(117, Some(116), "Bash cargo test -p afkd-tui"));
+        tree.apply(closed(117));
+        tree.apply(closed(116));
+        tree.apply(closed(115));
+        assert_eq!(tree.newest(), Some(117), "gen A holds the frontier");
+
+        // Gen B's first fire: a fresh root at id 2, colliding with nothing gen A holds.
+        tree.apply(opened(2, None, "genB-wf"));
+        tree.apply(opened(3, Some(2), "genB-agent"));
+
+        assert_eq!(tree.roots(), &[2], "only gen B's root survives");
+        assert_eq!(tree.len(), 2, "gen A's whole run was cleared");
+        assert!(tree.get(115).is_none(), "no gen A node lingers");
+        assert_eq!(tree.newest(), Some(3), "the frontier tracks gen B");
+        assert_eq!(
+            tree.peek_container(),
+            Some(2),
+            "the peek anchors inside gen B, not on gen A's deeper run",
+        );
+    }
+
+    #[test]
+    fn a_root_id_above_newest_never_resets() {
+        // The guard's other side: within one generation ids strictly increase, so a legitimate
+        // next fire opens a root *above* the frontier and the retained history must survive
+        // untouched. This is the normal-operation path — the guard may never fire on it.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "fire-1"));
+        tree.apply(opened(2, Some(1), "step"));
+        tree.apply(closed(2));
+        tree.apply(closed(1));
+
+        tree.apply(opened(3, None, "fire-2"));
+
+        assert_eq!(tree.roots(), &[1, 3], "both fires are retained");
+        assert_eq!(tree.len(), 3, "nothing was wiped");
+        assert_eq!(tree.get(1).expect("the first fire").children, vec![2]);
+    }
+
+    #[test]
+    fn an_identical_replayed_root_below_newest_is_still_a_noop() {
+        // Order inside `open` is load-bearing: the identical-replay dedup runs **before** the
+        // generation guard. A busy service's in-progress run is backfilled from disk *and*
+        // streamed live, so the overlap replays an earlier root (id 1) while the frontier has
+        // already moved past it — which the guard, read alone, would call a regression and wipe
+        // the whole tree over. The dedup wins: no wipe, no duplicate, children and closes intact.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(1, None, "init-guard"));
+        tree.apply(closed(1));
+        tree.apply(opened(2, None, "fire"));
+        tree.apply(opened(3, Some(2), "step"));
+        tree.apply(opened(4, Some(2), "cat wedge.fifo"));
+        assert_eq!(tree.newest(), Some(4));
+
+        // The overlap replays the init root verbatim, well below the frontier.
+        tree.apply(opened(1, None, "init-guard"));
+
+        assert_eq!(tree.roots(), &[1, 2], "no wipe — both roots stand");
+        assert_eq!(tree.len(), 4, "no duplicate node folded");
+        assert_eq!(
+            tree.get(1).expect("the replayed root").status,
+            NodeStatus::Ok,
+            "the replay left the already-folded close in place",
+        );
+        assert_eq!(tree.get(2).expect("the fire").children, vec![3, 4]);
+        assert_eq!(
+            tree.get(4).expect("the open leaf").status,
+            NodeStatus::Running,
+            "and did not abandon the still-open leaf via rule 4",
+        );
+    }
+
+    #[test]
+    fn a_non_root_opened_with_a_low_id_never_resets() {
+        // The guard is scoped to **declared** roots (`node.parent`), not rule 2's resolved one.
+        // Two low-id non-roots that must never wipe the tree: one whose declared parent is held
+        // (a plain child), and one whose declared parent was lost to frame loss — rule 2 re-roots
+        // that orphan, so its *resolved* parent is `None` and a guard reading the resolved field
+        // would wipe the live run over it.
+        let mut tree = TraceTree::default();
+        tree.apply(opened(10, None, "wf"));
+        tree.apply(opened(11, Some(10), "agent"));
+        tree.apply(opened(12, Some(11), "Read …/crates/tui/src/tracetree.rs"));
+        assert_eq!(tree.newest(), Some(12));
+
+        // A child declaring a held parent, id below the frontier (an `in_parallel` emit race).
+        tree.apply(opened(
+            5,
+            Some(11),
+            "Bash rg -n 'generation' crates/tui/src",
+        ));
+        assert_eq!(tree.len(), 4, "the low-id child folded, nothing wiped");
+        assert_eq!(
+            tree.get(11).expect("agent").children,
+            vec![12, 5],
+            "it hangs under its declared parent, in open order",
+        );
+
+        // An orphan: a low id declaring a parent the tree never saw. Rule 2 re-roots it.
+        tree.apply(opened(6, Some(999), "Edit …/crates/app/src/backfill.rs"));
+        assert_eq!(tree.len(), 5, "the orphan folded too — still no wipe");
+        assert_eq!(
+            tree.roots(),
+            &[10, 6],
+            "the orphan is re-rooted beside the live run, not in place of it",
+        );
+        assert!(
+            tree.get(6).expect("orphan").parent.is_none(),
+            "rule 2 discarded its unknown declared parent",
+        );
+        assert_eq!(
+            tree.get(10).expect("the live run's root").label,
+            "wf",
+            "the live run's own ancestors survived the orphan",
+        );
     }
 
     #[test]

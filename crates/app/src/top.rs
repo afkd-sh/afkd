@@ -163,7 +163,7 @@ impl Target {
     ///
     /// A TCP client is **not** left live-only, though: the daemon serves it the *tree* half of
     /// that read instead, as a `Frame::Backfill` burst ahead of the live stream (ADR-0068
-    /// decision 5's remote amendment) — same reader, same `TREE_BACKFILL_RUNS` bound, same
+    /// decision 5's remote amendment) — same reader, same `TRACE_TREE_CAPACITY` bound, same
     /// `TraceTree` fold, so a remote run tree matches a local one. The **log** half is not
     /// served yet (its overlap guard, `LogSeam`, is armed client-side from the exact texts the
     /// backfill pushed, which a wire replay would have to re-plumb): a remote client's log pane
@@ -687,7 +687,7 @@ fn run_session(
                     // — so a reconnect shows the latest run, not a blank board. The id-reset
                     // worry (a restarted daemon resets its per-service node ids, so a fresh live
                     // fire re-uses a backfilled run's low ids) is now handled by
-                    // `TraceTree::open`'s reset-on-reopen, not by refusing to backfill.
+                    // `TraceTree::open`'s generation guard, not by refusing to backfill.
                     // A *remote* reconnect reseeds too, without a call site here: the daemon
                     // serves its backfill per **connection**, and `await_reconnect` opened a
                     // fresh one, so the burst arrives ahead of the new live stream.

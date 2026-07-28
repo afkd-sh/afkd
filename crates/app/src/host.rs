@@ -2024,12 +2024,13 @@ fn writer_loop(
 /// [`backfill::backfill_latest_runs`] folds them: the **tree** ([`Frame::Backfill`], one per
 /// event) then the **log** tail ([`Frame::BackfillLog`], one per line).
 ///
-/// Reuses the client's reader wholesale: [`crate::backfill::tree_backfill_run_dirs`] applies the same
-/// `TREE_BACKFILL_RUNS` bound over the same oldest→newest trace-bearing run dirs, and
-/// [`crate::backfill::tree_backfill_events`] the same `read_trace_events` parse — so local and remote
-/// fold the *same* events, in the same order, and cannot silently diverge. The **log** anchors on
-/// `run_dirs.last()`, the exact newest real-run dir the served tree ends on (no second picker, no
-/// Bug-A drift), tailed with the same [`logfile::tail_run_log`] and passed through the same
+/// Reuses the client's reader wholesale: [`crate::backfill::tree_backfill_window`] applies the same
+/// bound — the newest daemon generation, up to `TRACE_TREE_CAPACITY` nodes in whole runs — over the
+/// same oldest→newest trace-bearing run dirs, with the same `read_trace_events` parse, so local and
+/// remote fold the *same* events, in the same order, and cannot silently diverge. The **log**
+/// anchors on `window.dirs.last()`, the exact newest real-run dir the served tree ends on (no
+/// second picker, no Bug-A drift), tailed with the same [`logfile::tail_run_log`] and passed
+/// through the same
 /// [`sanitize_log_line`] as the local path, so one source line yields byte-identical ring text on
 /// both transports. The wire hop is the only new thing, through the same engine→proto maps the
 /// live stream uses ([`trace_event_to_wire`], [`stamp_to_wire`]). Pure and best-effort: an
@@ -2043,8 +2044,8 @@ pub(crate) fn served_backfill_lines(
         // The wire name stays qualified (`ns::name`); only the lookup path is encoded, so the
         // read lands on the exact dir `scratch_root` writes (`afkd_config::name_segment`).
         let service_runs = runs_base.join(afkd_config::name_segment(service));
-        let run_dirs = crate::backfill::tree_backfill_run_dirs(&service_runs);
-        for event in crate::backfill::tree_backfill_events(&run_dirs) {
+        let window = crate::backfill::tree_backfill_window(&service_runs);
+        for event in window.events {
             lines.push(
                 format!(
                     "{}\n",
@@ -2057,13 +2058,13 @@ pub(crate) fn served_backfill_lines(
             );
         }
         // The log tail, after the tree burst and before the live stream — the wire twin of the
-        // local path's post-tree log fold. The newest **real** run only (`run_dirs.last()`, the
+        // local path's post-tree log fold. The newest **real** run only (`window.dirs.last()`, the
         // exact dir the served tree ended on), sanitized on this side so the ring text is
         // byte-identical to the local read; `busy` and a `last`-on-final-line marker ride each
         // frame so the client can arm its seam from the served texts. An empty / missing /
         // unreadable `run.log` tails nothing → no `BackfillLog` frames (the tree burst above
         // already ran regardless).
-        if let Some(run_dir) = run_dirs.last() {
+        if let Some(run_dir) = window.dirs.last() {
             let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
             let last_i = tail.len().saturating_sub(1);
             for (i, (stamp, line)) in tail.into_iter().enumerate() {
@@ -5996,55 +5997,71 @@ mod tests {
     }
 
     #[test]
-    fn the_served_backfill_is_bounded_to_the_recent_runs() {
-        // The served read is bounded by the *same* constant the local client's read is
-        // (`backfill::TREE_BACKFILL_RUNS`, applied in the one shared `tree_backfill_run_dirs`),
-        // so a remote tree can never span more — or fewer — run dirs than a local one. Plant
-        // more run dirs than the bound, each with a distinguishable single-node run, and assert
-        // only the newest are served, oldest→newest.
-        const PLANTED: u64 = 12;
+    fn the_served_backfill_spans_the_newest_generation() {
+        // The served read applies the *same*
+        // window the local client's read does (the one shared `backfill::tree_backfill_window`),
+        // so a remote tree can never span more — or fewer — run dirs than a local one. Plant a
+        // disk that straddles a daemon re-mint: gen A's six fires (ids 51..=56, the *high* ids a
+        // long-lived generation ends on) then gen B's six (ids 1..=6, the fresh allocator's).
+        // Twelve dirs — more than the retired 8-dir cap — so both halves of the card are under
+        // test at once: **all six** of gen B are served (a dir cap would have dropped the two
+        // oldest), and **none** of gen A is (its ids regress, so it is a dead generation).
+        const PER_GEN: u64 = 6;
         let home = tempfile::tempdir().unwrap();
-        for i in 1..=PLANTED {
+        let plant = |i: u64, id: u64, gen: char| {
             let dir = crate::parity::run_dir(home.path(), "web", &format!("2607{i:02}-093015-m"));
             crate::parity::write_trace_jsonl(
                 &dir,
                 &[crate::parity::opened(
-                    i,
+                    id,
                     None,
                     EngineNodeKind::Cmd,
-                    &format!("run {i}"),
+                    &format!("gen {gen} run {id}"),
                     "",
                 )],
             );
             crate::parity::set_mtime(&dir, 1_000 * i);
+        };
+        for i in 1..=PER_GEN {
+            plant(i, 50 + i, 'A');
+        }
+        for i in 1..=PER_GEN {
+            plant(PER_GEN + i, i, 'B');
         }
 
         let served = served_backfill_lines(
             &home.path().join(crate::RUNS_SUBDIR),
             &[("web".to_string(), false)],
         );
-        let labels: Vec<String> = served
+        let events: Vec<TraceEvent> = served
             .iter()
             .map(|line| match proto::from_line::<Frame>(line.trim_end()) {
-                Ok(Frame::Backfill(Trace {
-                    event: TraceEvent::Opened { node, .. },
-                    ..
-                })) => node.label,
+                Ok(Frame::Backfill(Trace { event, .. })) => event,
                 other => panic!("expected a backfilled `Opened`, got {other:?}"),
             })
             .collect();
-
-        let bound = crate::backfill::tree_backfill_run_dirs(
-            &home.path().join(crate::RUNS_SUBDIR).join("web"),
-        )
-        .len() as u64;
-        assert!(bound < PLANTED, "the fixture must exceed the bound");
-        let want: Vec<String> = (PLANTED - bound + 1..=PLANTED)
-            .map(|i| format!("run {i}"))
+        let labels: Vec<String> = events
+            .iter()
+            .map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => node.label.clone(),
+                other => panic!("expected an `Opened`, got {other:?}"),
+            })
             .collect();
+        let want: Vec<String> = (1..=PER_GEN).map(|id| format!("gen B run {id}")).collect();
         assert_eq!(
             labels, want,
-            "only the recent-N run dirs are served, oldest→newest"
+            "the whole newest generation is served, oldest→newest — and nothing older",
+        );
+
+        // One bound, both paths: the served burst *is* the local window, mapped to the wire.
+        let local = crate::backfill::tree_backfill_window(
+            &home.path().join(crate::RUNS_SUBDIR).join("web"),
+        );
+        let local_wire: Vec<TraceEvent> =
+            local.events.into_iter().map(trace_event_to_wire).collect();
+        assert_eq!(
+            events, local_wire,
+            "the daemon serves exactly what a local client reads off the same disk",
         );
     }
 

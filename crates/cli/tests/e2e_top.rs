@@ -1741,15 +1741,14 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     detach_and_drain(cold, daemon);
 }
 
-/// The **multi-run** on-attach backfill end-to-end (ADR-0068 2026-07-16 amendment): a
-/// service's `init` lifecycle and each fire persist in **separate** run dirs, so the tree
-/// backfill must union the recent-N run dirs — not just the latest — or a reconnecting client
-/// loses the init subtree. A **cold** client that never watched either run attaches and
-/// drills into the tree with `o`: it must show **both** the `⊘ not is_dir` guard (the init
-/// run the old latest-dir-only backfill dropped on every restart) **and** the `echo
-/// FIRELEAF…` cmd leaf (the fire run). The guard's presence is the whole point — the
-/// latest-single-dir fold always lands on the fire, so the guard can only come from the
-/// multi-run union.
+/// The **multi-run** on-attach backfill end-to-end (ADR-0068 2026-07-16 amendment): a service's
+/// `init` lifecycle and each fire persist in **separate** run dirs, so the tree backfill must union
+/// the generation's run dirs — not just the latest — or a reconnecting client loses the init
+/// subtree. A **cold** client that never watched either run attaches and drills into the tree with
+/// `o`: it must show **both** the `⊘ not is_dir` guard (the init run the old latest-dir-only
+/// backfill dropped on every restart) **and** the `echo FIRELEAF…` cmd leaf (the fire run). The
+/// guard's presence is the whole point — the latest-single-dir fold always lands on the fire, so
+/// the guard can only come from the multi-run union.
 #[test]
 fn top_cold_reopen_unions_init_and_fire_run_dirs() {
     let dir = dir_with_config(
