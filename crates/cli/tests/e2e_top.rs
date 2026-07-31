@@ -5776,7 +5776,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
 /// **Observed end to end**: a running `times` loop's node carries the pass it is on, and a
 /// `break` settles it on the pass that actually ran. A service's `init` runs a `times 3` loop
 /// whose body sleeps a second per pass and bumps a counter, breaking once the counter reaches
-/// 2 — so a real trace folds `⟳ times 3` open, then `times 1/3`, then `times 2/3`, then the
+/// 2 — so a real trace folds `🌀 times 3` open, then `times 1/3`, then `times 2/3`, then the
 /// close. The client watches the row advance live and settle on `times 2/3`: it never claims
 /// the third pass the `break` skipped. The unit tests pin the emit order and the fold; this
 /// proves the whole chain (interpreter → wire → fold → tree render) paints it.

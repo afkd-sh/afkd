@@ -1260,7 +1260,7 @@ pub(crate) fn peek_row_line(
 ///
 /// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
 /// terminal paints, so the right-flushed rail (OUT/TOOK/ST) lands on one column on
-/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀 🔒`) already paint 2; every width-1
+/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀 🔒 🌀`) already paint 2; every width-1
 /// symbol carries a trailing VS15 (`\u{fe0e}`) forcing *text* presentation, so an
 /// emoji-presentation-default terminal paints 1 (measured) instead of 2.
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
@@ -1273,7 +1273,7 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Worktree => "🌿",
         NodeKind::Guard => "⊘\u{fe0e}",
         NodeKind::Parallel => "∥\u{fe0e}",
-        NodeKind::Repeat => "⟳\u{fe0e}",
+        NodeKind::Repeat => "🌀",
         NodeKind::Sleep => "⏱\u{fe0e}",
         NodeKind::Fs => "✎\u{fe0e}",
         NodeKind::Lifecycle => "⚑\u{fe0e}",
@@ -1786,11 +1786,14 @@ mod tests {
         }
         assert_alignment_safe(status_glyph(NodeStatus::Ok, true)); // recovered `↻`
 
-        // Pin the two ADR-0068 swap targets so a silent future re-swap trips here: the
-        // Sandbox lock and the Workflow rocket are both genuine width-2 emoji (no text
-        // form to select — VS15 would be inert), both proven alignment-safe above.
+        // Pin the three ADR-0068 swap targets so a silent future re-swap trips here: the
+        // Sandbox lock, the Workflow rocket and the Repeat cyclone are all genuine width-2
+        // emoji (no text form to select — VS15 would be inert), all proven alignment-safe
+        // above. The bare literals also reject a re-added variation selector — the VS15 that
+        // painted `Repeat` dim inside the gutter before this swap.
         assert_eq!(kind_glyph(NodeKind::Sandbox), "🔒");
         assert_eq!(kind_glyph(NodeKind::Workflow), "🚀");
+        assert_eq!(kind_glyph(NodeKind::Repeat), "🌀");
     }
 
     #[test]
@@ -3172,6 +3175,125 @@ mod tests {
             UnicodeWidthStr::width(boxed.as_str()),
             pane_w,
             "either gutter, ST still lands on the last column: {boxed:?}"
+        );
+    }
+
+    #[test]
+    fn a_times_loop_reads_the_cyclone_on_every_surface() {
+        // `Repeat`'s icon is a bare width-2 emoji, so a `times` row must read `🌀 times 1/3` on all
+        // three surfaces that share [`kind_glyph`] — the run tree's [`gutter`], the service-view
+        // activity peek, and `afkd trace`'s [`render_offline`] dump — with the rail still flush
+        // beside its width-2 (`🚀`/`🤖`) and text-forced width-1 (`⚙︎`) siblings.
+        let mut tree = TraceTree::default();
+        tree.apply(opened_kind(1, None, NodeKind::Workflow, "selfdev_task"));
+        tree.apply(opened_kind(
+            2,
+            Some(1),
+            NodeKind::Cmd,
+            "cargo test --locked --workspace",
+        ));
+        tree.apply(closed(2, EngineNodeStatus::Ok));
+        tree.apply(opened_kind(3, Some(1), NodeKind::Agent, "selfdev_builder"));
+        tree.apply(opened_kind(4, Some(1), NodeKind::Repeat, "times 3"));
+        // The real pass-start relabel the interpreter emits (`times {pass}/{times}`).
+        tree.apply(TraceEvent::Relabeled {
+            id: 4,
+            label: "times 1/3".into(),
+        });
+        // Loop body: a long multi-line unicode label that must elide, then a short one that must
+        // pad — the two ends of the width budget, both measured against the wide loop icon.
+        tree.apply(opened_kind(
+            5,
+            Some(4),
+            NodeKind::Cmd,
+            "git commit -m 'фикс: пересборка 🌿 после отката'\n  --no-verify --allow-empty",
+        ));
+        tree.apply(closed(5, EngineNodeStatus::Ok));
+        tree.apply(opened_kind(6, Some(4), NodeKind::Cmd, "cargo build"));
+
+        let pane_w = 80;
+
+        // 1. The live run tree row. `gutter` is the very string the shell's span assembler
+        //    paints, so this is the live surface rather than a proxy for it.
+        let rows = flatten(&tree, &none(), None);
+        let loop_row = rows
+            .iter()
+            .find(|r| r.id == 4)
+            .expect("the loop row renders");
+        let tree_text = format!("{}{}", gutter(loop_row), loop_row.label);
+        assert!(
+            tree_text.ends_with("🌀 times 1/3"),
+            "the tree row draws the cyclone then the relabelled pass: {tree_text:?}"
+        );
+
+        // 2. The list-view activity peek. `peek_container` anchors on the newest node *with*
+        //    children — the still-open loop — so the loop row sits in the peek beside the `🚀`
+        //    root, and its label is the *same* `{glyph} {node_line}` composition the tree row
+        //    ends with: parity read off the shared helpers, not two hand-written strings.
+        let peek = active_branch_peek(&tree, PEEK_LINES);
+        let loop_peek = peek
+            .iter()
+            .find(|pl| pl.kind == NodeKind::Repeat)
+            .expect("the peek shows the open loop container");
+        assert_eq!(loop_peek.label, "🌀 times 1/3");
+        assert!(
+            tree_text.ends_with(&loop_peek.label),
+            "tree and peek compose one icon+label string: {tree_text:?} vs {:?}",
+            loop_peek.label
+        );
+        for pl in &peek {
+            let gutter = format!(
+                "{TREE_BODY_BAR}{}",
+                connector_prefix(&pl.guides, pl.connector)
+            );
+            let line = peek_row_line(pl, Some(stamp()), pane_w, &gutter);
+            assert_eq!(
+                UnicodeWidthStr::width(line.as_str()),
+                pane_w,
+                "the wide loop icon spends its cell out of the label, not out of ST: {line:?}"
+            );
+        }
+
+        let block = render_offline(&tree, pane_w, stamp());
+        assert_eq!(
+            block.len(),
+            rows.len(),
+            "one line per rendered row: {block:?}"
+        );
+        assert_eq!(
+            block
+                .iter()
+                .filter(|l| l.contains(&loop_peek.label))
+                .count(),
+            1,
+            "the offline dump prints the loop's `🌀 times 1/3` once: {block:?}"
+        );
+
+        // 4. The rail across mixed icon widths: every row of the block fills the pane exactly and
+        //    ends on its own ST glyph, so the loop row's rail lands on the same column as its
+        //    width-2 and text-forced siblings — whether its neighbour's label elided or padded.
+        for kind in [NodeKind::Workflow, NodeKind::Cmd, NodeKind::Agent] {
+            assert!(
+                block.iter().any(|l| l.contains(kind_glyph(kind))),
+                "the fixture keeps mixing {kind:?} in beside the loop: {block:?}"
+            );
+        }
+        for (row, line) in rows.iter().zip(&block) {
+            assert_eq!(
+                UnicodeWidthStr::width(line.as_str()),
+                pane_w,
+                "row {} fills the pane exactly: {line:?}",
+                row.id
+            );
+            assert!(
+                line.ends_with(status_glyph(row.status, row.recovered)),
+                "row {}'s ST is the rightmost content column: {line:?}",
+                row.id
+            );
+        }
+        assert!(
+            block.iter().any(|l| l.contains('…')),
+            "the long loop-body label elides rather than pushing the rail: {block:?}"
         );
     }
 
