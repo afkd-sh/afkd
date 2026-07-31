@@ -1109,10 +1109,10 @@ fn render_list(
     // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
     render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
 
-    // Each wrapped row is styled independently via `hint_line`: the `▸ … state · ` prefix is
-    // a glued `Bare` + `State` + `Bare` run and the trailing ` · /needle (esc)` affordance a
-    // glued `Bare` (none of them whitened — only the state segment takes the row's badge
-    // hue), the keys whiten structurally, and wrap keeps the affordance on the last row.
+    // Each wrapped row is styled independently via `hint_line`: the `icon name … state · `
+    // prefix is a glued `Bare` + `State` + `Bare` run and the trailing ` · /needle (esc)`
+    // affordance a glued `Bare` (none of them whitened — only the state segment takes the row's
+    // badge hue), the keys whiten structurally, and wrap keeps the affordance on the last row.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_rows
         .iter()
@@ -4276,7 +4276,7 @@ mod tests {
     #[test]
     fn hint_line_never_whitens_prefix_or_affordance() {
         // A contextual legend footer with an active filter carries dynamic text — the
-        // `▸ N name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
+        // `icon name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
         // the keys (`x`, `q`) whiten; the name and the needle never do — no brackets either.
         use crate::event::ServiceEvent;
         use crate::layout::list_view;
@@ -4322,11 +4322,11 @@ mod tests {
             white.contains(&"q".to_string()),
             "the quit key whitens: {white:?}"
         );
-        // …but no dynamic text does: the service name / needle, the `▸` prefix, the card's
-        // icon and the hued state segment never do.
+        // …but no dynamic text does: the service name / needle, the card's icon leading the
+        // prefix and the hued state segment never do.
         for w in &white {
             assert!(
-                !w.contains("needle") && !w.contains('▸') && !w.contains('🔷'),
+                !w.contains("needle") && !w.contains('🔷'),
                 "dynamic text is never whitened: {w:?}"
             );
         }
@@ -5271,8 +5271,8 @@ mod tests {
             service_cell_content_width(header),
         );
 
-        // Render far too narrow to hold the long name: the cell truncates to the column — the
-        // render doesn't panic, the full name is gone, and the chevron+icon prefix still paints.
+        // Render far too narrow to hold the long name: the cell truncates to the column and the
+        // render doesn't panic.
         let (w, h) = (24u16, 8u16);
         let terminal = render_list_buf_at(&m, now, w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -5280,9 +5280,26 @@ mod tests {
             !whole.contains(long),
             "the long name is truncated to the narrow column: {whole:?}",
         );
+
+        // The chevron+icon prefix survives truncation — asserted on the **header row**, at the
+        // narrowest width whose Service column can hold the prefix at all (at 24 the column is
+        // two cells, thinner than `⊟ 📜` itself). Row-scoped deliberately: the footer names the
+        // same group but leads with the bare icon, so a whole-buffer needle would prove nothing
+        // about the row.
+        let (w, h) = (32u16, 8u16);
+        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let buf = terminal.backend().buffer();
+        let header_row = (0..h)
+            .map(|y| row_text(buf, y, w))
+            .find(|t| t.starts_with('⊟'))
+            .expect("the group header row renders");
         assert!(
-            whole.contains("⊟ 📜"),
-            "the chevron+icon prefix survives truncation: {whole:?}",
+            header_row.starts_with("⊟ 📜"),
+            "the chevron+icon prefix survives truncation: {header_row:?}",
+        );
+        assert!(
+            !header_row.contains(long),
+            "…while the long name is still cut from it: {header_row:?}",
         );
     }
 
@@ -9844,8 +9861,13 @@ mod tests {
             let terminal = render_list_buf(&m, w, h, true);
             let buf = terminal.backend().buffer();
 
+            // The footer is the **bottom-most** line naming the service — it sits below the
+            // table, and its prefix row is the one carrying the name even if the hints wrap
+            // below it. Not anchored on a hint label: a wrapped footer would hand back a row
+            // with no badge glyph on it, and the column read below would miss.
             let footer_y = (0..h)
-                .find(|&y| row_text(buf, y, w).contains('▸'))
+                .rev()
+                .find(|&y| row_text(buf, y, w).contains("stäubchen-north"))
                 .unwrap_or_else(|| {
                     panic!("the {badge:?} footer renders: {:?}", whole_buf(buf, w, h))
                 });
@@ -11375,7 +11397,8 @@ mod tests {
         // advertises the longer `v grouped` destination label (ADR-0066 amendment) — so the footer
         // pins to the last row below.
         let (w, h) = (130u16, 24u16);
-        let terminal = render_list_buf(&one_service_model(), w, h, false);
+        let m = one_service_model();
+        let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
 
         // The title begins at row 0, column 0 — no top/left inset where the frame was.
@@ -11385,13 +11408,15 @@ mod tests {
             "the header pins to row 0 at col 0: {row0:?}"
         );
 
-        // The footer sits on the last row, also flush to column 0 (its `▸` selected-row
-        // prefix), and carries the real footer text.
+        // The footer sits on the last row, also flush to column 0 — its first painted cell is
+        // the selected card's **icon**, no cursor glyph before it (the list has none). Read
+        // through `card_icon` rather than typed out, so an icon change moves the assertion.
         let last: String = (0..w).map(|x| glyph(buf, x, h - 1)).collect();
+        let icon = crate::layout::card_icon(m.selected_card().expect("a service is selected"));
         assert_eq!(
             glyph(buf, 0, h - 1),
-            "▸",
-            "the footer pins to the last row at col 0"
+            icon,
+            "the footer pins to the last row at col 0, icon first"
         );
         assert!(
             last.contains("reload"),

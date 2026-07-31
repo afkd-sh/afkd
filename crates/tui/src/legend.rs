@@ -14,7 +14,7 @@
 //! neighbour: it carries its own connector spacing inside the string and is never split
 //! from the hint beside it, so the wrap points match the old flat-string tokenisation. A
 //! [`Hint::State`] — the list footer's badge segment, the one *hued* hint — glues the same
-//! way, so the whole `▸ icon name · glyph label elapsed · ` prefix stays one wrap atom.
+//! way, so the whole `icon name · glyph label elapsed · ` prefix stays one wrap atom.
 
 use crate::model::Badge;
 use unicode_width::UnicodeWidthStr;
@@ -403,7 +403,7 @@ mod tests {
         // affordance: the whole three-piece prefix must stay one atom on the same row as the
         // first key, in order and with no injected separator, and the affordance must stay on
         // the same row as the last key.
-        let prefix = Hint::bare("▸ 🔷 lunchbox::stäubchen-north · ");
+        let prefix = Hint::bare("🔷 lunchbox::stäubchen-north · ");
         let state = Hint::state(Badge::Busy, "▶ Busy 1m 47s");
         let join = Hint::bare(" · ");
         let hints = vec![
@@ -421,7 +421,7 @@ mod tests {
         // Rendered, the prefix run reads back as one unbroken string — no two-space gap crept
         // in between the name, the state segment and the ` · ` join.
         assert!(
-            render_text(&rows[0]).starts_with("▸ 🔷 lunchbox::stäubchen-north · ▶ Busy 1m 47s · x"),
+            render_text(&rows[0]).starts_with("🔷 lunchbox::stäubchen-north · ▶ Busy 1m 47s · x"),
             "the prefix run is one atom: {:?}",
             render_text(&rows[0])
         );
@@ -437,7 +437,7 @@ mod tests {
         // The simpler two-`Bare` shape (the log/tree footers): prefix welded to the first key,
         // affordance to the last.
         let hints = vec![
-            Hint::bare("▸ svc · Idle · "),
+            Hint::bare("svc · Idle · "),
             Hint::key("x", "stop"),
             Hint::key("r", "restart"),
             Hint::key("q", "quit"),
@@ -446,7 +446,7 @@ mod tests {
         let rows = wrap_hints(&hints, 20);
         assert!(rows.len() > 1, "wraps: {rows:?}");
         // The prefix Bare is glued to the first key on the first row.
-        assert_eq!(rows[0][0], Hint::bare("▸ svc · Idle · "));
+        assert_eq!(rows[0][0], Hint::bare("svc · Idle · "));
         assert_eq!(rows[0][1], Hint::key("x", "stop"));
         // The affordance Bare is glued to the last key on the last row.
         let last = rows.last().expect("≥1 row");

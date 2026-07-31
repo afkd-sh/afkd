@@ -70,7 +70,7 @@ pub(crate) const TREE_CONNECTOR_LAST: &str = "└─ ";
 
 /// The chevron marking a **collapsed** tree row (`⊞`, ADR-0066): its subtree hidden.
 /// Shared by the list view's group headers and the run-tree view (ADR-0068) so the two
-/// trees can never drift. A squared plus/minus (not a triangle) — see the `list_view`
+/// trees can never drift. A squared plus/minus (not a triangle) — see the [`group_row_label`]
 /// note at the use site: the collapsed `▸` would collide with the `▶` running-state glyph.
 /// EAW=Neutral/width 1 under the pinned `unicode-width` 0.2.0.
 pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
@@ -584,12 +584,12 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     rollup.any_leaf_open,
                     now,
                 );
-                // The shared group label: chevron + folder icon + name + member count —
+                // The row's group label: chevron + folder icon + name + member count —
                 // `⊟ 📜 web.conf (2)` — and where its display name sits inside it. The header
                 // spells only the **leaf** segment (`selfdev`, not `afkd::selfdev`): its
                 // ancestors are the indent it hangs off, exactly as a member row drops the
                 // namespace its header already carries.
-                let (label, name_range) = group_label(collapsed, leaf_segment(name), members);
+                let (label, name_range) = group_row_label(collapsed, leaf_segment(name), members);
                 Row {
                     // The tree connector leads the label, so the name's range shifts with it.
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
@@ -1230,24 +1230,16 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
 }
 
 /// The label a group is spelled with on **both** surfaces that name one (ADR-0073): the
-/// collapse chevron, the [`group_icon`], a display name, and the parenthesized member count —
-/// `⊟ 📦 selfdev (2)`. A group has no trigger, so the count describes the group and belongs on
-/// its name rather than in the Trigger cell; the parenthesized number carries singular/plural
-/// without a word.
+/// [`group_icon`], a display name, and the parenthesized member count — `📦 selfdev (2)`. A
+/// group has no trigger, so the count describes the group and belongs on its name rather than
+/// in the Trigger cell; the parenthesized number carries singular/plural without a word.
 ///
 /// The two callers differ **only** in the display name they hand it: the list row passes the
-/// **leaf** segment (its ancestors are the tree indent, which it prefixes with a connector),
-/// and the footer passes the **full path** (a one-line footer has no indent, so two `selfdev`
-/// headers under different parents must still read apart) with no prefix at all — a tree glyph
-/// in a footer would be a lie about a line that is not a tree row. One composition, two display
-/// names, so everything around the name cannot drift between them.
-///
-/// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
-/// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
-/// share a silhouette with a running service. Keeping the triangle family for *state* leaves
-/// the *tree* its own, universally-read file-tree vocabulary. Both are EAW=Neutral/width 1
-/// (same cell budget as the triangles under the pinned `unicode-width` 0.2.0), pinned by the
-/// width test below so a future "nicer" wide glyph can't silently break the column.
+/// **leaf** segment (its ancestors are the tree indent, which it prefixes with a connector,
+/// through [`group_row_label`]), and the footer passes the **full path** (a one-line footer has
+/// no indent, so two `selfdev` headers under different parents must still read apart) with no
+/// prefix at all — a tree glyph in a footer would be a lie about a line that is not a tree row.
+/// One composition, two display names, so everything around the name cannot drift between them.
 ///
 /// The icon is keyed off `display`, not the path: [`group_icon`] tests a `.conf` **suffix**,
 /// which can only ever fall inside the last segment, so a leaf and its full path always select
@@ -1256,17 +1248,40 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
 /// Returns the label **and** the byte range `display` occupies inside it — the group's
 /// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
 /// a search), so the shell can dim the `::` separators of a path the footer spells without
-/// touching the `(N)` count or the chevron.
-fn group_label(collapsed: bool, display: &str, members: usize) -> (String, Range<usize>) {
+/// touching the icon or the `(N)` count.
+fn group_label(display: &str, members: usize) -> (String, Range<usize>) {
+    let prefix = format!("{} ", group_icon(display));
+    let label = format!("{prefix}{display} ({members})");
+    let range = prefix.len()..prefix.len() + display.len();
+    (label, range)
+}
+
+/// The **row's** spelling of a group: the collapse chevron leads the shared [`group_label`],
+/// because a row is a tree node with a subtree to toggle and the key that toggles it. The
+/// footer calls `group_label` directly — it is a one-line "what is selected" identity, not a
+/// tree row, and its arm words the collapse state in the `Enter/h collapse` hint beside it.
+///
+/// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
+/// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
+/// share a silhouette with a running service. Keeping the triangle family for *state* leaves
+/// the *tree* its own, universally-read file-tree vocabulary. Both are EAW=Neutral/width 1
+/// (same cell budget as the triangles under the pinned `unicode-width` 0.2.0), pinned by the
+/// width test below so a future "nicer" wide glyph can't silently break the column.
+///
+/// The returned range shifts with the chevron the same way the row shifts it again for the
+/// tree connector: by the prefix's byte length, not a search.
+fn group_row_label(collapsed: bool, display: &str, members: usize) -> (String, Range<usize>) {
     let chevron = if collapsed {
         TREE_CHEVRON_COLLAPSED
     } else {
         TREE_CHEVRON_EXPANDED
     };
-    let prefix = format!("{chevron} {} ", group_icon(display));
-    let label = format!("{prefix}{display} ({members})");
-    let range = prefix.len()..prefix.len() + display.len();
-    (label, range)
+    let (label, range) = group_label(display, members);
+    let lead = chevron.len() + 1; // the chevron plus its space, in bytes
+    (
+        format!("{chevron} {label}"),
+        lead + range.start..lead + range.end,
+    )
 }
 
 /// The connector a tree row at `depth` draws before its own glyph: none at the root (the
@@ -1414,8 +1429,9 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///    filter-typing prompt. A flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
 /// 3. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
-///    selected service (`▸ icon name · glyph state elapsed · ` plus the keybinding hints,
-///    the whole prefix dressed like the row it controls). An `Active`
+///    selected service (`icon name · glyph state elapsed · ` plus the keybinding hints,
+///    the whole prefix dressed like the row it controls, but flush at column 0 and with
+///    no cursor glyph — the list has no cursor). An `Active`
 ///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
 ///    or a filter matching nothing) yields just the hints + that affordance.
@@ -1494,9 +1510,10 @@ fn footer(
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
         // globals. The label is recomposed through the shared `group_label`
-        // (chevron+icon+name+`(N)`) from the row's **identity** rather than reusing its
-        // rendered `service` cell: since ADR-0073 that cell carries tree connectors and only
-        // the leaf segment, neither of which belongs on a one-line "what is selected" footer.
+        // (icon+name+`(N)`, without the row's chevron) from the row's **identity** rather than
+        // reusing its rendered `service` cell: since ADR-0073 that cell carries tree connectors
+        // and only the leaf segment, neither of which belongs on a one-line "what is selected"
+        // footer — nor does the chevron, whose state this arm words in its collapse hint.
         // The worded member
         // count is recomputed here from the selected group's members (the Trigger cell no
         // longer carries it); a ` · ` connector before the hints matches the service-row footer.
@@ -1531,7 +1548,7 @@ fn footer(
             let svc_word = if n == 1 { "service" } else { "services" };
             let mut hints = vec![Hint::bare(format!(
                 "{} · {n} {svc_word} · ",
-                group_label(*collapsed, &row.name, n).0,
+                group_label(&row.name, n).0,
             ))];
             hints.extend(group_control_hints(&targets, keys));
             hints.extend(collapse);
@@ -1589,12 +1606,16 @@ fn footer(
             // name (read off the card directly — no splitting it back off the composed cell),
             // and the state segment is the row's own `badge_state_text` (glyph + label +
             // elapsed), carried as the one hued `Hint::State` so the shell paints it in the
-            // row's `badge_style`. Selecting a service row is what got us here, so the
-            // `DEFAULT_ICON` fallback is unreachable; it mirrors the `selected_card()` read
-            // above. All three pieces glue into one wrap atom with the first key.
+            // row's `badge_style`. The icon sits flush at column 0 with **no** cursor glyph
+            // before it: the list dropped its `> ` marker in `8e5d375` (selection is the row
+            // bar), and the triangle family — a `▸` is a scaled `▶` — is reserved for state,
+            // which is the very badge two cells along. Selecting a service row is what got us
+            // here, so the `DEFAULT_ICON` fallback is unreachable; it mirrors the
+            // `selected_card()` read above. All three pieces glue into one wrap atom with the
+            // first key.
             let icon = model.selected_card().map_or(DEFAULT_ICON, card_icon);
             let mut hints = vec![
-                Hint::bare(format!("▸ {icon} {name} · ")),
+                Hint::bare(format!("{icon} {name} · ")),
                 Hint::state(
                     badge,
                     crate::shell::badge_state_text(badge, elapsed.as_deref()),
@@ -2420,7 +2441,7 @@ mod tests {
         let v = view(&m, m.started);
         assert!(
             v.footer_text()
-                .starts_with(&format!("▸ {DEFAULT_ICON} afkd::self_develop · ")),
+                .starts_with(&format!("{DEFAULT_ICON} afkd::self_develop · ")),
             "the footer names the qualified service: {:?}",
             v.footer_text()
         );
@@ -3614,7 +3635,7 @@ mod tests {
         // Both display surfaces spell a `::` name by the **one** leaf rule —
         // a member row's name (through `displayed_name`'s `Leaf` style, which strips the card's
         // whole ancestor path since the group *is* that path) and a header's own segment
-        // (through `group_label`) — so a depth-3 leaf loses all three ancestors, not one.
+        // (through `group_row_label`) — so a depth-3 leaf loses all three ancestors, not one.
         let m = nested_open();
         let v = view(&m, m.started);
         for card in m.visible_cards().filter(|c| !c.group.is_empty()) {
@@ -3638,7 +3659,7 @@ mod tests {
             .expect("the depth-2 header");
         assert!(header
             .service
-            .ends_with(&group_label(false, leaf_segment("ops::db::backup"), 1).0));
+            .ends_with(&group_row_label(false, leaf_segment("ops::db::backup"), 1).0));
         assert!(
             !header.service.contains("::"),
             "no ancestor path leaks into the cell: {:?}",
@@ -3764,18 +3785,19 @@ mod tests {
     #[test]
     fn a_nested_group_footer_names_the_full_path_without_tree_connectors() {
         // D10: the footer is a "what is selected" identity line, not a tree row. Selecting the
-        // depth-1 `afkd::selfdev` header names it by its **full path**, with no connector and no
-        // ancestor guides — while the row it describes keeps both, plus the leaf. The two
-        // surfaces diverge deliberately: a one-line footer has no indent to tell two `selfdev`
-        // headers apart.
+        // depth-1 `afkd::selfdev` header names it by its **full path**, with no connector, no
+        // ancestor guides and no collapse chevron — while the row it describes keeps all three,
+        // plus the leaf. The two surfaces diverge deliberately: a one-line footer has no indent
+        // to tell two `selfdev` headers apart, and no subtree for a chevron to toggle (the arm
+        // words that state in its `Enter/h collapse` hint instead).
         let mut m = nested_open();
         let v = select_named(&mut m, "afkd::selfdev");
         let footer = v.footer_text();
         assert!(
-            footer.starts_with("⊟ 📦 afkd::selfdev (2) · 2 services · "),
+            footer.starts_with("📦 afkd::selfdev (2) · 2 services · "),
             "footer: {footer:?}"
         );
-        for glyph in ['├', '└', '│'] {
+        for glyph in ['├', '└', '│', '⊞', '⊟'] {
             assert!(
                 !footer.contains(glyph),
                 "a tree glyph leaked into the footer: {footer:?}"
@@ -3806,7 +3828,7 @@ mod tests {
             assert!(
                 footer.starts_with(&format!(
                     "{} · {targets} {word} · ",
-                    group_label(false, path, targets).0
+                    group_label(path, targets).0
                 )),
                 "{path}: the footer's two counts are the fan-out's: {footer:?}"
             );
@@ -5585,7 +5607,7 @@ mod tests {
         let state = crate::shell::badge_state_text(Badge::Busy, Some("0s"));
         assert!(
             v.footer_text()
-                .starts_with(&format!("▸ {icon} deploy_stage · {state} · ")),
+                .starts_with(&format!("{icon} deploy_stage · {state} · ")),
             "got {:?}",
             v.footer_text()
         );
@@ -5607,7 +5629,7 @@ mod tests {
 
     #[test]
     fn contextual_footer_state_segment_is_the_rows_own_text_and_the_icon_leads() {
-        // The prefix is three glued hints — `▸ icon name · `, the hued state segment, ` · ` —
+        // The prefix is three glued hints — `icon name · `, the hued state segment, ` · ` —
         // and the segment's text is asked of `badge_state_text`, never re-composed here. Run
         // over every badge and both icon axes (clean/troubled, parked/executing) so the
         // no-elapsed shape and the composite one are both exercised, with a wide-glyph,
@@ -5676,13 +5698,20 @@ mod tests {
             let ft = v.footer_text();
             assert!(
                 ft.starts_with(&format!(
-                    "▸ {want_icon} lunchbox::stäubchen-north · {text} · "
+                    "{want_icon} lunchbox::stäubchen-north · {text} · "
                 )),
                 "got {ft:?}"
             );
             assert!(
                 !ft.contains("  ·") && !ft.contains("·  "),
                 "no doubled space around a join (the no-elapsed shape): {ft:?}"
+            );
+            // …and nothing leads it: the list has had no selection cursor since `8e5d375`
+            // (selection is the row bar), so re-introducing one — a `▸`, which is a scaled
+            // `▶` sitting two cells from the real state glyph — fails here.
+            assert!(
+                !ft.contains('▸'),
+                "a cursor glyph is back on the footer: {ft:?}"
             );
         }
     }
@@ -6140,7 +6169,7 @@ mod tests {
         // The contextual footer for the surviving match (deploy_stage), icon and all.
         assert!(
             v.footer_text().starts_with(&format!(
-                "▸ {} deploy_stage",
+                "{} deploy_stage",
                 card_icon(m.selected_card().expect("a service is selected"))
             )),
             "got {:?}",
@@ -6926,7 +6955,7 @@ mod tests {
         // The selection prefix survives the drain whole — icon, name and state segment.
         assert!(
             svc.starts_with(&format!(
-                "▸ {DEFAULT_ICON} deploy_stage · {} · ",
+                "{DEFAULT_ICON} deploy_stage · {} · ",
                 crate::shell::badge_state_text(Badge::Idle, None)
             )),
             "the drain keeps the dressed selection prefix: {svc}"
@@ -7101,7 +7130,7 @@ mod tests {
         assert!(
             expired
                 .footer_text()
-                .starts_with(&format!("▸ {EXEC_ICON} deploy_stage · ")),
+                .starts_with(&format!("{EXEC_ICON} deploy_stage · ")),
             "the expired flash reverts to the contextual footer, not a drain prompt: {:?}",
             expired.footer_text()
         );

@@ -141,16 +141,31 @@ trailing bare `· maximized` tag when a pane is zoomed (slice B). The `s scope` 
 so cursor movement re-titles the pane rather than the footer (slice C).
 
 The list footer is the **control line for the selection**, so its prefix is dressed like
-the row it controls: `▸ <icon> <qualified name> · <glyph> <label> [elapsed] · `. The state
+the row it controls: `<icon> <qualified name> · <glyph> <label> [elapsed] · ` on a service,
+`<group icon> <full path> (N) · N services · ` on a group header. The state
 segment is the one *hued* hint (`Hint::State`) — its text comes from
 `shell::badge_state_text` and its style from `shell::badge_style`, the very helpers the
 row's `State` cell uses, so re-hueing or re-glyphing a badge moves both surfaces together.
 Hue is a separate axis from the structural key whitening: only a key ever whitens.
 
+**No footer wears a cursor or a tree glyph.** Both arms lead with their icon, flush at
+column 0 (matching the title row and the `Service` header). Selection is carried by the
+row's background bar — the list dropped its `> ` marker and the gutter that held it in
+`8e5d375` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
+`▶`, the running-state glyph, sitting two cells from the real badge: the triangle family is
+reserved for **state** (§5, `layout.rs`'s `group_row_label` note). A chevron belongs to a
+row that has a subtree to toggle; the group footer arm words that state in the
+`Enter/h collapse` hint beside it instead.
+
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend
-(dimension 2), plus the footer↔row parity test
-(`shell::tests::footer_state_segment_matches_the_selected_rows_state_cell`).
+(dimension 2), the footer↔row parity test
+(`shell::tests::footer_state_segment_matches_the_selected_rows_state_cell`), and the two
+glyph guards —
+`layout::tests::contextual_footer_state_segment_is_the_rows_own_text_and_the_icon_leads`
+(the service arm leads with the icon and carries no `▸`) and
+`layout::tests::a_nested_group_footer_names_the_full_path_without_tree_connectors` (the
+group arm rejects `⊞`/`⊟` alongside the tree connectors).
 
 ## 8. Dialogs (popups & panels)
 

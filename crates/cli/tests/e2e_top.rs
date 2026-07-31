@@ -126,20 +126,48 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
 /// the grouped tree sends `v` itself (which enters *expanded*, since `seed` seeds every group
 /// path); one that needs a *collapsed* chevron sends `v` then `H`.
 ///
-/// The wait is two signals, not one: the `Service` column header proves the list painted, and the
-/// footer's `▸ <icon> <name> · ` prefix — which the contextual footer emits only on a selected
-/// **service** row (a group header's arm leads with `⊞ 📦 name`, and the no-selection arm has no
-/// prefix at all) — proves a row exists *and* is selected. That is the guarantee the retired
-/// chevron wait gave for free, so a caller's prologue keys can never race an unpainted model. The
-/// prefix is the *leading* glued hint, so it survives footer truncation on the pinned grid.
+/// The wait is two signals, not one: the `Service` column header proves the list painted, and a
+/// card icon at **column 0** — see [`footer_names_a_service`] — proves the contextual footer is
+/// on a selected **service** row, so a row exists *and* is selected. That is the guarantee the
+/// retired chevron wait gave for free, so a caller's prologue keys can never race an unpainted
+/// model. The prefix is the *leading* glued hint, so it survives footer truncation on the pinned
+/// grid.
 fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service") && s.contains('▸')),
+        tui.wait_until(BUDGET, |s| s.contains("Service")
+            && footer_names_a_service(s)),
         "the board never painted a selected service row on attach; last screen:\n{}",
         tui.screen()
     );
     tui
+}
+
+/// The stock card-icon family (`layout::DEFAULT_ICON` and its twins) — `pub(crate)` in
+/// `afkd-tui`, so spelled here. Matched on the base char: `▪️` carries a VS16 the vt100 grid may
+/// or may not hand back (cf. `CapturedTui::glyph_columns`).
+const CARD_ICONS: [&str; 5] = ["🔹", "🔸", "🔷", "🔶", "▪"];
+
+/// True when the contextual footer names `qualified` as the selected service.
+///
+/// The footer is the only line on the list board that **starts** at column 0 with a card icon:
+/// every service row spends `layout::TREE_TOP_LEVEL_INDENT` or a tree connector first (in flat
+/// view too), every group header row starts with `⊞`/`⊟` and its footer arm with a folder icon,
+/// and the no-selection arm starts with a key glyph. `CapturedTui::screen()` trims trailing
+/// blanks only, so a leading-column match is sound.
+fn footer_names(screen: &str, icon: &str, qualified: &str) -> bool {
+    screen
+        .lines()
+        .any(|l| l.starts_with(&format!("{icon} {qualified} · ")))
+}
+
+/// True when *some* service row is selected — name-agnostic, for the attach wait. List-board
+/// only: the combined run view's pinned list-row header renders with an empty connector
+/// (`layout::service_row`), so its icon does sit at column 0.
+fn footer_names_a_service(screen: &str) -> bool {
+    screen
+        .lines()
+        .any(|l| CARD_ICONS.iter().any(|i| l.starts_with(i)))
 }
 
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
@@ -1263,7 +1291,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     // *service* stop — no header to step off, and none to fan out over — and the sibling stays
     // armed.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("▸ 🔹 grp::svc")),
+        tui.wait_until(BUDGET, |s| footer_names(s, "🔹", "grp::svc")),
         "the cursor never landed on the svc row; last screen:\n{}",
         tui.screen()
     );
@@ -2231,7 +2259,8 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     let client_home = tcp_client_home();
     let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
     assert!(
-        remote.wait_until(BUDGET, |s| s.contains("Service") && s.contains('▸')),
+        remote.wait_until(BUDGET, |s| s.contains("Service")
+            && footer_names_a_service(s)),
         "the remote client never attached over TCP; last screen:\n{}",
         remote.screen()
     );
@@ -6187,9 +6216,10 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     // inspection views, the peek, nav, filter, help and quit.
     for live in [
         // The prefix is dressed like the row it controls: the card's icon (🔷 — draining
-        // service code still executes), the name, then the badge glyph + label. Proved here on
-        // a real grid; the elapsed is left off the needle because it ticks.
-        "▸ 🔷 stäubchen-north · ■ Stopping",
+        // service code still executes) leading at column 0, the name, then the badge glyph +
+        // label. Footer-unique on its own — a table row separates its cells with padding, never
+        // ` · `. Proved here on a real grid; the elapsed is left off the needle because it ticks.
+        "🔷 stäubchen-north · ■ Stopping",
         "o output",
         "i info",
         "Enter peek",
@@ -7102,7 +7132,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
     // which the alpha-selected frame satisfies too and would let the sampling loop start before
     // the `j` landed.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("▸ 🔹 grp::beta")),
+        tui.wait_until(BUDGET, |s| footer_names(s, "🔹", "grp::beta")),
         "the footer never named the newly-selected beta; last screen:\n{}",
         tui.screen()
     );
@@ -7123,14 +7153,15 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         let screen = tui.screen();
         // The footer's selected-service *prefix* must name beta on EVERY frame — the whole
         // point of the card is that no operator key was pressed between them. Scoped to the
-        // prefix, not to the bare name: the flat board spells both services' qualified names on
-        // their own rows (ADR-0066 amendment), so `grp::alpha` on screen means nothing by itself.
+        // prefix (`footer_names`, which anchors at column 0), not to the bare name: the flat
+        // board spells both services' qualified names on their own rows and leads each with the
+        // same icon (ADR-0066 amendment), so `grp::alpha` on screen means nothing by itself.
         assert!(
-            screen.contains("▸ 🔹 grp::beta"),
+            footer_names(&screen, "🔹", "grp::beta"),
             "the footer stopped naming grp::beta after {samples} samples; screen:\n{screen}"
         );
         assert!(
-            !screen.contains("▸ 🔹 grp::alpha"),
+            !footer_names(&screen, "🔹", "grp::alpha"),
             "the cursor wandered onto alpha after {samples} samples; screen:\n{screen}"
         );
         // …and the selection bar must sit on beta's row, not on a peek line or on alpha.
