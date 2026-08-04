@@ -126,6 +126,18 @@ The ` · ` connector, the tree gutters/guides, and right-flushed rails are used
 consistently — not a 3-space gap here and a ` · ` there. The list columns are
 one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, and cells.
 
+On a **narrow** terminal the list sheds whole columns right to left —
+`Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so
+the columns that survive keep their full named width instead of every
+`Constraint::Length` being crushed together. `Service` and `State` are **never**
+shed: the identity and what it is doing are the irreducible core, the same rule
+`treeview::tree_columns` states for the run tree rail's `ST`. The thresholds are
+pure functions of the terminal width, derived from the column widths plus the
+`SERVICE_COL_WANT` name budget — never content-aware, so adding a long-named
+service can never drop a column, and a resize back across a threshold restores
+it. The run view's pinned list-row header sheds identically (it is handed the
+same set).
+
 ## 7. Cross-view footer / legend parity
 
 Every footer (list / run / info) and the help overlay share one wrap

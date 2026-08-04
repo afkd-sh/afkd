@@ -418,22 +418,77 @@ const INFO_COL_GUTTER: u16 = 2;
 /// [`heartbeat_due`](Shell::heartbeat_due).
 const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 
-/// The list columns visible in the table, in [`COLUMN_ORDER`]. **The** definition of the
-/// column set: the header row, the `widths` array, and the body cells ([`row_cell`]) are all
-/// projections of this one iterator, so they cannot drift apart. Every column shows at every
-/// width now (ADR-0030 retired the narrow shed: the old `Runs`/`Errors` accumulators it
-/// dropped are gone, and their replacement `Liveness` is the live signal — not redundant with
-/// anything, so nothing is "safe to drop"). The content-fit `Service` column absorbs the
-/// squeeze on a narrow terminal (down to its floor). **Pure** — unit-tested without a terminal.
-fn visible_columns() -> impl Iterator<Item = Column> {
-    COLUMN_ORDER.into_iter()
+/// The `Service` name budget the narrow shed protects — the width the ladder *assumes* a real
+/// row needs before it will keep one more fixed column. 22 cells: 2 of group-member indent + 2
+/// for the wide status icon + 2 for the gap after it + a 16-cell `ns::leaf`, i.e. today's
+/// widest real row (`  🔷  lunchbox::digest`). Folded through [`column_reserve`] it puts the
+/// [`visible_columns`] rungs at **90** (all five), **79** (no `Next Run`) and **63** (no
+/// `Last Activity`), below which only `Service`+`State` remain — and 90 is exactly the width
+/// at which the five-column layout stops truncating that name today, so no terminal that
+/// renders correctly now changes.
+///
+/// **Assumed, never measured**: the visible set is a pure function of the terminal width, so
+/// adding a long-named service can never drop a column and a resize across a threshold flips
+/// the set straight back (the deterministic shape [`treeview::tree_columns`]'s thresholds
+/// have). Not to be confused with [`SERVICE_COL_MIN`], the *floor* the column may shrink to:
+/// this is what the shed tries to leave it, and [`service_col_width`] still measures the real
+/// content within whatever the chosen set leaves.
+const SERVICE_COL_WANT: u16 = 22;
+
+/// The order [`visible_columns`] sheds in on a narrow terminal — the reverse of
+/// [`COLUMN_ORDER`], right to left. Shedding these is non-lossy: `Next Run` is a derived
+/// countdown the `Trigger` cell already implies, `Last Activity` is an age the `▶ Busy`
+/// badge's own elapsed partly carries, `Trigger` is static config — and all three are shown in
+/// full on the info view (`i`). `Service` and `State` are absent by construction, the same
+/// "`ST` is never shed" rule [`treeview::tree_columns`] states for the run tree's rail: the
+/// identity and what it is doing are the irreducible core.
+const SHED_ORDER: [Column; 3] = [Column::Next, Column::Liveness, Column::Trigger];
+
+/// The render width a set of columns reserves: their fixed [`column_width`]s plus one
+/// [`COLUMN_SPACING`] gap between each adjacent pair (n − 1 gaps). The content-fit `Service`
+/// contributes nothing, so this is exactly what is *not* left for it. **The** place those two
+/// consts are combined, so the shed ladder ([`visible_columns`]) and the `Service` sizing
+/// ([`service_col_width`]) read one source and widening any column moves every threshold with
+/// it. **Pure**.
+fn column_reserve(cols: impl Iterator<Item = Column>) -> u16 {
+    let (fixed, n) = cols.fold((0u16, 0u16), |(fixed, n), col| {
+        (fixed + column_width(col).unwrap_or(0), n + 1)
+    });
+    fixed + COLUMN_SPACING * n.saturating_sub(1)
 }
 
-/// The list table's visible column count — a test helper pinning the full column set (the
-/// render itself iterates [`visible_columns`] directly).
+/// The list columns visible in the table at terminal width `term_w`, in [`COLUMN_ORDER`].
+/// **The** definition of the column set: the header row, the `widths` array, and the body
+/// cells ([`row_cell`]) are all projections of this one iterator, so they cannot drift apart.
+///
+/// On a narrow terminal it sheds whole columns right to left along [`SHED_ORDER`], so the
+/// survivors keep their full named width instead of every `Length` being crushed together (all
+/// of them carry the same solver strength, so an over-constrained table clips the badge and
+/// the headers, not just the names). A column is dropped while the set it belongs to would not
+/// leave `Service` its [`SERVICE_COL_WANT`] budget — the thresholds are *derived* from
+/// [`column_reserve`], never written down. `Service`/`State` are not in the ladder, so no rung
+/// can drop them; below ~30 cols the ladder is exhausted and the table clips as it always did
+/// ("identity last", the [`plan_header`] rule). **Pure** — unit-tested without a terminal.
+fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
+    // The ladder state is "how many of `SHED_ORDER` are dropped", so each rung's reserve is a
+    // pure function of that count — the `plan_header` level walk, keyed on width.
+    let kept = |shed: usize| {
+        COLUMN_ORDER
+            .into_iter()
+            .filter(move |c| !SHED_ORDER[..shed].contains(c))
+    };
+    let mut shed = 0;
+    while shed < SHED_ORDER.len() && term_w < column_reserve(kept(shed)) + SERVICE_COL_WANT {
+        shed += 1;
+    }
+    kept(shed)
+}
+
+/// The list table's visible column count at `term_w` — a test helper pinning the shed ladder
+/// (the render itself iterates [`visible_columns`] directly).
 #[cfg(test)]
-fn column_count() -> u16 {
-    visible_columns().count() as u16
+fn column_count(term_w: u16) -> u16 {
+    visible_columns(term_w).count() as u16
 }
 
 /// The reserved render width of one column, or `None` for `Service` — the content-fit column,
@@ -515,19 +570,21 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
 /// expanded set (not the collapse-filtered visible rows) makes the column collapse-independent:
 /// a folded group's members — often the longest names — still count, so an expand/collapse never
 /// reflows the table. The `content` is clamped to `[SERVICE_COL_MIN, avail]` where `avail` is the
-/// width left for `Service` once the fixed columns and their inter-column gaps are subtracted
-/// from the table's content region. The arithmetic reproduces ratatui's own column layout exactly
-/// — `list_content_width` is the post-gutter region, `fixed + spacing` is what the other columns
-/// and gaps consume — so a content-fit `Length` never clips a fixed column: when the content
-/// fits, the remainder parks on the right under `Flex::Start`; when it doesn't, it floors at
-/// `avail` and fills the row. The floor wins on a sub-64-col terminal (`avail < MIN`), the same
-/// crush the old `Min(8)` sink imposed. **Pure** — unit-tested without a terminal.
+/// width left for `Service` once the columns **visible at `term_w`** and their inter-column gaps
+/// are subtracted from the table's content region. The arithmetic reproduces ratatui's own column
+/// layout exactly — `list_content_width` is the post-gutter region, [`column_reserve`] is what the
+/// other columns and gaps consume — so a content-fit `Length` never clips a fixed column: when the
+/// content fits, the remainder parks on the right under `Flex::Start`; when it doesn't, it floors
+/// at `avail` and fills the row. Because the reserve is folded over the *same* width-keyed
+/// [`visible_columns`] the table lays out, that claim holds all the way down to 30 cols — the
+/// width at which the last rung's reserve (22) plus the [`SERVICE_COL_MIN`] floor (8) exactly
+/// saturates the terminal. Below 30 the floor wins over `avail`, the table is over-constrained
+/// and every `Length` cell clips together — "identity last", as [`plan_header`] does; there is
+/// no further fallback. **Pure** — unit-tested without a terminal.
 fn service_col_width(content: u16, term_w: u16) -> u16 {
-    // Derived from the visible set so it can't drift from the actual columns: the fixed
-    // columns' reserved widths + one gap between each adjacent pair (n − 1 gaps).
-    let fixed: u16 = visible_columns().filter_map(column_width).sum();
-    let gaps = COLUMN_SPACING * (visible_columns().count() as u16 - 1);
-    let avail = (list_content_width(term_w) as u16).saturating_sub(fixed + gaps);
+    // Derived from the visible set at this width so it can't drift from the actual columns.
+    let avail =
+        (list_content_width(term_w) as u16).saturating_sub(column_reserve(visible_columns(term_w)));
     content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN))
 }
 
@@ -724,7 +781,10 @@ impl Shell {
         // fixed `Trace`/`Log · …` labels, so this row is the only thing naming the service —
         // a leaf alone would leave two namespaces sharing it indistinguishable.
         let header_row = layout::service_row(model, card, "", layout::NameStyle::Qualified, now);
-        let cols: Vec<Column> = visible_columns().collect();
+        // Keyed on the terminal width, not the header band's — they are the same number (the
+        // band is `bands[0]` of a vertical split), which is what makes the header shed exactly
+        // the columns the list sheds at that width.
+        let cols: Vec<Column> = visible_columns(size.width).collect();
 
         let color = self.color;
         let overlay: &DashboardModel = model;
@@ -1041,11 +1101,13 @@ fn render_list(
 
     frame.render_widget(Paragraph::new(title), chunks[0]);
 
-    // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] at every width —
-    // ADR-0030 retired the narrow shed). The header labels, the width `Constraint`s, and the
+    // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] on a terminal wide
+    // enough for it, shedding `Next Run` → `Last Activity` → `Trigger` right to left as it
+    // narrows, `Service`/`State` never). The header labels, the width `Constraint`s, and the
     // body cells are three projections of this one set, so none can drift from what the table
-    // lays out.
-    let cols: Vec<Column> = visible_columns().collect();
+    // lays out — and `service_col_width` below folds the same set, so the reserve it subtracts
+    // is the reserve ratatui charges.
+    let cols: Vec<Column> = visible_columns(area.width).collect();
 
     // Column widths: every fixed cell is a `Length` ([the named `*_COL_WIDTH` consts]) and
     // `Service` is content-fit — sized to the widest name over the **fully-expanded** tree
@@ -1591,6 +1653,12 @@ fn render_tree_pane(
 /// [`render_row`]/[`column_constraint`]), but with **no** column-header line (the row is
 /// self-describing: `🔷 svc  ▶ Busy …  trigger  … ago`). Folding the header through
 /// [`render_row`] is why the header can never drift from the list row it mirrors.
+///
+/// `cols` arrives already shed for the terminal width ([`draw_split`](Shell::draw_split)); no
+/// second width parameter is needed because `area` is `bands[0]` of a full-width vertical
+/// split, i.e. `area.width` **is** that terminal width — so the [`service_col_width`] it
+/// computes here folds the very set it was handed, and the header sheds exactly what the list
+/// sheds.
 fn render_split_header(
     frame: &mut ratatui::Frame,
     header_row: &Row,
@@ -4912,7 +4980,7 @@ mod tests {
         color: bool,
     ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
-        let cols: Vec<Column> = visible_columns().collect();
+        let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, 1)).unwrap();
         terminal
             .draw(|frame| render_split_header(frame, row, &cols, Rect::new(0, 0, w, 1), color))
@@ -5282,10 +5350,11 @@ mod tests {
         );
 
         // The chevron+icon prefix survives truncation — asserted on the **header row**, at the
-        // narrowest width whose Service column can hold the prefix at all (at 24 the column is
-        // two cells, thinner than `⊟ 📜` itself). Row-scoped deliberately: the footer names the
-        // same group but leads with the bare icon, so a whole-buffer needle would prove nothing
-        // about the row.
+        // narrowest width whose Service column can hold the prefix at all (at 24 the shed has
+        // bottomed out at `Service`+`State`, whose reserve alone exceeds the terminal, so the
+        // column is squeezed below its `SERVICE_COL_MIN` floor — thinner than `⊟ 📜` itself).
+        // Row-scoped deliberately: the footer names the same group but leads with the bare icon,
+        // so a whole-buffer needle would prove nothing about the row.
         let (w, h) = (32u16, 8u16);
         let terminal = render_list_buf_at(&m, now, w, h, false);
         let buf = terminal.backend().buffer();
@@ -5517,9 +5586,10 @@ mod tests {
 
     #[test]
     fn a_group_activity_survives_a_narrow_terminal() {
-        // ADR-0030: the narrow shed is retired — Liveness is the live signal, not a
-        // droppable accumulator — so a group's Liveness cell renders at 80 cols and 120 alike,
-        // the group row staying aligned (icon/name/connectors intact, no panic).
+        // `Last Activity` is the live signal, so the narrow shed gives up
+        // `Next Run` before it — 80 cols is still inside the four-column band — and a group's
+        // Liveness cell renders at 80 cols and 120 alike, the group row staying aligned
+        // (icon/name/connectors intact, no panic).
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
@@ -5546,11 +5616,11 @@ mod tests {
         let h = 12u16;
         let now = m.started + Duration::from_secs(90);
 
-        // Locate the group header by its icon (📜), not its name: since the State column widened
-        // to fit the `Stopping {elapsed}` composite (+4 cells), the flex Service column squeezes
-        // at 80 and the name truncates (`web.conf` → `web.con`) — but the Liveness age still
-        // renders in its fixed cell, which is what this test pins. The header is the *first* 📜
-        // row (the selected-group footer at the bottom echoes the icon too).
+        // Locate the group header by its icon (📜), not its name: the Service column is
+        // content-fit and squeezes on a narrow terminal, so the name is the one cell that can
+        // truncate here — the Liveness age still renders in its fixed cell, which is what this
+        // test pins. The header is the *first* 📜 row (the selected-group footer at the bottom
+        // echoes the icon too).
         let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
             let buf = t.backend().buffer();
             (0..h)
@@ -5997,7 +6067,10 @@ mod tests {
         // exact string `badge_cell` paints) with the real formatter at every unit band up to that
         // ceiling and pin the worst case, not a hand-typed string. The three composite-bearing
         // badges are Busy (run age) and the transitional Starting/Stopping (dwell time); the
-        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve.
+        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve. This pins
+        // the *const*; that the rendered column is actually that wide is the narrow shed's job
+        // (`the_visible_set_and_the_service_column_always_fit_the_terminal`) — before it, a
+        // 60-col terminal laid `State` out at 13 and cut the badge to `▶ Busy 1m 3`.
         let bounds = [
             0u64,
             59,
@@ -6606,95 +6679,356 @@ mod tests {
             .collect()
     }
 
-    /// The x-column where a given header label begins (its column is its byte offset for
-    /// ASCII), searching every row for the row that carries the column headers. The
-    /// header-row predicate holds in both column modes: `Service` and `Trigger` are visible
-    /// at every width.
-    fn header_x(buf: &ratatui::buffer::Buffer, w: u16, h: u16, label: &str) -> Option<usize> {
-        (0..h)
+    /// The `Table`'s column-header row: the first row of `render_list`'s flexing chunk, i.e.
+    /// exactly `y == TITLE_ROWS` under the pinned title band. Read **positionally** rather than
+    /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is shed below 63 cols
+    /// (`visible_columns`), and a whole-buffer scan can match the footer, which spells the
+    /// selected service's name too — the false positive `narrow_render_truncates_no_cell` used
+    /// to ride on. If the title band ever changes height every caller fails loudly instead of
+    /// silently matching a body row.
+    fn header_line(buf: &ratatui::buffer::Buffer, w: u16) -> String {
+        row_text(buf, TITLE_ROWS, w)
+    }
+
+    /// The list's **body** rows for `m` at `w`×`h`, rendered at `now`: everything under the
+    /// column-header row and above the pinned footer band, i.e. the rows that carry service
+    /// cells. Scoping a content assertion to these is what keeps it honest — the footer spells
+    /// the *selected* service's name, so a whole-buffer needle reports a name as un-clipped
+    /// even when its cell clipped.
+    fn body_rows(m: &crate::model::DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
+        let view = crate::layout::list_view(m, now, stock());
+        let footer_h = footer_rows(&view.footer, w, h).len() as u16;
+        let terminal = render_list_buf_at(m, now, w, h, false);
+        let buf = terminal.backend().buffer();
+        (TITLE_ROWS + 1..h.saturating_sub(footer_h))
             .map(|y| row_text(buf, y, w))
-            .find(|line| line.contains("Service") && line.contains("Trigger"))
-            .and_then(|line| line.find(label))
+            .collect()
+    }
+
+    /// The x-column where a given header label begins (its column is its byte offset for
+    /// ASCII), read off the column-header row ([`header_line`]).
+    fn header_x(buf: &ratatui::buffer::Buffer, w: u16, label: &str) -> Option<usize> {
+        header_line(buf, w).find(label)
     }
 
     fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
         let terminal = render_list_buf(m, w, 24, false);
-        let buf = terminal.backend().buffer();
-        (0..24)
-            .map(|y| row_text(buf, y, w))
-            .find(|line| line.contains("Service") && line.contains("Trigger"))
-            .expect("the header row renders")
+        header_line(terminal.backend().buffer(), w)
     }
 
     #[test]
-    fn liveness_column_shows_at_every_width() {
-        // ADR-0030 retired the narrow shed: `Runs`/`Errors` are gone and the merged `Liveness`
-        // is the live signal, not a droppable accumulator, so the full five-column set renders
-        // at every width — no width-dependent branch left. First the pure set.
-        assert!(visible_columns().eq(COLUMN_ORDER));
-        assert_eq!(column_count(), 5);
+    fn the_full_column_set_first_fits_at_the_derived_threshold() {
+        // The ladder's top rung is **computed** from the column widths + `SERVICE_COL_WANT`
+        // via `column_reserve`, never written down twice — widen any column and this test says
+        // the new number instead of a bare `90 != 91`. 90 is also exactly where the five-column
+        // layout stops truncating a real `ns::leaf` name today, so no terminal that renders
+        // correctly now changes.
+        let reserve = column_reserve(COLUMN_ORDER.into_iter());
+        let top = reserve + SERVICE_COL_WANT;
+        assert_eq!(
+            top, 90,
+            "the full set first leaves a {SERVICE_COL_WANT}-cell name its budget at {top} cols \
+             (reserve {reserve} + want {SERVICE_COL_WANT})",
+        );
+        assert!(
+            visible_columns(top).eq(COLUMN_ORDER),
+            "all five columns at the threshold",
+        );
+        assert_eq!(column_count(top), 5);
+        assert_eq!(column_count(200), 5, "and at any width above it");
+        // One cell narrower sheds exactly the first rung of the ladder, nothing else.
+        assert!(
+            visible_columns(top - 1).eq(COLUMN_ORDER.into_iter().filter(|c| *c != Column::Next)),
+            "one cell below the threshold drops exactly `Next Run`",
+        );
+    }
 
-        // Then the header the table actually draws, at a narrow (86) and a wide (120) width.
-        // The service is `svc`, so no body text can spell `Runs`/`Errors` and pass by accident.
+    #[test]
+    fn the_list_sheds_right_to_left_across_the_ladder() {
+        // Both sides of every boundary: 90/89, 79/78, 63/62. Pure set *and* the header the
+        // table actually draws, so a rung that the arithmetic sheds but the render keeps (or
+        // vice versa) fails here.
+        use Column::{Liveness, Next, Service, State, Trigger};
+        let ladder: [(u16, &[Column]); 7] = [
+            (90, &[Service, State, Trigger, Liveness, Next]),
+            (89, &[Service, State, Trigger, Liveness]),
+            (79, &[Service, State, Trigger, Liveness]),
+            (78, &[Service, State, Trigger]),
+            (63, &[Service, State, Trigger]),
+            (62, &[Service, State]),
+            (30, &[Service, State]),
+        ];
+        // The service is `svc`, so no body text can spell a header label by accident.
         let m = one_service_model();
-        for w in [86u16, 120u16] {
+        for (w, want) in ladder {
+            assert!(
+                visible_columns(w).eq(want.iter().copied()),
+                "the visible set at {w} cols is {want:?}, got {:?}",
+                visible_columns(w).collect::<Vec<_>>(),
+            );
             let header = header_row(&m, w);
-            for label in ["Service", "State", "Trigger", "Last Activity", "Next Run"] {
+            for col in want {
                 assert!(
-                    header.contains(label),
-                    "{label:?} renders at {w}: {header:?}"
+                    header.contains(col.label()),
+                    "{:?} renders at {w}: {header:?}",
+                    col.label(),
                 );
             }
-            assert!(!header.contains("Runs"), "Runs is gone at {w}: {header:?}");
-            assert!(
-                !header.contains("Errors"),
-                "Errors is gone at {w}: {header:?}"
-            );
-            // The two merged columns' old headers are gone — one `Last Activity` now. (The
-            // merged header spells `Last Activity`, so the old standalone `Activity` header
-            // survives only as that substring; `Elapsed` is the clean drift witness.)
-            assert!(
-                !header.contains("Elapsed"),
-                "the separate Elapsed header is gone at {w}: {header:?}"
+            for col in COLUMN_ORDER.iter().filter(|c| !want.contains(c)) {
+                assert!(
+                    !header.contains(col.label()),
+                    "{:?} is shed at {w}: {header:?}",
+                    col.label(),
+                );
+            }
+            // The two accumulators ADR-0030 deleted stay deleted at every rung. (The merged
+            // header spells `Last Activity`, so the old standalone `Activity` header survives
+            // only as that substring; `Elapsed` is the clean drift witness.)
+            for gone in ["Runs", "Errors", "Elapsed"] {
+                assert!(
+                    !header.contains(gone),
+                    "the {gone} column is gone at {w}: {header:?}",
+                );
+            }
+        }
+
+        // No rung can drop the irreducible core — at *any* width, not just the ladder's.
+        for w in 1..=200u16 {
+            let cols: Vec<Column> = visible_columns(w).collect();
+            assert_eq!(
+                &cols[..2],
+                &[Service, State],
+                "Service and State survive {w} cols: {cols:?}",
             );
         }
+    }
+
+    #[test]
+    fn the_visible_set_and_the_service_column_always_fit_the_terminal() {
+        // At every width the ladder covers, the visible set's reserve plus the resolved
+        // `Service` width fits the terminal — ratatui is never over-constrained, so it never
+        // has to shrink a `Length` below its named `*_COL_WIDTH`. This is the invariant that
+        // makes `service_col_width`'s "reproduces ratatui's own column layout exactly" claim
+        // and `state_cell_fits_its_column` true again: before the shed, a 40-col terminal laid
+        // `Service` out at 6 while the arithmetic returned 8, and the `State` badge clipped.
+        for w in 30..=200u16 {
+            let reserve = column_reserve(visible_columns(w));
+            // Empty frame, floor, the assumed want, a long name, an absurd one.
+            for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 40, 200] {
+                let service = service_col_width(content, w);
+                assert!(
+                    reserve + service <= w,
+                    "at {w} cols with {content} cells of content: reserve {reserve} + service \
+                     {service} over-constrains the table",
+                );
+            }
+            // …and that reserve charges every visible column its full named width, so the fit
+            // above is a fit at the named widths, not at squeezed ones.
+            assert_eq!(
+                reserve,
+                visible_columns(w).filter_map(column_width).sum::<u16>()
+                    + COLUMN_SPACING * (column_count(w) - 1),
+                "the reserve at {w} is the named widths plus one gap per adjacent pair",
+            );
+        }
+    }
+
+    #[test]
+    fn a_forty_column_terminal_keeps_the_badge_whole_and_widens_the_name() {
+        // At 40 cols the ladder has bottomed out at `Service` + `State`, so the badge keeps
+        // its full `{label} {elapsed}` composite and the name gets the whole `term_w −
+        // reserve` budget. Before the shed this row read `  🔷  h   ▶ Bus`: a 6-cell name stub
+        // and a badge cut mid-word, because all five `Length`s were crushed together.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        const NAME: &str = "lunchbox::digest"; // a real 16-cell `ns::leaf`
+        let (w, h) = (40u16, 24u16);
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(NAME, "interval·30m", false)],
+        );
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].in_flight_since = Some(m.started);
+        let now = m.started + Duration::from_secs(95); // a 1m 35s fire
+
+        let body = body_rows(&m, now, w, h).join("\n");
+        assert!(
+            body.contains("▶ Busy 1m 35s"),
+            "the badge composite renders whole at {w} cols: {body:?}",
+        );
+
+        // The `Service` column is exactly the budget the two-column rung leaves — `State`
+        // begins one gap past it — so the name is capped by `avail`, not by a crushed layout.
+        let avail = w - column_reserve(visible_columns(w));
+        assert_eq!(
+            avail, 18,
+            "the two-column rung leaves {avail} cells for the name"
+        );
+        let terminal = render_list_buf_at(&m, now, w, h, false);
+        assert_eq!(
+            header_x(terminal.backend().buffer(), w, "State"),
+            Some(avail as usize + COLUMN_SPACING as usize),
+            "State begins one gap past the whole name budget: {:?}",
+            header_line(terminal.backend().buffer(), w),
+        );
+        // …and the name *fills* that budget: `avail` minus the row's own indent+icon prefix
+        // (`name_range` says where the name starts in the cell), derived rather than counted by
+        // hand and then pinned as a literal so a regression to a stub is unmistakable — the old
+        // five-column layout gave this row 6 cells and showed `h`.
+        let view = crate::layout::list_view(&m, now, stock());
+        let row = &view.rows[0];
+        let prefix_w = row.service[..row.name_range.start].width();
+        let shown = &NAME[..avail as usize - prefix_w];
+        assert_eq!(
+            shown,
+            "lunchbox::dig",
+            "{avail} cells − the {prefix_w}-cell `  🔷 ` prefix = {} name chars",
+            shown.len(),
+        );
+        assert!(
+            body.contains(shown),
+            "the name fills the whole {avail}-cell budget at {w} cols: {body:?}",
+        );
+        assert!(
+            !body.contains(&NAME[..shown.len() + 1]),
+            "…and not one char past it — the cell is exactly the budget: {body:?}",
+        );
     }
 
     #[test]
     fn narrow_render_truncates_no_cell() {
         use crate::model::{CardModel, DashboardModel};
 
-        // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column
-        // fails silently. `Service` is the flex sink (ADR-0070): it absorbs the leftover on a
-        // narrow terminal, so a long name and every (now full-set) header render in full — the
-        // flex sink covers the squeeze that the retired narrow shed used to. `NARROW` is 94:
-        // the 3-cell gutter (COLUMN_SPACING) grows the fixed cluster by 8 cells over the old
-        // 1-cell layout, so this width restores the headroom the 24-char name needs (the
-        // 27-cell `"🔹 " + name` fits `avail = (94 − 2) − (52 + 3·4) = 28`).
+        // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column fails
+        // silently.
+        //
+        //   1. every *visible* column's header label renders in full at every width ≥ 30, and
+        //      no shed label lingers — the shed keeps the survivors at their named width
+        //      instead of letting ratatui crush all five `Length`s together (which used to cut
+        //      `Last Activity` to `Last Activi` at 60 and to `Last` at 40);
+        //   2. the widest cell contents render whole once the terminal is wide enough — the
+        //      `365d 23h` countdown that exactly saturates `NEXT_COL_WIDTH`, and a 24-char name.
+        //
+        // Both are scoped to the header row / the body rows. The old whole-screen scan was a
+        // false positive: the footer spells the selected service's name, so `whole.contains`
+        // passed at 94 cols even though `Service` got 26 cells for a 27-cell `"🔹 " + LONG`.
         const LONG: &str = "a_very_long_service_name";
-        const NARROW: u16 = 94;
         let now = Instant::now();
         let mut m = DashboardModel::seed(
             "afkd.conf",
             now,
             vec![CardModel::seed(LONG, "manual", false)],
         );
-        // Arm the row at the widest two-unit countdown the formatter can emit (`365d 23h`, 8
-        // cells — the value that exactly saturates NEXT_COL_WIDTH), so the narrow layout is
-        // proven against the worst `Next` cell and not just a short one.
         m.cards[0].badge = Badge::Idle;
+        // Arm the row at the widest two-unit countdown the formatter can emit (`365d 23h`, 8
+        // cells — the value that exactly saturates NEXT_COL_WIDTH), so the layout is proven
+        // against the worst `Next` cell and not just a short one.
         m.cards[0].next_fire_at = Some(now + Duration::from_secs(365 * 86_400 + 23 * 3600));
 
-        let terminal = render_list_buf(&m, NARROW, 24, false);
-        let buf = terminal.backend().buffer();
-        let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
-        assert!(whole.contains(LONG), "the full service name is not clipped");
+        let h = 24u16;
+        for w in 30..=200u16 {
+            let terminal = render_list_buf_at(&m, now, w, h, false);
+            let header = header_line(terminal.backend().buffer(), w);
+            for col in visible_columns(w) {
+                assert!(
+                    header.contains(col.label()),
+                    "the {:?} header renders in full at {w} cols: {header:?}",
+                    col.label(),
+                );
+            }
+            for col in COLUMN_ORDER
+                .into_iter()
+                .filter(|c| !visible_columns(w).any(|v| v == *c))
+            {
+                assert!(
+                    !header.contains(col.label()),
+                    "the shed {:?} header is gone at {w} cols: {header:?}",
+                    col.label(),
+                );
+            }
+        }
+
+        // The widest `Next` countdown renders whole wherever the column shows at all — its
+        // cell is saturated, so a single cell of squeeze would clip it.
+        let full = column_reserve(COLUMN_ORDER.into_iter()) + SERVICE_COL_WANT;
+        let body = body_rows(&m, now, full, h).join("\n");
         assert!(
-            whole.contains("365d 23h"),
-            "the widest Next countdown is not clipped at {NARROW} cols: {whole:?}"
+            body.contains("365d 23h"),
+            "the widest Next countdown is not clipped at {full} cols: {body:?}",
         );
-        for label in visible_columns().map(Column::label) {
-            assert!(whole.contains(label), "the {label:?} header is not clipped");
+
+        // The name renders whole exactly where its own measurement says it fits — derived from
+        // the view's folded content width, not a hard-coded column count — and clips one cell
+        // below it, which is what the retired whole-screen assertion could not see.
+        let content = crate::layout::list_view(&m, now, stock()).service_content_width;
+        let fits = column_reserve(COLUMN_ORDER.into_iter()) + content;
+        assert!(
+            body_rows(&m, now, fits, h).join("\n").contains(LONG),
+            "the {content}-cell name row renders in full at {fits} cols",
+        );
+        assert!(
+            !body_rows(&m, now, fits - 1, h).join("\n").contains(LONG),
+            "…and clips one cell below it — the assertion is scoped to the body, not the footer",
+        );
+    }
+
+    #[test]
+    fn the_run_headers_columns_track_the_lists_at_every_ladder_step() {
+        // The run view's pinned header row is documented as the *same* `Column`s
+        // and width `Constraint`s the list uses, so it must shed at the same widths. ONE
+        // fixture carrying a distinctive value in each shedding column, ONE expectation
+        // predicate, asserted on both rendered surfaces — not two hand-written strings.
+        use crate::model::{Badge, CardModel, DashboardModel};
+        const NAME: &str = "lunchbox::deploy";
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed(NAME, "interval·1h", false)],
+        );
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].last_activity_at = Some(m.started - Duration::from_secs(300)); // `… ago`
+        m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(45 * 60)); // `45m …`
+        let now = m.started;
+        // The header the run view pins is the same row through the shared `service_row` seam
+        // (empty connector — a header sits at column 0, not under a group).
+        let header_row = crate::layout::service_row(
+            &m,
+            &m.cards[0],
+            "",
+            crate::layout::NameStyle::Qualified,
+            now,
+        );
+
+        for w in [90u16, 89, 79, 78, 63, 62, 40] {
+            let list = body_rows(&m, now, w, 24).join("\n");
+            let run = row_text(
+                render_header_buf(&header_row, w, false).backend().buffer(),
+                0,
+                w,
+            );
+            // (needle, the ladder rung that keeps its column) — the countdown goes first, then
+            // the age, then the trigger; the name and the badge never go.
+            let want: [(&str, bool); 5] = [
+                ("45m", w >= 90),
+                ("ago", w >= 79),
+                ("interval·1h", w >= 63),
+                ("lunchbox::", true),
+                ("● Idle", true),
+            ];
+            for (needle, expected) in want {
+                assert_eq!(
+                    list.contains(needle),
+                    expected,
+                    "the list row {} {needle:?} at {w} cols: {list:?}",
+                    if expected { "keeps" } else { "sheds" },
+                );
+                assert_eq!(
+                    run.contains(needle),
+                    expected,
+                    "the run header {} {needle:?} at {w} cols: {run:?}",
+                    if expected { "keeps" } else { "sheds" },
+                );
+            }
         }
     }
 
@@ -6711,8 +7045,8 @@ mod tests {
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
 
-        let la_x = header_x(buf, w, h, "Last Activity").expect("Last Activity header");
-        let next_x = header_x(buf, w, h, "Next Run").expect("Next Run header");
+        let la_x = header_x(buf, w, "Last Activity").expect("Last Activity header");
+        let next_x = header_x(buf, w, "Next Run").expect("Next Run header");
         let gap = next_x - (la_x + "Last Activity".width());
         assert_eq!(
             gap, COLUMN_SPACING as usize,
@@ -6733,11 +7067,11 @@ mod tests {
 
         let service_x = |w: u16| {
             let terminal = render_list_buf(&m, w, h, false);
-            header_x(terminal.backend().buffer(), w, h, "Service").expect("Service header")
+            header_x(terminal.backend().buffer(), w, "Service").expect("Service header")
         };
         let state_x = |w: u16| {
             let terminal = render_list_buf(&m, w, h, false);
-            header_x(terminal.backend().buffer(), w, h, "State").expect("State header")
+            header_x(terminal.backend().buffer(), w, "State").expect("State header")
         };
 
         // `Service` sits at the same left gutter regardless of width, and now so does `State`:
@@ -6792,7 +7126,7 @@ mod tests {
 
         let state_x = |m: &DashboardModel| {
             let terminal = render_list_buf(m, w, h, false);
-            header_x(terminal.backend().buffer(), w, h, "State").expect("State header")
+            header_x(terminal.backend().buffer(), w, "State").expect("State header")
         };
 
         // Default seed → collapsed: only the header renders, the long members are folded away.
@@ -6864,7 +7198,7 @@ mod tests {
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
 
-        let state_x = header_x(buf, w, h, "State").expect("State header");
+        let state_x = header_x(buf, w, "State").expect("State header");
         let long_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains(LONG))
             .expect("the long-name body row renders");
@@ -6915,7 +7249,7 @@ mod tests {
         let member_y = (0..h)
             .find(|&y| row_text(buf, y, w).contains(MEMBER))
             .expect("the indented member row renders in full");
-        let state_x = header_x(buf, w, h, "State").expect("State header");
+        let state_x = header_x(buf, w, "State").expect("State header");
         let member_end = last_nonblank_before(buf, member_y, state_x);
         // `State` begins one gap past the widest *indented* row — the connector/icon prefix is
         // counted, so the fixed columns hug the indented member, not the shorter group header.
@@ -6982,8 +7316,18 @@ mod tests {
         // over the fully-expanded set) — the clamp/avail math is unchanged.
         // Wide terminal: returns the content width, unclamped.
         assert_eq!(service_col_width(widest, 200), widest);
-        // Sub-64-col terminal: `avail < SERVICE_COL_MIN`, so it floors.
-        assert_eq!(service_col_width(widest, 40), SERVICE_COL_MIN);
+        // A 40-col terminal is the ladder's two-column rung, so `avail` is the whole width
+        // past that rung's reserve — 18 cells, derived here rather than written down — and the
+        // long name is capped by it, not by the floor.
+        assert_eq!(
+            service_col_width(widest, 40),
+            40 - column_reserve(visible_columns(40)),
+        );
+        // Below 30 the ladder is exhausted: reserve (22) + the floor (8) saturates the
+        // terminal, so `avail < SERVICE_COL_MIN` and the floor still wins (the table is then
+        // over-constrained and clips — "identity last").
+        assert!(column_reserve(visible_columns(24)) + SERVICE_COL_MIN > 24);
+        assert_eq!(service_col_width(widest, 24), SERVICE_COL_MIN);
         // Zero content (an empty frame): the floor.
         assert_eq!(service_col_width(0, 200), SERVICE_COL_MIN);
     }
@@ -12567,7 +12911,7 @@ mod tests {
         let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
         let card = m.tree_card().expect("the run service");
         let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
-        let cols: Vec<Column> = visible_columns().collect();
+        let cols: Vec<Column> = visible_columns(w).collect();
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|frame| {

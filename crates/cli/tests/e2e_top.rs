@@ -5032,12 +5032,17 @@ fn top_force_stops_a_wedged_stopping_service() {
     );
 }
 
-/// The `Liveness` column survives a narrow terminal over the wire (ADR-0030 retired the narrow
-/// shed): layout is a pure client-side render of the pinned PTY width, so it ports directly. One
-/// daemon, two **sequential** attaches — at 86 cols the five-column set (with `Liveness`, never the
-/// removed `Runs`/`Errors`) renders and the flexing `Service` column absorbs the squeeze; the
-/// client detaches; a re-attach at 87 cols shows the same set (also exercising the re-attach path).
-/// The old off-by-one narrow boundary is gone — every column shows at every width.
+/// The `Liveness` column survives a narrow terminal over the wire, and the columns to its right
+/// do not: layout is a pure client-side render of the pinned PTY width, so the shed ladder ports
+/// directly. One daemon, three **sequential** attaches — 86 and 87 cols both sit in the
+/// four-column band, so `Last Activity` renders there while `Next Run` is shed; the client
+/// detaches each time (also exercising the re-attach path), and a final attach at 100 cols —
+/// past the 90-col threshold where the full set first fits a real name — shows all five columns.
+/// The removed `Runs`/`Errors` never appear at any width.
+///
+/// Every assertion is scoped to the table's **header line** (the screen line spelling `Service`),
+/// never the whole screen: the footer and the title bar carry their own text, so a whole-screen
+/// needle can pass on something the table never drew.
 #[test]
 fn top_activity_column_survives_narrow() {
     let dir = dir_with_config(
@@ -5058,30 +5063,38 @@ fn top_activity_column_survives_narrow() {
     // The header row is fully painted once `Last Activity` lands; it is the merged signal column.
     let painted =
         |s: &str| s.contains("Service") && s.contains("Last Activity") && s.contains("svc");
+    // The table's header line, pulled out of the screen — the one line the column set is
+    // readable on. Nothing else on screen spells `Service`.
+    let header_line = |s: &str| {
+        s.lines()
+            .find(|l| l.contains("Service"))
+            .unwrap_or_default()
+            .to_string()
+    };
 
-    // At 86 and 87 cols alike: the full set renders — `Last Activity`/`Trigger` present, the removed
-    // `Runs`/`Errors` absent. The board boots flat (ADR-0066 amendment), so the svc row is on
-    // screen with no key sent.
+    // 86 and 87 cols: the four-column band. `Service`/`State`/`Trigger`/`Last Activity` render,
+    // `Next Run` is shed, and the removed `Runs`/`Errors` are absent as ever. The board boots
+    // flat (ADR-0066 amendment), so the svc row is on screen with no key sent.
     for cols in [86u16, 87u16] {
         let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
         assert!(
-            tui.wait_until(BUDGET, |s| painted(s) && s.contains("Last Activity")),
+            tui.wait_until(BUDGET, painted),
             "the list never painted with Last Activity at {cols} cols; last screen:\n{}",
             tui.screen()
         );
-        let screen = tui.screen();
-        assert!(
-            !screen.contains("Runs"),
-            "the removed Runs column must not render at {cols} cols; screen:\n{screen}"
-        );
-        assert!(
-            !screen.contains("Errors"),
-            "the removed Errors column must not render at {cols} cols; screen:\n{screen}"
-        );
-        assert!(
-            screen.contains("Trigger"),
-            "Trigger survives at {cols} cols; screen:\n{screen}"
-        );
+        let header = header_line(&tui.screen());
+        for label in ["Service", "State", "Trigger", "Last Activity"] {
+            assert!(
+                header.contains(label),
+                "{label} renders at {cols} cols; header:\n{header}"
+            );
+        }
+        for gone in ["Next Run", "Runs", "Errors"] {
+            assert!(
+                !header.contains(gone),
+                "{gone} must not render at {cols} cols; header:\n{header}"
+            );
+        }
         tui.send(b"q");
         assert_eq!(
             tui.wait_exit(BUDGET).status.code(),
@@ -5090,13 +5103,45 @@ fn top_activity_column_survives_narrow() {
         );
     }
 
-    // Both observer clients detached; the daemon still drains cleanly on SIGINT (exit 0).
+    // Re-attach wide enough for the whole ladder (past the 90-col threshold): all five columns,
+    // `Next Run` back.
+    {
+        let cols = 100u16;
+        let tui = spawn_captured_sized(dir.path(), &["top"], &[], cols, 24);
+        assert!(
+            tui.wait_until(BUDGET, |s| painted(s)
+                && header_line(s).contains("Next Run")),
+            "the list never painted the full column set at {cols} cols; last screen:\n{}",
+            tui.screen()
+        );
+        let header = header_line(&tui.screen());
+        for label in ["Service", "State", "Trigger", "Last Activity", "Next Run"] {
+            assert!(
+                header.contains(label),
+                "{label} renders at {cols} cols; header:\n{header}"
+            );
+        }
+        for gone in ["Runs", "Errors"] {
+            assert!(
+                !header.contains(gone),
+                "the removed {gone} column must not render at {cols} cols; header:\n{header}"
+            );
+        }
+        tui.send(b"q");
+        assert_eq!(
+            tui.wait_exit(BUDGET).status.code(),
+            Some(0),
+            "the {cols}-col client detaches with exit 0"
+        );
+    }
+
+    // All three observer clients detached; the daemon still drains cleanly on SIGINT (exit 0).
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the daemon drains cleanly (exit 0) after both clients detach; stderr=\n{}",
+        "the daemon drains cleanly (exit 0) after all three clients detach; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
