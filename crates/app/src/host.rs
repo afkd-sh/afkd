@@ -2626,7 +2626,7 @@ mod tests {
         let seed = vec![ServiceState {
             name: "web".into(),
             state: "starting".into(),
-            trigger_label: "interval 100ms".into(),
+            trigger_label: "Every 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
             trigger_fields: Vec::new(),
             confined: true,
@@ -2683,7 +2683,7 @@ mod tests {
         let seed = vec![ServiceState {
             name: "web".into(),
             state: "stopped".into(),
-            trigger_label: "interval 100ms".into(),
+            trigger_label: "Every 100ms".into(),
             trigger_detail: "interval · every 100ms".into(),
             trigger_fields: Vec::new(),
             confined: true,
@@ -2716,7 +2716,7 @@ mod tests {
                 let web = &services[0];
                 assert_eq!(web.state, "armed", "the event folded onto the state");
                 assert_eq!(
-                    web.trigger_label, "interval 100ms",
+                    web.trigger_label, "Every 100ms",
                     "the seed metadata is intact"
                 );
                 assert_eq!(web.trigger_detail, "interval · every 100ms");
@@ -2854,7 +2854,7 @@ mod tests {
         let added = ServiceState {
             name: "worker".into(),
             state: "starting".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             trigger_fields: Vec::new(),
             confined: true,
@@ -2957,7 +2957,7 @@ mod tests {
         let full = ServiceState {
             name: "worker".into(),
             state: "starting".into(),
-            trigger_label: "fswatch".into(),
+            trigger_label: "Filesystem".into(),
             trigger_detail: "fswatch · paths src".into(),
             trigger_fields: Vec::new(),
             confined: true,
@@ -3028,7 +3028,7 @@ mod tests {
             name: "web".into(),
             // A changed `ServiceState` still carries a `state`, but the merge must ignore it.
             state: "starting".into(),
-            trigger_label: "interval 2h".into(),
+            trigger_label: "Every 2h".into(),
             trigger_detail: "interval · every 2h".into(),
             trigger_fields: vec![("every".into(), "2h".into())],
             confined: true,
@@ -3078,7 +3078,7 @@ mod tests {
             .find(|s| s.name == "web")
             .expect("web survives the merge");
         assert_eq!(web.group, "new", "the new group merged in");
-        assert_eq!(web.trigger_label, "interval 2h", "the new label merged in");
+        assert_eq!(web.trigger_label, "Every 2h", "the new label merged in");
         assert_eq!(web.trigger_detail, "interval · every 2h");
         assert_eq!(
             web.trigger_fields,
@@ -3106,7 +3106,7 @@ mod tests {
         let added = ServiceState {
             name: "lunchbox::develop".into(),
             state: "stopped".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             trigger_fields: Vec::new(),
             confined: true,
@@ -3177,7 +3177,7 @@ mod tests {
             inner.services.push(ServiceState {
                 name: "ghost".into(),
                 state: "idle".into(),
-                trigger_label: "interval 1h".into(),
+                trigger_label: "Every 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
                 trigger_fields: Vec::new(),
                 confined: false,
@@ -3434,7 +3434,7 @@ mod tests {
             .expect("the parked service keeps its card");
         assert_eq!(entry.state, "stopped", "…settled, not removed");
         assert_eq!(entry.icon, "🔹", "…with its seed metadata intact");
-        assert_eq!(entry.trigger_label, "daily");
+        assert_eq!(entry.trigger_label, "Daily");
         drop(inner);
         drop(fx);
     }
@@ -3877,7 +3877,7 @@ mod tests {
         let seed = vec![ServiceState {
             name: "slow-boot".into(),
             state: "starting".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             trigger_fields: Vec::new(),
             confined: false,
@@ -3965,7 +3965,7 @@ mod tests {
         let added = ServiceState {
             name: "web".into(),
             state: "starting".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             trigger_fields: Vec::new(),
             confined: false,
@@ -4151,7 +4151,7 @@ mod tests {
             .map(|name| ServiceState {
                 name: (*name).to_string(),
                 state: "armed".to_string(),
-                trigger_label: "daily".to_string(),
+                trigger_label: "Daily".to_string(),
                 trigger_detail: String::new(),
                 trigger_fields: Vec::new(),
                 confined: false,

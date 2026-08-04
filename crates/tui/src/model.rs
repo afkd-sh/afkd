@@ -523,8 +523,9 @@ impl CardModel {
     /// — arming — until `service_armed` lifts it to `idle`). The reconcile-`Added` path
     /// overrides the badge to `Stopped` for a service that is not auto-started.
     pub fn seed(name: impl Into<String>, trigger_label: impl Into<String>, confined: bool) -> Self {
-        // The info-view `trigger_detail` defaults to the bare list label (the kind, or
-        // `interval 30s`); the app overwrites it with the expanded string (ADR-0034).
+        // The info-view `trigger_detail` defaults to the list label (the app's described
+        // cadence, `Every 30s`); the app overwrites it with the expanded config-verbatim
+        // string (ADR-0034), whose vocabulary deliberately differs.
         let trigger_label = trigger_label.into();
         Self {
             name: name.into(),

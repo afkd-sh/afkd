@@ -184,22 +184,43 @@ const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 /// the built-in is wired uniformly through the registry — no special case).
 const INTERVAL_KIND: &str = "interval";
 
+/// [`INTERVAL_KIND`]'s display noun — the `Trigger` cell's name for a cadence-less
+/// interval (with an `every` the label reads `Every {every}`; see
+/// [`headless::trigger_label`](crate::headless)).
+const INTERVAL_DISPLAY_NAME: &str = "Interval";
+
 /// The built-in `daily` wall-clock trigger's kind (ADR-0016 §2). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const DAILY_KIND: &str = "daily";
+
+/// [`DAILY_KIND`]'s display noun — the stem the `Trigger` cell's `Daily at 02:00` /
+/// `Daily ×2` cadences are built on.
+const DAILY_DISPLAY_NAME: &str = "Daily";
 
 /// The built-in `hourly` wall-clock trigger's kind (ADR-0016 §2). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const HOURLY_KIND: &str = "hourly";
 
+/// [`HOURLY_KIND`]'s display noun — the stem of the `Trigger` cell's `Hourly at :15` /
+/// `Hourly ×2` cadences.
+const HOURLY_DISPLAY_NAME: &str = "Hourly";
+
 /// The built-in `monthly` wall-clock trigger's kind (ADR-0048). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`].
 const MONTHLY_KIND: &str = "monthly";
+
+/// [`MONTHLY_KIND`]'s display noun — the stem of the `Trigger` cell's `Monthly at 09:15`
+/// cadence, which is the widest label the vocabulary emits.
+const MONTHLY_DISPLAY_NAME: &str = "Monthly";
 
 /// The built-in `fswatch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
 /// vendor — registered next to [`INTERVAL_KIND`]. The watch *library* lives only in
 /// `afkd-system`; this name matches the engine-native `FsWatch` seam.
 const FSWATCH_KIND: &str = "fswatch";
+
+/// [`FSWATCH_KIND`]'s display noun. `fswatch` is a grammar token; the operator reads
+/// what the service watches, not the config word.
+const FSWATCH_DISPLAY_NAME: &str = "Filesystem";
 
 /// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that fires when an
 /// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
@@ -207,11 +228,18 @@ const FSWATCH_KIND: &str = "fswatch";
 /// (over `tiny_http`); this name is the engine-native `webhook`.
 const WEBHOOK_KIND: &str = "webhook";
 
+/// [`WEBHOOK_KIND`]'s display noun.
+const WEBHOOK_DISPLAY_NAME: &str = "Webhook";
+
 /// The built-in `none` trigger's kind: a service with **no native trigger source** that
 /// fires **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
 /// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
 /// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
 const NONE_KIND: &str = "none";
+
+/// [`NONE_KIND`]'s display noun. `none` spells the *absence* of a trigger source as a kind
+/// name; what the operator does with such a service is press `t`, so the cell says so.
+const NONE_DISPLAY_NAME: &str = "Manual";
 
 /// Load and validate the configuration rooted at `path` from the filesystem.
 ///

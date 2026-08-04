@@ -36,9 +36,17 @@ column, and the short Usage counters pair **two-up** (`Runs`/`Tokens`,
 `Kind` row, then the structured config keys. Both the headers and the fixed field
 labels pass this guard. It rejects an all-lowercase label; it is applied only to
 label sets that are Title-case by contract, never to the deliberately-lowercase
-key hints, config-state tags, or the **structured trigger sub-field labels** —
-those echo the config-key vocabulary verbatim (`board`, `pick_from`, …), the same
-lowercase-data exemption.
+key hints, config-state tags, or the **structured trigger sub-field values** —
+those echo the config vocabulary verbatim (`09:00`, `1m..3m`, a board name), the
+lowercase-data exemption. Their *labels* are not exempt: `trigger_rows` runs each
+config key through `infoview::pretty_key`, so they render `Board`, `Pick from`.
+
+The list's `Trigger` cell is likewise **not** data: it is a **described cadence**
+authored by afkd (`headless::trigger_label` — `Daily at 02:00`, `Every 10m`,
+`Manual`), so it is Title Case, outside ADR-0032's "true connector prose and data
+values remain lowercase" clause. The config words it replaces (`daily`,
+`github_pr_review`) were data; the phrase that names the schedule is a label. Only
+the facet inside it — the time or duration — stays verbatim from config.
 
 ## 2. Key-hint rendering
 

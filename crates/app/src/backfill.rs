@@ -429,7 +429,7 @@ mod tests {
         ServiceState {
             name: service.to_string(),
             state: "idle".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: String::new(),
             trigger_fields: Vec::new(),
             confined: false,

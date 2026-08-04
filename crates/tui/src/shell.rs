@@ -371,8 +371,17 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// which also clears the shorter `▶ Busy` composite and the bare labels. A `Constraint::Length`
 /// cell truncates without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
 const STATE_COL_WIDTH: u16 = 19;
-/// The `Trigger` column width.
-const TRIGGER_COL_WIDTH: u16 = 16;
+/// The `Trigger` column width. A **vocabulary-derived** reserve: it holds the widest described
+/// cadence the app's `headless::trigger_label` can emit — `Monthly at 09:15` (16) — which
+/// exactly saturates it, with the `"Trigger"` header (7) well under. The app builds that string
+/// with no knowledge of this width, and a config-sourced duration (`every 100ms..500ms`) can
+/// exceed any budget, so the [`Column::Trigger`] cell elides through `treeview::truncate_width`
+/// rather than clipping mid-token the way a bare `Constraint::Length` does. Two guards hold the
+/// reserve: [`trigger_cell_fits_its_column`] pins the saturation here, and the app-side
+/// `trigger_label_names_every_registered_kind` — which imports this const — pins that no label
+/// in the vocabulary exceeds it. So a future label one cell wider (a longer vendor noun) fails a
+/// test rather than eliding in silence.
+pub const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
 /// The running fire's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
 /// cell is now a bare `{age} ago`, not the old folded composite. The widest content
@@ -2470,7 +2479,15 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             ))),
             RowKind::Peek { status: Some(_) } => Cell::from(""),
         },
-        Column::Trigger => Cell::from(row.trigger.as_str()),
+        // The `Trigger` cell is the app's described cadence, built with no knowledge of this
+        // column's width — and a config-sourced duration (`every 100ms..500ms`) can outgrow any
+        // budget. Bound it where the width *is* known, through the tree's shared eliding
+        // truncation, so an over-long label ends in `…` instead of a `Constraint::Length` cut
+        // that says nothing (see [`TRIGGER_COL_WIDTH`]).
+        Column::Trigger => Cell::from(treeview::truncate_width(
+            row.trigger.as_str(),
+            TRIGGER_COL_WIDTH as usize,
+        )),
         // The `Liveness` cell is neutral in hue: the age reads plain, no per-cell tint or sigil
         // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
         // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
@@ -6571,6 +6588,90 @@ mod tests {
             "the {:?} header must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
             Column::Next.label(),
         );
+    }
+
+    #[test]
+    fn trigger_cell_fits_its_column() {
+        use unicode_width::UnicodeWidthStr;
+
+        // The `Trigger` cell is the app's described cadence, so unlike its three siblings the
+        // width is **vocabulary**-derived, not format-derived — and the vocabulary lives one
+        // crate up, where the label is computed (the DAG runs `afkd-app → afkd-tui`, so this
+        // guard cannot call it). The split: the app's own
+        // `trigger_label_names_every_registered_kind` imports TRIGGER_COL_WIDTH and proves no
+        // label in the vocabulary exceeds it; this side pins the reserve itself — that it is
+        // exactly saturated by the widest label that vocabulary emits, so no dead cells are
+        // held off the content-fit `Service` column and a future label one cell wider (a
+        // longer vendor noun, a five-character time) fails the app-side half rather than
+        // eliding in silence.
+        let widest = "Monthly at 09:15";
+        assert_eq!(
+            UnicodeWidthStr::width(widest) as u16,
+            TRIGGER_COL_WIDTH,
+            "the widest trigger label {widest:?} must saturate TRIGGER_COL_WIDTH exactly",
+        );
+        // The `Trigger` header must itself fit, or the title clips instead of the values.
+        assert!(
+            Column::Trigger.label().chars().count() as u16 <= TRIGGER_COL_WIDTH,
+            "the {:?} header must fit TRIGGER_COL_WIDTH ({TRIGGER_COL_WIDTH})",
+            Column::Trigger.label(),
+        );
+    }
+
+    #[test]
+    fn over_long_trigger_label_elides_in_its_column() {
+        use crate::model::{CardModel, DashboardModel};
+
+        // A cadence is echoed verbatim from config, so a jittered `every 100ms..500ms` builds
+        // an 18-cell label the app has no way to bound — it never learns the column's width.
+        // Painted through a bare `Constraint::Length` that clipped to `Every 100ms..50` and
+        // said nothing; it must now end in `…`, which does. Elision *inside* a token is fine
+        // — the marker is what the AC is about, not the cut point.
+        let now = Instant::now();
+        let m = DashboardModel::seed(
+            "jitter.conf",
+            now,
+            vec![
+                CardModel::seed("weather::keep_alive", "Every 100ms..500ms", false),
+                // Exactly at the budget: the boundary must render whole, with no `…`.
+                CardModel::seed("lunchbox::announcer", "Monthly at 09:15", false),
+            ],
+        );
+        // Wide enough that `Trigger` is visible (it is the first column shed, `SHED_ORDER`).
+        let (w, h) = (100u16, 12u16);
+        let term = render_list_buf_at(&m, now, w, h, false);
+        let buf = term.backend().buffer();
+        let x = header_x(buf, w, Column::Trigger.label()).expect("the Trigger header");
+
+        let cell_at = |needle: &str| -> String {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(needle))
+                .unwrap_or_else(|| panic!("the {needle} row renders"));
+            row_text(buf, y, w)
+                .chars()
+                .skip(x)
+                .take(TRIGGER_COL_WIDTH as usize)
+                .collect()
+        };
+
+        let over = cell_at("keep_alive");
+        assert_eq!(
+            over, "Every 100ms..50…",
+            "an over-long cadence elides with a trailing … inside its column",
+        );
+        assert!(
+            !row_text(
+                buf,
+                (0..h)
+                    .find(|&y| row_text(buf, y, w).contains("keep_alive"))
+                    .expect("the keep_alive row renders"),
+                w
+            )
+            .contains("500ms"),
+            "no unmarked remainder survives the elision",
+        );
+        // The saturating label is the boundary: 16 cells render whole, no ellipsis.
+        assert_eq!(cell_at("announcer"), "Monthly at 09:15");
     }
 
     #[test]

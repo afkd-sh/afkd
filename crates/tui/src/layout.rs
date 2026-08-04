@@ -1799,8 +1799,8 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("deploy_stage", "manual", false),
-                CardModel::seed("nightly_docs", "interval·1h", true),
+                CardModel::seed("deploy_stage", "Manual", false),
+                CardModel::seed("nightly_docs", "Every 1h", true),
             ],
         );
         // Stamp a real group so the seed renders as one `📜 afkd.conf` header over its two
@@ -2047,7 +2047,7 @@ mod tests {
         let solo = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("solo", "manual", false)],
+            vec![CardModel::seed("solo", "Manual", false)],
         );
         let v = view(&solo, solo.started);
         assert_eq!(v.header.status, HeaderStatus::Counts { alive: 1, total: 1 });
@@ -2343,9 +2343,9 @@ mod tests {
         // An unmarked service row reserves nothing for the reconcile marker, so the icon is
         // followed by a single space before the name.
         assert_eq!(sr[0].service, "├─ 🔹 deploy_stage");
-        assert_eq!(sr[0].trigger, "manual");
+        assert_eq!(sr[0].trigger, "Manual");
         assert_eq!(sr[1].service, "└─ 🔹 nightly_docs");
-        assert_eq!(sr[1].trigger, "interval·1h");
+        assert_eq!(sr[1].trigger, "Every 1h");
     }
 
     /// A three-service, two-group model (`s1`/`s2` in `web.conf`, `s3` in `workers.conf`),
@@ -2355,9 +2355,9 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("s1", "manual", false),
-                CardModel::seed("s3", "manual", false),
-                CardModel::seed("s2", "manual", false),
+                CardModel::seed("s1", "Manual", false),
+                CardModel::seed("s3", "Manual", false),
+                CardModel::seed("s2", "Manual", false),
             ],
         );
         m.cards[0].group = "web.conf".to_string();
@@ -2386,9 +2386,9 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("afkd::self_develop", "trello", false),
-                CardModel::seed("afkd::afkd_selfdev", "manual", false),
-                CardModel::seed("afkd::宽字符服务_夜间构建", "interval·6h", true),
+                CardModel::seed("afkd::self_develop", "Trello", false),
+                CardModel::seed("afkd::afkd_selfdev", "Manual", false),
+                CardModel::seed("afkd::宽字符服务_夜间构建", "Every 6h", true),
             ],
         );
         for card in &mut m.cards {
@@ -2457,13 +2457,13 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("nightly", "interval·1d", true),
+                CardModel::seed("nightly", "Every 1d", true),
                 CardModel::seed(
                     "a_very_long_bare_service_name_with_no_namespace_at_all",
-                    "manual",
+                    "Manual",
                     false,
                 ),
-                CardModel::seed("宽字符服务", "manual", false),
+                CardModel::seed("宽字符服务", "Manual", false),
             ],
         );
         park(&mut m); // empty group ⇒ top level (ADR-0072); the seed leaves it empty
@@ -2518,13 +2518,13 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("short", "manual", false),
+                CardModel::seed("short", "Manual", false),
                 CardModel::seed(
                     "a_very_long_service_name_that_would_blow_the_service_column_wide_open",
-                    "manual",
+                    "Manual",
                     false,
                 ),
-                CardModel::seed("宽字符宽字符宽字符服务", "manual", false),
+                CardModel::seed("宽字符宽字符宽字符服务", "Manual", false),
             ],
         );
         // One group of three; a folded group emits only its header (dropping the wide members).
@@ -3242,13 +3242,13 @@ mod tests {
             "afkd.conf",
             now,
             vec![
-                CardModel::seed("afkd::宽字符服务_夜间构建", "interval·6h", true),
+                CardModel::seed("afkd::宽字符服务_夜间构建", "Every 6h", true),
                 CardModel::seed(
                     "afkd::a_very_long_leaf_name_that_outruns_the_service_column",
-                    "fswatch",
+                    "Filesystem",
                     false,
                 ),
-                CardModel::seed("afkd::afkd_selfdev", "trello", false),
+                CardModel::seed("afkd::afkd_selfdev", "Trello", false),
             ],
         );
         for card in &mut m.cards {
@@ -3462,7 +3462,7 @@ mod tests {
         // (ADR-0066 amendment), so only the two real groups appear as headers.
         let mut m = grouped();
         m.cards[1].group = "selfdev".to_string(); // s3 → a custom group name
-        m.cards.push(CardModel::seed("loose", "manual", false)); // empty group ⇒ top level
+        m.cards.push(CardModel::seed("loose", "Manual", false)); // empty group ⇒ top level
                                                                  // Collapse web.conf so both headers read the collapsed chevron uniformly (renaming
                                                                  // s3's group to the fresh `selfdev` already leaves it collapsed by default) — this
                                                                  // test is about the icon, not the collapse state.
@@ -3496,7 +3496,7 @@ mod tests {
         // A wide-CJK name: the indent is a *prefix* width, so a name whose own cells are double
         // width must not perturb it.
         m.cards
-            .push(CardModel::seed("日本語ジョブ", "manual", false)); // top level
+            .push(CardModel::seed("日本語ジョブ", "Manual", false)); // top level
         park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         let v = view(&m, m.started);
         let top = v.rows.last().expect("a last row");
@@ -4400,7 +4400,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "interval 30m", false)],
+            vec![CardModel::seed("svc", "Every 30m", false)],
         );
         m.cards[0].badge = badge;
         m
@@ -5045,7 +5045,7 @@ mod tests {
     #[test]
     fn many_services_each_get_a_row() {
         let cards = (0..40)
-            .map(|i| CardModel::seed(format!("svc_{i}"), "manual", false))
+            .map(|i| CardModel::seed(format!("svc_{i}"), "Manual", false))
             .collect();
         let m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
         let v = view(&m, m.started);
@@ -5649,7 +5649,7 @@ mod tests {
                 Instant::now(),
                 vec![CardModel::seed(
                     "lunchbox::stäubchen-north",
-                    "every 5m",
+                    "Every 5m",
                     false,
                 )],
             );
@@ -5900,8 +5900,8 @@ mod tests {
         // The selected-service footer shows `[t] trigger` for ANY idle service (whatever
         // its trigger kind), gated only by the badge `can_fire()` (Idle) — matching the
         // `fire_selected` dispatch gate, which now forces a run of any idle service.
-        let a = CardModel::seed("deploy", "none", false);
-        let b = CardModel::seed("nightly", "interval·1h", false);
+        let a = CardModel::seed("deploy", "Manual", false);
+        let b = CardModel::seed("nightly", "Every 1h", false);
         let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![a, b]);
         // Arm both to Idle (the state `t` pairs with).
         m.apply(
@@ -5941,7 +5941,7 @@ mod tests {
         //
         // A fresh card driven by `events` to the target state, selected at row 0.
         fn state_footer(events: &[ServiceEvent]) -> String {
-            let card = CardModel::seed("deploy", "interval·1h", false);
+            let card = CardModel::seed("deploy", "Every 1h", false);
             let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![card]);
             for ev in events {
                 m.apply(ev.clone(), m.started);
@@ -6669,9 +6669,9 @@ mod tests {
             "afkd.conf",
             Instant::now(),
             vec![
-                CardModel::seed("deploy_stage", "manual", false),
-                CardModel::seed("nightly_docs", "interval·1h", true),
-                CardModel::seed("weekly_report", "interval·1w", true),
+                CardModel::seed("deploy_stage", "Manual", false),
+                CardModel::seed("nightly_docs", "Every 1h", true),
+                CardModel::seed("weekly_report", "Every 1w", true),
             ],
         );
         // deploy_stage busy (in-flight), nightly_docs idle, weekly_report settled.
@@ -6878,15 +6878,15 @@ mod tests {
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed("deploy_stage", "manual", false),
+                CardModel::seed("deploy_stage", "Manual", false),
                 CardModel::seed(
                     "a_very_long_nightly_documentation_rebuild_service",
-                    "interval·1h",
+                    "Every 1h",
                     true,
                 ),
-                CardModel::seed("宽字符备份服务", "manual", false),
-                CardModel::seed("wedged_worker", "manual", false),
-                CardModel::seed("poisoned_worker", "manual", false),
+                CardModel::seed("宽字符备份服务", "Manual", false),
+                CardModel::seed("wedged_worker", "Manual", false),
+                CardModel::seed("poisoned_worker", "Manual", false),
             ],
         );
         for (i, group) in [
@@ -7209,7 +7209,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)], // empty group ⇒ top-level row
+            vec![CardModel::seed("svc", "Manual", false)], // empty group ⇒ top-level row
         );
         m.apply_trace(
             "svc",
@@ -7255,7 +7255,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
+            vec![CardModel::seed("svc", "Manual", false)],
         );
         m.apply_trace(
             "svc",
@@ -7609,7 +7609,7 @@ mod tests {
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)], // top-level (no group)
+            vec![CardModel::seed("svc", "Manual", false)], // top-level (no group)
         );
         let at = StampTime {
             year: 2026,
@@ -7840,7 +7840,7 @@ mod tests {
             now,
             // Empty group ⇒ top-level (bare, un-namespaced), so the list row carries no tree connector
             // — only the top-level indent, which is the single permitted difference below.
-            vec![CardModel::seed("宽字符服务_afkd_selfdev", "trello", false)],
+            vec![CardModel::seed("宽字符服务_afkd_selfdev", "Trello", false)],
         );
         let card = &mut m.cards[0];
         card.badge = Badge::Busy;

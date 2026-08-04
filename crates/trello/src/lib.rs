@@ -50,3 +50,23 @@ pub use trigger::{TrelloCardUnits, TrelloTrigger};
 /// The trigger-kind token this provider serves (ADR-0006 §3). The config root
 /// stores only an opaque `kind` string; this literal lives in the vendor crate.
 pub const TRIGGER_KIND: &str = "trello";
+
+/// The dashboard's display noun for [`TRIGGER_KIND`] — the `Trigger` cell's described
+/// cadence (`afkd_app`'s `trigger_label`), Title-Cased per ADR-0032. It lives beside the
+/// kind so a vendor rename carries its display name with it and a new vendor arrives
+/// already named; the wiring crate imports it, never a literal.
+pub const TRIGGER_DISPLAY_NAME: &str = "Trello";
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    /// The kind token is the config-facing wire word (ADR-0006 §3): a service's
+    /// `trigger <kind>` line spells it, so it is pinned to its literal — and its display
+    /// noun beside it, since that one crosses to the dashboard's `Trigger` column.
+    #[test]
+    fn the_kind_token_and_its_display_noun_are_stable() {
+        assert_eq!(TRIGGER_KIND, "trello");
+        assert_eq!(TRIGGER_DISPLAY_NAME, "Trello");
+    }
+}

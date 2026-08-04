@@ -625,7 +625,8 @@ pub struct ServiceState {
     pub name: String,
     /// The service's current state as an opaque label.
     pub state: String,
-    /// The trigger label shown on the card (e.g. `"interval 100ms"`).
+    /// The trigger label shown on the card — the app's described cadence, not the config
+    /// word (e.g. `"Every 100ms"`, `"Daily at 02:00"`).
     #[serde(default)]
     pub trigger_label: String,
     /// The expanded trigger string for the info view (e.g. `"interval · every 100ms"`).
@@ -1456,7 +1457,7 @@ mod tests {
                 ServiceState {
                     name: "web".into(),
                     state: "armed".into(),
-                    trigger_label: "interval 30s".into(),
+                    trigger_label: "Every 30s".into(),
                     trigger_detail: "interval · every 30s".into(),
                     // A non-empty structured trigger survives the round-trip intact.
                     trigger_fields: vec![("every".into(), "30s".into())],
@@ -1478,7 +1479,7 @@ mod tests {
                 ServiceState {
                     name: "worker".into(),
                     state: "busy".into(),
-                    trigger_label: "fswatch".into(),
+                    trigger_label: "Filesystem".into(),
                     trigger_detail: "fswatch · paths src".into(),
                     trigger_fields: Vec::new(),
                     confined: false,
@@ -1525,7 +1526,7 @@ mod tests {
             added: vec![ServiceState {
                 name: "web".into(),
                 state: "starting".into(),
-                trigger_label: "interval 1h".into(),
+                trigger_label: "Every 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
                 trigger_fields: Vec::new(),
                 confined: true,
@@ -1546,7 +1547,7 @@ mod tests {
             changed: vec![ServiceState {
                 name: "api".into(),
                 state: "armed".into(),
-                trigger_label: "interval 2h".into(),
+                trigger_label: "Every 2h".into(),
                 trigger_detail: "interval · every 2h".into(),
                 trigger_fields: Vec::new(),
                 confined: false,
@@ -1611,7 +1612,7 @@ mod tests {
             services: vec![ServiceState {
                 name: "web".into(),
                 state: "busy".into(),
-                trigger_label: "interval 30s".into(),
+                trigger_label: "Every 30s".into(),
                 trigger_detail: "interval · every 30s".into(),
                 trigger_fields: vec![("every".into(), "30s".into())],
                 confined: true,
@@ -1635,7 +1636,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"interval 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1679,7 +1680,7 @@ mod tests {
             services: vec![ServiceState {
                 name: "web".into(),
                 state: "armed".into(),
-                trigger_label: "interval 1h".into(),
+                trigger_label: "Every 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
                 trigger_fields: Vec::new(),
                 confined: false,
@@ -1718,7 +1719,7 @@ mod tests {
             services: vec![ServiceState {
                 name: "web".into(),
                 state: "armed".into(),
-                trigger_label: "interval 1h".into(),
+                trigger_label: "Every 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
                 trigger_fields: Vec::new(),
                 confined: false,
@@ -1763,7 +1764,7 @@ mod tests {
             services: vec![ServiceState {
                 name: "noodles_dev".into(),
                 state: "stopping".into(),
-                trigger_label: "interval 1h".into(),
+                trigger_label: "Every 1h".into(),
                 trigger_detail: "interval · every 1h".into(),
                 trigger_fields: Vec::new(),
                 confined: false,

@@ -1134,7 +1134,7 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     // per-service fields the afkd-tui model needs — trigger label + expanded detail —
     // computed from the config app-side, not just the host relaying a name.
     assert!(
-        snapshot.contains(r#""trigger_label":"interval 100ms""#),
+        snapshot.contains(r#""trigger_label":"Every 100ms""#),
         "the snapshot carries the trigger label from config: {snapshot}"
     );
     assert!(

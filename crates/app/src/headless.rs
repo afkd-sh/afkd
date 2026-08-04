@@ -50,8 +50,10 @@ use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
     build_first, build_reload, outcome_of, sandbox_registry, status_file_path, uses_in_sandbox,
-    DaemonLog, FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_KIND, FSWATCH_KIND,
-    HOURLY_KIND, INTERVAL_KIND, MONTHLY_KIND,
+    DaemonLog, FirstBuild, InstanceLock, LogFormat, Outcome, ReloadBuild, DAILY_DISPLAY_NAME,
+    DAILY_KIND, FSWATCH_DISPLAY_NAME, FSWATCH_KIND, HOURLY_DISPLAY_NAME, HOURLY_KIND,
+    INTERVAL_DISPLAY_NAME, INTERVAL_KIND, MONTHLY_DISPLAY_NAME, MONTHLY_KIND, NONE_DISPLAY_NAME,
+    NONE_KIND, WEBHOOK_DISPLAY_NAME, WEBHOOK_KIND,
 };
 
 /// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
@@ -810,21 +812,103 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str) {
     )
 }
 
-/// The `afkd top` attach seed's compact trigger label (ADR-0060 §3): the trigger
-/// kind, with the interval cadence appended when present, seeded from config — never
-/// probed. The cadence is the raw `every` scalar echoed exactly as written (`30s`,
-/// `1h`), matching [`trigger_detail`]; when `every` is absent the label degrades to
-/// the bare kind (`"interval"`).
+/// The Title-Cased display noun for a registered trigger `kind`, or `None` for a kind with
+/// no name of its own. Vendor names arrive by imported const — the same rule [`is_poller`]
+/// follows for the kinds themselves — so a vendor rename, or a new vendor, carries its own
+/// name through automatically rather than needing a table here to be edited in step.
+fn trigger_display_name(kind: &str) -> Option<&'static str> {
+    if kind == INTERVAL_KIND {
+        Some(INTERVAL_DISPLAY_NAME)
+    } else if kind == DAILY_KIND {
+        Some(DAILY_DISPLAY_NAME)
+    } else if kind == HOURLY_KIND {
+        Some(HOURLY_DISPLAY_NAME)
+    } else if kind == MONTHLY_KIND {
+        Some(MONTHLY_DISPLAY_NAME)
+    } else if kind == FSWATCH_KIND {
+        Some(FSWATCH_DISPLAY_NAME)
+    } else if kind == WEBHOOK_KIND {
+        Some(WEBHOOK_DISPLAY_NAME)
+    } else if kind == NONE_KIND {
+        Some(NONE_DISPLAY_NAME)
+    } else if kind == afkd_trello::TRIGGER_KIND {
+        Some(afkd_trello::TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_gitea::ISSUE_TRIGGER_KIND {
+        Some(afkd_gitea::ISSUE_TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_gitea::PR_REVIEW_TRIGGER_KIND {
+        Some(afkd_gitea::PR_REVIEW_TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_gitlab::ISSUE_TRIGGER_KIND {
+        Some(afkd_gitlab::ISSUE_TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_gitlab::MR_REVIEW_TRIGGER_KIND {
+        Some(afkd_gitlab::MR_REVIEW_TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_github::ISSUE_TRIGGER_KIND {
+        Some(afkd_github::ISSUE_TRIGGER_DISPLAY_NAME)
+    } else if kind == afkd_github::PR_REVIEW_TRIGGER_KIND {
+        Some(afkd_github::PR_REVIEW_TRIGGER_DISPLAY_NAME)
+    } else {
+        None
+    }
+}
+
+/// `s` with its first character upper-cased — [`infoview::pretty_key`]'s leading-capital
+/// rule, deliberately **without** its `_`→space substitution. This is the fallback for a
+/// kind [`trigger_display_name`] has no name for, and the missing `_` is the point: an
+/// unnamed kind reads visibly wrong (`Github_pr_review`) rather than plausibly right.
+///
+/// [`infoview::pretty_key`]: https://docs.rs/afkd-tui
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The `afkd top` list's **described cadence** (ADR-0060 §3): the trigger kind's
+/// Title-Cased display noun ([`trigger_display_name`]) plus, where the kind has one, the
+/// single facet that identifies its schedule — `Every 10m`, `Daily at 02:00`,
+/// `Monthly at 09:15`, bare `Trello`. Seeded from config, never probed.
+///
+/// Times and durations are echoed **exactly as written** (`02:00`, `:15`, `1m..3m`), the
+/// same verbatim rule [`trigger_detail`] follows (ADR-0034), so the list cell and the info
+/// view can never disagree about a cadence. A scheduler with two or more `at` entries
+/// compresses to `{Name} ×{n}` — the count of non-empty [`trigger_fields`] `at` entries —
+/// and one with none degrades to the bare noun; the dropped facets (`days`, `between`,
+/// `day`, `timezone`) lie one-per-row in the info view, which is where the full config
+/// belongs. Pollers stay bare: `poll_interval` is how often afkd *checks* an upstream, not
+/// a promised firing time.
+///
+/// This vocabulary diverges from [`trigger_detail`]'s on purpose — the info view's `Kind`
+/// row still reads the config word `daily`. The detail page is where the operator reads the
+/// *configuration*; this cell is where they read the *cadence*.
 fn trigger_label(service: &Service) -> String {
     let kind = &service.trigger.kind;
+    let settings = &service.trigger.settings;
+    let Some(name) = trigger_display_name(kind) else {
+        return capitalize_first(kind);
+    };
     if kind == INTERVAL_KIND {
-        if let Some(every) = service.trigger.settings.opt_scalar("every") {
+        if let Some(every) = settings.opt_scalar("every") {
             if !every.is_empty() {
-                return format!("interval {every}");
+                return format!("Every {every}");
             }
         }
+    } else if kind == DAILY_KIND || kind == HOURLY_KIND || kind == MONTHLY_KIND {
+        // Read the same datum `trigger_fields` reads, so the cell and the info view's `at`
+        // row can never count a different schedule; an empty entry is treated as absent, so
+        // a `daily { at "" }` reads `Daily`, never `Daily at `.
+        let at: Vec<String> = settings
+            .list("at")
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .collect();
+        match at.as_slice() {
+            [] => {}
+            [one] => return format!("{name} at {one}"),
+            many => return format!("{name} ×{}", many.len()),
+        }
     }
-    kind.clone()
+    name.to_string()
 }
 
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
@@ -1326,18 +1410,19 @@ mod tests {
     }
 
     #[test]
-    fn none_trigger_renders_as_the_bare_kind() {
-        // A `none` trigger has no settings, so both the compact label and the expanded
-        // info-view detail render as the bare `"none"` (no settings row) — the braced and
-        // braceless config forms are identical here (regression lock; `none` is outside
+    fn none_trigger_reads_manual_in_the_list_and_bare_in_the_detail() {
+        // A `none` trigger has no settings, so the expanded info-view detail renders as the
+        // bare config word `"none"` (no settings row) while the list's described cadence
+        // names what the operator actually does with it — `Manual`, the `t` key. The braced
+        // and braceless config forms are identical here (regression lock; `none` is outside
         // the expansion set).
         assert_eq!(detail_of(r#"none { }"#), "none");
-        assert_eq!(label_of(r#"none { }"#), "none");
+        assert_eq!(label_of(r#"none { }"#), "Manual");
         // Braceless form loads and renders the same.
         let config = load_src(r#"service s { trigger none run { run_cmd "true" } }"#);
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         assert_eq!(trigger_detail(svc), "none");
-        assert_eq!(trigger_label(svc), "none");
+        assert_eq!(trigger_label(svc), "Manual");
     }
 
     #[test]
@@ -1405,7 +1490,7 @@ mod tests {
         let base = ServiceState {
             name: "s".into(),
             state: "armed".into(),
-            trigger_label: "interval 1h".into(),
+            trigger_label: "Every 1h".into(),
             trigger_detail: "interval · every 1h".into(),
             trigger_fields: Vec::new(),
             confined: false,
@@ -1452,20 +1537,183 @@ mod tests {
     #[test]
     fn trigger_label_echoes_written_interval_unit() {
         // The cadence is the raw `every` scalar, not a seconds-normalised reformat: an
-        // `every 1h` reads `interval 1h`, never `interval 3600s`.
-        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
-        assert_eq!(label_of(r#"interval { every "2m" }"#), "interval 2m");
-        assert_eq!(label_of(r#"interval { every "30s" }"#), "interval 30s");
-        // No `every` set ⇒ bare kind (the config carries no scalar to echo).
-        assert_eq!(label_of(r#"interval { }"#), "interval");
+        // `every 1h` reads `Every 1h`, never `Every 3600s`.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "Every 1h");
+        assert_eq!(label_of(r#"interval { every "2m" }"#), "Every 2m");
+        assert_eq!(label_of(r#"interval { every "30s" }"#), "Every 30s");
+        // A jittered range echoes whole, `..` included.
+        assert_eq!(label_of(r#"interval { every "1m..3m" }"#), "Every 1m..3m");
+        // No `every` set ⇒ the bare display noun (the config carries no scalar to echo).
+        assert_eq!(label_of(r#"interval { }"#), "Interval");
     }
 
     #[test]
     fn trigger_label_and_detail_agree_on_interval_cadence() {
         // Both renderers read the same raw `every` scalar (ADR-0034 verbatim echo), so the
-        // compact row label and the expanded info-view detail name the same cadence.
-        assert_eq!(label_of(r#"interval { every "1h" }"#), "interval 1h");
+        // compact row label and the expanded info-view detail name the same cadence even
+        // though their vocabularies diverge — `Every 1h` beside the config-verbatim
+        // `every 1h`.
+        assert_eq!(label_of(r#"interval { every "1h" }"#), "Every 1h");
         assert!(detail_of(r#"interval { every "1h" }"#).contains("every 1h"));
+    }
+
+    /// The bare display noun for `kind`: a facet-free `none` template with its kind
+    /// overwritten, so every registered kind lands on its no-facet arm without having to
+    /// satisfy each vendor's settings validator. The template body carries no `every` and
+    /// no `at` deliberately — an `interval { every "1h" }` template would feed `Every 1h`
+    /// back for the `interval` row and quietly stop testing the noun.
+    fn noun_of_kind(kind: &str) -> String {
+        let mut config =
+            load_src(r#"service s { work_dir "/repo"; trigger none { } run { run_cmd "true" } }"#);
+        let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
+        svc.trigger.kind = kind.to_string();
+        trigger_label(svc)
+    }
+
+    #[test]
+    fn trigger_label_names_every_registered_kind() {
+        use crate::factories::ProviderRegistry;
+        use unicode_width::UnicodeWidthStr;
+
+        // Every registered trigger kind carries a display noun of its own: a kind added to
+        // the registry without one falls through to `capitalize_first` and would leave a row
+        // reading `Github_pr_review` in the dashboard's `Trigger` column.
+        let table: &[(&str, &str)] = &[
+            (INTERVAL_KIND, "Interval"),
+            (DAILY_KIND, "Daily"),
+            (HOURLY_KIND, "Hourly"),
+            (MONTHLY_KIND, "Monthly"),
+            (FSWATCH_KIND, "Filesystem"),
+            (WEBHOOK_KIND, "Webhook"),
+            (NONE_KIND, "Manual"),
+            (afkd_trello::TRIGGER_KIND, afkd_trello::TRIGGER_DISPLAY_NAME),
+            (
+                afkd_gitea::ISSUE_TRIGGER_KIND,
+                afkd_gitea::ISSUE_TRIGGER_DISPLAY_NAME,
+            ),
+            (
+                afkd_gitea::PR_REVIEW_TRIGGER_KIND,
+                afkd_gitea::PR_REVIEW_TRIGGER_DISPLAY_NAME,
+            ),
+            (
+                afkd_gitlab::ISSUE_TRIGGER_KIND,
+                afkd_gitlab::ISSUE_TRIGGER_DISPLAY_NAME,
+            ),
+            (
+                afkd_gitlab::MR_REVIEW_TRIGGER_KIND,
+                afkd_gitlab::MR_REVIEW_TRIGGER_DISPLAY_NAME,
+            ),
+            (
+                afkd_github::ISSUE_TRIGGER_KIND,
+                afkd_github::ISSUE_TRIGGER_DISPLAY_NAME,
+            ),
+            (
+                afkd_github::PR_REVIEW_TRIGGER_KIND,
+                afkd_github::PR_REVIEW_TRIGGER_DISPLAY_NAME,
+            ),
+        ];
+
+        // Registry ⊆ table, table ⊆ registry — the same both-directions shape
+        // `docs_triggers_section_covers_every_registered_kind` uses on the reference doc.
+        let kinds = ProviderRegistry::builtin().trigger_kinds();
+        for kind in &kinds {
+            assert!(
+                table.iter().any(|(k, _)| k == kind),
+                "trigger kind `{kind}` has no display noun; the list's Trigger cell would \
+                 render its raw config word",
+            );
+        }
+        for (kind, _) in table {
+            assert!(
+                kinds.contains(kind),
+                "the label table names `{kind}`, which the registry does not know",
+            );
+        }
+
+        // ...and each kind actually renders its noun, through the real label function.
+        let mut widest = 0usize;
+        for (kind, want) in table {
+            assert_eq!(&noun_of_kind(kind), want, "the display noun for `{kind}`");
+            widest = widest.max(UnicodeWidthStr::width(*want));
+        }
+
+        // The app builds the label with no knowledge of the column, so this is where "every
+        // emitted label fits" is proved: the bare nouns above *and* every faceted shape the
+        // vocabulary can build from real config. `Monthly at 09:15` is the widest of them and
+        // saturates the reserve exactly — a future label one cell wider fails here rather
+        // than eliding in the dashboard.
+        let faceted = [
+            label_of(r#"interval { every "10m" }"#),
+            label_of(r#"interval { every "1m..3m" }"#),
+            label_of(r#"daily { at "02:00" }"#),
+            label_of(r#"daily { at "09:00" "17:00" }"#),
+            label_of(r#"hourly { at ":15" }"#),
+            label_of(r#"hourly { at ":00" ":30" }"#),
+            label_of(r#"monthly { day "first-mon"; at "09:15" }"#),
+            label_of(r#"monthly { day "first-mon"; at "09:15" "17:15" }"#),
+        ];
+        for label in &faceted {
+            widest = widest.max(UnicodeWidthStr::width(label.as_str()));
+        }
+        assert_eq!(
+            widest as u16,
+            afkd_tui::shell::TRIGGER_COL_WIDTH,
+            "the widest trigger label ({faceted:?}) must saturate TRIGGER_COL_WIDTH exactly",
+        );
+    }
+
+    #[test]
+    fn trigger_label_describes_each_schedule() {
+        // The whole point of the column: two schedulers of the same kind that differ only in
+        // their firing time must read differently, so an operator does not have to open the
+        // info view to learn when anything runs.
+        assert_eq!(label_of(r#"daily { at "02:00" }"#), "Daily at 02:00");
+        assert_eq!(label_of(r#"daily { at "01:00" }"#), "Daily at 01:00");
+        assert_eq!(
+            label_of(r#"monthly { day "first-mon"; at "09:15" }"#),
+            "Monthly at 09:15"
+        );
+        assert_eq!(
+            label_of(r#"monthly { day "first-mon"; at "17:15" }"#),
+            "Monthly at 17:15"
+        );
+        assert_eq!(label_of(r#"hourly { at ":15" }"#), "Hourly at :15");
+        // Times echo exactly as written (ADR-0034) — `:15`, not `00:15`, and no timezone or
+        // `days` facet folded in; those stay one row down in the info view.
+        assert_eq!(
+            label_of(r#"daily { at "02:00"; days "mon" "tue"; timezone "Europe/Amsterdam" }"#),
+            "Daily at 02:00"
+        );
+
+        // Two or more `at` entries compress to the count — the same datum `trigger_fields`
+        // reads, so the cell and the info view's `at` row can never count a different
+        // schedule.
+        assert_eq!(label_of(r#"daily { at "09:00" "17:00" }"#), "Daily ×2");
+        assert_eq!(label_of(r#"hourly { at ":00" ":30" }"#), "Hourly ×2");
+        assert_eq!(
+            label_of(r#"monthly { day "first-mon"; at "09:15" "13:15" "17:15" }"#),
+            "Monthly ×3"
+        );
+
+        // No `at` ⇒ the bare Title-Cased noun. `monthly`'s `day` is a dropped facet, so a
+        // `day`-only schedule still reads bare rather than folding the wrong field in.
+        assert_eq!(label_of(r#"daily { }"#), "Daily");
+        assert_eq!(label_of(r#"hourly { }"#), "Hourly");
+        assert_eq!(label_of(r#"monthly { day "first-mon" }"#), "Monthly");
+        // An empty `at` is absent, not a facet: never `Daily at `.
+        assert_eq!(label_of(r#"daily { at "" }"#), "Daily");
+    }
+
+    #[test]
+    fn an_unregistered_trigger_kind_reads_visibly_wrong() {
+        // A kind with no display noun of its own falls back to `capitalize_first` — the
+        // `pretty_key` shape *without* its `_`→space substitution, deliberately, so a
+        // missing label reads wrong rather than plausibly right. The registry-completeness
+        // half of `trigger_label_names_every_registered_kind` is the real backstop; this
+        // pins what an escape looks like.
+        assert_eq!(noun_of_kind("github_pr_reviews"), "Github_pr_reviews");
+        assert_eq!(noun_of_kind("ålder"), "Ålder");
+        assert_eq!(noun_of_kind(""), "");
     }
 
     #[test]
@@ -2180,7 +2428,7 @@ mod tests {
         assert_eq!(seed.name, name);
         assert_eq!(seed.icon, "🛠️");
         assert_eq!(seed.group, "lun::vendor");
-        assert_eq!(seed.trigger_label, "interval 1m..3m");
+        assert_eq!(seed.trigger_label, "Every 1m..3m");
     }
 
     #[test]

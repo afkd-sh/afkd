@@ -501,7 +501,7 @@ fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
     ServiceState {
         name: service.to_string(),
         state: "idle".into(),
-        trigger_label: "interval 1h".into(),
+        trigger_label: "Every 1h".into(),
         trigger_detail: String::new(),
         trigger_fields: Vec::new(),
         confined: false,
@@ -1148,25 +1148,25 @@ pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
             STOPPED_ORPHAN,
             "gamla",
             "🗄️",
-            "interval 1h..2h",
+            "Every 1h..2h",
             "stopped",
             true,
         ),
         // Its prefix-sharing sibling, still configured — it must survive the drop.
-        entry("older::chore_backup", "gamla", "🔹", "daily", "idle", false),
+        entry("older::chore_backup", "gamla", "🔹", "Daily", "idle", false),
         // A nested member, wide unicode leaf: `gamla`'s count has to roll it up.
         entry(
             "gamla::djup::清理",
             "gamla::djup",
             "🧹",
-            "fswatch",
+            "Filesystem",
             "idle",
             false,
         ),
         // A different group that has `gamla` as a *name prefix*, holding the orphan's leaf.
-        entry("gamlaste::rutin", "gamlaste", "📦", "manual", "idle", false),
+        entry("gamlaste::rutin", "gamlaste", "📦", "Manual", "idle", false),
         // A bare, un-namespaced service: a root peer row under no header.
-        entry("solo", "", "", "interval 5m", "idle", false),
+        entry("solo", "", "", "Every 5m", "idle", false),
     ]
 }
 

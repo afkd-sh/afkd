@@ -51,15 +51,28 @@ pub const ISSUE_TRIGGER_KIND: &str = "gitea";
 /// [`ISSUE_TRIGGER_KIND`] so a service fires on exactly one of the two loops.
 pub const PR_REVIEW_TRIGGER_KIND: &str = "gitea_pr_review";
 
+/// The dashboard's display noun for [`ISSUE_TRIGGER_KIND`] — the `Trigger` cell's
+/// described cadence (`afkd_app`'s `trigger_label`), Title-Cased per ADR-0032 (leading
+/// capital only; `issues` is a word, not an acronym). It lives beside the kind so a vendor
+/// rename carries its display name with it; the wiring crate imports it, never a literal.
+pub const ISSUE_TRIGGER_DISPLAY_NAME: &str = "Gitea issues";
+
+/// The dashboard's display noun for [`PR_REVIEW_TRIGGER_KIND`], the twin of
+/// [`ISSUE_TRIGGER_DISPLAY_NAME`]. `PRs` keeps its acronym shape.
+pub const PR_REVIEW_TRIGGER_DISPLAY_NAME: &str = "Gitea PRs";
+
 #[cfg(test)]
 mod kind_tests {
     use super::*;
 
     /// The two tokens are the config-facing wire words (ADR-0006 §3): a service's
-    /// `trigger <kind>` line spells one of them, so each is pinned to its literal.
+    /// `trigger <kind>` line spells one of them, so each is pinned to its literal — and
+    /// its display noun beside it, since those cross to the dashboard's `Trigger` column.
     #[test]
     fn the_two_kind_tokens_are_distinct_and_stable() {
         assert_eq!(ISSUE_TRIGGER_KIND, "gitea");
         assert_eq!(PR_REVIEW_TRIGGER_KIND, "gitea_pr_review");
+        assert_eq!(ISSUE_TRIGGER_DISPLAY_NAME, "Gitea issues");
+        assert_eq!(PR_REVIEW_TRIGGER_DISPLAY_NAME, "Gitea PRs");
     }
 }
