@@ -13,7 +13,7 @@ use crate::grammar::{
     DuplicateBlock, MissingBlock, RawConst, RawForEach, RawMap, RawService, UnknownProperty,
 };
 use crate::model::{
-    Agent, BindSetting, KeysSetting, RunsDirSetting, Sandbox, TopSetting, Workflow,
+    Agent, BindSetting, KeysSetting, Queue, RunsDirSetting, Sandbox, TopSetting, Workflow,
 };
 
 /// A definition (or directive) paired with the source file it was spliced in from.
@@ -52,6 +52,9 @@ pub(crate) struct RawConfig {
     /// [`crate::validate`] to name-check and for service references to resolve
     /// against.
     pub sandboxes: Vec<Sandbox>,
+    /// Named mutual-exclusion lanes, in encounter order, for [`crate::validate`] to
+    /// name-check and for a service's `queue NAME` reference to resolve against.
+    pub queues: Vec<Queue>,
     /// Unrecognized block properties recorded across every file, in encounter
     /// order, for [`crate::validate`] to reject.
     pub unknown_props: Vec<UnknownProperty>,

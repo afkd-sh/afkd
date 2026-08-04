@@ -75,7 +75,7 @@ pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
     variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
-    LifecycleTarget, Prompt, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
+    LifecycleTarget, Prompt, Queue, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
 };
 pub use namespace::name_segment;
 pub use report::{Finding, LoadOutcome};

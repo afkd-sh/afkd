@@ -29,6 +29,11 @@ pub struct Config {
     /// step points at by name (ADR-0008 §3 / ADR-0015 §2). The policy body is a
     /// vendor-blind [`SettingsTree`] the core never interprets.
     pub sandboxes: Vec<Sandbox>,
+    /// Named cross-service mutual-exclusion lanes, declared by a bodyless top-level
+    /// `queue NAME` and joined by a service's `queue NAME` property. The declaration
+    /// carries no property — it exists so an undefined reference faults at load and so
+    /// the name resolves through namespaces (ADR-0072/0073).
+    pub queues: Vec<Queue>,
     /// The process-global root under which every service's run tree lives,
     /// declared by the top-level `runs_dir <path>` directive; `None` (the
     /// default) when omitted, in which case the app anchors runs on the afkd
@@ -695,6 +700,21 @@ pub struct Service {
     /// it at the **service level only**, as strict sugar over `in_sandbox` (see the
     /// ADR-0015 amendment note).
     pub sandbox: Option<String>,
+    /// The cross-service mutual-exclusion lane declared by `queue NAME`, or `None`
+    /// when the service names none. A `Some(name)` serializes **everything** the
+    /// service does — `init`, every fire of `run`, and `cleanup` — against every other
+    /// service on the same lane: parallelism is 1 and a body that comes due while the
+    /// lane is held waits its turn (FIFO). The name resolves against a top-level
+    /// `queue NAME`; an unknown name is a load-time
+    /// [`ConfigError::UnknownQueue`](crate::ConfigError).
+    ///
+    /// Stored **resolved**: `validate` keeps the canonical qualified name the namespace
+    /// walk computed (ADR-0072/0073), so a bare cross-namespace reference and its
+    /// qualified spelling are the same string here — and therefore the same lane at run
+    /// time, where the app keys its slot registry on this literal. (`sandbox` above
+    /// stores the reference as written and resolves it again at run time; the queue
+    /// deliberately does not copy that.)
+    pub queue: Option<String>,
     /// The body run **once at service start**, before the trigger arms and before
     /// any fire is possible (ADR-0012 §2/§5). Empty by default — a service with no
     /// `init` is exactly today's service. Reuses the [`Step`] grammar verbatim (no
@@ -787,6 +807,48 @@ pub struct Sandbox {
     /// pass reads so a `@CONST` in the policy can be told from a `const` declared later
     /// in merged order (ADR-0051). `0` at parse, stamped at splice, and zeroed again by
     /// `StripSpans` so it never affects config equality.
+    #[strip_spans(span)]
+    pub order: usize,
+}
+
+/// A named cross-service **mutual-exclusion lane** — the fifth top-level definition
+/// kind, and the only **bodyless** one.
+///
+/// A queue is a name and nothing else: its parallelism is always 1, so everything a
+/// joined service does (`init`, every fire of `run`, `cleanup`) holds the lane for its
+/// whole extent and no two services on one queue ever overlap. A body that comes due
+/// while the lane is held waits its turn (FIFO). There is no property to carry — a
+/// `queue NAME { }` whose body is always empty would be noise — so the declaration is
+/// written `queue NAME` on its own line and a block is a
+/// [`ConfigError::QueueWithBlock`](crate::ConfigError).
+///
+/// The declaration exists so an undefined reference is a load-time fault: a bare
+/// `queue "heavey"` with no declaration would silently buy that service a private lane
+/// of one, and the exclusion — the whole point of the feature — would quietly stop
+/// working. Naming it also puts it through namespace resolution (ADR-0072/0073), so two
+/// `include`d fragments that both say `heavy` do not fuse into one lane.
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+pub struct Queue {
+    /// The queue's unique top-level name (e.g. `heavy`), referenced by a service's
+    /// `queue NAME` property.
+    #[strip_spans(keep)]
+    pub name: String,
+    /// ADR-0072 §1: the namespace split off a bare `ns::name`; empty for a bare or
+    /// quoted name. Recorded, not yet resolved.
+    // Kept, not a span: a pure function of the kept `name` — identity, like it (ADR-0072 §1).
+    #[strip_spans(keep)]
+    pub namespace: String,
+    /// Source line of the declaration (for diagnostics).
+    #[strip_spans(span)]
+    pub line: usize,
+    /// The **actual source file** the queue was declared in, resolved through
+    /// `include`s (stamped in [`crate::resolve`], like a [`Sandbox`]'s). An empty
+    /// placeholder at parse time, filled at splice.
+    // A span too: the same lane spliced through a different `include` is the same lane.
+    #[strip_spans(span)]
+    pub file: PathBuf,
+    /// The queue's **merged order** — a load-time span (mirroring `file`), stamped at
+    /// splice and zeroed again by `StripSpans` so it never affects config equality.
     #[strip_spans(span)]
     pub order: usize,
 }

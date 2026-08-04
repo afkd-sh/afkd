@@ -450,7 +450,7 @@ type Binding<'a> = HashMap<&'a str, &'a str>;
 
 /// Substitute the loop variables through one cloned body definition, rewriting its
 /// **name** (its identity, §8) and every stringly-typed leaf. The body reader admits
-/// only the four definition kinds, so the other [`Item`] arms are unreachable.
+/// only the five definition kinds, so the other [`Item`] arms are unreachable.
 fn subst_item(item: &mut Item, binding: &Binding) {
     match item {
         Item::Workflow(wf) => {
@@ -467,6 +467,9 @@ fn subst_item(item: &mut Item, binding: &Binding) {
                 interp(&mut b.value, binding);
             }
             if let Some(name) = &mut svc.sandbox {
+                interp(name, binding);
+            }
+            if let Some(name) = &mut svc.queue {
                 interp(name, binding);
             }
             if let Some(i) = &mut svc.icon {
@@ -487,7 +490,12 @@ fn subst_item(item: &mut Item, binding: &Binding) {
             interp(&mut sb.name, binding);
             subst_settings(&mut sb.policy, binding);
         }
-        // The body reader (`parse_foreach_body`) admits only the four definition
+        Item::Queue(q) => {
+            // A queue is a name and nothing else, so its identity is the whole
+            // substitution (§8).
+            interp(&mut q.name, binding);
+        }
+        // The body reader (`parse_foreach_body`) admits only the five definition
         // kinds, so no other item can reach the clone-and-substitute walk.
         other => unreachable!(
             "foreach body holds only definitions, got a non-definition item: {}",
@@ -503,6 +511,7 @@ fn item_kind(item: &Item) -> &'static str {
         Item::Service(_) => "service",
         Item::Agent(_) => "agent",
         Item::Sandbox(_) => "sandbox",
+        Item::Queue(_) => "queue",
         Item::RunsDir(_) => "runs_dir",
         Item::Const(_) => "const",
         Item::Map(_) => "map",
@@ -875,6 +884,7 @@ mod tests {
              }\n\
              foreach repo icon note in repos {\n  \
                sandbox \"@{repo}-box\" { network none; read_only \"/w/@{repo}\" }\n  \
+               queue \"@{repo}-lane\"\n  \
                workflow \"@{repo}-setup\" { run_cmd \"setup @{note}\" }\n  \
                agent \"@{repo}-bot\" {\n    \
                  worker claude { model \"@{note}\"; skills \"@{repo}/review\" }\n  \
@@ -884,6 +894,7 @@ mod tests {
                  work_dir \"/w/@{repo}\"\n    \
                  icon \"@{icon}\"\n    \
                  sandbox \"@{repo}-box\"\n    \
+                 queue \"@{repo}-lane\"\n    \
                  trigger gitea { repo \"@{repo}\"; filter { branch \"@{note}\" } }\n    \
                  env { NOTE \"@{note}\" }\n    \
                  init {\n      \
@@ -920,6 +931,12 @@ mod tests {
                 Some(&*format!("/w/{repo}"))
             );
 
+            // --- the queue declaration: its name IS the whole definition -------
+            assert!(
+                cfg.queues.iter().any(|q| q.name == format!("{repo}-lane")),
+                "no queue `{repo}-lane`"
+            );
+
             // --- the workflow definition: name and body ------------------------
             assert_eq!(
                 cmds(workflow_steps(&cfg, &format!("{repo}-setup"))),
@@ -940,6 +957,12 @@ mod tests {
             assert_eq!(svc.root, std::path::PathBuf::from(format!("/w/{repo}")));
             assert_eq!(svc.icon, icon);
             assert_eq!(svc.sandbox.as_deref(), Some(&*format!("{repo}-box")));
+            // The `queue` *reference* on the service — a second substitution site from
+            // the declaration above, and one the compiler cannot notice is missing (the
+            // `Item::Service` arm is not exhaustively destructured). An un-substituted
+            // `@{repo}-lane` would reach `validate` literal and fault `UnknownQueue`,
+            // so the `load()` above is itself half the assertion.
+            assert_eq!(svc.queue.as_deref(), Some(&*format!("{repo}-lane")));
             assert_eq!(svc.trigger.settings.opt_scalar("repo"), Some(repo));
             // A nested settings block substitutes too (the recursion in `subst_settings`).
             assert_eq!(

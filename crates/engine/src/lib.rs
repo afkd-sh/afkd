@@ -81,6 +81,11 @@
 //!   fakeable and unit-tested.
 //! - [`fire`] — the no-overlap single-slot [`fire::FireSlot`] the `drive` loops use
 //!   to coalesce a burst of fires into one follow-up run (ADR-0016 §4).
+//! - [`queue`] — the named cross-service mutual-exclusion lane (`queue NAME`): the
+//!   FIFO [`queue::QueueSlot`] at parallelism 1, the [`queue::QueueRegistry`] sharing
+//!   one slot per name, and the [`queue::QueuedRunner`] decorator running a service's
+//!   `init`/fires/`cleanup` through it. Where [`fire`] serializes one service against
+//!   itself, this serializes several services against each other.
 //! - [`fswatch`] — the [`fswatch::FsWatch`] **filesystem-watch** seam (ADR-0016 §6):
 //!   the engine's only file-change source, defined here and satisfied in `system`
 //!   over a vendor watch crate; yields OS-free [`fswatch::PathEvent`]s, faked in tests.
@@ -115,6 +120,7 @@ pub mod log;
 pub mod logclock;
 pub mod narrate;
 pub mod process;
+pub mod queue;
 pub mod readiness;
 pub mod recover;
 pub mod report;

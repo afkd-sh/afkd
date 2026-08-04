@@ -47,6 +47,7 @@ use afkd_config::{
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::run_ref;
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
@@ -624,6 +625,9 @@ fn load_and_build(
         &config,
         &process_groups,
         &ActiveRuns::new(),
+        // A throwaway registry: this build constructs and drops, so no lane is ever
+        // taken (exactly like the throwaway `ActiveRuns` above).
+        &QueueRegistry::new(),
         None,
         None,
         LogFormat::Console,
@@ -802,6 +806,12 @@ pub(crate) enum FirstBuild {
         /// the Supervisor (which reads it), so the write and read sides are the same Arc.
         /// A cold reload builds a reload-added service against this **same** retained Arc.
         active_runs: Arc<ActiveRuns>,
+        /// The shared queue registry (`queue NAME`) every built service resolves its
+        /// lane out of. Minted here — the single production mint point, exactly as
+        /// `active_runs` is — and returned so a **cold reload** builds against the same
+        /// one: a second registry would mint a second `heavy`, and the two generations
+        /// would run concurrently on what the operator wrote as one lane.
+        queues: Arc<QueueRegistry>,
         /// The constructed services (one supervised loop per service).
         services: Vec<SupervisedService>,
     },
@@ -832,10 +842,14 @@ pub(crate) fn build_first(
     // Mint the shared active-run registry the same way (and place) as the chokepoint: one
     // production mint point, handed to every runner below and returned for the Supervisor.
     let active_runs = ActiveRuns::new();
+    // And the queue registry, for the same reason and in the same place: one lane per
+    // name for the whole process, boot and every later reload alike.
+    let queues = QueueRegistry::new();
     let services = build_services(
         config,
         &process_groups,
         &active_runs,
+        &queues,
         sink_for,
         reporter,
         format,
@@ -843,6 +857,7 @@ pub(crate) fn build_first(
     Ok(FirstBuild::Ready {
         process_groups,
         active_runs,
+        queues,
         services,
     })
 }
@@ -893,7 +908,9 @@ fn reload_needs_confiner_message() -> String {
 /// a reload-added/replaced service must register its fires into the **same** long-lived
 /// registry the Supervisor's Force arm reads, or a force-stop of that service would find
 /// no token and fail to kill its child — so the retained `active_runs` Arc threads through
-/// here too, exactly as `process_groups` does.
+/// here too, exactly as `process_groups` does — and so does the retained `queues`
+/// registry, or a cold reload would mint a second lane per name and let a reloaded
+/// service run alongside the very service it declared it must never overlap.
 ///
 /// **The confiner-presence guard (Feedback #1):** the chokepoint's confiner is baked in
 /// at construction. `select_confiner` on the new config is reconciled against
@@ -910,6 +927,7 @@ pub(crate) fn build_reload(
     path: impl AsRef<Path>,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
+    queues: &Arc<QueueRegistry>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -931,6 +949,7 @@ pub(crate) fn build_reload(
                 &config,
                 process_groups,
                 active_runs,
+                queues,
                 sink_for,
                 reporter,
                 format,
@@ -1185,6 +1204,7 @@ fn build_services(
     config: &Config,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
+    queues: &Arc<QueueRegistry>,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
@@ -1247,6 +1267,7 @@ fn build_services(
         registry: &registry,
         process_groups,
         active_runs,
+        queues,
         fs: &fs,
         name_width,
         sink_for,
@@ -1285,6 +1306,12 @@ struct ConfigWiring<'a> {
     /// Supervisor reads (minted by `build_first`); a throwaway on the hermetic
     /// `validate`/`doctor` build, where no fire runs so registration is inert.
     active_runs: &'a Arc<ActiveRuns>,
+    /// The shared `queue NAME` registry each built service resolves its lane out of
+    /// (the **same** `Arc` across boot and every cold reload, minted by `build_first`).
+    /// Keyed on the resolved canonical name `validate` stamped onto the service, so a
+    /// bare cross-namespace reference and its qualified spelling get the same slot. A
+    /// throwaway on the hermetic `validate`/`doctor` build, where nothing fires.
+    queues: &'a Arc<QueueRegistry>,
     /// The real filesystem seam the per-service build reads skill manifests through
     /// (ADR-0044): each service resolves its agents' skills and folds their declared
     /// executables into its host requirements at build time, **read-only** (no
@@ -1372,6 +1399,7 @@ fn build_service(
         registry,
         process_groups,
         active_runs,
+        queues,
         fs,
         name_width,
         sink_for,
@@ -1853,6 +1881,12 @@ fn build_service(
         // (`run_log`/`trace_sink` are `None`). The supervisor's `ReportingRunner::stamp`
         // puts this onto every fire/lifecycle context.
         trace,
+        // The service's mutual-exclusion lane, resolved here — the engine is handed the
+        // slot, never a name. `validate` stamped the **canonical qualified** name, so a
+        // bare cross-namespace reference and its qualified spelling are the same string
+        // and therefore the same `Arc`; and because the registry is the retained one, a
+        // cold reload re-derives that same slot rather than minting a rival lane.
+        queue: service.queue.as_deref().map(|name| queues.slot(name)),
     })
 }
 
@@ -2853,6 +2887,7 @@ mod tests {
             &config,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -2882,6 +2917,7 @@ mod tests {
             &config,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3771,6 +3807,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3814,6 +3851,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3881,6 +3919,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3903,6 +3942,7 @@ mod tests {
             &issue,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3922,6 +3962,7 @@ mod tests {
             &pr,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -3992,6 +4033,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4036,6 +4078,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4058,6 +4101,7 @@ mod tests {
             &issue,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4075,6 +4119,7 @@ mod tests {
             &mr,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4099,6 +4144,7 @@ mod tests {
             &issue,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4116,6 +4162,7 @@ mod tests {
             &pr,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4586,6 +4633,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4606,6 +4654,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4632,6 +4681,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4661,6 +4711,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4682,6 +4733,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4705,6 +4757,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4730,6 +4783,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4752,6 +4806,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4793,6 +4848,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4826,6 +4882,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -4995,6 +5052,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -5021,6 +5079,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -5569,6 +5628,7 @@ mod tests {
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -5800,6 +5860,7 @@ from . import helper
             &cfg,
             &process_groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -6333,6 +6394,117 @@ from . import helper
         path
     }
 
+    /// A shared-lane config: one declaration reached two ways — bare from inside its
+    /// own namespace, and qualified from outside. `validate` stores both resolved, so
+    /// the app must key its registry on one string and hand both services one slot.
+    const SHARED_LANE_CONFIG: &str = r#"
+        queue ops::heavy
+        service ops::a {
+          work_dir "/repo"
+          queue heavy
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+        service b {
+          work_dir "/repo"
+          queue ops::heavy
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+        service unqueued {
+          work_dir "/repo"
+          trigger interval { every "1s" }
+          run { run_cmd "true" }
+        }
+    "#;
+
+    #[test]
+    fn a_bare_and_a_qualified_queue_reference_share_one_slot() {
+        // The namespace walk resolving both
+        // spellings to `ops::heavy` is only worth anything if the two services then
+        // land on the same `Arc<QueueSlot>` — pointer identity is the exclusion. This
+        // is the trap the `in_sandbox` registry still falls into (it resolves at load
+        // and then looks the *written* name up literally at run time); the queue must
+        // not repeat it.
+        let path = temp_config("shared-lane", SHARED_LANE_CONFIG);
+        let config = load(&path).expect("loads");
+        let services = build_services(
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("builds");
+
+        let slot_of = |name: &str| {
+            services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no service `{name}`"))
+                .queue
+                .clone()
+        };
+        let bare = slot_of("ops::a").expect("`ops::a` names a lane");
+        let qualified = slot_of("b").expect("`b` names a lane");
+        assert!(
+            Arc::ptr_eq(&bare, &qualified),
+            "a bare and a qualified reference to one queue must be one lane"
+        );
+        assert!(
+            slot_of("unqueued").is_none(),
+            "a service naming no queue must carry no lane"
+        );
+    }
+
+    #[test]
+    fn a_cold_reload_reuses_the_same_queue_slot() {
+        // The registry is retained across generations exactly as `active_runs` and
+        // the chokepoint are. A second registry would mint a second `ops::heavy`, and
+        // the reloaded service would run alongside the very service it declared it must
+        // never overlap — so the property asserted is pointer identity, not a race.
+        let path = temp_config("reload-lane", SHARED_LANE_CONFIG);
+        let config = load(&path).expect("loads");
+        let (queues, first) =
+            match build_first(&config, None, None, LogFormat::Console).expect("first build") {
+                FirstBuild::Ready {
+                    queues, services, ..
+                } => (queues, services),
+                FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+            };
+        let before = first
+            .iter()
+            .find(|s| s.name == "ops::a")
+            .and_then(|s| s.queue.clone())
+            .expect("`ops::a` names a lane");
+
+        let reloaded = match build_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &queues,
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("reload builds")
+        {
+            ReloadBuild::Ready { services, .. } => services,
+            ReloadBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+        };
+        let after = reloaded
+            .iter()
+            .find(|s| s.name == "b")
+            .and_then(|s| s.queue.clone())
+            .expect("`b` names a lane");
+        assert!(
+            Arc::ptr_eq(&before, &after),
+            "a cold reload must re-derive the SAME lane, not mint a rival"
+        );
+    }
+
     #[test]
     fn build_reload_is_ready_for_a_valid_edited_tree() {
         // A well-formed, unconfined reload builds Ready through the same construction
@@ -6346,6 +6518,7 @@ from . import helper
             &path,
             &groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -6382,6 +6555,7 @@ from . import helper
             &path,
             &groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -6406,6 +6580,7 @@ from . import helper
             &path,
             &groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -6438,6 +6613,7 @@ from . import helper
             &path,
             &groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,
@@ -6466,6 +6642,7 @@ from . import helper
             &path,
             &groups,
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             None,
             None,
             LogFormat::Console,

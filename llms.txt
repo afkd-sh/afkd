@@ -333,6 +333,7 @@ foreach name dir host in sites {
 | `agent NAME { … }`        | a named, pre-tuned coding agent that steps invoke       |
 | `workflow NAME { … }`     | a reusable, named sequence of steps                     |
 | `sandbox NAME { … }`      | a named OS confinement policy                           |
+| `queue NAME`              | a named lane services take turns on (no braces)         |
 | `include "file"`          | splice another config file (relative to the includer)   |
 | `const NAME value…`       | name a value once, reference it with `@NAME`            |
 | `map NAME { … }`          | a keyed table `foreach` stamps a family of blocks from  |
@@ -487,6 +488,7 @@ service noop {
 | `autostart`  | boolean             | no       | `true`                        |
 | `persist_runs` | boolean           | no       | `true`                        |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
+| `queue`      | a `queue` name      | no       | no lane (runs whenever)       |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
@@ -524,6 +526,8 @@ with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
 `sandbox NAME` on a service is sugar: each of `init`, `run`, and `cleanup` is
 wrapped in an outermost `in_sandbox NAME`. It introduces no new confinement
 mechanism — see §8.
+
+`queue NAME` puts the service on a named lane — see `queue` below.
 
 A service's dashboard bucket in the `afkd top` tree is **its namespace** (the
 `ns::` prefix on `service ns::name`): a namespaced `service ops::backup` groups
@@ -585,6 +589,53 @@ with `read_write "@{run:scratch_dir}"` — that is the only way a confined step 
 Omit it and scratch is unreachable like any unnamed path, so a step writing its run
 artifacts there fails at run time; `afkd validate` warns (non-fatally). A `@{run:…}`
 naming any other key in a sandbox path is a load-time error.
+
+### `queue`
+
+A **queue** is a named mutual-exclusion lane spanning services. Declare it at the top
+level and join it with the service key of the same name:
+
+```conf
+queue heavy
+
+service builder {
+  queue heavy
+  trigger fswatch { paths "src" }
+  run { run_cmd "./build.sh" }
+}
+
+service reindexer {
+  queue heavy
+  trigger interval { every 30m }
+  run { run_cmd "./reindex.sh" }
+}
+```
+
+The two services now interleave instead of overlapping: whichever takes the lane
+first runs, and the other blocks at its fire boundary until the slot frees.
+
+The declaration is **bodyless** — a queue has no properties, so `queue heavy { … }` is
+an error. Its parallelism is always **1**, and it covers everything a joined service
+does: `init`, every fire of `run`, and `cleanup`. A body that comes due while the lane
+is held **waits** its turn (FIFO); nothing is ever dropped. An empty `init`/`cleanup`
+never touches the lane.
+
+A service names **at most one** queue, and the name must be declared — an undeclared
+name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. That
+is the reason the declaration exists: a typo in a bare string would silently buy that
+service a private lane of one, and the exclusion would quietly stop working.
+
+Three consequences worth knowing:
+
+- A blocked fire **eats its own schedule**. `interval` re-anchors after the run, so its
+  gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
+  with no catch-up, so a wait spanning the next civil instant **skips** it. Do not put a
+  `daily` service on a busy queue.
+- A service waiting on its `init` **is not armed yet**, so services on one lane arm in
+  queue order at boot and an `fswatch` service is not watching until it gets the lane.
+- The lane is **process-local**: two daemons on one host share nothing.
+
+While a fire waits, its `afkd top` row reads `Busy` with a `queue NAME` breadcrumb.
 
 ### `workflow`
 

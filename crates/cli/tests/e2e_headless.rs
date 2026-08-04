@@ -911,6 +911,100 @@ fn afkd_status_reports_liveness_and_per_service_state() {
     );
 }
 
+/// The queue end-to-end (`queue NAME`), through the real daemon and the real `afkd
+/// status` surface: two services sharing one declared lane never overlap, and the one
+/// waiting for it reads **busy** with a `[queue heavy]` breadcrumb rather than sitting
+/// silently idle.
+///
+/// The lane is proven by the *bodies*, not by a log line: `holder`'s fire writes
+/// `holder.begin`, sleeps a second, then writes `holder.end`, while `waiter`'s fire
+/// records whether `holder.begin` exists without `holder.end` — i.e. whether it got in
+/// while the holder was still inside. On a working lane that file stays empty forever.
+/// The cross-namespace spelling is exercised too: the declaration is `ops::heavy`,
+/// reached bare from inside `ops` and qualified from outside, which must be one lane at
+/// run time and not two.
+#[test]
+fn two_services_on_one_queue_take_turns_and_the_waiter_reads_busy() {
+    let config = r#"
+        queue ops::heavy
+
+        service ops::holder {
+          queue heavy
+          trigger interval { every 100ms }
+          run {
+            run_cmd "sh -c 'touch holder.begin; sleep 1; touch holder.end'"
+          }
+        }
+
+        service waiter {
+          queue ops::heavy
+          trigger interval { every 100ms }
+          run {
+            run_cmd "sh -c 'touch waiter.fired; if [ -f holder.begin ] && [ ! -f holder.end ]; then echo overlap >> overlap.log; fi'"
+          }
+        }
+    "#;
+    let dir = dir_with_config(config);
+    let child = spawn_headless(dir.path(), &[]);
+
+    // Both services must have fired at least once, so the assertions below are about a
+    // lane that was actually contended rather than about a daemon that never started.
+    assert!(
+        wait_for(&dir.path().join("holder.end"), Duration::from_secs(15)),
+        "the queued holder never completed a fire"
+    );
+    assert!(
+        wait_for(&dir.path().join("waiter.fired"), Duration::from_secs(15)),
+        "the queued waiter never got the lane"
+    );
+
+    // While the holder is inside its second-long body, the waiter's fire is parked on the
+    // lane — and `afkd status` shows that wait: `busy`, with the lane as its breadcrumb.
+    // Polled rather than slept on: the window is the holder's body, which is always open
+    // again within a fire or two.
+    let mut saw_wait = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let out = std::process::Command::new(bin_path())
+            .env("HOME", dir.path())
+            .env_remove("AFKD_HOME")
+            .arg("status")
+            .output()
+            .expect("run afkd status");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout
+            .lines()
+            .any(|l| l.contains("busy") && l.contains("[queue ops::heavy]"))
+        {
+            saw_wait = stdout;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !saw_wait.is_empty(),
+        "no service ever read `busy` with a `[queue ops::heavy]` breadcrumb"
+    );
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(15));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a daemon whose services contend on a queue must still drain cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The lane held for every fire of the whole run: the waiter never once got in while
+    // the holder was inside its body.
+    let overlaps = std::fs::read_to_string(dir.path().join("overlap.log")).unwrap_or_default();
+    assert!(
+        overlaps.is_empty(),
+        "two services on one queue overlapped {} time(s)",
+        overlaps.lines().count()
+    );
+}
+
 /// A parked (`autostart false`) guarded interval service. It never fires on its own
 /// (autostart off), so it exercises the reload-seed path: it must appear in `afkd
 /// status` without ever touching its marker.

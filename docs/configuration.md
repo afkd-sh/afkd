@@ -31,6 +31,7 @@ A config file is a flat list of definitions plus a couple of top-level directive
 | `agent NAME { … }`  | a named, pre-tuned worker that workflows invoke by name       |
 | `workflow NAME { … }`| a reusable, named sequence of steps                          |
 | `sandbox NAME { … }`| a named confinement policy referenced by `in_sandbox`         |
+| `queue NAME`        | a named lane; services on it never run at the same time        |
 | `include "file"`    | pull in another config file (path relative to the includer)   |
 | `runs_dir <path>`   | the central root every service's run tree lives under          |
 | `const NAME value…` | name a value once and reference it everywhere with `@NAME`     |
@@ -336,6 +337,7 @@ A service is the unit of supervision. Recognized keys (any other is rejected):
 | `persist_runs` | `yes`/`no` (bool)              | keep each run's `runs/<service>/<stamp>/` dir; defaults to `true`. `false` mints the run's scratch under the OS temp dir instead — `$TMPDIR/afkd/runs/<service>/<stamp>/`, so it rides tmpfs and `runs/<service>/` is never created — deleting it at run end on **success**, and **moving a faulted one** onto `runs/<service>/` (or `runs_dir`) so a failure stays debuggable. For a high-frequency probe whose successful runs hold nothing worth reading. It covers every body the runner executes, `init` and `cleanup` as well as a fire, and once the last run dir under a temp `<service>/` root is reaped that root is removed too |
 | `instances`    | `N` (1–10)                     | materialize N independent copies `name (1)…(N)`; each copy's `env` gets `AFKD_INSTANCE` (1-based) and `AFKD_INSTANCE_COUNT`; defaults to `1` (no suffix, no vars) |
 | `sandbox`      | `NAME`                         | optional; confine the *whole* service under a top-level [`sandbox`](#sandboxes) policy — strict sugar over wrapping every lifecycle body in `in_sandbox NAME`. Absent ⇒ unconfined |
+| `queue`        | `NAME`                         | optional; put the *whole* service on a top-level [`queue`](#queues) lane, so nothing it does — `init`, a fire of `run`, or `cleanup` — ever overlaps another service on that lane. Absent ⇒ no lane |
 | `icon`         | `"<string>"`                   | optional service icon in `afkd top`, rendered `<icon> <name>`; interpolable; any string ≤ 8 display cells, no control chars. Absent ⇒ 🔹. Measured with `unicode-width`, so an ambiguous-width or VS16 glyph (e.g. `⚙️`) may render one cell off from the reserved column on a terminal that disagrees with the crate; the default 🔹 is VS16-free |
 
 The lifecycle trio `init` / `run` / `cleanup` each holds a step block (see
@@ -1278,6 +1280,60 @@ service fix_flaky {
   }
 }
 ```
+
+---
+
+## Queues
+
+A **queue** is a named mutual-exclusion lane spanning services — the way to say "these
+two must never run at once". Declare it at the top level, join it with the service key:
+
+```conf
+queue heavy
+
+service builder {
+  work_dir "/path/to/repo"
+  queue heavy
+  trigger fswatch { paths "src" }
+  run { run_cmd "./build.sh" }
+}
+
+service reindexer {
+  work_dir "/path/to/repo"
+  queue heavy
+  trigger interval { every 30m }
+  run { run_cmd "./reindex.sh" }
+}
+```
+
+The declaration is **bodyless**: a queue is a name and nothing else, so a
+`queue heavy { … }` is a load error. Its parallelism is always **1**, and it covers
+everything a joined service does — `init`, every fire of `run`, and `cleanup`. A body
+that comes due while the lane is held **waits** its turn (FIFO) and runs when the
+holder finishes; nothing is ever dropped, and an empty `init`/`cleanup` never touches
+the lane at all.
+
+A service names **at most one** queue, and the name must be declared — an undeclared
+name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. The
+declaration is what makes that possible: a bare string with no declaration would let a
+typo silently buy the service a private lane of one, and the exclusion would stop
+working with no diagnostic. The name resolves through namespaces like any other
+top-level name, so `queue ops::heavy` is reachable bare from inside `ops` and as
+`ops::heavy` from anywhere.
+
+Three consequences to plan for:
+
+- **A blocked fire eats its own schedule.** `interval` re-anchors after the run, so its
+  gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
+  with no catch-up, so a wait spanning the next civil instant **skips** it. Do not put
+  a `daily` service on a busy queue.
+- **A service waiting on its `init` is not armed yet**, so services on one lane arm in
+  queue order at boot and an `fswatch` service is not watching until it gets the lane.
+- **The lane is process-local**: an in-memory lock, so two daemons on one host share
+  nothing.
+
+While a fire waits for the lane its `afkd top` row reads `Busy` with a `queue <name>`
+breadcrumb — the wait is visible, not silent.
 
 ---
 

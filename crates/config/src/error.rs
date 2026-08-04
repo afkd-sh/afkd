@@ -316,6 +316,39 @@ pub enum ConfigError {
         suggestion: Option<String>,
     },
 
+    /// A service's `queue NAME` property referenced a lane that no top-level
+    /// `queue` declaration declares.
+    ///
+    /// The exact shape of [`Self::UnknownSandbox`], and the reason the declaration
+    /// exists at all: without it a typo would silently buy that service a private lane
+    /// of one and the mutual exclusion — the whole point — would stop working with no
+    /// diagnostic. Carries the `queue` key's own source line (which the key records,
+    /// unlike a `sandbox` reference) and a "did you mean …?" candidate when a declared
+    /// name is a plausible typo.
+    #[error("unknown queue: {name} (line {line})")]
+    UnknownQueue {
+        /// The unresolved queue name written at the reference site.
+        name: String,
+        /// Line of the `queue` key the reference was written on.
+        line: usize,
+        /// The nearest declared queue name, when `name` is a plausible typo.
+        suggestion: Option<String>,
+    },
+
+    /// A top-level `queue NAME` was written with a `{ … }` block.
+    ///
+    /// A queue is a name and nothing else — its parallelism is always 1 and it carries
+    /// no property — so a block whose body could only ever be empty is noise, and the
+    /// declaration is bodyless by design. Recoverable, not fatal: the block is consumed
+    /// before this is raised, so the recovery resyncs after it.
+    #[error("`queue {name}` takes no block (line {line})")]
+    QueueWithBlock {
+        /// The queue name the offending block follows.
+        name: String,
+        /// Line of the opening `{`.
+        line: usize,
+    },
+
     /// A `read_only`/`read_write` path inside a `sandbox` policy is **relative**
     /// (ADR-0015 §4). Sandbox paths must be absolute: a relative path has no
     /// well-defined anchor, and the hermetic load-time check (ADR-0010) cannot
@@ -950,13 +983,13 @@ pub enum ConfigError {
     /// resolved kind declares (ADR-0072 §8). Distinct from
     /// [`Self::UnknownSandbox`]/[`Self::UnknownService`], which fire when the
     /// namespace is known but the name in it is not. Kind-scoped: `kind` names the
-    /// registry judged (`sandbox`/`service`/`const`/`map`), so `bar` may be unknown
-    /// for sandboxes yet known for services. At n segments `namespace` is the
+    /// registry judged (`sandbox`/`service`/`const`/`map`/`queue`), so `bar` may be
+    /// unknown for sandboxes yet known for services. At n segments `namespace` is the
     /// **first unresolvable prefix** of the reference's namespace path and
     /// `suggestion` its nearest sibling namespace (ADR-0073 §3/§4).
     #[error("unknown namespace `{namespace}` for {kind} `{name}` (line {line})")]
     UnknownNamespace {
-        /// The registry judged: `sandbox`, `service`, `const`, or `map`.
+        /// The registry judged: `sandbox`, `service`, `const`, `map`, or `queue`.
         kind: &'static str,
         /// The bare name written after the `::`.
         name: String,
@@ -964,7 +997,8 @@ pub enum ConfigError {
         /// so everything above it is real (ADR-0073 §3).
         namespace: String,
         /// Line of the reference (`0` for an `in_sandbox`/service-`sandbox` ref,
-        /// which carries no line of its own — matching [`Self::UnknownSandbox`]).
+        /// which carries no line of its own — matching [`Self::UnknownSandbox`]). A
+        /// service `queue` ref *does* carry its key's line and reports it.
         line: usize,
         /// The nearest sibling of `namespace` — a namespace at the same depth under
         /// the same parent — or `None` when no sibling is a plausible typo.
@@ -1091,6 +1125,7 @@ impl ConfigError {
             | ConfigError::UnknownDefinitionKind { suggestion, .. }
             | ConfigError::UnknownKind { suggestion, .. }
             | ConfigError::UnknownSandbox { suggestion, .. }
+            | ConfigError::UnknownQueue { suggestion, .. }
             | ConfigError::UnknownStep { suggestion, .. }
             | ConfigError::UndefinedConst { suggestion, .. }
             | ConfigError::UndefinedForeachMap { suggestion, .. }
@@ -1152,6 +1187,8 @@ impl ConfigError {
             | ConfigError::UnknownKind { line, .. }
             | ConfigError::WorkerKindAtCallSite { line }
             | ConfigError::UnknownSandbox { line, .. }
+            | ConfigError::UnknownQueue { line, .. }
+            | ConfigError::QueueWithBlock { line, .. }
             | ConfigError::RelativeSandboxPath { line, .. }
             | ConfigError::RelativeServiceWorkDir { line, .. }
             | ConfigError::BreakEscapesParallel { line }
@@ -1297,6 +1334,10 @@ impl ConfigError {
                 "can't set a worker kind in a run_agent override".to_string()
             }
             ConfigError::UnknownSandbox { name, .. } => format!("unknown sandbox `{name}`"),
+            ConfigError::UnknownQueue { name, .. } => format!("Unknown queue `{name}`"),
+            ConfigError::QueueWithBlock { name, .. } => {
+                format!("`queue {name}` takes no block")
+            }
             ConfigError::RelativeSandboxPath {
                 sandbox, key, path, ..
             } => format!("sandbox `{sandbox}`: {key} path `{path}` must be absolute"),
@@ -1507,9 +1548,11 @@ impl ConfigError {
                 }
             }
             ConfigError::RemovedDirective { .. } => "remove the line".to_string(),
+            // A queue has no properties, so there is nothing to keep out of the block.
+            ConfigError::QueueWithBlock { .. } => "Delete the block".to_string(),
             ConfigError::UnknownDefinitionKind { .. } => {
                 let hint = did_you_mean();
-                let valid = "valid: agent, service, workflow, sandbox";
+                let valid = "valid: agent, service, workflow, sandbox, queue";
                 if hint.is_empty() {
                     valid.to_string()
                 } else {
@@ -1519,7 +1562,8 @@ impl ConfigError {
             ConfigError::UnknownStep { .. }
             | ConfigError::UnknownProperty { .. }
             | ConfigError::UnknownKind { .. }
-            | ConfigError::UnknownSandbox { .. } => did_you_mean(),
+            | ConfigError::UnknownSandbox { .. }
+            | ConfigError::UnknownQueue { .. } => did_you_mean(),
             ConfigError::StrayComma { .. } => {
                 "lists are space-separated; statements end with a newline or ;".to_string()
             }
@@ -2658,6 +2702,8 @@ mod tests {
             ConfigError::UnknownKind { .. } => "UnknownKind",
             ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
             ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
+            ConfigError::UnknownQueue { .. } => "UnknownQueue",
+            ConfigError::QueueWithBlock { .. } => "QueueWithBlock",
             ConfigError::RelativeSandboxPath { .. } => "RelativeSandboxPath",
             ConfigError::RelativeServiceWorkDir { .. } => "RelativeServiceWorkDir",
             ConfigError::BreakEscapesParallel { .. } => "BreakEscapesParallel",
@@ -2714,7 +2760,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 72;
+    const VARIANT_COUNT: usize = 74;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -2841,6 +2887,20 @@ mod tests {
                 name: "媒体".into(),
                 line: 14,
                 suggestion: None,
+            },
+            ConfigError::UnknownQueue {
+                name: "heavey".into(),
+                line: 14,
+                suggestion: Some("heavy".into()),
+            },
+            ConfigError::UnknownQueue {
+                name: "媒体-lane".into(),
+                line: 14,
+                suggestion: None,
+            },
+            ConfigError::QueueWithBlock {
+                name: "媒体-lane".into(),
+                line: 14,
             },
             ConfigError::RelativeSandboxPath {
                 sandbox: "locked".into(),

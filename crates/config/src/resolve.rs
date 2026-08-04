@@ -483,6 +483,13 @@ pub(crate) fn stamp_definition(raw: &mut RawConfig, item: Item, file: &Path) {
             sb.order = order;
             raw.sandboxes.push(sb);
         }
+        Item::Queue(mut q) => {
+            // Stamped like a sandbox: an undefined-reference or duplicate-declaration
+            // fault points at the file the lane was actually declared in.
+            q.file = file.to_path_buf();
+            q.order = order;
+            raw.queues.push(q);
+        }
         Item::RunsDir(sel) => raw.runs_dirs.push(Located {
             file: file.to_path_buf(),
             item: sel,

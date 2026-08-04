@@ -1401,6 +1401,13 @@ fn substitute_tree(
         if let Some(name) = &mut svc.sandbox {
             subst_scalar(name, resolver, names, &ctx.site(def_line), errors);
         }
+        // The whole-service `queue NAME` reference, the twin of the `sandbox` arm
+        // above — sited at the `queue` key's own line, which the key records (the
+        // `sandbox` key does not, so it falls back to the service header).
+        if let Some(name) = &mut svc.queue {
+            let site = ctx.site(svc.queue_line.unwrap_or(def_line));
+            subst_scalar(name, resolver, names, &site, errors);
+        }
         // The `icon STRING` is an interpolable scalar, so an `icon "@{PREFIX}"`
         // resolves its `@CONST` like any other value.
         if let Some(i) = &mut svc.icon {
@@ -1871,6 +1878,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.services[0].icon, "⭐");
+    }
+
+    #[test]
+    fn a_const_reference_substitutes_into_a_service_queue() {
+        // The `queue` reference is interpolable like `sandbox`/`icon`. Neither
+        // substitution site is exhaustively destructured, so a missing arm compiles
+        // clean and ships as a wrong load-time fault — the `load()` here is half the
+        // assertion, since an un-substituted `@{LANE}` reaches `validate` literal and
+        // faults `UnknownQueue`.
+        let cfg = load(
+            "const LANE 媒体-heavy
+             queue 媒体-heavy
+             service s { queue \"@{LANE}\"; trigger interval { every 1h } \
+             run { run_cmd \"true\" } }",
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].queue.as_deref(), Some("媒体-heavy"));
+    }
+
+    #[test]
+    fn an_undefined_const_in_a_queue_is_located_at_the_queue_key() {
+        // The `queue` key records its own line, so a fault inside the value points at
+        // the key rather than at the service header (which is all `sandbox` can do).
+        let err = load(
+            "queue heavy
+             service s {\n  \
+               trigger interval { every 1h }\n  \
+               run { run_cmd \"true\" }\n  \
+               queue \"@{NOPE}\"\n\
+             }",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UndefinedConst { name, line, .. } => {
+                assert_eq!(name, "NOPE");
+                assert_eq!(line, 5);
+            }
+            other => panic!("expected UndefinedConst, got {other:?}"),
+        }
     }
 
     #[test]

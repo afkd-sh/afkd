@@ -125,6 +125,9 @@ impl StripSpans for Service {
             persist_runs: _,
             env,
             sandbox: _,
+            // Not a span either: re-queueing a service (or dropping its lane) changes
+            // what it may overlap with, so the running service is genuinely stale.
+            queue: _,
             init,
             on_trigger,
             cleanup,
@@ -318,6 +321,7 @@ mod tests {
         const MODEL opus
 
         sandbox strict { network none }
+        queue heavy
         agent coder { timeout 30s; worker claude { model @MODEL } }
         workflow helper {
           run_agent coder { prompt "go"; worker { effort high } }
@@ -328,6 +332,7 @@ mod tests {
           work_dir "/repo"
           trigger interval { every 1m }
           sandbox strict
+          queue heavy
           env { TOKEN "t" }
           init {
             in_sandbox strict { run_workflow helper }
@@ -387,6 +392,10 @@ mod tests {
         assert_eq!(stripped.agents[0].settings.scalar("model").unwrap(), "opus");
         assert_eq!(stripped.services[0].root, PathBuf::from("/repo"));
         assert_eq!(stripped.services[0].sandbox.as_deref(), Some("strict"));
+        // The lane is kept too, not zeroed: re-queueing a service (or dropping its lane)
+        // changes what it may overlap with, so a reload must see it as stale.
+        assert_eq!(stripped.services[0].queue.as_deref(), Some("heavy"));
+        assert_eq!(stripped.queues[0].name, "heavy");
         // `group` (the service's namespace, ADR-0072) is semantic identity, not a span,
         // so it survives stripping.
         assert_eq!(stripped.services[0].group, "workers");

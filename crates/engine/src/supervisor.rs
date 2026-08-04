@@ -33,6 +33,7 @@ use crate::control::{
 use crate::interrupt::SignalSource;
 use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
+use crate::queue::{QueueSlot, QueuedRunner};
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
@@ -106,6 +107,13 @@ pub struct SupervisedService {
     /// fire's node tree is written to `trace.jsonl`. Per-service so each fire's nodes are
     /// allocated from one monotonic id source.
     pub trace: TraceHandle,
+    /// The cross-service mutual-exclusion lane this service runs everything through
+    /// (`queue NAME`), or `None` when it names none — byte-for-byte today's service.
+    /// **Already resolved** by the wiring: the engine is handed the slot, never a name,
+    /// so it neither knows nor resolves queue names. The `Arc` is shared with every
+    /// other service on the same lane (and with the next generation across a cold
+    /// reload), which is what makes the exclusion hold.
+    pub queue: Option<Arc<QueueSlot>>,
 }
 
 impl SupervisedService {
@@ -676,6 +684,7 @@ fn build_retained(
         host_requirements: _,
         sink,
         trace,
+        queue,
     } = service;
     // The service's report handle (ADR-0024): bind the shared observer to this
     // service's name. Wrap the runner once so each fire/lifecycle body routes
@@ -683,6 +692,18 @@ fn build_retained(
     // re-arms. Transparent under the no-op default. Clone the sink: it is also
     // retained on the spec for the init/cleanup-fault path.
     let report = ReportHandle::new(Arc::clone(reporter), name.clone());
+    // The lane, when the service named one: gate every entry — `init`, each fire, and
+    // `cleanup` — on it, **beneath** the reporter wrap below. That order is
+    // load-bearing: `fire_started` is emitted before the wait, so a waiting service
+    // reads `Busy` rather than silently idle, and the `queue <name>` breadcrumb rides
+    // the report handle the reporter has already stamped on the context. A service
+    // naming no queue keeps byte-for-byte today's runner.
+    let runner = match queue {
+        Some(slot) => {
+            Arc::new(QueuedRunner::new(runner, slot)) as Arc<dyn StepsRunner + Send + Sync>
+        }
+        None => runner,
+    };
     let runner: Arc<dyn StepsRunner + Send + Sync> = Arc::new(ReportingRunner::new(
         runner,
         report.clone(),
@@ -1628,6 +1649,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::context::{RunContext, RunToken};
+    use crate::sync::lock;
     use crate::testutil::{
         CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, RecordingSink,
         ScriptedSignals, Tick,
@@ -1669,6 +1691,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -1734,6 +1757,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -1753,6 +1777,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -1873,6 +1898,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -1903,6 +1929,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -2441,6 +2468,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -2590,6 +2618,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
@@ -4016,6 +4045,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let (sender, inbox) = control_channel();
         let supervisor = Supervisor::new(vec![svc]).with_control(Some(inbox));
@@ -4095,6 +4125,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -4200,6 +4231,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         // B is `Running`: it arms, parks on UntilStop (no fire), and drains when the
         // graceful broadcast flips its token.
@@ -4383,6 +4415,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let b = recording_service(
             "B",
@@ -4489,6 +4522,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
@@ -4580,6 +4614,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
@@ -4650,6 +4685,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
@@ -4739,6 +4775,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -4913,6 +4950,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -5131,6 +5169,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -5268,6 +5307,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -5558,6 +5598,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -6283,6 +6324,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         }
     }
 
@@ -6392,6 +6434,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -7227,6 +7270,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: Arc::clone(&sink) as Arc<dyn LogSink>,
             trace: SupervisedService::noop_trace(),
+            queue: None,
         };
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
@@ -7268,6 +7312,502 @@ mod tests {
             sink.texts().is_empty(),
             "a cooperative stop writes no timeout fault line, got {:?}",
             sink.texts(),
+        );
+    }
+
+    // ---- the `queue NAME` lane, driven through the real `build_retained` wiring ----
+
+    /// A [`StepsRunner`] that logs `Enter`/`Exit` around every entry it is asked for,
+    /// tagged `<service>/<kind>`, and holds the body for a beat so an overlap has room
+    /// to happen. It also tracks the number of bodies live at once and keeps the
+    /// **high-water mark**, so any overlap — however brief, and on whatever thread —
+    /// is caught by a value, not by a panic the supervisor would swallow.
+    struct LaneRunner {
+        service: String,
+        log: Arc<Mutex<Vec<String>>>,
+        live: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        /// Released before the body runs, so a test can pin a fire inside the lane.
+        gate: Option<Arc<Gate>>,
+    }
+
+    impl LaneRunner {
+        fn new(service: &str, shared: &LaneLog) -> Self {
+            Self {
+                service: service.to_string(),
+                log: Arc::clone(&shared.log),
+                live: Arc::clone(&shared.live),
+                peak: Arc::clone(&shared.peak),
+                gate: None,
+            }
+        }
+
+        fn gated(mut self, gate: &Arc<Gate>) -> Self {
+            self.gate = Some(Arc::clone(gate));
+            self
+        }
+
+        fn enter(&self, kind: &str) -> Signal {
+            let tag = format!("{}/{kind}", self.service);
+            lock(&self.log).push(format!("enter {tag}"));
+            let live = self.live.fetch_add(1, SeqCst) + 1;
+            self.peak.fetch_max(live, SeqCst);
+            if let Some(gate) = &self.gate {
+                gate.wait();
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+            self.live.fetch_sub(1, SeqCst);
+            lock(&self.log).push(format!("exit {tag}"));
+            Signal::Proceed
+        }
+    }
+
+    impl StepsRunner for LaneRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.enter("fire")
+        }
+
+        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+            // An empty body is the ADR-0012 no-op: nothing is logged and nothing is
+            // held, exactly as `CountingRunner`/`RecordingRunner` treat it.
+            match body.first() {
+                Some(Step::RunCmd { cmd, .. }) => self.enter(cmd),
+                _ => Signal::Proceed,
+            }
+        }
+    }
+
+    /// The state every [`LaneRunner`] on one lane shares: the flat enter/exit log, the
+    /// live-body count, and its high-water mark.
+    #[derive(Default)]
+    struct LaneLog {
+        log: Arc<Mutex<Vec<String>>>,
+        live: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+    }
+
+    impl LaneLog {
+        fn entries(&self) -> Vec<String> {
+            lock(&self.log).clone()
+        }
+
+        /// The flat log is **well-nested** iff every `enter X` is immediately followed
+        /// by its own `exit X` — which is exactly "no body overlapped any other body",
+        /// asserted over the whole cross product the run produced rather than one
+        /// hand-picked pair.
+        fn assert_well_nested(&self) {
+            let entries = self.entries();
+            assert!(!entries.is_empty(), "nothing ran");
+            for pair in entries.chunks(2) {
+                let [open, close] = pair else {
+                    panic!("an unpaired entry: {entries:?}");
+                };
+                let tag = open.strip_prefix("enter ").unwrap_or_else(|| {
+                    panic!("expected an `enter`, got {open:?} in {entries:?}");
+                });
+                assert_eq!(close, &format!("exit {tag}"), "interleaved: {entries:?}");
+            }
+            assert_eq!(
+                self.peak.load(SeqCst),
+                1,
+                "two bodies were live at once: {entries:?}"
+            );
+        }
+    }
+
+    /// A one-shot latch a test releases: a body blocks here so the test can pin it
+    /// inside the lane while it drives the rest of the scenario.
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn wait(&self) {
+            let mut open = lock(&self.open);
+            while !*open {
+                open = self
+                    .changed
+                    .wait(open)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn open(&self) {
+            *lock(&self.open) = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// A service wired the way the app wires a queued one: a [`LaneRunner`], the shared
+    /// slot, and tagged `init`/`cleanup` bodies (an empty `Vec` for "no body").
+    fn lane_service(
+        name: &str,
+        runner: LaneRunner,
+        ticks: Vec<Tick>,
+        init: Vec<Step>,
+        cleanup: Vec<Step>,
+        slot: Option<Arc<QueueSlot>>,
+    ) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            runner: Arc::new(runner),
+            clock: Arc::new(FakeClock::new(ticks)),
+            init,
+            cleanup,
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+            queue: slot,
+        }
+    }
+
+    #[test]
+    fn two_services_on_one_queue_never_overlap_across_every_body_kind() {
+        // Six bodies, three kinds, two services — the whole cross product the run
+        // produces must be disjoint, so an `init` never overlaps the other's fire and
+        // two `cleanup`s never overlap.
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let services = vec![
+            lane_service(
+                "a",
+                LaneRunner::new("a", &shared),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                RecordingRunner::body("init"),
+                RecordingRunner::body("cleanup"),
+                Some(Arc::clone(&slot)),
+            ),
+            lane_service(
+                "b",
+                LaneRunner::new("b", &shared),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                RecordingRunner::body("init"),
+                RecordingRunner::body("cleanup"),
+                Some(Arc::clone(&slot)),
+            ),
+        ];
+        let supervisor = Supervisor::new(services);
+        // A gated interrupt, not an immediate one: both fires must land *before* the
+        // drain, or the flipped stop would end each drive loop before it ever fired and
+        // the test would assert disjointness over `init`/`cleanup` alone.
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let log = Arc::clone(&shared.log);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        let deadline = std::time::Instant::now() + RUN_DEADLINE;
+        loop {
+            let seen = lock(&log).clone();
+            if ["exit a/fire", "exit b/fire"]
+                .iter()
+                .all(|tag| seen.iter().any(|e| e == tag))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "both fires never ran: {seen:?}"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+
+        shared.assert_well_nested();
+        let entries = shared.entries();
+        for tag in [
+            "a/init",
+            "a/fire",
+            "a/cleanup",
+            "b/init",
+            "b/fire",
+            "b/cleanup",
+        ] {
+            assert!(
+                entries.contains(&format!("enter {tag}")),
+                "{tag} never ran: {entries:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_unqueued_services_are_free_to_overlap() {
+        // The non-vacuity companion to the test above: the *same* two services with no
+        // lane really do overlap, so "did not overlap" above is the queue's doing and
+        // not the drive loop's. Both fires are pinned inside a gate the test opens only
+        // once both are live, which makes the overlap deterministic rather than likely.
+        let shared = LaneLog::default();
+        let gate = Arc::new(Gate::default());
+        let services = vec![
+            lane_service(
+                "a",
+                LaneRunner::new("a", &shared).gated(&gate),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+            lane_service(
+                "b",
+                LaneRunner::new("b", &shared).gated(&gate),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+        ];
+        let supervisor = Supervisor::new(services);
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let peak = Arc::clone(&shared.peak);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Both fires are inside their bodies at the same moment — impossible on a lane.
+        let deadline = std::time::Instant::now() + RUN_DEADLINE;
+        while peak.load(SeqCst) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "two unqueued fires never overlapped, so the lane test proves nothing"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        gate.open();
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn an_empty_lifecycle_body_arms_its_service_while_the_lane_is_held() {
+        // An empty `init`/`cleanup` never touches the lane. `b` has no lifecycle
+        // bodies, so it arms even though the test is sitting on the lane; `a`'s
+        // non-empty `init` is queued behind it and has not armed yet. If an empty body
+        // queued, every service on a busy lane would sit un-armed at boot — trigger not
+        // yet watching — waiting to run nothing.
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let held = slot.acquire_blocking();
+        let services = vec![
+            lane_service(
+                "a",
+                LaneRunner::new("a", &shared),
+                vec![Tick::UntilStop],
+                RecordingRunner::body("init"),
+                RecordingRunner::body("cleanup"),
+                Some(Arc::clone(&slot)),
+            ),
+            lane_service(
+                "b",
+                LaneRunner::new("b", &shared),
+                vec![Tick::UntilStop],
+                Vec::new(),
+                Vec::new(),
+                Some(Arc::clone(&slot)),
+            ),
+        ];
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(services).with_reporter(reporter);
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "armed:b");
+        // `a` is genuinely parked on the lane — read as a fact off the slot, not
+        // inferred from a sleep — so the un-armed assertion below cannot pass vacuously
+        // by racing a service that simply had not got there yet.
+        let deadline = std::time::Instant::now() + RUN_DEADLINE;
+        while slot.waiting() < 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "`a` never queued its `init` on the lane"
+            );
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !events.lock().unwrap().iter().any(|e| e == "armed:a"),
+            "a service whose `init` is queued must not be armed yet: {:?}",
+            events.lock().unwrap()
+        );
+
+        drop(held);
+        wait_for(&events, "armed:a");
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        // And `a`'s queued lifecycle bodies did run, in turn, once the lane freed.
+        shared.assert_well_nested();
+    }
+
+    #[test]
+    fn an_unqueued_fire_announces_no_queue_breadcrumb() {
+        // A service naming no queue is byte-for-byte today's service — no wait, no
+        // crumb, no path change.
+        let shared = LaneLog::default();
+        let svc = lane_service(
+            "svc",
+            LaneRunner::new("svc", &shared),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        assert_eq!(
+            supervisor.run(signals, &groups, &|_: &str| {}),
+            Shutdown::Graceful
+        );
+
+        let seen = events.lock().unwrap();
+        assert!(
+            seen.iter().any(|e| e == "fire_ok:svc"),
+            "the fire did not run: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| e.starts_with("step:svc:queue")),
+            "an unqueued service announced a lane: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_queued_fire_announces_the_lane_inside_the_fire_bracket() {
+        // The wait is visible — the crumb lands between `fire_started` and
+        // `fire_ok`, so a waiting service reads `Busy` with `queue heavy` rather than
+        // sitting silently idle. That ordering is the whole reason the queue wrap sits
+        // *beneath* the reporter, so it is asserted as a sequence, not a set.
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let svc = lane_service(
+            "svc",
+            LaneRunner::new("svc", &shared),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            Some(slot),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        assert_eq!(
+            supervisor.run(signals, &groups, &|_: &str| {}),
+            Shutdown::Graceful
+        );
+
+        let seen = events.lock().unwrap().clone();
+        let fire: Vec<&String> = seen
+            .iter()
+            .filter(|e| e.starts_with("fire_") || e.starts_with("step:"))
+            .collect();
+        assert_eq!(
+            fire,
+            vec![
+                &"fire_started:svc".to_string(),
+                &"step:svc:queue heavy".to_string(),
+                &"fire_ok:svc".to_string(),
+            ],
+            "the lane crumb must ride inside the fire bracket: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_drain_of_services_blocked_on_one_queue_completes_without_running_them() {
+        // Two services are queued on a lane the test holds; the interrupt flips
+        // their loops' `StopToken`, both abandon the wait, and the daemon drains within
+        // the normal grace with no hang and no body run. `cleanup` is deliberately
+        // non-empty on both, so the drain also has to get the lane *back* under an
+        // already-flipped token rather than skipping it.
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let held = slot.acquire_blocking();
+        let services = vec![
+            lane_service(
+                "a",
+                LaneRunner::new("a", &shared),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                Vec::new(),
+                RecordingRunner::body("cleanup"),
+                Some(Arc::clone(&slot)),
+            ),
+            lane_service(
+                "b",
+                LaneRunner::new("b", &shared),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                Vec::new(),
+                RecordingRunner::body("cleanup"),
+                Some(Arc::clone(&slot)),
+            ),
+        ];
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(services).with_reporter(reporter);
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // Both fires are announced and then parked on the lane the test holds.
+        wait_for(&events, "step:a:queue heavy");
+        wait_for(&events, "step:b:queue heavy");
+        assert!(
+            shared.entries().is_empty(),
+            "a body ran while the lane was held: {:?}",
+            shared.entries()
+        );
+
+        signals.release();
+        // The lane is still held while the drain starts: the queued *fires* must bail
+        // on the flipped token rather than wait for it.
+        wait_for(&events, "fire_ok:a");
+        wait_for(&events, "fire_ok:b");
+        assert!(
+            shared.entries().is_empty(),
+            "a stop-cut fire ran its body anyway: {:?}",
+            shared.entries()
+        );
+
+        // Now free the lane; both `cleanup` bodies still run — in turn — under the
+        // already-flipped token, which is what a lifecycle acquire may not bail on.
+        drop(held);
+        assert_eq!(
+            join_within(run, RUN_DEADLINE),
+            Shutdown::Graceful,
+            "a queue-blocked daemon must drain"
+        );
+        shared.assert_well_nested();
+        let entries = shared.entries();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.starts_with("enter") && e.ends_with("/cleanup"))
+                .count(),
+            2,
+            "both queued services must still clean up: {entries:?}"
         );
     }
 }

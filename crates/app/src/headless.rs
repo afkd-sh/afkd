@@ -38,6 +38,7 @@ use afkd_config::{Config, ConfigError, Service};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
@@ -265,13 +266,14 @@ pub fn run_headless(
     // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
     // validated + constructed this same config up front, so a construct fault is caught
     // before this is reached.
-    let (process_groups, active_runs, services) =
+    let (process_groups, active_runs, queues, services) =
         match build_first(&config, None, Some(Arc::clone(&observer)), format)? {
             FirstBuild::Ready {
                 process_groups,
                 active_runs,
+                queues,
                 services,
-            } => (process_groups, active_runs, services),
+            } => (process_groups, active_runs, queues, services),
             // A declared sandbox cannot be honored on this host: refuse to start rather
             // than run unconfined (ADR-0011 §5 fail-closed).
             FirstBuild::Refused(why) => {
@@ -379,6 +381,7 @@ pub fn run_headless(
             config_path,
             &process_groups,
             &active_runs,
+            &queues,
             &control_sender,
             &reporter,
             &observer,
@@ -447,6 +450,7 @@ fn headless_reload(
     config_path: &Path,
     process_groups: &Arc<ChildProcessGroups>,
     active_runs: &Arc<ActiveRuns>,
+    queues: &Arc<QueueRegistry>,
     control: &ControlSender,
     reporter: &Arc<HeadlessReporter>,
     observer: &Arc<dyn Reporter>,
@@ -464,6 +468,7 @@ fn headless_reload(
         config_path,
         process_groups,
         active_runs,
+        queues,
         None,
         Some(Arc::clone(observer)),
         format,
@@ -1844,6 +1849,7 @@ mod tests {
                     process_groups,
                     active_runs,
                     services,
+                    ..
                 } => (process_groups, active_runs, services),
                 FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
             };
@@ -2092,6 +2098,7 @@ mod tests {
             &path,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             &control,
             &reporter,
             observer,
@@ -2237,6 +2244,7 @@ mod tests {
             &path,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             &control,
             &reporter,
             &observer,
@@ -2375,6 +2383,7 @@ mod tests {
             &config_path,
             &ChildProcessGroups::new(),
             &ActiveRuns::new(),
+            &QueueRegistry::new(),
             &control,
             &reporter,
             &observer,

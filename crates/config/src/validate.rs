@@ -20,7 +20,7 @@ use crate::error::ConfigError;
 use crate::grammar::{RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
-    BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt,
+    BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Queue,
     RunsDirSetting, Sandbox, Service, Step, TopSetting, Workflow,
 };
 use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
@@ -191,7 +191,16 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // authored block, not the N in-memory copies (decision #7).
     reject_relative_service_work_dir(&raw.services, &mut errors);
     reject_bad_instances(&raw.services, &mut errors);
-    let services = lower_services(raw.services, &mut errors);
+    // The line each service wrote its `queue` key on, keyed by name — captured off the
+    // raw services for the same reason as the registry above (`lower_services` moves the
+    // vec), so an unresolvable lane faults at the key the operator wrote rather than at
+    // the service header. `sandbox` has no such line and reports `0`.
+    let queue_lines: HashMap<String, usize> = raw
+        .services
+        .iter()
+        .filter_map(|s| s.queue_line.map(|line| (s.name.clone(), line)))
+        .collect();
+    let mut services = lower_services(raw.services, &mut errors);
     reject_unknown_properties(&raw.unknown_props, &mut errors);
     reject_break_escaping_parallel(&raw.workflows, &services, &mut errors);
     // ADR-0015 §2: every `in_sandbox NAME` scoping step must name a defined
@@ -207,6 +216,15 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
         &mut errors,
     );
     reject_relative_sandbox_paths(&raw.sandboxes, &mut errors);
+    // The service-level `queue NAME` lane: the same reference check, and — unlike
+    // `sandbox` — the resolved canonical name is *kept*, stamped back onto the service.
+    resolve_queue_refs(
+        &mut services,
+        &service_namespaces,
+        &queue_lines,
+        &raw.queues,
+        &mut errors,
+    );
     // ADR-0052 §8: a lifecycle verb's semantic rules — an unknown service operand,
     // `afkd_start self`, and a `self` that asks to `wait` — plus the props this
     // release's fire-and-forget dispatch cannot honour.
@@ -283,6 +301,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             services: expand_instances(services, &instance_counts),
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
+            queues: raw.queues,
             runs_dir,
             bind,
             top,
@@ -489,8 +508,9 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
     // (all namespaces are `""`, so the key is `("", full)` = the full literal).
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     // Each construct carries its own origin file (workflows/agents via `Located.file`,
-    // services via `RawService.file`, sandboxes via `Sandbox.file`), so the redefinition
-    // is located at the *second* (colliding) occurrence's file — the one the user edits.
+    // services via `RawService.file`, sandboxes/queues via their own `file`), so the
+    // redefinition is located at the *second* (colliding) occurrence's file — the one
+    // the user edits.
     let names = raw
         .workflows
         .iter()
@@ -519,6 +539,13 @@ fn check_unique_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
             raw.sandboxes
                 .iter()
                 .map(|s| (s.name.as_str(), s.namespace.as_str(), s.line, &s.file)),
+        )
+        // Queues share the one definition namespace, so this buys both the repeated
+        // `queue heavy` and the cross-kind `workflow heavy` + `queue heavy` collision.
+        .chain(
+            raw.queues
+                .iter()
+                .map(|q| (q.name.as_str(), q.namespace.as_str(), q.line, &q.file)),
         );
     for (name, namespace, line, file) in names {
         let key = (namespace, bare_of(name, namespace));
@@ -678,6 +705,9 @@ fn lower_services(
                 persist_runs: svc.persist_runs,
                 env: svc.env,
                 sandbox: svc.sandbox,
+                // Carried through as written; `resolve_queue_refs` stamps the canonical
+                // qualified name over it once the declarations are known.
+                queue: svc.queue,
                 init: svc.init,
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
@@ -884,6 +914,79 @@ fn reject_unknown_sandbox_name(
                 suggestion,
             });
         }
+    }
+}
+
+/// Resolve every service's `queue NAME` property against the declared queues and
+/// **stamp the resolved name back onto the service** (ADR-0072 §3).
+///
+/// The reference half is [`reject_unknown_sandbox_name`] respelled: an unresolved name
+/// in a known namespace is an `UnknownQueue` with a did-you-mean hint, and a qualified
+/// reference whose namespace names no queue is the shared kind-scoped
+/// `UnknownNamespace`. Two deliberate differences from `sandbox`:
+///
+/// - The fault carries the **`queue` key's own line** (`queue_lines`), so it points at
+///   what the operator wrote instead of at `0`.
+/// - `NameResolution::Found` is **kept**, not discarded: the canonical qualified name is
+///   written onto [`Service::queue`], so a bare cross-namespace reference and its
+///   qualified spelling become the same string. The app keys its slot registry on that
+///   literal, so without this the two would land on different lanes at run time — the
+///   bug the `in_sandbox` registry lookup still has, and the reason this does not copy it.
+fn resolve_queue_refs(
+    services: &mut [Located<Service>],
+    service_namespaces: &HashMap<String, String>,
+    queue_lines: &HashMap<String, usize>,
+    queues: &[Queue],
+    errors: &mut Vec<Finding>,
+) {
+    let defs: Vec<(&str, &str)> = queues
+        .iter()
+        .map(|q| (q.name.as_str(), q.namespace.as_str()))
+        .collect();
+    for svc in services {
+        let Some(reference) = svc.item.queue.clone() else {
+            continue;
+        };
+        // The lowered `Service` has no namespace field; read the owner's namespace
+        // captured off the raw services (`""` if somehow absent — a global scope).
+        let enclosing_ns = service_namespaces
+            .get(&svc.item.name)
+            .map_or("", String::as_str);
+        // The `queue` key is what produced the reference, so its line is always
+        // recorded; the fallback is unreachable defensive cover.
+        let line = queue_lines.get(&svc.item.name).copied().unwrap_or(0);
+        let error = match resolve_name(&reference, enclosing_ns, &defs) {
+            NameResolution::Found(resolved) => {
+                svc.item.queue = Some(resolved);
+                continue;
+            }
+            NameResolution::UnknownName => {
+                let names: Vec<&str> = queues.iter().map(|q| q.name.as_str()).collect();
+                ConfigError::UnknownQueue {
+                    suggestion: crate::suggest::nearest(&reference, &names),
+                    name: reference,
+                    line,
+                }
+            }
+            NameResolution::UnknownNamespace {
+                namespace,
+                name: bare,
+            } => {
+                let suggestion =
+                    nearest_sibling(&namespace, queues.iter().map(|q| q.namespace.as_str()));
+                ConfigError::UnknownNamespace {
+                    kind: "queue",
+                    name: bare,
+                    namespace,
+                    line,
+                    suggestion,
+                }
+            }
+        };
+        errors.push(Finding {
+            file: svc.file.clone(),
+            error,
+        });
     }
 }
 
@@ -2604,6 +2707,187 @@ mod tests {
             "#,
         )
         .unwrap();
+    }
+
+    // --- the `queue` lane: reference resolution, and the resolved name it stores ---
+
+    #[test]
+    fn an_undeclared_queue_name_is_rejected_with_the_key_line_and_a_hint() {
+        // The whole reason the declaration exists: a typo faults loudly instead of
+        // silently buying that service a private lane of one. The line is the `queue`
+        // key's own — a deliberate improvement on `UnknownSandbox`, which reports `0`.
+        let err = load(
+            r#"
+            queue heavy
+            service s {
+              work_dir "/tmp"
+              queue heavey
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownQueue {
+                name,
+                line,
+                suggestion,
+            } => {
+                assert_eq!(name, "heavey");
+                assert_eq!(
+                    line, 5,
+                    "the fault points at the `queue` key, not the header"
+                );
+                assert_eq!(suggestion.as_deref(), Some("heavy"));
+            }
+            other => panic!("expected UnknownQueue, got {other:?}"),
+        }
+        let err = load(
+            r#"
+            queue heavy
+            service s {
+              queue 媒体-lane
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownQueue {
+                name, suggestion, ..
+            } => {
+                assert_eq!(name, "媒体-lane");
+                assert_eq!(suggestion, None);
+            }
+            other => panic!("expected UnknownQueue, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_repeated_queue_declaration_is_a_duplicate_definition() {
+        // Queues share the one definition namespace, so a repeat collides with itself
+        // AND with a same-named definition of any other kind.
+        let err = load(
+            "queue heavy
+queue heavy
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition {
+                name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(name, "heavy");
+                assert_eq!((first_line, second_line), (1, 2));
+            }
+            other => panic!("expected DuplicateDefinition, got {other:?}"),
+        }
+        let err = load(
+            "workflow heavy {
+  run_cmd \"true\"
+}
+queue heavy
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateDefinition {
+                name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(name, "heavy");
+                assert_eq!((first_line, second_line), (1, 4));
+            }
+            other => panic!("expected DuplicateDefinition, got {other:?}"),
+        }
+        // A namespaced twin is a different name and does not collide (ADR-0072 §3).
+        load(
+            "queue heavy
+queue ops::heavy
+",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_queue_reference_resolves_through_namespaces_and_is_stored_resolved() {
+        // One declaration, reached two ways: bare from inside its own namespace, and
+        // qualified from outside. Both lower to the SAME canonical string, which is
+        // what makes them the same lane at run time — the app keys its slot registry
+        // on this literal.
+        let cfg = load(
+            r#"
+            queue ops::heavy
+            service ops::a {
+              queue heavy
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            service b {
+              queue ops::heavy
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].queue.as_deref(), Some("ops::heavy"));
+        assert_eq!(cfg.services[1].queue.as_deref(), Some("ops::heavy"));
+
+        // A qualified reference into a namespace that declares no queue is the shared
+        // kind-scoped fault, tagged `queue` — and, unlike a sandbox ref, it carries the
+        // key's line.
+        let err = load(
+            r#"
+            queue ops::heavy
+            service s {
+              queue nope::heavy
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownNamespace {
+                kind,
+                name,
+                namespace,
+                line,
+                ..
+            } => {
+                assert_eq!(kind, "queue");
+                assert_eq!(namespace, "nope");
+                assert_eq!(name, "heavy");
+                assert_eq!(line, 4);
+            }
+            other => panic!("expected UnknownNamespace, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_instance_copy_shares_the_one_resolved_lane() {
+        let cfg = load(
+            r#"
+            queue ops::heavy
+            service ops::worker {
+              queue heavy
+              instances 3
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 3);
+        for svc in &cfg.services {
+            assert_eq!(svc.queue.as_deref(), Some("ops::heavy"));
+        }
     }
 
     /// An `in_sandbox bar::box` whose namespace `bar` defines no sandbox is the new

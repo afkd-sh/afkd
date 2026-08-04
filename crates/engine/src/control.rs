@@ -507,6 +507,7 @@ mod tests {
             host_requirements: Vec::new(),
             sink: SupervisedService::stdio_sink(),
             trace: SupervisedService::noop_trace(),
+            queue: None,
         })
     }
 

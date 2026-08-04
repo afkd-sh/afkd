@@ -2855,6 +2855,7 @@ mod surface {
             persist_runs,
             env,
             sandbox,
+            queue,
             init,
             on_trigger,
             cleanup,
@@ -2876,6 +2877,15 @@ mod surface {
             by(autostart, &[ops::AUTOSTART]),
             by(persist_runs, &[ops::PERSIST_RUNS]),
             by(sandbox, &[ops::SANDBOX_KEY]),
+            excused(
+                queue,
+                "the identical shape one field up: an `Option<String>` service-key name \
+                 reference, already driven end to end by `ops::SANDBOX_KEY`. A `QueueKey` op \
+                 would re-run that same stripped-config compare under a different field \
+                 name, at the cost of a property-generator widening plus teaching the config \
+                 renderer to emit a top-level declaration — a card of its own, like the \
+                 `init`/`cleanup` body rows below",
+            ),
             excused(
                 group,
                 "identity, not a drift axis: since ADR-0072 the group *is* the service's \

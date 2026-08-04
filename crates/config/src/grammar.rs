@@ -63,7 +63,7 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 128;
 // (ADR-0006 §4/§6).
 
 /// Top-level definition kinds.
-pub(crate) const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox"];
+pub(crate) const DEFINITION_KINDS: &[&str] = &["workflow", "service", "agent", "sandbox", "queue"];
 /// Step keywords valid inside a workflow/service body. The execution-context
 /// wrappers carry the `in_` prefix (`in_worktree`/`in_sandbox`/`in_parallel`,
 /// ADR-0015 §3); `if`/`times`/`break` stay bare. `worktree` was renamed to
@@ -151,6 +151,7 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
     "autostart",
     "persist_runs",
     "sandbox",
+    "queue",
     "instances",
     "icon",
 ];
@@ -321,6 +322,8 @@ pub(crate) enum Item {
     Agent(Agent),
     /// A named confinement-policy definition (the vendor-blind [`Sandbox`]).
     Sandbox(Sandbox),
+    /// A named mutual-exclusion lane (the bodyless [`Queue`]).
+    Queue(Queue),
     /// An unresolved `include "target"` directive and the line it appears on.
     Include {
         /// The literal include target written in the source.
@@ -442,7 +445,7 @@ pub(crate) struct RawForEach {
     /// The name of the [`RawMap`] this loop iterates (a bare `Word` or quoted `Str`
     /// via [`expect_name`]). Undefined at expansion ⇒ `UndefinedForeachMap`.
     pub map: String,
-    /// The body definitions, un-stamped and pre-substitution. Only the four
+    /// The body definitions, un-stamped and pre-substitution. Only the five
     /// definition kinds parse here (a non-definition lead is a
     /// [`ConfigError::ForeachBodyNotDefinition`] fault, ADR-0061 §14); the loop pass
     /// clones this list per entry, substitutes the loop variables, and stamps the
@@ -506,6 +509,15 @@ pub(crate) struct RawService {
     /// when the service names none; strict sugar over an outermost `in_sandbox NAME`
     /// desugared by the app layer.
     pub sandbox: Option<String>,
+    /// The cross-service mutual-exclusion lane (`queue NAME`), or `None` when the
+    /// service names none. Carried through to [`Service::queue`], where `validate`
+    /// stamps the **resolved** canonical name over what was written here.
+    pub queue: Option<String>,
+    /// Source line of the declared `queue` key token, or `None` when the key was
+    /// absent — the exact shape (and reason) [`Self::work_dir_line`] has. It exists so
+    /// an unresolvable name faults at the line the operator wrote it on, and so a
+    /// `@CONST` inside the value is sited there rather than at the service header.
+    pub queue_line: Option<usize>,
     /// The service's `afkd top` icon (`icon STRING`), or `None` when the service names
     /// none — lowering then defaults it to 🔹. A free interpolable scalar; unlike the
     /// namespace it is cosmetic, not identity. `validate` rejects control chars, an
@@ -579,6 +591,7 @@ fn is_definition_keyword(word: &str) -> bool {
             | "service"
             | "workflow"
             | "sandbox"
+            | "queue"
             | "include"
             | "runs_dir"
             | "const"
@@ -854,6 +867,10 @@ impl<'t> Productions<'t> {
                     self.parse_sandbox_def(tok.line)
                         .map(|sb| Some(Item::Sandbox(sb)))
                 }
+                "queue" => {
+                    self.cur.bump();
+                    self.parse_queue_def(tok.line).map(|q| Some(Item::Queue(q)))
+                }
                 // `sparkline_style` was removed from the DSL (ADR-0070): the Next
                 // column supersedes the Activity sparkline, so the directive has no
                 // meaning and no replacement key. Bump past the keyword before
@@ -1054,6 +1071,11 @@ impl<'t> Productions<'t> {
         // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
         let mut sandbox: Option<String> = None;
         let mut saw_sandbox: Option<usize> = None;
+        // The whole-service `queue NAME` lane; absent ⇒ `None`. Parsed exactly like
+        // `sandbox` above, plus the key's own line (`saw_queue` doubles as the
+        // presence flag and the `queue_line` stamp).
+        let mut queue: Option<String> = None;
+        let mut saw_queue: Option<usize> = None;
         // The optional `icon STRING` — the service's `afkd top` icon; absent ⇒ `None`,
         // which lowering defaults to 🔹. A second `icon` line is a duplicate service
         // key, recorded like a repeated `sandbox`.
@@ -1211,6 +1233,31 @@ impl<'t> Productions<'t> {
                             ),
                         }
                     }
+                    // The whole-service `queue NAME` lane — a NAME read through
+                    // `read_opt_value` exactly as the `sandbox` arm above reads its
+                    // operand, with the same absent-operand `InvalidServiceProp` and
+                    // the same second-line duplicate recording. The name is resolved
+                    // against the declared queues by `validate`, which stamps the
+                    // canonical qualified name back onto the lowered service.
+                    "queue" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        let Some(value) = raw else {
+                            return Err(ConfigError::InvalidServiceProp {
+                                prop: "queue",
+                                value: String::new(),
+                                line: tok.line,
+                            });
+                        };
+                        match saw_queue {
+                            None => {
+                                queue = Some(value);
+                                saw_queue = Some(tok.line);
+                            }
+                            Some(first_line) => self
+                                .record_duplicate("queue", "service", &name, first_line, tok.line),
+                        }
+                    }
                     // The whole-service `icon STRING` — a value read through
                     // `read_opt_value`, so a bare or quoted operand is accepted; only a
                     // truly-absent operand (newline/`;`/`}`/EOF) yields `None` and is
@@ -1296,6 +1343,9 @@ impl<'t> Productions<'t> {
             instances,
             env,
             sandbox,
+            queue,
+            // The line the `queue` key was written on — `None` iff it was absent.
+            queue_line: saw_queue,
             icon,
             init,
             on_trigger,
@@ -1329,6 +1379,40 @@ impl<'t> Productions<'t> {
             line,
             file: PathBuf::new(),
             policy,
+            // Stamped with the merged order in `stamp_definition` at splice.
+            order: 0,
+        })
+    }
+
+    /// Parse a top-level `queue NAME` into a [`Queue`] — the one **bodyless**
+    /// definition kind.
+    ///
+    /// A queue has no properties (its parallelism is always 1 and nothing else is
+    /// configurable), so a `queue NAME { … }` whose body could only ever be empty is
+    /// noise: a block is a [`ConfigError::QueueWithBlock`] naming the queue and the
+    /// brace's line. The block is **consumed first** so the panic-mode resync lands
+    /// after it rather than inside it, the same bump-then-`Err` shape
+    /// `RemovedDirective` uses.
+    ///
+    /// The brace is looked for **without skipping separators**: only a `{` in the same
+    /// statement is this fault. A `{` on the next line is a top-level brace, and the
+    /// ordinary top-level recovery words it.
+    fn parse_queue_def(&mut self, line: usize) -> Result<Queue, ConfigError> {
+        let DefName { name, namespace } = expect_def_name(&mut self.cur, line)?;
+        if let Some(Token {
+            kind: TokKind::LBrace,
+            line: brace,
+        }) = self.cur.peek().cloned()
+        {
+            self.consume_block(brace)?;
+            return Err(ConfigError::QueueWithBlock { name, line: brace });
+        }
+        // `file` is stamped with the including file's path at splice, like a `Sandbox`'s.
+        Ok(Queue {
+            name,
+            namespace,
+            line,
+            file: PathBuf::new(),
             // Stamped with the merged order in `stamp_definition` at splice.
             order: 0,
         })
@@ -1732,7 +1816,7 @@ impl<'t> Productions<'t> {
 
     /// Parse a top-level `foreach` body (ADR-0061 §4/§14), given the line of its
     /// already-consumed opening brace. A **definitions-only** loop mirroring
-    /// [`Self::parse_map_body`]'s brace/`UnclosedBlock` handling: only the four
+    /// [`Self::parse_map_body`]'s brace/`UnclosedBlock` handling: only the five
     /// [`DEFINITION_KINDS`] parse (dispatched to the same production functions the top
     /// level uses), so the body captures ordinary un-stamped [`Item`]s. Any other lead
     /// — `const`, `map`, a nested `foreach`, `include`, a bare string/brace — is a
@@ -1758,7 +1842,8 @@ impl<'t> Productions<'t> {
                         "service" => Item::Service(Box::new(self.parse_service_def(tok.line)?)),
                         "agent" => Item::Agent(self.parse_agent_def(tok.line)?),
                         "sandbox" => Item::Sandbox(self.parse_sandbox_def(tok.line)?),
-                        // `DEFINITION_KINDS` has exactly these four members.
+                        "queue" => Item::Queue(self.parse_queue_def(tok.line)?),
+                        // `DEFINITION_KINDS` has exactly these five members.
                         _ => unreachable!("guarded by DEFINITION_KINDS.contains"),
                     };
                     body.push(item);
@@ -5160,6 +5245,168 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.services[0].sandbox.as_deref(), Some("repo-only"));
+    }
+
+    // --- the bodyless `queue` declaration + service-level reference ------------
+
+    #[test]
+    fn parses_a_bodyless_queue_declaration_with_its_namespace() {
+        // `queue NAME` is the one definition kind with NO block: a name and nothing
+        // else, split into its namespace like every other definition (ADR-0072 §1).
+        let cfg = load(
+            r#"
+            queue heavy
+            queue ops::gpu-媒体
+            service s {
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        let names: Vec<(&str, &str)> = cfg
+            .queues
+            .iter()
+            .map(|q| (q.name.as_str(), q.namespace.as_str()))
+            .collect();
+        assert_eq!(names, vec![("heavy", ""), ("ops::gpu-媒体", "ops")]);
+        assert_eq!(cfg.queues[0].line, 2);
+        assert_eq!(cfg.queues[1].line, 3);
+    }
+
+    #[test]
+    fn a_queue_with_a_block_is_rejected_at_the_brace() {
+        // A queue has no properties, so a block whose body could only ever be empty is
+        // noise: a hard fault naming the queue and the `{` line, not a generic brace
+        // complaint. The block is consumed first, so the following definition still
+        // parses (the recovery resyncs after it, not inside it).
+        let err = load(
+            "queue heavy { capacity 4 }
+service s {
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::QueueWithBlock { name, line } => {
+                assert_eq!(name, "heavy");
+                assert_eq!(line, 1);
+            }
+            other => panic!("expected QueueWithBlock, got {other:?}"),
+        }
+        // The block really is consumed before the fault is raised, so the recovery
+        // resyncs *after* it: the service that follows still parses, and the fault is
+        // the only one collected.
+        let outcome = ConfigLoader::builder()
+            .loader(MemoryLoader::new().with(
+                "afkd.conf",
+                "queue heavy { capacity 4 }\nservice s {\n  trigger interval { }\n  run { run_cmd \"true\" }\n}\n",
+            ))
+            .root("afkd.conf")
+            .load_collecting();
+        assert_eq!(
+            outcome.errors.len(),
+            1,
+            "the resync landed inside the block: {:?}",
+            outcome.errors
+        );
+        assert!(matches!(
+            outcome.errors[0].error,
+            ConfigError::QueueWithBlock { .. }
+        ));
+
+        // The wording the card renders, pinned (ADR-0074 prose convention).
+        let err = ConfigError::QueueWithBlock {
+            name: "heavy".into(),
+            line: 1,
+        };
+        assert_eq!(err.card_message(), "`queue heavy` takes no block");
+        assert_eq!(err.fix_note(), "Delete the block");
+    }
+
+    #[test]
+    fn service_queue_property_is_a_known_service_key() {
+        // A `queue` line inside a service body is a KNOWN key that lowers onto the
+        // service (it is not an unknown property), and the value is read through the
+        // shared operand reader, so bare and quoted spellings both land.
+        let cfg = load(
+            r#"
+            queue heavy
+            queue 媒体-lane
+            service bare {
+              queue heavy
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            service quoted {
+              queue "媒体-lane"
+              trigger interval { }
+              run { run_cmd "true" }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services[0].queue.as_deref(), Some("heavy"));
+        assert_eq!(cfg.services[1].queue.as_deref(), Some("媒体-lane"));
+    }
+
+    #[test]
+    fn a_queue_key_with_no_operand_is_an_invalid_service_prop() {
+        // The `sandbox` arm's absent-operand rule, verbatim: only a truly-missing
+        // operand (newline/`;`/`}`/EOF) faults.
+        let err = load(
+            "queue heavy
+service s {
+  queue
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::InvalidServiceProp { prop, line, .. } => {
+                assert_eq!(prop, "queue");
+                assert_eq!(line, 3);
+            }
+            other => panic!("expected InvalidServiceProp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_second_queue_key_on_one_service_is_a_duplicate() {
+        // One lane per service: a repeated `queue` line is recorded like a repeated
+        // `sandbox`/`trigger` and rejected as a `DuplicateBlock` naming both lines.
+        let err = load(
+            "queue heavy
+queue light
+service s {
+  queue heavy
+  queue light
+  trigger interval { }
+  run { run_cmd \"true\" }
+}
+",
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::DuplicateBlock {
+                keyword,
+                owner,
+                name,
+                first_line,
+                second_line,
+            } => {
+                assert_eq!(
+                    (keyword.as_str(), owner.as_str(), name.as_str()),
+                    ("queue", "service", "s")
+                );
+                assert_eq!((first_line, second_line), (4, 5));
+            }
+            other => panic!("expected DuplicateBlock, got {other:?}"),
+        }
     }
 
     // --- structural parse faults (one per oracle category) ---------------------

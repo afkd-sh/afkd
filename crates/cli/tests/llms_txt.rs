@@ -57,8 +57,8 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     (
         "grammar.rs: top-level items",
         &[
-            "service", "agent", "workflow", "sandbox", "include", "const", "map", "foreach",
-            "bind", "top", "keys", "runs_dir",
+            "service", "agent", "workflow", "sandbox", "queue", "include", "const", "map",
+            "foreach", "bind", "top", "keys", "runs_dir",
         ],
     ),
     // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
@@ -74,6 +74,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "autostart",
             "persist_runs",
             "sandbox",
+            "queue",
             "instances",
             "icon",
         ],

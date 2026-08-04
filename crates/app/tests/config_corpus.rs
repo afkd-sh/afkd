@@ -352,6 +352,8 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::UnknownKind { .. } => "UnknownKind",
         ConfigError::WorkerKindAtCallSite { .. } => "WorkerKindAtCallSite",
         ConfigError::UnknownSandbox { .. } => "UnknownSandbox",
+        ConfigError::UnknownQueue { .. } => "UnknownQueue",
+        ConfigError::QueueWithBlock { .. } => "QueueWithBlock",
         ConfigError::RelativeSandboxPath { .. } => "RelativeSandboxPath",
         ConfigError::RelativeServiceWorkDir { .. } => "RelativeServiceWorkDir",
         ConfigError::BreakEscapesParallel { .. } => "BreakEscapesParallel",
