@@ -730,9 +730,9 @@ mod tests {
             "the age is recorded-time-based (~90s), not now: {age:?}",
         );
 
-        // The two-unit `format_elapsed` shows a seconds field (`1m 30s ago`), so match the
-        // band + suffix, not an exact string. A one-card top-level model puts the service at
-        // row 0.
+        // The two-unit `format_elapsed` shows a seconds field (`1m 25s`…`1m 30s`), so match
+        // the band + shape, not an exact string. A one-card top-level model puts the service
+        // at row 0.
         let mut model = model_with_card("web");
         let svc = ServiceState {
             last_activity_ms: Some(age.as_millis() as u64),
@@ -749,7 +749,7 @@ mod tests {
         let v = list_view(&model, Instant::now(), Keys::from(&keymap));
         let cell = &v.rows[0].liveness;
         assert!(
-            cell.starts_with("1m") && cell.ends_with("ago"),
+            cell.starts_with("1m ") && cell.ends_with('s'),
             "the backfilled Liveness renders the recorded ~90s age, not 0s: {cell:?}",
         );
     }
@@ -791,8 +791,9 @@ mod tests {
         let keymap = Keymap::default();
         let cell = &list_view(&model, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
         assert!(
-            cell.ends_with("ago") && !cell.starts_with("1m"),
-            "the wire's ~10s idle-since renders, not the mtime's ~90s minute band: {cell:?}",
+            cell.ends_with('s') && !cell.contains(' '),
+            "the wire's ~10s idle-since renders as a lone seconds token, not the mtime's ~90s \
+             minute band: {cell:?}",
         );
 
         // (b) Wire absent: blank, over a disk the tree half of the very same backfill just

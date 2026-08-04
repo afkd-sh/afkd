@@ -407,6 +407,40 @@ impl CapturedTui {
             .collect()
     }
 
+    /// The text of the `header` column on the first row naming `service`, sliced off the
+    /// **grid** at the column the header label itself starts at. Both `Last Activity` and
+    /// `Next Run` render a bare `format_elapsed` token, so the column is the only thing that
+    /// tells an age from a countdown — a `contains`/`ends_with` scrape of the trimmed
+    /// [`screen`](Self::screen) text cannot, and a wide `🔷` in the `Service` cell defeats
+    /// char-index slicing. The label's own width *is* the column width for both users
+    /// (`"Last Activity"` is 13 cells, `"Next Run"` is 8), so no width const has to cross the
+    /// crate boundary. `None` when the header row or the service row is not on screen.
+    pub(crate) fn column_cell(&self, header: &str, service: &str) -> Option<String> {
+        let parser = self.parser.lock().expect("parser mutex");
+        let screen = parser.screen();
+        let (rows, cols) = screen.size();
+        // Per-cell contents, so the index *is* the screen column: vt100 leaves the continuation
+        // column of a wide glyph empty, which a char-index slice of the joined text would lose.
+        let cells = |r: u16| -> Vec<String> {
+            (0..cols)
+                .map(|c| screen.cell(r, c).map_or_else(String::new, |x| x.contents()))
+                .collect()
+        };
+        let first_row = |needle: &str| -> Option<(u16, Vec<String>)> {
+            (0..rows).find_map(|r| {
+                let row = cells(r);
+                row.concat().contains(needle).then_some((r, row))
+            })
+        };
+        let (_, header_row) = first_row(header)?;
+        // The header's start column: walk the prefix that precedes the label in the joined text.
+        let start =
+            (0..header_row.len()).find(|&i| header_row[i..].concat().starts_with(header))?;
+        let (_, row) = first_row(service)?;
+        let end = (start + header.chars().count()).min(row.len());
+        Some(row[start..end].concat().trim().to_string())
+    }
+
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
     /// Selection is style-only (no cursor glyph), so it is invisible to
     /// [`screen`](Self::screen); this reads the vt100 cell attributes instead, the same

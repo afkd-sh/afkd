@@ -3605,7 +3605,7 @@ impl DashboardModel {
     /// 5's remote amendment) — into its service's run tree. The tree fold and the peek refresh
     /// are literally [`apply_trace`](Self::apply_trace)'s; only the list `Liveness` last-output
     /// stamp is skipped, because a replay of minutes-old history is not output *now*: stamping it
-    /// would make every remote card read `0s ago` on attach and tick up from there, discarding
+    /// would make every remote card read `0s` on attach and tick up from there, discarding
     /// the daemon's authoritative `last_activity_ms` the snapshot just seeded. (The *local*
     /// backfill folds through `apply_trace` instead and re-asserts the wire's value afterwards
     /// with `seed_activity`, blank included.)
@@ -10081,7 +10081,7 @@ mod tests {
             "the narration still lands in the ring and the tree; only the anchor is gated",
         );
 
-        // The same narration on a never-seeded card leaves it blank, not `0s ago`.
+        // The same narration on a never-seeded card leaves it blank, not `0s`.
         m.apply_log(log_line("deploy_stage", "[sbox] enter afkd::sandbox"));
         topen_kind(&mut m, "deploy_stage", 1, None, NodeKind::Sandbox, "sbox");
         assert!(

@@ -384,8 +384,8 @@ const STATE_COL_WIDTH: u16 = 19;
 pub const TRIGGER_COL_WIDTH: u16 = 16;
 /// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
 /// The running fire's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
-/// cell is now a bare `{age} ago`, not the old folded composite. The widest content
-/// (`365d 23h ago` = 12) fits under the `"Last Activity"` header (13), which now sets the floor.
+/// cell is now a bare `{age}`, not the old folded composite. The widest content
+/// (`365d 23h` = 8) fits well under the `"Last Activity"` header (13), which sets the floor.
 /// A `Constraint::Length` cell truncates without an ellipsis, so
 /// [`liveness_cell_fits_its_column`] pins this against drift; a >3-digit-day age clips like
 /// every `Length` cell (unchanged precedent).
@@ -1648,7 +1648,7 @@ fn render_tree_pane(
 /// the run service's [`Row`] (built by the shared [`layout::service_row`]) as a one-row
 /// `Table` — the *same* [`Column`]s + width `Constraint`s [`render_list`] uses (via
 /// [`render_row`]/[`column_constraint`]), but with **no** column-header line (the row is
-/// self-describing: `🔷 svc  ▶ Busy …  trigger  … ago`). Folding the header through
+/// self-describing: `🔷 svc  ▶ Busy …  trigger  {age}`). Folding the header through
 /// [`render_row`] is why the header can never drift from the list row it mirrors.
 ///
 /// `cols` arrives already shed for the terminal width ([`draw_split`](Shell::draw_split)); no
@@ -5607,7 +5607,7 @@ mod tests {
             // `Badge::Starting` → the large executing 🔷).
             c.badge = crate::model::Badge::Idle;
         }
-        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 30s ago" — the "1m" needle.
+        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 30s" — the "1m" needle.
         m.cards[0].last_activity_at = Some(m.started);
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
@@ -6021,7 +6021,7 @@ mod tests {
         // `Last Activity` column can render must fit LIVENESS_COL_WIDTH, or a long-idle row
         // silently clips (ADR-0030). The run elapsed moved onto the `▶ Busy` badge
         // ([`state_cell_fits_its_column`]), so the widest cell here is now just the bare age
-        // `{age} ago` — but the `"Last Activity"` header is wider still, so it sets the floor.
+        // `{age}` — and the `"Last Activity"` header is wider still, so it sets the floor.
         // The width is format-**derived** (the 3-digit-day ceiling), so drive `liveness_cell` at
         // every unit band and pin the real worst case, not a hand-typed string.
         let now = Instant::now();
@@ -6037,7 +6037,7 @@ mod tests {
             365 * 86_400 + 23 * 3600,
         ];
         for &a in &bounds {
-            // Age-only, in-flight or idle alike — the cell is `{age} ago` at every band (an
+            // Age-only, in-flight or idle alike — the cell is a bare `{age}` at every band (an
             // open leaf instead reads `now`, 3 chars, which trivially fits).
             for in_flight in [None, Some(now)] {
                 let cell =
@@ -6148,24 +6148,28 @@ mod tests {
 
     #[test]
     fn a_busy_row_shows_its_run_elapsed_on_the_badge_not_the_age_cell() {
-        // End-to-end through the real list render (ADR-0030): a busy service running 3m 45s,
-        // last silent 2m 5s ago, shows `Busy 3m 45s` in the `State` column and a bare `2m 5s
-        // ago` in `Last Activity` — the run elapsed rides the badge, the age cell carries one
-        // number. The lowercase `busy` composite (`… ago, busy …`) is gone from the row.
+        // End-to-end through the real list render (ADR-0030): a busy service running 5m 25s,
+        // last silent 3m 45s, shows `Busy 5m 25s` in the `State` column and a bare `3m 45s` in
+        // `Last Activity` — the run elapsed rides the badge, the age cell carries one number.
+        // The lowercase `busy` composite is gone from the row. The age is read out of its own
+        // column, not off the whole buffer: both numbers are bare two-unit tokens now, so only
+        // the column says which cell one came from.
         let (w, h) = (100u16, 24u16);
         let mut m = one_service_model();
         m.cards[0].badge = Badge::Busy;
         m.cards[0].in_flight_since = Some(m.started); // fire started at t0
         m.cards[0].last_activity_at = Some(m.started + Duration::from_secs(100)); // last output 100s in
         let now = m.started + Duration::from_secs(325); // 5m 25s elapsed, 3m 45s since output
-        let buf = render_list_buf_at(&m, now, w, h, false);
-        let text = whole_buf(buf.backend().buffer(), w, h);
+        let terminal = render_list_buf_at(&m, now, w, h, false);
+        let buf = terminal.backend().buffer();
+        let text = whole_buf(buf, w, h);
         assert!(
             text.contains("Busy 5m 25s"),
             "the run elapsed rides the ▶ Busy badge in the State column: {text:?}"
         );
-        assert!(
-            text.contains("3m 45s ago"),
+        assert_eq!(
+            column_cell(buf, w, h, "Last Activity", "svc").as_deref(),
+            Some("3m 45s"),
             "the Last Activity cell shows the bare silence age: {text:?}"
         );
         assert!(
@@ -6392,7 +6396,7 @@ mod tests {
         // steel-blue `SELECTION_BG` (and the row's BOLD unioned over its DIM), so on the *selected*
         // row a receded cell drops the fg and the bold and mutes by DIM alone. One realistic mixed
         // frame: two Idle services, both stale **and** far, at distinct magnitudes per row (the
-        // card's own `20m 43s ago` + a 59m `Next` on the selected row, an hour-band `1h 5m ago` +
+        // card's own `20m 43s` age + a 59m `Next` on the selected row, an hour-band `1h 5m` +
         // `2h` on the unselected one) so every needle resolves unambiguously, with a non-ASCII and
         // a long name so the columns are measured against realistic widths, not `foo`.
         use crate::model::{CardModel, DashboardModel};
@@ -6797,6 +6801,30 @@ mod tests {
         header_line(buf, w).find(label)
     }
 
+    /// The text of the `label` column on the first row naming `service`, sliced off the **grid**
+    /// at the column the header label itself starts at. `Last Activity` and `Next Run` both
+    /// render a bare `format_elapsed` token, and a busy row's badge spells that same token shape
+    /// in the `State` cell, so a whole-buffer `contains` can no longer say which cell a token
+    /// came from — the column can. The label's own width *is* the column width for both users
+    /// (`"Last Activity"` = 13 = [`LIVENESS_COL_WIDTH`], `"Next Run"` = 8 = [`NEXT_COL_WIDTH`]),
+    /// so nothing here has to restate a const. Reads per-cell symbols, not the joined row text:
+    /// a wide `🔷` in the `Service` cell would defeat char-index slicing.
+    fn column_cell(
+        buf: &ratatui::buffer::Buffer,
+        w: u16,
+        h: u16,
+        label: &str,
+        service: &str,
+    ) -> Option<String> {
+        let x = header_x(buf, w, label)? as u16;
+        let width = label.chars().count() as u16;
+        let y = (0..h).find(|&y| row_text(buf, y, w).contains(service))?;
+        let cell: String = (x..(x + width).min(w))
+            .map(|cx| glyph(buf, cx, y))
+            .collect();
+        Some(cell.trim().to_string())
+    }
+
     fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
         let terminal = render_list_buf(m, w, 24, false);
         header_line(terminal.backend().buffer(), w)
@@ -7072,7 +7100,7 @@ mod tests {
             vec![CardModel::seed(NAME, "interval·1h", false)],
         );
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].last_activity_at = Some(m.started - Duration::from_secs(300)); // `… ago`
+        m.cards[0].last_activity_at = Some(m.started - Duration::from_secs(125)); // `2m 5s`
         m.cards[0].next_fire_at = Some(m.started + Duration::from_secs(45 * 60)); // `45m …`
         let now = m.started;
         // The header the run view pins is the same row through the shared `service_row` seam
@@ -7096,7 +7124,7 @@ mod tests {
             // the age, then the trigger; the name and the badge never go.
             let want: [(&str, bool); 5] = [
                 ("45m", w >= 90),
-                ("ago", w >= 79),
+                ("2m 5s", w >= 79),
                 ("interval·1h", w >= 63),
                 ("lunchbox::", true),
                 ("● Idle", true),
@@ -12392,7 +12420,7 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{Badge, CardModel, DashboardModel};
         let (w, h) = (100u16, 24u16);
-        // A busy service (ticking `▶ Busy {elapsed}` + `{age} ago`) plus an idle card carrying a
+        // A busy service (ticking `▶ Busy {elapsed}` + a bare `{age}`) plus an idle card carrying a
         // `next_fire_at` deadline (ticking `Next`), so the whole-frame assertions also cover the
         // Next countdown and the header uptime line — every time-derived surface at once.
         let mut m = DashboardModel::seed(
@@ -12405,7 +12433,7 @@ mod tests {
         );
         let skew = Duration::from_millis(400);
         // Start the fire 400 ms into the session and anchor its silence age to the same instant,
-        // so both the badge elapsed and the `… ago` age cross their display-second mid-bucket.
+        // so both the badge elapsed and the silence age cross their display-second mid-bucket.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "worker".into(),
@@ -12436,8 +12464,15 @@ mod tests {
             "rapid nav within one bucket is byte-identical — no elapsed/age/Next/uptime cell moved"
         );
         assert!(
-            a.contains("Busy 2s") && a.contains("2s ago"),
-            "the held frame reads the bucket-3 timers (elapsed 2.6s, age 2.6s both floor to 2s): {a:?}"
+            a.contains("Busy 2s"),
+            "the held frame reads the bucket-3 badge elapsed (2.6s floors to 2s): {a:?}"
+        );
+        // The age is read out of its own column: it is a bare token now, so `contains("2s")`
+        // would be satisfied by the badge on the same row and prove nothing.
+        assert_eq!(
+            column_cell(frame_a.backend().buffer(), w, h, "Last Activity", "worker").as_deref(),
+            Some("2s"),
+            "the held frame reads the bucket-3 age too (2.6s floors to 2s): {a:?}"
         );
 
         // Contrast: feeding the RAW instant (the pre-fix behaviour) crosses the display-second
@@ -12460,8 +12495,13 @@ mod tests {
             "crossing the bucket boundary repaints the advanced timers"
         );
         assert!(
-            c.contains("Busy 3s") && c.contains("3s ago"),
-            "one bucket later the timers ticked exactly 1s (2s → 3s): {c:?}"
+            c.contains("Busy 3s"),
+            "one bucket later the badge elapsed ticked exactly 1s (2s → 3s): {c:?}"
+        );
+        assert_eq!(
+            column_cell(frame_c.backend().buffer(), w, h, "Last Activity", "worker").as_deref(),
+            Some("3s"),
+            "…and so did the age in its own column: {c:?}"
         );
     }
 

@@ -656,10 +656,10 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
 fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // A 5 s interval fires `true` instantly, so it re-arms every ~5 s (two full cycles inside
     // the budget). The label reads `interval 5s`; the countdown tokens {4s,3s,2s,1s} never
-    // collide with the label's `5s`. (The merged `Liveness` cell also cycles a low age off each
-    // fire's trace and co-exists on the row, and its `Ns ago` age band overlaps the countdown's
-    // seconds — so the scrape below isolates the **Next** cell, the rightmost column: an Idle
-    // row's line *ends with* the bare countdown token, while the age cell ends `… ago`.)
+    // collide with the label's `5s`. (The `Last Activity` cell also cycles a low age off each
+    // fire's trace and co-exists on the row, rendering the *same* bare `format_elapsed` token in
+    // the same seconds band — so the read below takes the **Next Run** cell out of its own
+    // column, the one thing that tells a countdown from an age.)
     let dir = dir_with_config(
         r#"
         service grp::svc {
@@ -676,20 +676,18 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // Whether the svc row (Idle) currently shows the given bare sub-5 s countdown token in its
-    // `Next` cell (no poller `~` — this is a scheduler). `Next` is the **rightmost** column, so
-    // the Idle row's line ends with the bare token; matching `ends_with` (not a screen-wide
-    // `contains`) isolates it from the `Liveness` age cell, which ends `… ago` in the same band.
-    let shows = |s: &str, tok: &str| {
-        s.lines()
-            .any(|l| l.contains("svc") && l.contains("Idle") && l.trim_end().ends_with(tok))
-    };
+    // Whether the svc row currently shows exactly the given bare sub-5 s countdown token in its
+    // `Next Run` cell (no poller `~` — this is a scheduler). Sliced off the grid at that
+    // column, so the neighbouring `Last Activity` age can never masquerade as the countdown;
+    // exact equality also rejects a `14s` that `ends_with("4s")` would have accepted. Only an
+    // `Idle` card populates `Next Run` at all, so a populated cell *is* the Idle case.
+    let shows = |tok: &str| tui.column_cell("Next Run", "svc").as_deref() == Some(tok);
 
     // Armed: the snapshot-seeded countdown renders as a bare token (no poller `~`).
     assert!(
         tui.wait_until(BUDGET, |s| ["4s", "3s", "2s", "1s"]
             .iter()
-            .any(|t| shows(s, t))
+            .any(|t| shows(t))
             && !s.contains('~')),
         "the svc row never rendered a bare Next countdown while armed; last screen:\n{}",
         tui.screen()
@@ -698,7 +696,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // Let the countdown decay to its trough (`1s`, one heartbeat before the fire), so the peak
     // check below can only be satisfied by a *re-arm*, never the residual descent.
     assert!(
-        tui.wait_until(BUDGET, |s| shows(s, "1s")),
+        tui.wait_until(BUDGET, |_| shows("1s")),
         "the svc Next countdown never reached its pre-fire trough; last screen:\n{}",
         tui.screen()
     );
@@ -707,7 +705,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_fire() {
     // deadline, so the countdown jumps back up to a full `4s`. Without the live push it would
     // freeze/blank at `0s` and never show `4s` again — this wait would then time out.
     assert!(
-        tui.wait_until(BUDGET, |s| shows(s, "4s") && !s.contains('~')),
+        tui.wait_until(BUDGET, |s| shows("4s") && !s.contains('~')),
         "the svc Next countdown never re-armed after the fire; last screen:\n{}",
         tui.screen()
     );
@@ -750,17 +748,11 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // The `Next` cell is the rightmost column, so the Idle row's trimmed line *ends with* the
-    // countdown token. The column gutter is 3 cells (COLUMN_SPACING) while the two-unit token's
-    // own separator is a single space, so the last run of 2+ blanks bounds the cell — that is
-    // what isolates `1m 40s` from the `Liveness` age (`… ago`) sharing the band.
-    let next_cell = |s: &str| -> Option<String> {
-        s.lines()
-            .find(|l| l.contains("svc") && l.contains("Idle"))
-            .map(|l| {
-                let line = l.trim_end();
-                line.rsplit("  ").next().unwrap_or(line).trim().to_string()
-            })
+    // The `Next Run` cell is read out of its own grid column: it and the `Last Activity` age
+    // beside it render the identical bare `format_elapsed` token, so position — not the text — is
+    // what isolates the `1m 40s` countdown from an age sharing the band.
+    let next_cell = || -> Option<String> {
+        tui.column_cell("Next Run", "svc")
             .filter(|cell| !cell.is_empty())
     };
     // A 2-minute interval arms at ~`2m` and descends through the whole `1m Ns` band, so this
@@ -771,11 +763,11 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
             .is_some_and(|secs| !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit()))
     };
     assert!(
-        tui.wait_until(BUDGET, |s| next_cell(s).is_some_and(|c| two_unit(&c))),
+        tui.wait_until(BUDGET, |_| next_cell().is_some_and(|c| two_unit(&c))),
         "the svc Next cell never rendered a two-unit `1m Ns` countdown; last screen:\n{}",
         tui.screen()
     );
-    let listed = next_cell(&tui.screen()).expect("the Idle svc row carries a Next cell");
+    let listed = next_cell().expect("the Idle svc row carries a Next cell");
 
     // The same card's info view (`i` on the boot-selected service): its `Next run` row reads
     // `HH:MM (in <countdown>)` through the one shared formatter, so it must carry a token of the
@@ -1350,7 +1342,8 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
 /// default-icon service *grows* its diamond to the large 🔷 while it is executing service code,
 /// and shrinks back once parked — so the leftmost icon strip alone shows what is running. A
 /// `none`-trigger `svc` (default icon, never self-fires) has a **slow, failing** `run`
-/// (`sleep 1; false`) so a force-fire holds a catchable in-flight window: force-fired with `t`,
+/// (`sleep 4; false`) so a force-fire holds a catchable in-flight window — wide enough that the
+/// badge elapsed visibly ticks while the silent leaf is open: force-fired with `t`,
 /// its row grows 🔹 → 🔷 (executing, still clean) while the run sleeps, then settles to 🔸
 /// (parked, failed) once the fire faults and the fail counter ticks. A second force-fire then
 /// shows 🔶 (executing **and** failed) — proving the full 2×2 (size × color) crosses the real
@@ -1363,7 +1356,7 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
         r#"
         service grp::svc {
           trigger none
-          run { run_cmd "sleep 1; false" }
+          run { run_cmd "sleep 4; false" }
         }
         "#,
     );
@@ -1388,18 +1381,22 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     // Force-fire it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
     // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). The
     // run's elapsed rides the `▶ Busy {elapsed}` badge in the `State` column live over the wire
-    // (ADR-0030). The `sleep 1` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the
-    // anchor once, then emits nothing — so the freeze holds: the `Last Activity` age blanks
-    // (NOT a climbing `… ago`), because an executing command is not dead air, while the badge
-    // keeps ticking `Busy Ns`.
+    // (ADR-0030). The `sleep 4` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the
+    // anchor once, then emits nothing — so the freeze holds: the `Last Activity` cell reads
+    // `now` (an executing command is not dead air, and blank would read as "nothing"), NOT a
+    // climbing age, while the badge keeps ticking `Busy Ns`. The badge must have *ticked off
+    // zero* — `Busy 1s`, seconds into the run — in the same frame, which is what makes `now` a
+    // real claim rather than an artifact of the first sub-second frame: a cell that climbed with
+    // the silence would read a duration by then. The read is taken out of the cell's own grid
+    // column, so the neighbouring `Next Run` can never stand in for it.
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("svc")
             && l.contains("🔷")
-            && l.contains("Busy ")
-            && !l.contains(" ago"))),
-        "the svc row never grew to 🔷 with a ticking `Busy …` badge and a *frozen* (blank) \
-         `Last Activity` (no climbing `… ago`) while its silent command executed; last screen:\n{}",
+            && l.contains("Busy 1s"))
+            && tui.column_cell("Last Activity", "svc").as_deref() == Some("now")),
+        "the svc row never grew to 🔷 with a ticking `Busy 1s` badge and a `Last Activity` \
+         reading `now` (not a climbing age) while its silent command executed; last screen:\n{}",
         tui.screen()
     );
 
@@ -1450,10 +1447,10 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
 /// duration token on the row) has a `run` that **echoes output**.
 ///
 /// A force-fire (`t`) then echoes a fresh line, so both sides stamp and the age reads `now` (a
-/// sub-second age reads `now`, never the meaningless `0s ago`); it then **ticks up** off the
-/// client heartbeat as the svc sits quiet (`now → 1s ago → 2s ago …`) until a second fire drops
-/// it back to `now`. Observing blank → `now` → the climb → the reset proves the age is a live
-/// run signal folded at the real wire chokepoint, not a frozen value.
+/// sub-second age reads `now`, never the meaningless `0s`); it then **ticks up** off the client
+/// heartbeat as the svc sits quiet (`now → 1s → 2s …`) until a second fire drops it back to
+/// `now`. Observing blank → `now` → the climb → the reset proves the age is a live run signal
+/// folded at the real wire chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     let dir = dir_with_config(
@@ -1481,11 +1478,12 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     );
     // Never run ⇒ blank, and it *stays* blank: arming and the boot lifecycle's narration do not
     // count. Held across several client heartbeats — an unblanked cell would tick up through
-    // `now`/`Ns ago` within one of them (`none` is the trigger label, and shares no substring
-    // with either token). `wait_until` returning false means the age never appeared.
-    let shows_an_age = |s: &str| {
-        s.lines()
-            .any(|l| l.contains("svc") && (l.contains("ago") || l.contains("now")))
+    // `now`/`Ns` within one of them. Asserted as "the `Last Activity` **cell** is non-empty",
+    // read out of its own grid column, so the claim is exactly what it says (a bare age carries
+    // no keyword left to scrape for). `wait_until` returning false means the age never appeared.
+    let shows_an_age = |_: &str| {
+        tui.column_cell("Last Activity", "svc")
+            .is_some_and(|cell| !cell.is_empty())
     };
     assert!(
         !tui.wait_until(Duration::from_secs(3), shows_an_age),
@@ -1508,9 +1506,10 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     // self-fires, so it climbs monotonically from the fire's last output. Catch it at `3s`, a
     // clear non-zero band that only the tick can produce.
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("Idle") && l.contains("3s"))),
+        tui.wait_until(BUDGET, |_| tui
+            .column_cell("Last Activity", "svc")
+            .as_deref()
+            == Some("3s")),
         "the svc row's Liveness age never ticked up to a live non-zero age; last screen:\n{}",
         tui.screen()
     );
@@ -1519,9 +1518,10 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     // real emission can produce, since the quiet climb is monotonic upward).
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("now"))),
+        tui.wait_until(BUDGET, |_| tui
+            .column_cell("Last Activity", "svc")
+            .as_deref()
+            == Some("now")),
         "the svc row's Liveness age never refreshed back to `now` after the fire's output; last \
          screen:\n{}",
         tui.screen()
@@ -1557,13 +1557,23 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
 /// so a restart can never collapse the column onto the restart instant.
 #[test]
 fn top_last_activity_survives_a_daemon_restart() {
-    /// The seconds named by the `Ns ago` token on `line`, or `None` when the row carries no age.
-    /// A `none`-trigger row that is `Idle` has no `Next` cell and no `▶ Busy` badge, so the age
-    /// is the only duration token on it.
-    fn age_secs(line: &str) -> Option<u64> {
-        let head = line.split(" ago").next()?;
-        let token = head.split_whitespace().next_back()?;
-        token.strip_suffix('s')?.parse().ok()
+    /// The seconds a bare `Last Activity` cell names — `27s`, `1m 30s`, `1h 4m` — summed over
+    /// its unit tokens, or `None` for a blank cell or the `now` reading (neither is a duration).
+    /// The cell is read out of its own grid column, so what arrives here is only ever the age.
+    fn age_secs(cell: &str) -> Option<u64> {
+        let mut total = 0u64;
+        for token in cell.split_whitespace() {
+            let (digits, unit) = token.split_at(token.len() - 1);
+            let n: u64 = digits.parse().ok()?;
+            total += n * match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                "d" => 86_400,
+                _ => return None,
+            };
+        }
+        (total > 0).then_some(total)
     }
 
     let dir = dir_with_config(
@@ -1591,9 +1601,10 @@ fn top_last_activity_survives_a_daemon_restart() {
     );
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("now"))),
+        tui.wait_until(BUDGET, |_| tui
+            .column_cell("Last Activity", "svc")
+            .as_deref()
+            == Some("now")),
         "the fire's output never stamped the age under the first daemon; last screen:\n{}",
         tui.screen()
     );
@@ -1622,25 +1633,24 @@ fn top_last_activity_survives_a_daemon_restart() {
         "the restarted daemon never bound its control socket"
     );
     let tui = attach_and_wait_for_board(dir.path());
+    // The seeded cell carries a *duration*, not `now` and not blank — read off its own column,
+    // since a bare age has no keyword left to scrape a trimmed line for.
     assert!(
-        tui.wait_until(BUDGET, |s| s
-            .lines()
-            .any(|l| l.contains("svc") && l.contains("Idle") && l.contains(" ago"))),
+        tui.wait_until(BUDGET, |_| tui
+            .column_cell("Last Activity", "svc")
+            .is_some_and(|cell| age_secs(&cell).is_some())),
         "after the restart the svc row is blank — the run on disk was not read back; last \
          screen:\n{}",
         tui.screen()
     );
-    let row = tui
-        .screen()
-        .lines()
-        .find(|l| l.contains("svc") && l.contains(" ago"))
-        .expect("the aged svc row")
-        .to_string();
-    let secs = age_secs(&row).unwrap_or_else(|| panic!("an `Ns ago` age on the svc row: {row:?}"));
+    let cell = tui
+        .column_cell("Last Activity", "svc")
+        .expect("the aged svc row");
+    let secs = age_secs(&cell).unwrap_or_else(|| panic!("a bare age on the svc row: {cell:?}"));
     assert!(
         secs >= GAP.as_secs() - 1,
         "the seeded age is the run's own ({}s+ after the gap), not the daemon's boot age; \
-         row: {row:?}",
+         cell: {cell:?}",
         GAP.as_secs() - 1,
     );
 
