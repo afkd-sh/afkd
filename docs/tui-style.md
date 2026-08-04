@@ -160,13 +160,14 @@ trailing bare `· maximized` tag when a pane is zoomed (slice B). The `s scope` 
 (`Log · <node>` when scoped to the tree cursor's node, `Log · all` whole-service),
 so cursor movement re-titles the pane rather than the footer (slice C).
 
-The list footer is the **control line for the selection**, so its prefix is dressed like
-the row it controls: `<icon> <qualified name> · <glyph> <label> [elapsed] · ` on a service,
-`<group icon> <full path> (N) · N services · ` on a group header. The state
-segment is the one *hued* hint (`Hint::State`) — its text comes from
-`shell::badge_state_text` and its style from `shell::badge_style`, the very helpers the
-row's `State` cell uses, so re-hueing or re-glyphing a badge moves both surfaces together.
-Hue is a separate axis from the structural key whitening: only a key ever whitens.
+The list footer is the **control line for the selection**, so its prefix names what is
+selected and nothing more: `<icon> <qualified name> · ` on a service,
+`<group icon> <full path> (N) · N services · ` on a group header, with the first live key
+following the ` · ` join immediately. The selection's *state* is not restated here — the
+row's own `State` cell carries it a line or two above and survives every shed rung (§6),
+so a second printing would only cost the line that wraps first. Every footer hint is a
+glued `Bare` or a `Hint::Key`, and none is hued: whitening a key is the footer's only
+style axis.
 
 **No footer wears a cursor or a tree glyph.** Both arms lead with their icon, flush at
 column 0 (matching the title row and the `Service` header). Selection is carried by the
@@ -179,11 +180,9 @@ row that has a subtree to toggle; the group footer arm words that state in the
 
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
 and the `assert_canonical_key_glyphs` call on every footer + the help legend
-(dimension 2), the footer↔row parity test
-(`shell::tests::footer_state_segment_matches_the_selected_rows_state_cell`), and the two
-glyph guards —
-`layout::tests::contextual_footer_state_segment_is_the_rows_own_text_and_the_icon_leads`
-(the service arm leads with the icon and carries no `▸`) and
+(dimension 2), and the two glyph guards —
+`layout::tests::contextual_footer_leads_with_the_rows_icon_and_carries_no_state`
+(the service arm leads with the icon, carries no `▸` and no state readout) and
 `layout::tests::a_nested_group_footer_names_the_full_path_without_tree_connectors` (the
 group arm rejects `⊞`/`⊟` alongside the tree connectors).
 

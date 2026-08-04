@@ -945,11 +945,7 @@ fn badge_cell(badge: Badge, elapsed: Option<&str>, color: bool) -> Cell<'static>
 /// as `{label} {elapsed}` whenever the caller supplies one ([`badge_cell`]). Factored out so the
 /// [`state_cell_fits_its_column`](tests::state_cell_fits_its_column) width-pin measures the same
 /// string the cell paints, not a re-typed copy of the composition.
-///
-/// The list footer's state segment ([`Hint::State`], composed in `layout::footer`) is the
-/// second caller: the control line for the selection reads the same string as the row it
-/// controls, so the two cannot drift.
-pub(crate) fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
+fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
     match elapsed {
         Some(e) => format!("{} {} {e}", badge.glyph(), badge.label()),
         None => format!("{} {}", badge.glyph(), badge.label()),
@@ -1013,8 +1009,7 @@ fn skew_style(color: bool) -> Style {
 /// dropped, so the key pops over the dim label) under `color`, `base + BOLD` under
 /// `NO_COLOR` (the degraded distinction; brackets were the sole `NO_COLOR` marker before).
 /// A `Note`/`Bare` renders in `base` (never whitened), so the key-vs-legend distinction
-/// survives on colour alone. A `State` — the list footer's badge segment — is the lone
-/// hued hint: it renders in [`badge_style`], the row's own, and is likewise never whitened.
+/// survives on colour alone. Nothing else is styled: no footer hint is hued.
 ///
 /// Reversibility (this is a *look experiment*): because the key whitens by *being* the
 /// `keys` field, re-bracketing later is a one-line change here — wrap the key span in
@@ -1042,13 +1037,6 @@ fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
                 spans.push(Span::styled(format!(" {label}"), base));
             }
             Hint::Bare(s) => spans.push(Span::styled(s.clone(), base)),
-            // The one hued hint: the list footer's state segment wears the row's own
-            // `badge_style`, asked for rather than hand-copied, so re-hueing a badge moves
-            // the row's `State` cell and the footer together. Hue is a separate axis from
-            // the structural key whitening — this span is never whitened.
-            Hint::State { badge, text } => {
-                spans.push(Span::styled(text.clone(), badge_style(*badge, color)))
-            }
         }
     }
     Line::from(spans)
@@ -1180,10 +1168,10 @@ fn render_list(
     // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
     render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
 
-    // Each wrapped row is styled independently via `hint_line`: the `icon name … state · `
-    // prefix is a glued `Bare` + `State` + `Bare` run and the trailing ` · /needle (esc)`
-    // affordance a glued `Bare` (none of them whitened — only the state segment takes the row's
-    // badge hue), the keys whiten structurally, and wrap keeps the affordance on the last row.
+    // Each wrapped row is styled independently via `hint_line`: the `icon name · ` prefix and
+    // the trailing ` · /needle (esc)` affordance are each a glued `Bare` (neither whitened, and
+    // nothing in the footer is hued), the keys whiten structurally, and wrap keeps the
+    // affordance on the last row.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_rows
         .iter()
@@ -2040,9 +2028,6 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
             Hint::Key { keys, .. } => UnicodeWidthStr::width(keys.as_str()),
             Hint::Note { glyph, .. } => UnicodeWidthStr::width(glyph.as_str()),
             Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
-            // No help row carries a state segment (it is the list footer's alone); measured
-            // whole, like a `Bare`, so a future one degrades rather than under-reserving.
-            Hint::State { text, .. } => UnicodeWidthStr::width(text.as_str()),
         })
         .max()
         .unwrap_or(0);
@@ -2064,12 +2049,6 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
                 ])
             }
             Hint::Bare(s) => Line::from(Span::styled(s.clone(), base)),
-            // Dead in practice (see the width fold above); rendered hued-but-plain rather
-            // than `unreachable!()`, so a future state-carrying help row degrades instead of
-            // panicking inside a render loop.
-            Hint::State { badge, text } => {
-                Line::from(Span::styled(text.clone(), badge_style(*badge, color)))
-            }
         })
         .collect()
 }
@@ -4350,9 +4329,6 @@ mod tests {
                     Hint::Note { .. } => assert!(!white, "the sigil row stays un-whitened"),
                     Hint::Key { .. } => assert!(white, "a key row whitens its key cell"),
                     Hint::Bare(_) => {}
-                    Hint::State { text, .. } => {
-                        panic!("no help row carries a state segment: {text:?}")
-                    }
                 }
             }
         }
@@ -4363,23 +4339,29 @@ mod tests {
         // A contextual legend footer with an active filter carries dynamic text — the
         // `icon name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
         // the keys (`x`, `q`) whiten; the name and the needle never do — no brackets either.
+        // The fixture is the production wide-glyph, non-ASCII name, filtered on a non-ASCII
+        // needle, so the styling is read over the shapes that actually ship.
         use crate::event::ServiceEvent;
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel, UiIntent};
         let mut m = DashboardModel::seed(
-            "afkd.conf",
+            "lunchbox.conf",
             Instant::now(),
-            vec![CardModel::seed("needle", "manual", false)],
+            vec![CardModel::seed(
+                "lunchbox::stäubchen-north",
+                "every 5m",
+                false,
+            )],
         );
         // Make the one service busy (so `x stop` is live) and confirm a filter matching it.
         m.apply(
             ServiceEvent::FireStarted {
-                service: "needle".into(),
+                service: "lunchbox::stäubchen-north".into(),
             },
             m.started,
         );
         m.apply_intent(UiIntent::FilterBegin);
-        for c in "needle".chars() {
+        for c in "stäubchen".chars() {
             m.apply_intent(UiIntent::FilterPush(c));
         }
         m.apply_intent(UiIntent::FilterConfirm);
@@ -4407,47 +4389,50 @@ mod tests {
             white.contains(&"q".to_string()),
             "the quit key whitens: {white:?}"
         );
-        // …but no dynamic text does: the service name / needle, the card's icon leading the
-        // prefix and the hued state segment never do.
+        // …but no dynamic text does: the service name / needle and the card's icon leading
+        // the prefix never do.
         for w in &white {
             assert!(
-                !w.contains("needle") && !w.contains('🔷'),
+                !w.contains("stäubchen") && !w.contains('🔷'),
                 "dynamic text is never whitened: {w:?}"
             );
         }
-        // The state segment is hued, not whitened — a *separate* axis: it carries the busy
-        // card's own `badge_style` fg (asked for, not re-typed) and never `Color::White`.
-        let state = badge_state_text(Badge::Busy, Some("0s"));
-        let seg = line
-            .spans
-            .iter()
-            .find(|s| s.content.as_ref() == state)
-            .unwrap_or_else(|| panic!("the footer carries the state segment {state:?}: {line:?}"));
-        assert_eq!(
-            seg.style,
-            badge_style(Badge::Busy, true),
-            "the state segment wears the row's badge style"
-        );
-        assert!(
-            !white.iter().any(|w| w == &state),
-            "the state segment is hued, never whitened: {white:?}"
-        );
+        // Whitening is the footer's **only** style axis: no span is hued, so every fg is
+        // either the structural key white or nothing at all (the dim base). Read off the
+        // rendered line rather than asserted about the source.
+        for span in &line.spans {
+            assert!(
+                matches!(span.style.fg, None | Some(Color::White)),
+                "no footer span is hued, got {:?} on {:?}",
+                span.style.fg,
+                span.content
+            );
+        }
         // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
         assert!(!joined.contains('['), "no bracket renders: {joined:?}");
         assert_eq!(joined, crate::legend::render_text(&v.footer));
 
-        // Under `NO_COLOR` the glyph, label and elapsed all still read, unhued — the
-        // state segment degrades exactly as the row's `State` cell does (`badge_style`'s
-        // no-color arm: the BOLD baseline, no fg).
+        // Under `NO_COLOR` the whole line reads unhued — the key degrades to the BOLD
+        // baseline (covered by `hint_line_whitens_the_key_structurally_no_brackets`), and
+        // nothing else asks for a colour on either path.
         let plain = hint_line(&v.footer, dim, false);
-        let seg = plain
-            .spans
-            .iter()
-            .find(|s| s.content.as_ref() == state)
-            .unwrap_or_else(|| panic!("the NO_COLOR footer still reads {state:?}: {plain:?}"));
-        assert_eq!(seg.style, badge_style(Badge::Busy, false));
-        assert_eq!(seg.style.fg, None, "no hue under NO_COLOR");
+        for span in &plain.spans {
+            assert_eq!(
+                span.style.fg, None,
+                "no hue under NO_COLOR on {:?}",
+                span.content
+            );
+        }
+        assert_eq!(
+            plain
+                .spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>(),
+            joined,
+            "NO_COLOR drops the styling, never a character"
+        );
     }
 
     #[test]
@@ -10265,98 +10250,6 @@ mod tests {
             assert!(
                 cell_mod(lbuf, lc, ly).contains(want_mod),
                 "the peek ST weight follows status_style for {status:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn footer_state_segment_matches_the_selected_rows_state_cell() {
-        // The list footer is the control line for the selection, so its state segment and the
-        // selected row's `State` cell must read the same string in the same hue. One fixture
-        // per badge, rendered **once**, read twice (row + footer) — no hand-written expected
-        // colour, and no second composition of the text.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        for badge in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Crashed,
-            Badge::Stopped,
-        ] {
-            let mut m = DashboardModel::seed(
-                "lunchbox.conf",
-                Instant::now(),
-                vec![CardModel::seed("stäubchen-north", "every 5m", false)],
-            );
-            // Busy is driven through the real fire event so the row carries a live elapsed —
-            // the composite `▶ Busy 0s` shape, not just the bare label. The rest are stamped.
-            if matches!(badge, Badge::Busy) {
-                m.apply(
-                    crate::event::ServiceEvent::FireStarted {
-                        service: "stäubchen-north".into(),
-                    },
-                    m.started,
-                );
-            } else {
-                m.cards[0].badge = badge;
-            }
-            let (w, h) = (120u16, 12u16);
-            m.set_list_content_width(list_content_width(w));
-            let terminal = render_list_buf(&m, w, h, true);
-            let buf = terminal.backend().buffer();
-
-            // The footer is the **bottom-most** line naming the service — it sits below the
-            // table, and its prefix row is the one carrying the name even if the hints wrap
-            // below it. Not anchored on a hint label: a wrapped footer would hand back a row
-            // with no badge glyph on it, and the column read below would miss.
-            let footer_y = (0..h)
-                .rev()
-                .find(|&y| row_text(buf, y, w).contains("stäubchen-north"))
-                .unwrap_or_else(|| {
-                    panic!("the {badge:?} footer renders: {:?}", whole_buf(buf, w, h))
-                });
-            let row_y = (0..h)
-                .find(|&y| y != footer_y && row_text(buf, y, w).contains("stäubchen-north"))
-                .expect("the service row renders");
-
-            // The glyph lands on both lines, and the footer segment reads the row's own text.
-            let g = badge.glyph().to_string();
-            let fx = glyph_col(buf, footer_y, w, &g).expect("the footer's badge glyph");
-            let rx = glyph_col(buf, row_y, w, &g).expect("the row's State-cell glyph");
-            let footer = row_text(buf, footer_y, w);
-            // The expected text is composed from the *neutral row's* own elapsed, so the two
-            // reads share one datum rather than two hand-typed strings.
-            let elapsed = crate::layout::list_view(&m, m.started, stock())
-                .rows
-                .iter()
-                .find_map(|r| match &r.kind {
-                    crate::layout::RowKind::Service { elapsed, .. } => Some(elapsed.clone()),
-                    _ => None,
-                })
-                .expect("the service row is in the view");
-            let want = badge_state_text(badge, elapsed.as_deref());
-            // The three composite-bearing badges (a live fire's age, a transitional dwell)
-            // exercise the `{glyph} {label} {elapsed}` shape; the rest the bare two-token one.
-            assert_eq!(
-                matches!(badge, Badge::Busy | Badge::Starting | Badge::Stopping),
-                elapsed.is_some(),
-                "the composite shape is the live/transitional badges': {want:?}"
-            );
-            assert!(
-                footer.contains(&want) && row_text(buf, row_y, w).contains(&want),
-                "{badge:?}: both surfaces render {want:?} — footer {footer:?}"
-            );
-            // …in the same hue, which is `badge_style`'s, asked for rather than re-typed.
-            assert_eq!(
-                cell_fg(buf, fx, footer_y),
-                badge_style(badge, true).fg,
-                "the {badge:?} footer segment carries the badge_style hue"
-            );
-            assert_eq!(
-                cell_fg(buf, fx, footer_y),
-                cell_fg(buf, rx, row_y),
-                "the {badge:?} footer and row State hues match"
             );
         }
     }

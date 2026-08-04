@@ -6261,10 +6261,10 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     // inspection views, the peek, nav, filter, help and quit.
     for live in [
         // The prefix is dressed like the row it controls: the card's icon (🔷 — draining
-        // service code still executes) leading at column 0, the name, then the badge glyph +
-        // label. Footer-unique on its own — a table row separates its cells with padding, never
-        // ` · `. Proved here on a real grid; the elapsed is left off the needle because it ticks.
-        "🔷 stäubchen-north · ■ Stopping",
+        // service code still executes) leading at column 0, the name, then the ` · ` join
+        // straight into the keys. Footer-unique on its own — a table row separates its cells
+        // with padding, never ` · `. Proved here on a real grid.
+        "🔷 stäubchen-north · ",
         "o output",
         "i info",
         "Enter peek",

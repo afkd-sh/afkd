@@ -469,12 +469,11 @@ pub struct ListView {
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
     pub selected: Option<usize>,
-    /// The selection-aware footer legend (ADR-0025 §footer): the selected service's icon,
-    /// name and state and the keybinding hints. While filtering it shows the filter prompt.
+    /// The selection-aware footer legend (ADR-0025 §footer): the selected service's icon and
+    /// name and the keybinding hints. While filtering it shows the filter prompt.
     /// Each key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run),
     /// so dynamic text (a filter needle, a service name, a flash) — carried as
-    /// [`Hint::Bare`] — is never dressed up as a pressable key. The state segment is the one
-    /// [`Hint::State`], hued by the shell in the selected row's own badge style.
+    /// [`Hint::Bare`] — is never dressed up as a pressable key.
     pub footer: Vec<Hint>,
 }
 
@@ -1462,9 +1461,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// (precedences 1–2) are each a single [`Hint::Bare`] — dynamic prose that never whitens;
 /// the contextual / no-selection branches (precedence 3) mix a `Bare` prefix/affordance
 /// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
-/// is never dressed up as a key. The selected-service prefix additionally carries a
-/// [`Hint::State`] — the badge glyph/label/elapsed from `shell::badge_state_text`, hued by
-/// the shell in `badge_style`, so the control line cannot drift from the row's `State` cell.
+/// is never dressed up as a key.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -1578,7 +1575,7 @@ fn footer(
                         badge,
                         orphan,
                         stale,
-                        elapsed,
+                        ..
                     },
                 ..
             },
@@ -1605,24 +1602,17 @@ fn footer(
             };
             // The control line looks like the thing it controls: the card's icon leads the
             // name (read off the card directly — no splitting it back off the composed cell),
-            // and the state segment is the row's own `badge_state_text` (glyph + label +
-            // elapsed), carried as the one hued `Hint::State` so the shell paints it in the
-            // row's `badge_style`. The icon sits flush at column 0 with **no** cursor glyph
-            // before it: the list dropped its `> ` marker in `8e5d375` (selection is the row
-            // bar), and the triangle family — a `▸` is a scaled `▶` — is reserved for state,
-            // which is the very badge two cells along. Selecting a service row is what got us
-            // here, so the `DEFAULT_ICON` fallback is unreachable; it mirrors the
-            // `selected_card()` read above. All three pieces glue into one wrap atom with the
-            // first key.
+            // and the keys follow the ` · ` connector straight away. The state is **not**
+            // restated here — the row's own `State` cell is a line or two above and survives
+            // every shed rung, so a second printing costs the line that wraps first. The icon
+            // sits flush at column 0 with **no** cursor glyph before it: the list dropped its
+            // `> ` marker in `8e5d375` (selection is the row bar), and the triangle family — a
+            // `▸` is a scaled `▶` — is reserved for state, which is the badge over in the row's
+            // cell. Selecting a service row is what got us here, so the `DEFAULT_ICON` fallback
+            // is unreachable; it mirrors the `selected_card()` read above. The prefix is one
+            // glued `Bare`, so it shares a wrap atom with the first key.
             let icon = model.selected_card().map_or(DEFAULT_ICON, card_icon);
-            let mut hints = vec![
-                Hint::bare(format!("{icon} {name} · ")),
-                Hint::state(
-                    badge,
-                    crate::shell::badge_state_text(badge, elapsed.as_deref()),
-                ),
-                Hint::bare(" · "),
-            ];
+            let mut hints = vec![Hint::bare(format!("{icon} {name} · "))];
             hints.extend(control_hints(badge, poisoned, keys));
             // A poisoned `Crashed` card has no `[s]` (control_hints suppressed it); rather
             // than leave the operator guessing at the empty slot, an inert note states why it
@@ -5588,7 +5578,7 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_names_the_selected_service_and_state() {
+    fn contextual_footer_names_the_selected_service() {
         let mut m = model();
         // Make deploy_stage busy, select it (row 1), and check the footer frame.
         m.apply(
@@ -5599,26 +5589,36 @@ mod tests {
         );
         let v = view(&m, m.started);
         // The control line is dressed like the row it controls: the card's icon (🔷 — the
-        // card is executing and clean) leads the qualified name, and the state segment is
-        // the row's own glyph + label + elapsed. Both interpolated from the single-source
-        // helpers rather than typed out, so a glyph or elapsed change moves the assertion.
+        // card is executing and clean) leads the qualified name, interpolated from the
+        // single-source helper rather than typed out, so an icon change moves the assertion.
         let card = m.selected_card().expect("a service is selected");
         let icon = card_icon(card);
         assert_eq!(icon, EXEC_ICON, "a clean, executing card is 🔷");
-        let state = crate::shell::badge_state_text(Badge::Busy, Some("0s"));
         assert!(
             v.footer_text()
-                .starts_with(&format!("{icon} deploy_stage · {state} · ")),
+                .starts_with(&format!("{icon} deploy_stage · ")),
             "got {:?}",
             v.footer_text()
         );
-        // The badge→keys join is ` · ` (matching the `name · badge` join), immediately
-        // before the first live control key (`[x] stop` for Busy).
+        // The name→keys join is the prefix's own ` · `, immediately before the first live
+        // control key (`x stop` for Busy) — the state readout the row's `State` cell already
+        // carries (glyph, word and the live fire's elapsed) is **not** reprinted between them.
         assert!(
-            v.footer_text().contains(" · x stop"),
+            v.footer_text().contains("· x stop"),
             "got {:?}",
             v.footer_text()
         );
+        for absent in [
+            Badge::Busy.glyph().to_string(),
+            Badge::Busy.label().to_string(),
+            "0s".to_string(),
+        ] {
+            assert!(
+                !v.footer_text().contains(&absent),
+                "the footer restates the row's state {absent:?}: {:?}",
+                v.footer_text()
+            );
+        }
         // Busy → stop is live, start is omitted (not dimmed to `(s)`).
         assert!(v.footer_text().contains("x stop"));
         assert!(!v.footer_text().contains("s start"));
@@ -5629,12 +5629,12 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_state_segment_is_the_rows_own_text_and_the_icon_leads() {
-        // The prefix is three glued hints — `icon name · `, the hued state segment, ` · ` —
-        // and the segment's text is asked of `badge_state_text`, never re-composed here. Run
-        // over every badge and both icon axes (clean/troubled, parked/executing) so the
-        // no-elapsed shape and the composite one are both exercised, with a wide-glyph,
-        // non-ASCII, namespace-qualified name.
+    fn contextual_footer_leads_with_the_rows_icon_and_carries_no_state() {
+        // The prefix is one glued hint — `icon name · ` — and the state readout the row's own
+        // `State` cell carries is **not** reprinted after it. Run over every badge and both
+        // icon axes (clean/troubled, parked/executing) so the no-elapsed shape and the
+        // composite (`… 1m 47s`) one are both exercised — no arm may keep a stale copy — with
+        // a wide-glyph, non-ASCII, namespace-qualified name.
         for (badge, faulted, want_icon) in [
             (Badge::Idle, false, DEFAULT_ICON),
             (Badge::Stopped, false, STOPPED_ICON), // the footer follows the row it describes
@@ -5673,8 +5673,9 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::SelectDown); // onto the service
             let v = view(&m, m.started);
 
-            // The row's own elapsed is the single datum both the cell and the footer compose
-            // from — read it off the neutral row rather than re-deriving it.
+            // The row's own elapsed is the datum the `State` cell composes from — read it off
+            // the neutral row rather than re-deriving it, so the footer's *absence* of the
+            // whole composite is checked piece by piece against the live values.
             let elapsed = v
                 .rows
                 .iter()
@@ -5683,26 +5684,44 @@ mod tests {
                     _ => None,
                 })
                 .expect("the service row is in the view");
-            let text = crate::shell::badge_state_text(badge, elapsed.as_deref());
+            // Both `State`-cell shapes are covered: the composite `{glyph} {label} {elapsed}`
+            // for a live fire or a transitional dwell, the bare two-token one for the rest —
+            // so the sweep cannot silently degenerate to seven no-elapsed cases.
             assert_eq!(
-                v.footer[1],
-                Hint::state(badge, &text),
-                "the state segment is the row's own text for {badge:?}"
-            );
-            assert!(
-                !text.ends_with(' '),
-                "no trailing space on a {badge:?} segment: {text:?}"
+                matches!(badge, Badge::Busy | Badge::Starting | Badge::Stopping),
+                elapsed.is_some(),
+                "the composite shape is the live/transitional badges': {badge:?}"
             );
 
-            // Icon, qualified name, then the state segment,
-            // with exactly one space around each ` · ` join whether or not an elapsed rides.
+            // The prefix is one `Bare` — icon, qualified name, one
+            // ` · ` join — and the very next hint is a key, so no orphaned connector or state
+            // segment survives between them.
+            assert_eq!(
+                v.footer[0],
+                Hint::bare(format!("{want_icon} lunchbox::stäubchen-north · ")),
+                "the {badge:?} prefix is one glued Bare"
+            );
+            assert!(
+                matches!(v.footer[1], Hint::Key { .. }),
+                "a key follows the {badge:?} prefix directly: {:?}",
+                v.footer[1]
+            );
+
+            // …and on the rendered footer, with exactly one space around the ` · ` join.
             let ft = v.footer_text();
             assert!(
-                ft.starts_with(&format!(
-                    "{want_icon} lunchbox::stäubchen-north · {text} · "
-                )),
+                ft.starts_with(&format!("{want_icon} lunchbox::stäubchen-north · ")),
                 "got {ft:?}"
             );
+            for absent in [badge.glyph().to_string(), badge.label().to_string()]
+                .into_iter()
+                .chain(elapsed.clone())
+            {
+                assert!(
+                    !ft.contains(&absent),
+                    "the {badge:?} footer restates the row's state {absent:?}: {ft:?}"
+                );
+            }
             assert!(
                 !ft.contains("  ·") && !ft.contains("·  "),
                 "no doubled space around a join (the no-elapsed shape): {ft:?}"
@@ -6006,7 +6025,7 @@ mod tests {
         // The default seeded/selected card is `Starting` (both control gates false, and
         // restart now gated too): neither control key nor `[r] restart` shows, the
         // always-on keys do, and spacing stays clean — the empty control segment leaves
-        // exactly the `· Starting · Ctrl+R reload` prefix.
+        // exactly the `<icon> deploy_stage · Ctrl+R reload` prefix.
         let m = model();
         let v = view(&m, m.started);
         assert!(
@@ -6050,13 +6069,10 @@ mod tests {
             "no bracket in the footer: {:?}",
             v.footer_text()
         );
-        // The state segment (glyph + label + dwell) sits between the ` · ` joins, right
-        // before the first surviving key — asked of `badge_state_text`, not re-typed.
+        // The prefix's own ` · ` connector runs straight into the first surviving key — the
+        // empty control segment leaves no gap and no dangling connector behind it.
         assert!(
-            v.footer_text().contains(&format!(
-                "· {} · Ctrl+R reload",
-                crate::shell::badge_state_text(Badge::Starting, Some("0s"))
-            )),
+            v.footer_text().contains("· Ctrl+R reload"),
             "got {:?}",
             v.footer_text()
         );
@@ -6320,10 +6336,10 @@ mod tests {
         ] {
             let mut m = model();
             let t0 = m.started;
-            // The baseline is the *same* model with no flash set, read at the expiry instant —
-            // the selected card's state segment carries a live elapsed, so the contextual footer
-            // legitimately ticks across the window. What must hold is that expiry leaves nothing
-            // of the flash behind, not that the clock stood still.
+            // The baseline is the *same* model with no flash set, read at the **same** instant
+            // as the reverted footer, so the comparison isolates the flash: what must hold is
+            // that expiry leaves nothing of the flash behind, not that a hand-typed contextual
+            // footer still matches.
             let unflashed = m.clone();
             m.flash(message, t0);
             // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
@@ -6953,12 +6969,9 @@ mod tests {
         // stop/trigger/restart).
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
         let svc = view(&m, m.started).footer_text();
-        // The selection prefix survives the drain whole — icon, name and state segment.
+        // The selection prefix survives the drain whole — icon and name.
         assert!(
-            svc.starts_with(&format!(
-                "{DEFAULT_ICON} deploy_stage · {} · ",
-                crate::shell::badge_state_text(Badge::Idle, None)
-            )),
+            svc.starts_with(&format!("{DEFAULT_ICON} deploy_stage · ")),
             "the drain keeps the dressed selection prefix: {svc}"
         );
         for live in [

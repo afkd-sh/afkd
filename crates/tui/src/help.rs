@@ -287,9 +287,6 @@ mod tests {
                     b.is_empty(),
                     "the only bare list-help row is the blank separator: {b:?}"
                 ),
-                // The hued state segment belongs to the list *footer*'s selection prefix; a
-                // help row is a static legend and never carries one.
-                Hint::State { text, .. } => panic!("no help row carries a state segment: {text:?}"),
             }
         }
         // The blank separator sits immediately before the first `Note` (marker) row, so the
