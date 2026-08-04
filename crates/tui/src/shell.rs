@@ -25,7 +25,7 @@ use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::crossterm::{cursor, execute};
-use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -38,7 +38,7 @@ use crate::help::help_lines;
 use crate::infoview::{info_view, InfoView, Row as InfoRow, Section as InfoSection};
 use crate::keys::{self, act, Keys};
 use crate::layout::{
-    self, card_icon, list_view, plan_header, Column, ListView, Row, RowKind, COLUMN_ORDER,
+    self, card_icon, list_view, plan_header, Align, Column, ListView, Row, RowKind, COLUMN_ORDER,
     TREE_BODY_BAR, TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID,
 };
 use crate::legend::{self, Hint};
@@ -527,6 +527,25 @@ fn column_constraint(col: Column, service_w: u16) -> Constraint {
     }
 }
 
+/// The `ratatui` `Alignment` for one column — the width's twin: [`column_constraint`] maps
+/// [`column_width`], this maps [`Column::align`]. The second `ratatui`-typed member of the
+/// column family, hence shell-side (ADR-0024); the axis itself is vendor-blind.
+fn column_alignment(col: Column) -> Alignment {
+    match col.align() {
+        Align::Left => Alignment::Left,
+        Align::Right => Alignment::Right,
+    }
+}
+
+/// One `col`-aligned table cell from its content `line` — **the** place the column-header row
+/// and every body cell ([`row_cell`], [`badge_cell`]) resolve their edge, so the two surfaces
+/// can never flush opposite ways and no arm hand-spells an `Alignment`. A `Cell::style` applied
+/// afterwards (the recede/badge tints) cascades over the cell rect and leaves the line's own
+/// alignment alone.
+fn aligned_cell<'a>(line: Line<'a>, col: Column) -> Cell<'a> {
+    Cell::from(line.alignment(column_alignment(col)))
+}
+
 /// The display width of the table's **content region** at terminal width `term_w` — the whole
 /// span that the fixed columns, their inter-column gaps, and the flex `Service` column together
 /// fill (so its right edge is the terminal's right edge, exactly where the run tree flushes its
@@ -938,7 +957,11 @@ fn badge_style(badge: Badge, color: bool) -> Style {
 /// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
 /// grows no composite label.
 fn badge_cell(badge: Badge, elapsed: Option<&str>, color: bool) -> Cell<'static> {
-    Cell::from(Line::from(badge_state_text(badge, elapsed))).style(badge_style(badge, color))
+    // Definitionally the `State` cell (ADR-0064 single-sources it across a service row and a
+    // crashed group header), so it names its own column rather than taking an edge parameter
+    // with one possible value: the glyph stays flush at the column's left edge.
+    aligned_cell(Line::from(badge_state_text(badge, elapsed)), Column::State)
+        .style(badge_style(badge, color))
 }
 
 /// The exact text a `State` cell renders — `"{glyph} {label}"`, with the elapsed appended
@@ -1118,7 +1141,10 @@ fn render_list(
         .map(|c| column_constraint(*c, service_w))
         .collect();
 
-    let header = TableRow::new(cols.iter().map(|c| Cell::from(c.label())))
+    // The header flushes to the same edge as the cells beneath it (`aligned_cell`), so a future
+    // width change can never leave a label flushed one way and its column's values the other.
+    // Both duration labels saturate their reserves today, so this is a no-op on screen.
+    let header = TableRow::new(cols.iter().map(|c| aligned_cell(Line::from(c.label()), *c)))
         .style(Style::default().add_modifier(Modifier::BOLD));
 
     // Each row renders plain except the selected one, which carries a filled background bar
@@ -2395,7 +2421,11 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// state cell) live here; they cascade over the row's own line style. Cells borrow their
 /// strings from `row` (no per-frame clones). `selected` is threaded in for the recede alone
 /// ([`recede_style`]), which has to resolve differently on top of the selection bar.
-fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
+///
+/// **Every** arm mints its cell through [`aligned_cell`], so which edge a cell flushes to is
+/// the column's own property ([`Column::align`]) and not something an arm decides: a column
+/// that joins the right-flushing set later moves on its own.
+fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<'a> {
     match col {
         // A service row's state cell is its badge glyph + label. A group header surfaces
         // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
@@ -2407,7 +2437,9 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             }
             RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, None, color),
             // A group with no crash, and every peek row, carry no state badge.
-            RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => Cell::from(""),
+            RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => {
+                aligned_cell(Line::from(""), col)
+            }
         },
         // A service cell carries its composed `service` string — tree-connector, status icon,
         // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, and nothing at all on an unmarked
@@ -2425,23 +2457,29 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             // [`service_prefix_spans`]).
             // The name's own `::` separators recede inside that content run
             // ([`dim_separator_spans`]), so the namespace and the leaf read first.
-            RowKind::Service { .. } => Cell::from(Line::from(service_prefix_spans(
-                row.service.as_str(),
-                row.name_range.clone(),
-                selected,
-                color,
-            ))),
+            RowKind::Service { .. } => aligned_cell(
+                Line::from(service_prefix_spans(
+                    row.service.as_str(),
+                    row.name_range.clone(),
+                    selected,
+                    color,
+                )),
+                col,
+            ),
             // A group cell carries its icon-prefixed name (no reconcile marker), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`) —
             // the cell style is unchanged; only its content is split so any `::` inside the name
             // it spells recedes exactly as a service row's does. Its `(N)` count stays raw
             // (it sits outside `name_range`).
-            RowKind::Group { .. } => Cell::from(Line::from(dim_separator_spans(
-                row.service.as_str(),
-                row.name_range.clone(),
-                selected,
-                color,
-            )))
+            RowKind::Group { .. } => aligned_cell(
+                Line::from(dim_separator_spans(
+                    row.service.as_str(),
+                    row.name_range.clone(),
+                    selected,
+                    color,
+                )),
+                col,
+            )
             .style(group_name_style()),
             // An **empty** peek carries its `gutter + empty` word within the Service column: the
             // leading group guide keeps the connector's full weight ([`peek_prefix_spans`]) while
@@ -2451,39 +2489,40 @@ fn row_cell(row: &Row, col: Column, selected: bool, color: bool) -> Cell<'_> {
             // emptied: its full-width line right-flushes past the Service column boundary (a
             // `Table` cell clips to its column), so `render_peek_rails` overpaints the pre-rendered
             // `service` line into the row's full-content-width rect.
-            RowKind::Peek { status: None } => Cell::from(Line::from(peek_prefix_spans(
-                row.service.as_str(),
-                true,
-                color,
-            ))),
-            RowKind::Peek { status: Some(_) } => Cell::from(""),
+            RowKind::Peek { status: None } => aligned_cell(
+                Line::from(peek_prefix_spans(row.service.as_str(), true, color)),
+                col,
+            ),
+            RowKind::Peek { status: Some(_) } => aligned_cell(Line::from(""), col),
         },
         // The `Trigger` cell is the app's described cadence, built with no knowledge of this
         // column's width — and a config-sourced duration (`every 100ms..500ms`) can outgrow any
         // budget. Bound it where the width *is* known, through the tree's shared eliding
         // truncation, so an over-long label ends in `…` instead of a `Constraint::Length` cut
         // that says nothing (see [`TRIGGER_COL_WIDTH`]).
-        Column::Trigger => Cell::from(treeview::truncate_width(
-            row.trigger.as_str(),
-            TRIGGER_COL_WIDTH as usize,
-        )),
+        Column::Trigger => aligned_cell(
+            Line::from(treeview::truncate_width(
+                row.trigger.as_str(),
+                TRIGGER_COL_WIDTH as usize,
+            )),
+            col,
+        ),
         // The `Liveness` cell is neutral in hue: the age reads plain, no per-cell tint or sigil
         // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
         // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
         // just-active one keeps full weight. The per-cell style cascades over the line style like
         // `badge_style`, so it dims this cell alone — over the plain base as a `DarkGray` mute, on
         // the selection bar as a bar-legible `DIM` — disturbing no other cell and adding no hue.
-        Column::Liveness => Cell::from(row.liveness.as_str()).style(recede_style(
-            row.liveness_stale,
-            selected,
-            color,
-        )),
+        Column::Liveness => aligned_cell(Line::from(row.liveness.as_str()), col)
+            .style(recede_style(row.liveness_stale, selected, color)),
         // The `Next` cell dims through the same shared recede style: a far-future countdown
         // (past `NEXT_SOON_WINDOW`) recedes while an imminent one keeps full weight. The per-cell
         // style cascades over the row line/selection bar, dimming this cell alone.
-        Column::Next => {
-            Cell::from(row.next.as_str()).style(recede_style(row.next_far, selected, color))
-        }
+        Column::Next => aligned_cell(Line::from(row.next.as_str()), col).style(recede_style(
+            row.next_far,
+            selected,
+            color,
+        )),
     }
 }
 
@@ -6819,10 +6858,26 @@ mod tests {
         let x = header_x(buf, w, label)? as u16;
         let width = label.chars().count() as u16;
         let y = (0..h).find(|&y| row_text(buf, y, w).contains(service))?;
-        let cell: String = (x..(x + width).min(w))
+        Some(column_slice(buf, w, x, width, y).trim().to_string())
+    }
+
+    /// The **untrimmed** glyphs of a column span on one row — the padding included, which is
+    /// exactly what an alignment guard has to read: over a span whose right edge is
+    /// `x + width - 1`, "no trailing space" *is* "this cell flushes right". [`column_cell`] is
+    /// this, trimmed, so the one place a column is sliced off the grid stays one place.
+    fn column_slice(buf: &ratatui::buffer::Buffer, w: u16, x: u16, width: u16, y: u16) -> String {
+        (x..(x + width).min(w))
             .map(|cx| glyph(buf, cx, y))
-            .collect();
-        Some(cell.trim().to_string())
+            .collect()
+    }
+
+    /// The `(x, width)` span a **reserved** column occupies on screen: the x its header label
+    /// starts at ([`header_x`]) and its named [`column_width`] reserve — taken from the
+    /// `Column` vocabulary rather than from a label's char count. `None` when the column is
+    /// shed at this width (no header to find), and `None` for `Service`, which is content-fit
+    /// and has no reserve.
+    fn column_span(buf: &ratatui::buffer::Buffer, w: u16, col: Column) -> Option<(u16, u16)> {
+        Some((header_x(buf, w, col.label())? as u16, column_width(col)?))
     }
 
     fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
@@ -6913,6 +6968,279 @@ mod tests {
                 &cols[..2],
                 &[Service, State],
                 "Service and State survive {w} cols: {cols:?}",
+            );
+        }
+    }
+
+    /// The `(service, age, countdown)` the [`duration_band_model`] fixture renders — the
+    /// expected `Last Activity` / `Next Run` tokens, empty where the cell is blank. Spelled
+    /// beside the fixture so a guard cannot drift from the model it drives.
+    const DURATION_BANDS: [(&str, &str, &str); 5] = [
+        ("secs", "12s", "2m 30s"),
+        ("hourly", "1h 5m", "47m 12s"),
+        ("yearly", "365d 23h", "365d 23h"),
+        ("fresh", "now", "12s"),
+        ("never", "", ""),
+    ];
+
+    /// A five-service list model whose two duration cells span every `format_elapsed` unit band
+    /// — seconds, mixed, and the `365d 23h` ceiling that exactly saturates [`NEXT_COL_WIDTH`] —
+    /// plus the two non-numeric cases: `fresh`, whose sub-second age reads the word `now`, and
+    /// `never`, in flight with no output yet, so **both** its duration cells are blank. `never`
+    /// doubles as the negative control for the columns that stay left: a `▶ Busy` composite in
+    /// the `State` cell and a `Trigger` label too long for its 16-cell reserve. The rendered
+    /// tokens are [`DURATION_BANDS`]; returned with the `now` they are measured against, so a
+    /// render through [`render_list_buf_at`] is deterministic.
+    fn duration_band_model() -> (crate::model::DashboardModel, Instant) {
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("secs", "Every 30s", false),
+                CardModel::seed("hourly", "Every 1h", false),
+                CardModel::seed("yearly", "Daily at 09:15", false),
+                CardModel::seed("fresh", "Every 15s", false),
+                CardModel::seed("never", "Every 100ms..500ms", false),
+            ],
+        );
+        // Far enough past the seed instant that a 365-day-old anchor is still a real `Instant`.
+        let now = m.started + Duration::from_secs(400 * 86_400);
+        let ago = |secs: u64| Some(now - Duration::from_secs(secs));
+        let due = |secs: u64| Some(now + Duration::from_secs(secs));
+        const YEAR_ISH: u64 = 365 * 86_400 + 23 * 3600;
+        for (card, age, next) in [
+            (0usize, ago(12), due(2 * 60 + 30)),
+            (1, ago(3600 + 5 * 60), due(47 * 60 + 12)),
+            (2, ago(YEAR_ISH), due(YEAR_ISH)),
+            // A sub-second age reads `now`, the one non-numeric value in the column.
+            (3, ago(0), due(12)),
+        ] {
+            m.cards[card].badge = Badge::Idle;
+            m.cards[card].last_activity_at = age;
+            m.cards[card].next_fire_at = next;
+        }
+        // In flight with no output yet: no age to show, and a running card is not parked, so it
+        // carries no countdown either — the `Next` cell is the complement of the `▶ Busy` badge.
+        m.cards[4].badge = Badge::Busy;
+        m.cards[4].in_flight_since = Some(now - Duration::from_secs(90));
+        m.cards[4].last_activity_at = None;
+        m.cards[4].next_fire_at = None;
+        (m, now)
+    }
+
+    #[test]
+    fn the_duration_columns_flush_right_at_every_rung() {
+        use crate::layout::TREE_TOP_LEVEL_INDENT;
+
+        // Both duration columns flush **right**, so their magnitudes stack on one
+        // screen column the way the run tree's `TOOK` rail already does. Driven on the real
+        // render over a fixture spanning every unit band (`12s` … `365d 23h`), the word `now`,
+        // and both blank cases. The predicate is derived, not hand-padded: each cell is read
+        // *untrimmed* over the column's own `(x, width)` span (`column_span`, off the named
+        // `*_COL_WIDTH` reserve), and "no trailing space" over that span is exactly "this cell
+        // ends on the column's right boundary" — so every cell ending there *is* the card's
+        // "each column's cells end on one screen column".
+        let (m, now) = duration_band_model();
+        let h = 24u16;
+        // 90 is the ladder's top rung (all five columns —
+        // `the_full_column_set_first_fits_at_the_derived_threshold`); at 89 `Next Run` is shed
+        // and `Last Activity` becomes the rightmost column, where it must still flush right.
+        // Both `color` legs run the same assertions over the same geometry: alignment is
+        // geometry, so `NO_COLOR` renders the identical cells.
+        for w in [90u16, 89] {
+            for color in [false, true] {
+                let terminal = render_list_buf_at(&m, now, w, h, color);
+                let buf = terminal.backend().buffer();
+                let liveness = column_span(buf, w, Column::Liveness)
+                    .unwrap_or_else(|| panic!("`Last Activity` renders at {w} cols"));
+                let next = column_span(buf, w, Column::Next);
+                assert_eq!(
+                    next.is_some(),
+                    w >= 90,
+                    "`Next Run` renders only at the top rung ({w} cols, color {color})",
+                );
+
+                for (name, age, countdown) in DURATION_BANDS {
+                    let y = (0..h)
+                        .find(|&y| row_text(buf, y, w).contains(name))
+                        .unwrap_or_else(|| panic!("the {name} row renders at {w} cols"));
+                    let cells = std::iter::once((Column::Liveness, liveness, age))
+                        .chain(next.map(|span| (Column::Next, span, countdown)));
+                    for (col, (x, width), want) in cells {
+                        let slice = column_slice(buf, w, x, width, y);
+                        if want.is_empty() {
+                            // A blank cell right-flushes to the same spaces it painted before.
+                            assert!(
+                                slice.chars().all(|c| c == ' '),
+                                "the {name} row's {} cell is blank at {w} cols (color {color}): \
+                                 {slice:?}",
+                                col.label(),
+                            );
+                            continue;
+                        }
+                        // The fixture provably spans the bands: a silently-empty column cannot
+                        // pass the flush assertion vacuously.
+                        assert_eq!(
+                            slice.trim(),
+                            want,
+                            "the {name} row's {} cell at {w} cols (color {color}): {slice:?}",
+                            col.label(),
+                        );
+                        assert_eq!(
+                            slice.trim_end(),
+                            slice.as_str(),
+                            "the {name} row's {} cell flushes to its column's right edge \
+                             (x {x}..{}) at {w} cols (color {color}): {slice:?}",
+                            col.label(),
+                            x + width,
+                        );
+                    }
+                }
+
+                // The columns that stay **left** are untouched. The
+                // `▶ Busy` composite still starts at the `State` column's left edge (glyph
+                // flush), and an over-long `Trigger` still starts at its own and elides with
+                // `…` through `treeview::truncate_width`.
+                let y = (0..h)
+                    .find(|&y| row_text(buf, y, w).contains("never"))
+                    .expect("the never row renders");
+                let (sx, sw) = column_span(buf, w, Column::State).expect("`State` is never shed");
+                let state = column_slice(buf, w, sx, sw, y);
+                assert!(
+                    state.starts_with("▶ Busy 1m 30s"),
+                    "the busy badge composite stays flush left at {w} cols (color {color}): \
+                     {state:?}",
+                );
+                let (tx, tw) = column_span(buf, w, Column::Trigger)
+                    .unwrap_or_else(|| panic!("`Trigger` survives {w} cols"));
+                let trigger = column_slice(buf, w, tx, tw, y);
+                assert!(
+                    trigger.starts_with("Every 100ms") && trigger.ends_with('…'),
+                    "the over-long Trigger stays flush left and elides at {w} cols \
+                     (color {color}): {trigger:?}",
+                );
+                // `Service` is content-fit, so it has no reserved span at all. Its cell starts
+                // at x 0 and its *content* two cells in — `TREE_TOP_LEVEL_INDENT`, the blank a
+                // depth-0 row spends where a group header draws its chevron (pre-existing, and
+                // nothing to do with alignment).
+                assert!(
+                    column_span(buf, w, Column::Service).is_none(),
+                    "the content-fit `Service` column reserves no width",
+                );
+                let row = row_text(buf, y, w);
+                assert!(
+                    row.starts_with(TREE_TOP_LEVEL_INDENT),
+                    "a depth-0 Service cell opens on its top-level indent at {w} cols: {row:?}",
+                );
+                let icon = glyph(buf, TREE_TOP_LEVEL_INDENT.width() as u16, y);
+                assert!(
+                    !icon.trim().is_empty(),
+                    "the status icon follows that indent at {w} cols: {row:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_header_is_unchanged_by_the_duration_flush() {
+        // `"Last Activity"` (13) and `"Next Run"` (8) exactly saturate their columns
+        // ([`liveness_cell_fits_its_column`] / [`next_cell_fits_its_column`] pin the widths), so
+        // routing the header through `column_alignment` cannot move a glyph — the on-screen
+        // change is provably **body**-only. The two literals were captured from the pre-change
+        // tree and must stay byte-identical. 90 is the ladder's top rung and 120 a roomy
+        // terminal; 86 is deliberately not used — `Next Run` is shed there.
+        let (m, now) = duration_band_model();
+        let ninety = "Service       State                 Trigger            Last Activity   Next Run           ";
+        let one_twenty = "Service       State                 Trigger            Last Activity   Next Run                                         ";
+        for (w, want) in [(90u16, ninety), (120u16, one_twenty)] {
+            let terminal = render_list_buf_at(&m, now, w, 24, false);
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                header_line(buf, w),
+                want,
+                "the column-header row is unchanged at {w} cols",
+            );
+            // …and why it is: each duration label fills its whole reserved span, so both edges
+            // land on the same glyphs. The header nonetheless resolves its edge through the
+            // same `column_alignment` call the body makes.
+            for col in [Column::Liveness, Column::Next] {
+                let (x, width) = column_span(buf, w, col).expect("the full set renders");
+                assert_eq!(
+                    column_slice(buf, w, x, width, TITLE_ROWS),
+                    col.label(),
+                    "the {} header saturates its {width}-cell column at {w} cols",
+                    col.label(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_run_header_duration_cells_track_the_lists() {
+        // The run view's pinned list-row header renders through the *same*
+        // `row_cell` and the same `column_constraint` widths, so its age/countdown cells land
+        // on the same screen columns as the list body's. One fixture, one predicate, both
+        // surfaces — not two hand-written expected strings.
+        use crate::layout::{service_row, NameStyle, TREE_TOP_LEVEL_INDENT};
+        let (w, h) = (90u16, 24u16);
+        let mut m = one_service_model();
+        let now = m.started + Duration::from_secs(3600);
+        m.cards[0].badge = Badge::Idle;
+        m.cards[0].last_activity_at = Some(now - Duration::from_secs(2 * 60 + 5)); // `2m 5s`
+        m.cards[0].next_fire_at = Some(now + Duration::from_secs(45 * 60 + 30)); // `45m 30s`
+
+        // The row the run view pins: the shared `service_row` seam with an **empty** connector
+        // (a header sits at column 0, not under a group).
+        let header_row = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
+        // The row the *list* draws for the same card: `list_view`'s `depth == 0` arm spends
+        // `TREE_TOP_LEVEL_INDENT` before the icon.
+        let list_row = service_row(
+            &m,
+            &m.cards[0],
+            TREE_TOP_LEVEL_INDENT,
+            NameStyle::Qualified,
+            now,
+        );
+        // The premise "the same screen columns" rides on, pinned before anything is compared:
+        // the content-fit `Service` column resolves to the same width on both surfaces here
+        // only because **both** floor at `SERVICE_COL_MIN` — the list row's content is 8 (2
+        // indent + 2 icon + 1 space + the 3-cell `svc`) and the header's 6. With a longer name
+        // the list sits 2 cells right of the header, and it is this line — naming the reason —
+        // that fails, not an opaque slice mismatch further down.
+        assert_eq!(
+            service_col_width(service_cell_content_width(&list_row), w),
+            service_col_width(service_cell_content_width(&header_row), w),
+            "the `svc` fixture floors both surfaces' Service column at SERVICE_COL_MIN \
+             ({SERVICE_COL_MIN}): a longer name spends {TREE_TOP_LEVEL_INDENT:?} on the list row \
+             alone, putting the two out of phase",
+        );
+
+        let list = render_list_buf_at(&m, now, w, h, false);
+        let list_buf = list.backend().buffer();
+        let run = render_header_buf(&header_row, w, false);
+        let run_buf = run.backend().buffer();
+        let y = (0..h)
+            .find(|&y| row_text(list_buf, y, w).contains("svc"))
+            .expect("the svc row renders");
+        for (col, want) in [(Column::Liveness, "2m 5s"), (Column::Next, "45m 30s")] {
+            let (x, width) = column_span(list_buf, w, col).expect("the full set renders at 90");
+            let from_list = column_slice(list_buf, w, x, width, y);
+            let from_run = column_slice(run_buf, w, x, width, 0);
+            // Neither surface may pass on a blank: both carry the real token…
+            assert_eq!(
+                from_list.trim(),
+                want,
+                "the list's {} cell: {from_list:?}",
+                col.label(),
+            );
+            // …and the run header paints it on exactly the same cells, padding included.
+            assert_eq!(
+                from_run,
+                from_list,
+                "the run header's {} cell lands on the list's own column span (x {x}..{})",
+                col.label(),
+                x + width,
             );
         }
     }

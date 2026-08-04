@@ -105,7 +105,7 @@ Pick the right formatter for the surface — **do not reinvent** one. They diver
   in the list cell (`1m 40s`, the twin of the age beside it), wrapped only by the
   info view's `Next run` row as `HH:MM (in 1m 40s)` (ADR-0070 §3, amended — the
   `Next` cell's own coarse formatter was deleted, not aliased). One formatter, no
-  fourth variant.
+  fourth variant. Which *edge* those two list cells flush to is §6.
 - `logview::format_elapsed` — clock `MM:SS`; the log follow tail. (Same name as
   `layout::format_elapsed`, **different shape** — the name clash is documented on
   the layout fn, not a bug; do **not** "unify" them.)
@@ -134,7 +134,18 @@ than hand-spelling it.
 
 The ` · ` connector, the tree gutters/guides, and right-flushed rails are used
 consistently — not a 3-space gap here and a ` · ` there. The list columns are
-one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, and cells.
+one source (`COLUMN_ORDER`, `layout.rs`) feeding header, widths, cells **and
+alignment**.
+
+A **duration** column flushes **right** (`Column::align` — `Last Activity` and
+`Next Run`) so its magnitudes stack on one screen column, exactly as the run
+tree's right-flushed `TOOK` rail cell does; every other column is text (an
+identity, a state word, a config label) and flushes left — including the `State`
+badge composite, whose glyph must stay flush at the column's left edge. The
+header row and the body cells resolve that edge through the **same**
+`shell::column_alignment` call (`shell::aligned_cell`), so a future width change
+can never leave a label flushed one way and its values the other. Which
+formatter fills the two duration cells is §4.
 
 On a **narrow** terminal the list sheds whole columns right to left —
 `Next Run`, then `Last Activity`, then `Trigger` (`shell::visible_columns`) — so
@@ -147,6 +158,11 @@ pure functions of the terminal width, derived from the column widths plus the
 service can never drop a column, and a resize back across a threshold restores
 it. The run view's pinned list-row header sheds identically (it is handed the
 same set).
+
+*Enforced by* `layout::tests::every_column_declares_its_edge` (the alignment map
+itself, keyed per variant so a new column must choose an edge) and
+`shell::tests::the_duration_columns_flush_right_at_every_rung` (the rendered
+cells, at the top rung and at the rung where `Next Run` is shed).
 
 ## 7. Cross-view footer / legend parity
 

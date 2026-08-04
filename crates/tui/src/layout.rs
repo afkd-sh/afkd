@@ -127,6 +127,16 @@ pub(crate) const PEEK_INDENT_W: usize = 2;
 /// must not read as one thing).
 pub(crate) const TREE_BODY_BAR: &str = "▏ ";
 
+/// Which edge a column's header and body cells flush to — the fourth projection of the
+/// [`Column`] vocabulary, beside the label, the width and the body cell. Vendor-blind
+/// (ADR-0024): the shell maps it onto `ratatui::layout::Alignment` (`shell::column_alignment`)
+/// exactly where it maps the width onto a `Constraint`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Align {
+    Left,
+    Right,
+}
+
 impl Column {
     /// The header label for this column. The shell aligns the body cells under these.
     ///
@@ -144,6 +154,21 @@ impl Column {
             Column::Trigger => "Trigger",
             Column::Liveness => "Last Activity",
             Column::Next => "Next Run",
+        }
+    }
+
+    /// The edge this column's header and body cells flush to. A **duration** column flushes
+    /// **right** so its magnitudes stack on one screen column — a `12s` and a `365d 23h` end
+    /// where each other ends instead of starting where each other starts — exactly as the run
+    /// tree's `TOOK` rail cell already does (`treeview::RAIL_TOOK_W`). Everything else is text
+    /// (an identity, a state word, a config label) and reads left.
+    ///
+    /// Spelled per variant, with no `_` arm, so a new column has to choose an edge rather than
+    /// inherit one. Pinned by `every_column_declares_its_edge`.
+    pub(crate) fn align(self) -> Align {
+        match self {
+            Column::Liveness | Column::Next => Align::Right,
+            Column::Service | Column::State | Column::Trigger => Align::Left,
         }
     }
 }
@@ -4383,6 +4408,23 @@ mod tests {
             COLUMN_ORDER.map(Column::label),
             ["Service", "State", "Trigger", "Last Activity", "Next Run"]
         );
+    }
+
+    #[test]
+    fn every_column_declares_its_edge() {
+        // The alignment axis itself: the two **duration** columns flush right so their
+        // magnitudes stack on one screen column (the run tree's `TOOK` rule), everything else
+        // left. Keyed by variant through an exhaustive `match` — no `_` arm — so a sixth column
+        // fails to compile this test until it chooses an edge, and the `COLUMN_ORDER` length
+        // pin proves the iteration really covered every variant.
+        assert_eq!(COLUMN_ORDER.len(), 5, "the whole vocabulary is walked here");
+        for col in COLUMN_ORDER {
+            let want = match col {
+                Column::Liveness | Column::Next => Align::Right,
+                Column::Service | Column::State | Column::Trigger => Align::Left,
+            };
+            assert_eq!(col.align(), want, "the {:?} column's edge", col.label());
+        }
     }
 
     /// A one-card model whose single service is a top-level (bare, un-namespaced) row, so the
