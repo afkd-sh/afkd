@@ -351,8 +351,9 @@ bucket key. A **nested** namespace draws a **nested tree**: a
 `service a::b::backup` renders one header per segment — `a`, then `b`
 connector-indented under it, then the member under that — each header spelling only
 its own segment, since its ancestors are the indent. Collapsing a header hides its
-whole subtree, its `(N)` counts every service below it at any depth, and a group
-operator key (`s`/`x`/`r`) on it acts on that same set.
+whole subtree, its rollup cells summarise every service below it at any depth, and a
+group operator key (`s`/`x`/`r`) on it acts on that same set — which the footer words
+as `· N services ·` while the header is selected.
 
 ```conf
 service rebuild_docs {

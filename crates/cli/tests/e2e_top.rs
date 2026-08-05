@@ -3293,9 +3293,9 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
 /// [`top_ctrl_r_orphans_a_removed_running_service`]: it stops where the orphan's 🪦 row is
 /// standing, and this one presses `x` on it. A tombstoned service that is no longer running is
 /// neither configured nor alive, so there is nothing left to show — the daemon broadcasts the
-/// out-of-band drop on the stop edge and the row goes, taking one off its group's `(N)`, while
-/// the configured sibling merely keeps its own row. Previously the row sat there until the next
-/// reload, which may never come.
+/// out-of-band drop on the stop edge and the row goes, taking one off its group's member set,
+/// while the configured sibling merely keeps its own row. Previously the row sat there until the
+/// next reload, which may never come.
 #[test]
 fn top_stopping_an_orphan_drops_its_row() {
     let dir = dir_with_config(
@@ -3358,12 +3358,17 @@ fn top_stopping_an_orphan_drops_its_row() {
         "stopping the orphan never dropped its row; last screen:\n{}",
         tui.screen()
     );
-    // …and the grouped tree agrees: the `grp` header now counts one member. `v` reads the same
-    // card set through the other view, so the drop is in the model, not in one render.
+    // …and the grouped tree agrees: the `grp` header now covers one member. `v` reads the same
+    // card set through the other view, so the drop is in the model, not in one render. Every card
+    // here is namespaced, so row 0 of that tree is the `grp` header: `g` (first) lands the cursor
+    // on it, and its footer words the count `selected_targets()` re-derives — the group's member
+    // set, live. The row itself spells no count any more, so the footer is where it reads.
     tui.send(b"v");
+    tui.send(b"g");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("grp (1)") && !s.contains("victim")),
-        "the grouped header never re-counted its members after the drop; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains(" · 1 service · ")
+            && !s.contains("victim")),
+        "the grouped header never re-derived its member set after the drop; last screen:\n{}",
         tui.screen()
     );
 

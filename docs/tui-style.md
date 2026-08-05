@@ -188,7 +188,7 @@ so cursor movement re-titles the pane rather than the footer (slice C).
 
 The list footer is the **control line for the selection**, so its prefix names what is
 selected and nothing more: `<icon> <qualified name> · ` on a service,
-`<group icon> <full path> (N) · N services · ` on a group header, with the first live key
+`<group icon> <full path> · N services · ` on a group header, with the first live key
 following the ` · ` join immediately. The selection's *state* is not restated here — the
 row's own `State` cell carries it a line or two above and survives every shed rung (§6),
 so a second printing would only cost the line that wraps first. Every footer hint is a

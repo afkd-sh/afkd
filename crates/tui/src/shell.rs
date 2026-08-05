@@ -2292,8 +2292,8 @@ fn dim_separator_spans(
         return flat();
     }
     let sep_style = recede_style(true, selected, color);
-    // Everything outside the name (connector, icon, marker, a group's `(N)` count) stays raw:
-    // only the name's own separators are structure this knows about.
+    // Everything outside the name (connector, chevron, icon, marker) stays raw: only the name's
+    // own separators are structure this knows about.
     let mut spans = Vec::new();
     let raw = |s: &str| Span::raw(s.to_string());
     if name.start > 0 {
@@ -2483,8 +2483,9 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
             // A group cell carries its icon-prefixed name (no reconcile marker), **bold** so the
             // header reads as a section title over the services beneath it (`group_name_style`) —
             // the cell style is unchanged; only its content is split so any `::` inside the name
-            // it spells recedes exactly as a service row's does. Its `(N)` count stays raw
-            // (it sits outside `name_range`).
+            // it spells recedes exactly as a service row's does. Nothing trails a header's name,
+            // so its `name_range` runs to the cell's end: the split is chevron+icon, then the
+            // name's own segments.
             RowKind::Group { .. } => aligned_cell(
                 Line::from(dim_separator_spans(
                     row.service.as_str(),
@@ -4665,8 +4666,8 @@ mod tests {
 
     #[test]
     fn the_tree_paints_a_group_header_and_indented_members() {
-        // Observed on a real `TestBackend`: a file-derived group header (📜 + name + member
-        // count) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
+        // Observed on a real `TestBackend`: a file-derived group header (📜 + name, and nothing
+        // after it) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
         // (ADR-0066). The whole-buffer scan proves the tree actually renders, not just that
         // the neutral `Row`s carry the right strings.
         use crate::model::{CardModel, DashboardModel};
@@ -4708,11 +4709,20 @@ mod tests {
             whole.contains("web.conf"),
             "the group name is painted: {whole:?}",
         );
-        // The member count now rides the group name in parens in the Service cell (`web.conf
-        // (2)`); ASCII, so it paints contiguously after the wide icon.
+        // No member count rides the name any more: the name ends the Service cell, so only
+        // padding follows it — checked at **every** place the buffer paints the name (the header
+        // row and the footer's identity prefix), which is what makes the absence meaningful
+        // rather than one lucky substring miss. The footer's worded count is the survivor.
+        for (at, _) in whole.match_indices("web.conf") {
+            let tail = whole[at + "web.conf".len()..].trim_start();
+            assert!(
+                !tail.starts_with('('),
+                "a parenthesized count is painted after the name: {whole:?}",
+            );
+        }
         assert!(
-            whole.contains("web.conf (2)"),
-            "the member count is painted after the name: {whole:?}",
+            whole.contains("web.conf · 2 services · "),
+            "the footer words the count instead: {whole:?}",
         );
         // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
         // after it — assert the connector + default icon prefix, not the name adjacency.
@@ -5000,13 +5010,15 @@ mod tests {
     fn dim_separator_spans_dims_a_group_path() {
         // A group header's cell goes through the very same split, keyed off the
         // header's own `name_range` — so any `::` a header ever spells recedes exactly like a
-        // service row's, while the chevron, folder icon and `(N)` member count around it stay
-        // raw. Driven over a group label spelling a **path** (`lunchbox::promo`), which is what
-        // the header would carry if it ever spelled one; that today's nested header spells only
-        // its leaf is pinned on the layout side by `name_range_addresses_the_displayed_name`.
+        // service row's, while the chevron and folder icon before it stay raw. Nothing trails
+        // the name now, so the range runs to the cell's end and the tail branch never fires:
+        // the last span *is* the name's, ending the cell. Driven over a group label spelling a
+        // **path** (`lunchbox::promo`), which is what the header would carry if it ever spelled
+        // one; that today's nested header spells only its leaf is pinned on the layout side by
+        // `name_range_addresses_the_displayed_name`.
         let path = "lunchbox::promo";
-        let cell = format!("⊟ 📦 {path} (3)");
-        let range = "⊟ 📦 ".len().."⊟ 📦 ".len() + path.len();
+        let cell = format!("⊟ 📦 {path}");
+        let range = "⊟ 📦 ".len()..cell.len();
         let spans = dim_separator_spans(&cell, range, false, true);
         let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(joined, cell, "the spans partition the label");
@@ -5014,10 +5026,8 @@ mod tests {
         assert_eq!(seps.len(), 1, "the path's separator is dimmed: {spans:?}");
         assert_eq!(seps[0].style, recede_style(true, false, true));
         assert!(
-            spans
-                .iter()
-                .any(|s| s.content.contains("(3)") && s.style == Style::default()),
-            "the member count stays raw — it is outside the name: {spans:?}"
+            spans.last().is_some_and(|s| s.content.as_ref() == "promo"),
+            "the name's last segment ends the cell — nothing trails it: {spans:?}"
         );
         assert!(
             spans
@@ -5355,11 +5365,11 @@ mod tests {
     }
 
     #[test]
-    fn a_group_member_count_suffix_extends_the_service_width_and_truncates_gracefully() {
-        // The `(N)` suffix rides the content-fit Service column, so it just extends the
-        // measured name width (no fixed-width concern) — and at a terminal too narrow to hold
-        // the whole cell, the suffixed name truncates gracefully via the existing path (no
-        // panic, no overflow past the column).
+    fn a_long_group_name_extends_the_service_width_and_truncates_gracefully() {
+        // A group header rides the content-fit Service column, so a long name just extends
+        // the measured width (no fixed-width concern) — and at a terminal too narrow to hold the
+        // whole cell, that name truncates gracefully via the existing path (no panic, no
+        // overflow past the column).
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel};
         let long = "a_very_long_group_name_that_would_blow_the_service_column_wide_open.conf";
@@ -5382,14 +5392,14 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
         let now = m.started;
 
-        // The header cell reads `⊟ 📜 <long>.conf (2)`; the content-fit width folds it (the
-        // suffix included), so the measured width reserves the whole suffixed cell.
+        // The header cell reads `⊟ 📜 <long>.conf`; the content-fit width folds it, so the
+        // measured width reserves the whole cell.
         let view = list_view(&m, now, stock());
         let header = &view.rows[0];
-        assert_eq!(header.service, format!("⊟ 📜 {long} (2)"));
+        assert_eq!(header.service, format!("⊟ 📜 {long}"));
         assert!(
             view.service_content_width >= service_cell_content_width(header),
-            "the content-fit width ({}) measures the suffixed header ({})",
+            "the content-fit width ({}) measures the header ({})",
             view.service_content_width,
             service_cell_content_width(header),
         );

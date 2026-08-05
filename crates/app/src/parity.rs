@@ -1112,7 +1112,7 @@ pub(crate) const STOPPED_ORPHAN: &str = "older::chore";
 
 /// The dashboard the stop-edge drop is folded against, as the daemon would replay it:
 /// a three-member `gamla` group (one member in a **nested** `gamla::djup` sub-namespace,
-/// so the header's `(N)` is a transitive rollup, not a direct child count), a *second*
+/// so the header's `members` is a transitive rollup, not a direct child count), a *second*
 /// group whose name has `gamla` as a prefix and whose member has the orphan's leaf name,
 /// and one bare un-namespaced service that belongs to no group at all.
 ///
@@ -1203,7 +1203,8 @@ fn orphan_group_model() -> DashboardModel {
 }
 
 /// How many services the tree rolls up under `group`'s header — read out of the *rendered*
-/// row sequence, so the number is the one the operator sees in `(N)`, not a recount.
+/// row sequence, so the number is the one the header's rollup cells fold and a group key fans
+/// over (and the one the footer words when the header is selected), not a recount.
 fn group_members(model: &DashboardModel, group: &str) -> Option<usize> {
     model.visible_rows().into_iter().find_map(|row| match row {
         afkd_tui::model::VisibleRow::Group { name, members, .. } if name == group => Some(members),

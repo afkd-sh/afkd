@@ -240,7 +240,7 @@ pub struct Row {
     /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
     /// flag for the shell's styling; a group header carries only its collapse state. A
     /// group row leaves every string cell above empty except [`service`](Self::service)
-    /// (chevron + icon + name) and [`trigger`](Self::trigger) (the member count).
+    /// (chevron + icon + name).
     pub kind: RowKind,
 }
 
@@ -583,13 +583,13 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
             VisibleRow::Group {
                 name,
                 depth,
-                members,
                 collapsed,
                 last,
+                ..
             } => {
-                // A group header shows chevron + icon + name + member count, plus the
-                // aggregate Liveness cell folded from its visible members (ADR-0066/ADR-0064):
-                // the longest-running member's elapsed with the most-recent member's age. The
+                // A group header shows chevron + icon + name, plus the aggregate Liveness cell
+                // folded from its visible members (ADR-0066/ADR-0064): the
+                // longest-running member's elapsed with the most-recent member's age. The
                 // rollup is re-derived from the model by path (VisibleRow::Group carries only
                 // the member count), matching `visible_rows`'s recompute posture, and is
                 // transitive — a nested header rolls up its whole subtree (ADR-0073).
@@ -608,12 +608,12 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     rollup.any_leaf_open,
                     now,
                 );
-                // The row's group label: chevron + folder icon + name + member count —
-                // `⊟ 📜 web.conf (2)` — and where its display name sits inside it. The header
-                // spells only the **leaf** segment (`selfdev`, not `afkd::selfdev`): its
-                // ancestors are the indent it hangs off, exactly as a member row drops the
-                // namespace its header already carries.
-                let (label, name_range) = group_row_label(collapsed, leaf_segment(name), members);
+                // The row's group label: chevron + folder icon + name — `⊟ 📜 web.conf` — and
+                // where its display name sits inside it. The header spells only the **leaf**
+                // segment (`selfdev`, not `afkd::selfdev`): its ancestors are the indent it
+                // hangs off, exactly as a member row drops the namespace its header already
+                // carries.
+                let (label, name_range) = group_row_label(collapsed, leaf_segment(name));
                 Row {
                     // The tree connector leads the label, so the name's range shifts with it.
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
@@ -1260,9 +1260,15 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
 }
 
 /// The label a group is spelled with on **both** surfaces that name one (ADR-0073): the
-/// [`group_icon`], a display name, and the parenthesized member count — `📦 selfdev (2)`. A
-/// group has no trigger, so the count describes the group and belongs on its name rather than
-/// in the Trigger cell; the parenthesized number carries singular/plural without a word.
+/// [`group_icon`] and a display name — `📦 selfdev`. No count rides the name. Since ADR-0073 the
+/// tree is n-level and a header's count is *transitive*, so a parenthesized number would spend a
+/// pair per level restating what the rows directly beneath already show — and it would cost that
+/// width on every header at every depth, the Service column being content-fit.
+///
+/// The **footer's worded** count is the one that survives, and the only one anything draws: it is
+/// recomputed there from [`DashboardModel::selected_targets`], so it describes the `/`-filtered,
+/// subtree-folded set an operator key would actually fan over, and a word carries
+/// singular/plural on a prose line where a parenthesis would only restate the rows.
 ///
 /// The two callers differ **only** in the display name they hand it: the list row passes the
 /// **leaf** segment (its ancestors are the tree indent, which it prefixes with a connector,
@@ -1278,11 +1284,11 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
 /// Returns the label **and** the byte range `display` occupies inside it — the group's
 /// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
 /// a search), so the shell can dim the `::` separators of a path the footer spells without
-/// touching the icon or the `(N)` count.
-fn group_label(display: &str, members: usize) -> (String, Range<usize>) {
+/// touching the icon. With nothing trailing the name, that range runs to the label's end.
+fn group_label(display: &str) -> (String, Range<usize>) {
     let prefix = format!("{} ", group_icon(display));
-    let label = format!("{prefix}{display} ({members})");
-    let range = prefix.len()..prefix.len() + display.len();
+    let label = format!("{prefix}{display}");
+    let range = prefix.len()..label.len();
     (label, range)
 }
 
@@ -1300,13 +1306,13 @@ fn group_label(display: &str, members: usize) -> (String, Range<usize>) {
 ///
 /// The returned range shifts with the chevron the same way the row shifts it again for the
 /// tree connector: by the prefix's byte length, not a search.
-fn group_row_label(collapsed: bool, display: &str, members: usize) -> (String, Range<usize>) {
+fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     let chevron = if collapsed {
         TREE_CHEVRON_COLLAPSED
     } else {
         TREE_CHEVRON_EXPANDED
     };
-    let (label, range) = group_label(display, members);
+    let (label, range) = group_label(display);
     let lead = chevron.len() + 1; // the chevron plus its space, in bytes
     (
         format!("{chevron} {label}"),
@@ -1538,7 +1544,7 @@ fn footer(
         // group), so its footer names the group, its member count, and only the keys that
         // do work there — the collapse toggle (verb reflecting the current state) plus the
         // globals. The label is recomposed through the shared `group_label`
-        // (icon+name+`(N)`, without the row's chevron) from the row's **identity** rather than
+        // (icon+name, without the row's chevron) from the row's **identity** rather than
         // reusing its rendered `service` cell: since ADR-0073 that cell carries tree connectors
         // and only the leaf segment, neither of which belongs on a one-line "what is selected"
         // footer — nor does the chevron, whose state this arm words in its collapse hint.
@@ -1564,19 +1570,20 @@ fn footer(
                 keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
             };
             // The prefix names the group — by its **full path**, unindented — plus its worded
-            // member count, ending in a ` · ` connector
-            // (matching the service row) baked into a glued `Bare`. The count is recomputed from
-            // the selected group's members (same `/`-filtered, subtree-folded set the row's `(N)`
-            // folds — one `selected_targets` call feeds both numbers here, so they cannot
-            // disagree) rather than the now-empty Trigger cell. Operator hints lead (mirroring the
-            // service row's order), each advertised only when ≥1 member can take it (ADR-0064);
-            // then the collapse toggle and the globals.
+            // member count, ending in a ` · ` connector (matching the service row) baked into a
+            // glued `Bare`. That word is the **only**
+            // count anything draws (the row spells none): it is recomputed from the selected
+            // group's members — the same `/`-filtered, subtree-folded set the header's rollup
+            // covers and an operator key fans over, one `selected_targets` call feeding both the
+            // number and the hints below, so they cannot disagree. Operator hints lead (mirroring
+            // the service row's order), each advertised only when ≥1 member can take it
+            // (ADR-0064); then the collapse toggle and the globals.
             let targets = model.selected_targets();
             let n = targets.len();
             let svc_word = if n == 1 { "service" } else { "services" };
             let mut hints = vec![Hint::bare(format!(
                 "{} · {n} {svc_word} · ",
-                group_label(&row.name, n).0,
+                group_label(&row.name).0,
             ))];
             hints.extend(group_control_hints(&targets, keys));
             hints.extend(collapse);
@@ -2440,7 +2447,7 @@ mod tests {
         let v = view(&m, m.started);
 
         assert!(
-            v.rows[0].service.ends_with("afkd (3)"),
+            v.rows[0].service.ends_with("afkd"),
             "the header still carries the namespace: {:?}",
             v.rows[0].service
         );
@@ -2613,18 +2620,17 @@ mod tests {
     }
 
     #[test]
-    fn group_rows_carry_chevron_icon_name_and_member_count() {
+    fn group_rows_carry_chevron_icon_and_name() {
         // Two file-derived groups in first-member order, each leading its Service cell
-        // with the chevron in front of the `icon name`, followed by a parenthesized member
-        // count `(N)`; the Trigger cell is empty (a group has no trigger); the members render
-        // `├─`/`└─` connectors.
+        // with the chevron in front of the `icon name`, and nothing after it; the Trigger cell
+        // is empty (a group has no trigger); the members render `├─`/`└─` connectors.
         let mut m = grouped();
         park(&mut m); // pin the small 🔹 members (seeded cards are `Starting` → large otherwise)
         let v = view(&m, m.started);
         assert_eq!(v.rows.len(), 5);
 
         // web.conf header + its two members.
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf (2)");
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
         assert!(v.rows[0].trigger.is_empty());
         assert!(matches!(
             v.rows[0].kind,
@@ -2637,8 +2643,8 @@ mod tests {
         assert_eq!(v.rows[1].service, "├─ 🔹 s1");
         assert_eq!(v.rows[2].service, "└─ 🔹 s2");
 
-        // workers.conf header + its lone member (parenthesized singular `(1)`).
-        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf (1)");
+        // workers.conf header + its lone member — a one-member group reads the same as any other.
+        assert_eq!(v.rows[3].service, "⊟ 📜 workers.conf");
         assert!(v.rows[3].trigger.is_empty());
         assert_eq!(v.rows[4].service, "└─ 🔹 s3");
     }
@@ -2648,13 +2654,13 @@ mod tests {
         // The bug this whole card fixes: without a service icon the connector's indent is
         // exactly cancelled by the group's icon, so member and group names share a column and
         // the tree reads flat. The service icon pushes the member name past the group name.
-        // Group cell `⊟ 📜 web.conf (2)`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
+        // Group cell `⊟ 📜 web.conf`: chevron+space (2) + 📜 (2) + space (1) ⇒ name at col 5.
         // Member cell `├─ 🔹 s1`: connector `├─ ` (3) + 🔹 (2) + space (1) ⇒ name at col 6.
         use unicode_width::UnicodeWidthStr;
         let m = grouped();
         let v = view(&m, m.started);
-        // The display column each name begins at = the width of everything before it. The group
-        // cell now trails a `(N)` suffix, so locate the name rather than strip it off the end.
+        // The display column each name begins at = the width of everything before it, so locate
+        // the name in the cell rather than assume where its prefix ends.
         let name_col = |cell: &str, name: &str| {
             let at = cell.find(name).expect("cell contains the name");
             UnicodeWidthStr::width(&cell[..at])
@@ -3504,7 +3510,9 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Group { .. }))
             .map(|r| r.service.as_str())
             .collect();
-        assert_eq!(group_cells, ["⊞ 📜 web.conf (2)", "⊞ 📦 selfdev (1)"]);
+        // Both are **collapsed**, and neither spells a count: the drop is unconditional, so a
+        // collapsed header says what it hides through its rollup cells and the footer's word.
+        assert_eq!(group_cells, ["⊞ 📜 web.conf", "⊞ 📦 selfdev"]);
     }
 
     #[test]
@@ -3593,7 +3601,9 @@ mod tests {
     #[test]
     fn nested_group_connectors_indent_one_level_per_segment() {
         // The whole nested tree, rendered. One header per segment spelling only its own
-        // leaf, one connector step per level, and a `│` continuation under a parent that still
+        // leaf and nothing after it — no count at any of the four depths, which is what a
+        // transitive `ops`/`db`/`backup` chain would otherwise restate once per level.
+        // One connector step per level, and a `│` continuation under a parent that still
         // has a sibling below it (`selfdev` is followed by `top`, so its members carry the
         // bar; `db` is last under `ops`, so its subtree carries the blank). The bare `loose`
         // row keeps today's connector-less top-level indent, and the depth-3 wide-CJK leaf
@@ -3604,17 +3614,17 @@ mod tests {
         assert_eq!(
             cells,
             [
-                "⊟ 📦 afkd (3)",
-                "├─ ⊟ 📦 selfdev (2)",
+                "⊟ 📦 afkd",
+                "├─ ⊟ 📦 selfdev",
                 "│  ├─ 🔹 builder",
                 "│  └─ 🔹 critic",
                 "└─ 🔹 top",
                 "  🔹 loose",
-                "⊟ 📦 ops (1)",
-                "└─ ⊟ 📦 db (1)",
-                "   └─ ⊟ 📦 backup (1)",
+                "⊟ 📦 ops",
+                "└─ ⊟ 📦 db",
+                "   └─ ⊟ 📦 backup",
                 "      └─ 🔹 夜間",
-                "⊟ 📦 selfdev (1)",
+                "⊟ 📦 selfdev",
                 "└─ 🔹 standalone",
             ]
         );
@@ -3689,7 +3699,7 @@ mod tests {
             .expect("the depth-2 header");
         assert!(header
             .service
-            .ends_with(&group_row_label(false, leaf_segment("ops::db::backup"), 1).0));
+            .ends_with(&group_row_label(false, leaf_segment("ops::db::backup")).0));
         assert!(
             !header.service.contains("::"),
             "no ancestor path leaks into the cell: {:?}",
@@ -3767,9 +3777,12 @@ mod tests {
                             !displayed.contains("::"),
                             "a header spells no path today: {displayed:?}"
                         );
-                        assert!(
-                            row.service[row.name_range.end..].starts_with(" ("),
-                            "the member count trails the name, outside the range: {:?}",
+                        // Nothing trails a header's name any more, so its range ends at the
+                        // cell's end — exactly the shape the service arm asserts above.
+                        assert_eq!(
+                            row.name_range.end,
+                            row.service.len(),
+                            "a header's name is the cell's tail: {:?}",
                             row.service
                         );
                     }
@@ -3824,8 +3837,13 @@ mod tests {
         let v = select_named(&mut m, "afkd::selfdev");
         let footer = v.footer_text();
         assert!(
-            footer.starts_with("📦 afkd::selfdev (2) · 2 services · "),
+            footer.starts_with("📦 afkd::selfdev · 2 services · "),
             "footer: {footer:?}"
+        );
+        // The worded count is the only one on the line — the parenthesized twin is gone.
+        assert!(
+            !footer.contains("(2)"),
+            "the count is spelled exactly once: {footer:?}"
         );
         for glyph in ['├', '└', '│', '⊞', '⊟'] {
             assert!(
@@ -3835,32 +3853,23 @@ mod tests {
         }
         // The row itself is the tree: a connector, and only the leaf.
         let row = v.rows.iter().find(|r| r.name == "afkd::selfdev").unwrap();
-        assert_eq!(row.service, "├─ ⊟ 📦 selfdev (2)");
+        assert_eq!(row.service, "├─ ⊟ 📦 selfdev");
     }
 
     #[test]
-    fn a_nested_group_row_footer_and_fan_out_count_one_set() {
+    fn a_nested_group_footers_worded_count_is_the_fan_outs() {
         // `afkd` reads 3 (its sub-namespace's two members plus its own direct service), the same
-        // set a group operator key fans over.
+        // set a group operator key fans over, and the three paths walk the plural/singular flip.
         let mut m = nested_open();
         for (path, want) in [("afkd", 3), ("afkd::selfdev", 2), ("ops", 1)] {
             let v = select_named(&mut m, path);
             let targets = m.selected_targets().len();
-            let row = v.rows.iter().find(|r| r.name == path).unwrap();
             let footer = v.footer_text();
             assert_eq!(targets, want, "{path}: fan-out");
-            assert!(
-                row.service.ends_with(&format!("({targets})")),
-                "{path}: the row's count is the fan-out's: {:?}",
-                row.service
-            );
             let word = if targets == 1 { "service" } else { "services" };
             assert!(
-                footer.starts_with(&format!(
-                    "{} · {targets} {word} · ",
-                    group_label(path, targets).0
-                )),
-                "{path}: the footer's two counts are the fan-out's: {footer:?}"
+                footer.starts_with(&format!("{} · {targets} {word} · ", group_label(path).0)),
+                "{path}: the footer's count is the fan-out's: {footer:?}"
             );
         }
     }
@@ -4129,7 +4138,9 @@ mod tests {
     fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
         // ADR-0064: a needle matching a member inside a collapsed group renders the group
         // expanded (chevron `⊟`, member shown) for display only; the other group is gone.
-        // Observes the tree the shell actually paints, not just the model.
+        // Observes the tree the shell actually paints, not just the model. The filtered count
+        // now speaks from the **footer**, so the needle is confirmed at the end and the header's
+        // worded count read there — one of web.conf's two members.
         let mut m = grouped();
         park(&mut m); // pin the small 🔹 member (a seeded card is `Starting` → large otherwise)
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
@@ -4144,8 +4155,7 @@ mod tests {
             v.rows[0].service.starts_with(TREE_CHEVRON_EXPANDED),
             "force-expanded chevron"
         );
-        // Only s1 passes the filter, so the count folds the filtered members → `(1)`.
-        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf (1)");
+        assert_eq!(v.rows[0].service, "⊟ 📜 web.conf");
         assert!(matches!(
             v.rows[0].kind,
             RowKind::Group {
@@ -4154,6 +4164,22 @@ mod tests {
             }
         ));
         assert_eq!(v.rows[1].service, "└─ 🔹 s1");
+
+        // The filtered count: with the needle still `Typing`, precedence 1 gives the footer to
+        // the filter line, so confirm it (`Typing → Active`, which changes nothing about the
+        // needle-driven rows) and read the group footer. Only s1 of web.conf's two members
+        // passes, so the fan-out — and its word — is 1.
+        m.apply_intent(crate::model::UiIntent::FilterConfirm);
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.rows[0].service, "⊟ 📜 web.conf",
+            "the header is still force-expanded and still selected"
+        );
+        let footer = v.footer_text();
+        assert!(
+            footer.contains(" · 1 service · "),
+            "the footer words the filtered count: {footer:?}"
+        );
     }
 
     #[test]
@@ -4342,11 +4368,10 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_singleton_group_footer_words_the_count_singularly_matching_the_row_suffix() {
-        // A selected group's footer recomputes the worded member count from the same
-        // filtered, folded member set the row's `(N)` suffix folds. So a singleton group reads
-        // `1 service` (never `1 services`) in the footer AND `(1)` on its Service cell — the two
-        // surfaces agree over one fixture. The plural `2 services` is covered by
+    fn a_selected_singleton_group_footer_words_the_count_singularly() {
+        // A selected group's footer recomputes the worded member count from the filtered,
+        // folded member set — the one count anything draws — so a singleton group reads
+        // `1 service`, never `1 services`. The plural `2 services` is covered by
         // group_selected_footer_offers_the_collapse_toggle_and_globals_only.
         let mut m = grouped();
         // Walk to the lone-member workers.conf header (row 3 with both groups expanded).
@@ -4356,10 +4381,10 @@ mod tests {
         }
         let v = view(&m, m.started);
         let sel = v.selected.expect("a group row is selected");
-        assert_eq!(v.rows[sel].service, "⊟ 📜 workers.conf (1)");
+        assert_eq!(v.rows[sel].service, "⊟ 📜 workers.conf");
         assert!(
             v.footer_text().contains("1 service · "),
-            "singular footer word matching the (1) suffix: {:?}",
+            "singular footer word for a one-member group: {:?}",
             v.footer_text()
         );
         assert!(
