@@ -2375,7 +2375,7 @@ pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
 }
 
-/// The per-home control-socket path, `~/.afkd/sock` (ADR-0060 §4). `pub` so the
+/// The per-home control-socket path, `~/.afkd/afkd.sock` (ADR-0060 §4). `pub` so the
 /// `afkd top` client card can resolve the same default local endpoint the daemon binds.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::SOCKET_FILENAME))

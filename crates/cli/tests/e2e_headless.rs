@@ -404,7 +404,7 @@ fn a_reload_command_over_the_socket_reconciles_config() {
         ),
     );
 
-    let socket = dir.path().join(".afkd").join("sock");
+    let socket = dir.path().join(".afkd").join("afkd.sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let stream = UnixStream::connect(&socket).expect("attach to the control socket");
@@ -533,7 +533,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
 
     write_sibling(dir.path(), "afkd.conf", &v2);
 
-    let socket = dir.path().join(".afkd").join("sock");
+    let socket = dir.path().join(".afkd").join("afkd.sock");
     assert!(
         wait_for(&socket, Duration::from_secs(10)),
         "the daemon binds the control socket"
@@ -680,7 +680,7 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
         "the service must arm before the reload"
     );
 
-    let socket = dir.path().join(".afkd").join("sock");
+    let socket = dir.path().join(".afkd").join("afkd.sock");
     assert!(
         wait_for(&socket, Duration::from_secs(10)),
         "the daemon binds the control socket"
@@ -1171,7 +1171,7 @@ fn log_format_json_emits_one_json_object_per_line() {
 
 #[test]
 fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
-    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/sock`
+    // ADR-0060 §4: a running daemon always hosts a per-home UDS at `~/.afkd/afkd.sock`
     // (0600), gated on the running flag (this headless run binds it; `validate`/`doctor`
     // never do). A client speaking the part-B JSONL codec attaches — Hello → Welcome with
     // `auth: none` (local trust) — receives the seed snapshot and the live event stream,
@@ -1184,11 +1184,25 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
     let child = spawn_headless(dir.path(), &[]);
 
     // The socket appears under the per-home `.afkd` dir once the daemon is up.
-    let socket = dir.path().join(".afkd").join("sock");
+    let socket = dir.path().join(".afkd").join("afkd.sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
+    assert!(
+        !dir.path().join(".afkd").join("sock").exists(),
+        "the daemon creates no file named `sock`"
+    );
+    // The other operator-facing rendering of the leaf (ADR-0065): the daemon's own transcript
+    // records the resolved path it bound.
+    assert!(
+        wait_for_daemon_log(
+            dir.path(),
+            &format!("socket bound: path={}", socket.display()),
+            1
+        ),
+        "the daemon log records the bound socket path"
+    );
 
     // Attach and speak the codec: Hello → Welcome(auth none), then the seed snapshot,
     // then the live event stream.
@@ -1272,6 +1286,52 @@ fn a_headless_daemon_hosts_the_control_socket_for_afkd_top() {
 }
 
 #[test]
+fn the_control_socket_follows_afkd_home_not_home() {
+    // ADR-0060 §4 (amended 2026-08-05) + ADR-0020 §9: the socket is `<home>/.afkd/afkd.sock`
+    // where `<home>` is `$AFKD_HOME` if set, else `$HOME` — one placement rule, so `systemctl
+    // --user` (systemd sets `HOME`) and the packaged system unit
+    // (`Environment=HOME=/var/lib/afkd`) both work with no code. This is also the standing
+    // witness that the socket is keyed by **home**, not by uid — it runs alongside every
+    // other `HOME`-pinned daemon in this suite, under one uid, with no contention.
+    let dir = dir_with_config(&guarded_service("a"));
+    let decoy = tempfile::TempDir::new().expect("decoy home");
+    let child = spawn_headless_with_env(
+        dir.path(),
+        &[],
+        &[
+            ("HOME", decoy.path().to_str().expect("utf-8 decoy home")),
+            ("AFKD_HOME", dir.path().to_str().expect("utf-8 afkd home")),
+        ],
+    );
+
+    let socket = dir.path().join(".afkd").join("afkd.sock");
+    assert!(
+        wait_for(&socket, Duration::from_secs(10)),
+        "the daemon binds its socket under $AFKD_HOME"
+    );
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "the socket is created 0600");
+    assert!(
+        !dir.path().join(".afkd").join("sock").exists(),
+        "the daemon creates no file named `sock`"
+    );
+    assert!(
+        !decoy.path().join(".afkd").join("afkd.sock").exists(),
+        "$HOME is not the anchor when $AFKD_HOME is set"
+    );
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "SIGINT drains → exit 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!socket.exists(), "a clean shutdown unlinks the socket");
+}
+
+#[test]
 fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
     // ADR-0063 + ADR-0059 (as amended by ADR-0068): a running daemon fans afkd's own
     // NARRATION lines out over the control socket as `log` frames, and — the ADR-0068
@@ -1293,7 +1353,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
     );
     let child = spawn_headless(dir.path(), &[]);
 
-    let socket = dir.path().join(".afkd").join("sock");
+    let socket = dir.path().join(".afkd").join("afkd.sock");
     let bound = wait_for(&socket, Duration::from_secs(10));
     assert!(bound, "the daemon binds the control socket");
 

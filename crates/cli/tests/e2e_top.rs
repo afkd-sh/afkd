@@ -12,7 +12,7 @@
 //! ## The two-process harness
 //!
 //! [`spawn_headless`] starts a bare `afkd` (the server/daemon path) with `HOME` pinned to
-//! the tempdir, so it binds `~/.afkd/sock`; [`wait_for`] the socket confirms it is
+//! the tempdir, so it binds `~/.afkd/afkd.sock`; [`wait_for`] the socket confirms it is
 //! up. [`spawn_captured`] then attaches `afkd top` against the **same** `HOME`, so its
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
@@ -90,9 +90,9 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
 const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 
-/// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/sock`).
+/// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/afkd.sock`).
 fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
-    dir.join(".afkd").join("sock")
+    dir.join(".afkd").join("afkd.sock")
 }
 
 /// Poll the daemon's **own** transcript (ADR-0065, `<dir>/.afkd/daemon.log`) until `needle`
@@ -205,12 +205,13 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 
     // The split title bar, end-to-end: the header names the run state + up-down health left
     // (`Running … · 1 up`) and hides the default local socket (it is definitionally known, so
-    // it never appears). Scrape the title row (row 0) so a stray `.afkd/sock` anywhere on the
-    // header fails the assertion.
+    // it never appears). Scrape the title row (row 0) so a stray socket path anywhere on the
+    // header fails the assertion. The needle is the containing *directory*, not the leaf, so
+    // it keeps its meaning for any leaf the socket is ever named.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let title = s.lines().next().unwrap_or("");
-            title.contains("Running") && title.contains("1 up") && !title.contains(".afkd/sock")
+            title.contains("Running") && title.contains("1 up") && !title.contains(".afkd/")
         }),
         "the title never rendered the split header (Running + `1 up`, no socket); last screen:\n{}",
         tui.screen()
@@ -2865,7 +2866,7 @@ fn top_two_clients_concurrently_control_a_service() {
 }
 
 /// No daemon reachable → exit 1 with a start-a-daemon pointer. A fresh `HOME` with no
-/// running daemon (so `~/.afkd/sock` does not exist): `afkd top` refuses **before**
+/// running daemon (so `~/.afkd/afkd.sock` does not exist): `afkd top` refuses **before**
 /// entering the TUI, so a plain piped `Command` (no PTY) captures the stderr pointer and
 /// the exit code.
 #[test]
@@ -2892,6 +2893,12 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
     assert!(
         stderr.contains("no afkd daemon reachable") && stderr.contains("start one with `afkd`"),
         "stderr must point at how to start a daemon; stderr=\n{stderr}"
+    );
+    // The refusal names the path it tried, and that path is the ADR-0060 §4 leaf (amended
+    // 2026-08-05) — one of the two operator-facing strings the socket's name reaches.
+    assert!(
+        stderr.contains(".afkd/afkd.sock"),
+        "the refusal names the resolved control-socket path; stderr=\n{stderr}"
     );
 }
 

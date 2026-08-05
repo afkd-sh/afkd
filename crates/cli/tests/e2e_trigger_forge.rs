@@ -209,21 +209,23 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     );
 }
 
-/// No migration: a home holding all four pre-rename `afkd.*` state files is left
+/// No migration: a home holding the three pre-rename `afkd.*` state files is left
 /// **untouched** on start — the daemon does not know the old names exist. It creates its
-/// own de-stuttered `lock` / `sock` / `status.json` / `claims.json` beside them (proven
-/// through a real claim, which materialises `claims.json`), and the four `afkd.*` files
-/// keep their original bytes. This is the direct witness that `run_headless` renames or
-/// unlinks nothing at start (the migration was the only such touch, now gone).
+/// own de-stuttered `lock` / `status.json` / `claims.json` beside them (proven through a
+/// real claim, which materialises `claims.json`), and the three `afkd.*` files keep their
+/// original bytes. This is the direct witness that `run_headless` renames or unlinks
+/// nothing at start (the migration was the only such touch, now gone).
+///
+/// Do not re-add it; it would be destroyed by design.
 #[test]
 fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
     let forge = forge_with(ELIGIBLE);
     let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    // Seed the four pre-rename names (the current name carrying the redundant `afkd.`
+    // Seed the three pre-rename names (the current name carrying the redundant `afkd.`
     // prefix) with distinctive sentinel bytes. If any migration survived it would
     // rename/unlink one of these; a fresh start must leave them all be.
-    let new_names = ["lock", "status.json", "sock", "claims.json"];
+    let new_names = ["lock", "status.json", "claims.json"];
     let legacy: Vec<(String, String)> = new_names
         .iter()
         .map(|name| (format!("afkd.{name}"), format!("LEGACY-{name}")))
@@ -232,17 +234,17 @@ fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
         write_sibling(dir.path(), name, sentinel);
     }
 
-    // Run: wait for the daemon to bind its own (new-named) socket while live, then for the
+    // Run: wait for the daemon to bind its own control socket while live, then for the
     // claim's marker — the claim's `flush` is what materialises the new `claims.json`.
     let child = spawn_headless(dir.path(), &[]);
     let afkd = dir.path().join(".afkd");
-    let bound = wait_for(&afkd.join("sock"), Duration::from_secs(10));
+    let bound = wait_for(&afkd.join("afkd.sock"), Duration::from_secs(10));
     let fired = wait_for(&dir.path().join("out.txt"), Duration::from_secs(10));
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         bound,
-        "the daemon must create its own `.afkd/sock`; stderr=\n{}",
+        "the daemon must create its own `.afkd/afkd.sock`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
@@ -251,7 +253,7 @@ fn legacy_afkd_prefixed_state_files_are_left_untouched_on_start() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The four pre-rename files survive verbatim — afkd deleted or renamed nothing.
+    // The three pre-rename files survive verbatim — afkd deleted or renamed nothing.
     for (name, sentinel) in &legacy {
         assert_eq!(
             &std::fs::read_to_string(afkd.join(name)).unwrap_or_default(),

@@ -378,7 +378,7 @@ mod tests {
         let log = DaemonLog::start(home.path(), LogFormat::Console, fixed());
         log.started("1.2.3", 4242, Path::new("/home/u/.afkd/afkd.conf"));
         log.loaded(&["web", "worker"], &["idle"]);
-        log.socket_bound(Path::new("/home/u/.afkd/sock"));
+        log.socket_bound(Path::new("/home/u/.afkd/afkd.sock"));
         log.tcp_bound("198.51.100.4:7777".parse().unwrap(), true);
         log.tcp_bound("127.0.0.1:8787".parse().unwrap(), false);
         log.signal("SIGTERM");
@@ -390,7 +390,7 @@ mod tests {
         let body = read_log(home.path());
         assert!(body.contains("started: version=1.2.3 pid=4242 config=/home/u/.afkd/afkd.conf"));
         assert!(body.contains("loaded: armed=web,worker parked=idle"));
-        assert!(body.contains("socket bound: path=/home/u/.afkd/sock"));
+        assert!(body.contains("socket bound: path=/home/u/.afkd/afkd.sock"));
         // ADR-0060 §6 amendment: the record distinguishes an opted-out endpoint from a
         // gated one, so the operator log says which of the two was bound.
         assert!(body.contains("tcp endpoint bound: addr=198.51.100.4:7777 auth=open"));

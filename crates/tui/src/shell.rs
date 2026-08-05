@@ -12005,12 +12005,14 @@ mod tests {
 
     /// A realistic run for the split-header render tests: three services with one crashed
     /// (`2 up · 1 down`), M-scale tokens and a nonzero cost, and a caller-chosen `target`
-    /// (`None` = the hidden default socket, `Some(addr)` = a named remote endpoint).
+    /// (`None` = the hidden default socket, `Some(addr)` = a named remote endpoint). The
+    /// seeded target is **overwritten** by the parameter on the next line, so `None` really
+    /// is `None` at render time — no seed literal can put a target on the header.
     fn split_header_model(target: Option<String>) -> crate::model::DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
-            "sock",
+            "afkd.sock",
             Instant::now(),
             vec![
                 CardModel::seed("deploy_stage", "manual", false),
@@ -12044,6 +12046,11 @@ mod tests {
         // The default local socket carries no information, so it never appears; the health
         // tally (`2 up · 1 down`) sits in the left cluster at col 0, and the telemetry cluster
         // (`tok`/`cost`) right-flushes so its last glyph lands on the pane's trailing column.
+        // The `.afkd`/`sock` needles below are shown to bite by the paired positive,
+        // `split_header_needles_catch_a_default_socket_path`; the *behavioural* hide (the
+        // `Uds` → `None` reset) is `app`'s
+        // `seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket`, and its
+        // end-to-end witness is `e2e_top`'s split-header test against a real client target.
         let (w, h) = (100u16, 24u16);
         let terminal = render_list_buf(&split_header_model(None), w, h, false);
         let buf = terminal.backend().buffer();
@@ -12087,6 +12094,28 @@ mod tests {
         assert!(
             row0.contains("$25.33 · 198.51.100.4:7777"),
             "the endpoint follows the cost: {row0:?}",
+        );
+    }
+
+    #[test]
+    fn split_header_needles_catch_a_default_socket_path() {
+        // The falsifiability pair for `split_header_hides_the_default_socket_…`: that test
+        // renders a `target: None` model, so its negative cannot be armed from the fixture.
+        // Feed the *same* fixture the real default socket path (ADR-0060 §4, amended
+        // 2026-08-05) and show both of its needles fire on it — so the negative is a claim
+        // about the hide, not about needles that could never match.
+        let (w, h) = (120u16, 24u16);
+        let socket = "/home/u/.afkd/afkd.sock";
+        let terminal = render_list_buf(&split_header_model(Some(socket.into())), w, h, false);
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
+        assert!(
+            row0.contains(".afkd") && row0.contains("afkd.sock"),
+            "both hide-needles match a rendered default socket path: {row0:?}",
+        );
+        assert!(
+            row0.trim_end().ends_with(socket),
+            "the socket path renders as the trailing right-cluster segment: {row0:?}",
         );
     }
 

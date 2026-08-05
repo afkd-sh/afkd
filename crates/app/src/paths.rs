@@ -89,7 +89,9 @@ pub(crate) fn afkd_home_dir() -> Result<PathBuf, DefaultConfigPathError> {
 /// The per-home run-lock filename, `~/.afkd/lock` (ADR-0058/0059): an advisory
 /// `flock` a headless run holds for its lifetime, carrying the holder's pid, so a
 /// second `afkd` in the same home refuses and `afkd status` can read liveness + pid.
-/// Nothing inside `.afkd/` carries an `afkd.` prefix — the directory already said it.
+/// No ADR-0059 *state* file carries an `afkd.` prefix — the directory already said it.
+/// A name read *outside* `.afkd/` keeps the stem instead ([`SOCKET_FILENAME`], and the
+/// config `afkd.conf` of ADR-0020 §2).
 pub(crate) const RUN_LOCK_FILENAME: &str = "lock";
 
 /// The per-home status-snapshot filename, `~/.afkd/status.json` (ADR-0059): the
@@ -101,16 +103,19 @@ pub(crate) const STATUS_FILENAME: &str = "status.json";
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
-/// The per-home control-socket filename, `~/.afkd/sock` (ADR-0060 §4): the
-/// unix-domain listener a running daemon hosts for `afkd top` to attach to, in the
-/// same per-home file family as the run lock / status snapshot / claim journal.
-pub(crate) const SOCKET_FILENAME: &str = "sock";
+/// The per-home control-socket filename, `~/.afkd/afkd.sock` (ADR-0060 §4, amended
+/// 2026-08-05): the unix-domain listener a running daemon hosts for `afkd top` to
+/// attach to, in the same per-home file family as the run lock / status snapshot /
+/// claim journal. It keeps the `afkd.` stem the state files dropped because it is read
+/// *outside* `.afkd/` — in `ss -lx` / `lsof`, in the no-daemon refusal, and in the
+/// `socket bound: path=` line — and because `.sock` alone is a type suffix.
+pub(crate) const SOCKET_FILENAME: &str = "afkd.sock";
 
 /// The per-home daemon-log filename, `~/.afkd/daemon.log` (ADR-0065): afkd's own
 /// always-on transcript — start/exit/signals/reloads/lifecycle/client events — rotated
 /// to [`DAEMON_LOG_OLD_FILENAME`] on each start. A **new** file (no legacy alias), the
 /// sibling of the run lock / status snapshot / claim journal / control socket. De-stuttered
-/// like the rest of the family (the `.afkd/` dir already says "afkd").
+/// like the rest of the state files (the `.afkd/` dir already says "afkd").
 pub(crate) const DAEMON_LOG_FILENAME: &str = "daemon.log";
 
 /// The rotated previous-life daemon log, `~/.afkd/daemon.log.old` (ADR-0065): each start

@@ -173,7 +173,7 @@ pub fn run_headless(
     let (control_sender, control_rx) = control_channel();
 
     // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
-    // UDS at `~/.afkd/sock` that `afkd top` attaches to. Best-effort — a missing
+    // UDS at `~/.afkd/afkd.sock` that `afkd top` attaches to. Best-effort — a missing
     // home or a failed bind degrades to no socket (observability, not run state), exactly
     // like the status file below. When it starts, `observer` is a broadcasting reporter
     // that fans every engine event out to attached clients while still forwarding to the
