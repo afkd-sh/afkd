@@ -926,6 +926,11 @@ impl BroadcastReporter {
         // (below) under the same lock that guards the attach snapshot — a reconnect then reads
         // the poison from the snapshot, not only the transient live edge (blocking #2).
         let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
+        // …and the edge that lifts it again: `ServicePaused { paused: true }` is the
+        // supervisor's terminal-stop edge, which a poisoned service reaches by exactly one
+        // route — `finish_stop`'s reclaim, once the abandoned thread finally joined. So a
+        // reconnect after a reclaim reads a plain `stopped` entry, not a stale poison.
+        let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
         let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Event(event))).into();
         let mut inner = lock(&self.shared);
         if let Some((turns, tokens, cost)) = usage {
@@ -960,10 +965,13 @@ impl BroadcastReporter {
                 Some(entry) => {
                     entry.state = state.to_string();
                     // Persist the poison bit on the entry so the attach snapshot carries it
-                    // (blocking #2). Set-only: a service is never un-poisoned, so a later
-                    // plain state fold never clears it.
+                    // (blocking #2), and clear it on the reclaim — the poison lasts exactly
+                    // as long as the abandoned thread does. Every other state fold leaves it
+                    // alone: only those two edges say anything about that thread.
                     if poison {
                         entry.poisoned = true;
+                    } else if reclaim {
+                        entry.poisoned = false;
                     }
                 }
                 None => inner.services.push(ServiceState {
@@ -2761,12 +2769,18 @@ mod tests {
     }
 
     #[test]
-    fn a_force_abandon_persists_the_poison_onto_the_snapshot() {
+    fn a_force_abandon_persists_the_poison_onto_the_snapshot_until_the_reclaim() {
         // Blocking #2 (daemon half): `service_abandoned` broadcasts the live
         // `ServiceCrashed { poisoned: true }` edge AND makes the poison **durable** on the
         // stored entry, so a client attaching *after* the abandon (the reconnect case) reads
         // `state: "crashed"` + `poisoned: true` from the snapshot — not a plain re-armable
         // crash. Without the persisted field a reconnect would drop the poison.
+        //
+        // …and it is durable, not permanent: the `ServicePaused { paused: true }` reclaim —
+        // which a poisoned service reaches only when its abandoned thread finally joins —
+        // clears it under the same lock, so a *later* reconnect reads a plain `stopped`
+        // entry and offers `[s]`/`[r]` again. The set-then-clear sequence is one fixture, so
+        // the two halves cannot drift.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         observer.service_abandoned("web", "force-stopped; thread abandoned");
@@ -2782,6 +2796,28 @@ mod tests {
                     .expect("web entry");
                 assert_eq!(web.state, "crashed", "the abandon folds the coarse state");
                 assert!(web.poisoned, "the snapshot carries the durable poison bit");
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+
+        // The leaked thread joined: the supervisor parks the service `Stopped` and announces
+        // it with the ordinary terminal-stop edge.
+        observer.service_paused("web", true);
+
+        let mut reconnect = TestClient::connect(&path);
+        reconnect.hello(PROTO_VERSION);
+        let _welcome: Handshake = reconnect.read();
+        match reconnect.read() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => {
+                let web = services
+                    .iter()
+                    .find(|s| s.name == "web")
+                    .expect("web entry");
+                assert_eq!(web.state, "stopped", "the reclaim parks the service");
+                assert!(
+                    !web.poisoned,
+                    "the reclaim lifts the poison, so a reconnect sees a plain stopped service",
+                );
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }

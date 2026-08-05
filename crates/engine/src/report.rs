@@ -100,8 +100,10 @@ pub trait Reporter: Send + Sync {
     /// wedged) thread and force-settled it into a terminal **poisoned** state, leaking the
     /// thread until the daemon exits. `reason` is the poison message the front-end shows;
     /// unlike a plain [`service_crashed`](Reporter::service_crashed), a poisoned service is
-    /// **not** re-armable (`s` is refused) — a zombie thread may still hold the trigger's
-    /// claim, so the only cure is restarting the daemon. Defaulted to a no-op so every
+    /// **not** re-armable (`s` and `r` are both refused) — a zombie thread may still hold
+    /// the trigger's claim — until that thread finally joins, at which point the ordinary
+    /// [`service_paused(true)`](Reporter::service_paused) reclaim edge lifts the poison and
+    /// the service re-arms with no daemon restart. Defaulted to a no-op so every
     /// existing `Reporter` (and test-double) keeps compiling untouched — only the observing
     /// front-end reporters override it.
     fn service_abandoned(&self, service: &str, reason: &str) {
@@ -498,7 +500,7 @@ mod tests {
         let reporter: &dyn Reporter = &unaware;
         reporter.service_abandoned(
             "lunchbox::develop",
-            "force-stopped; thread abandoned — restart the daemon to reclaim it",
+            "force-stopped; thread abandoned — it reclaims once the thread finishes",
         );
         reporter.quit_requested("lunchbox::develop");
         reporter.reload_requested("lunchbox::develop");

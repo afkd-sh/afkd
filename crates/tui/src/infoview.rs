@@ -193,10 +193,11 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         )));
     }
 
-    // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: its
-    // leaked thread can't be reclaimed, so `[s]` is gated off (Decision 2). This row states
-    // why the missing key is correct and that a daemon restart is the recovery — the same
-    // wording as the force-abandon modal (`shell.rs`) so the surfaces agree. Independent of
+    // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: while its
+    // leaked thread runs it can't be re-armed, so `[s]` and `[r]` are both gated off
+    // (Decision 2). This row states why the missing keys are correct and what lifts the gate
+    // — that thread finishing, which reclaims the service with no daemon restart — in the
+    // same wording as the force-abandon modal (`shell.rs`) so the surfaces agree. Independent of
     // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
     // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
     if card.poisoned {
@@ -1315,7 +1316,8 @@ mod tests {
     #[test]
     fn info_view_states_poisoned_recovery() {
         // A force-abandoned (poisoned) `Crashed` service surfaces an actionable Recovery
-        // row stating why `[s]` is gone and that a daemon restart reclaims it; a plain
+        // row stating why `[s]` is gone and that it comes back once the abandoned thread
+        // finishes (no daemon restart); a plain
         // (non-poisoned) crash — re-armable via `[s]` — has no Recovery row (distinguish the
         // two per "Watch out"). Both render `✕ Crashed`, so the row is the only tell.
         let mut poisoned = five();

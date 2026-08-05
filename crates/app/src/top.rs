@@ -1388,13 +1388,21 @@ fn command_for_card(
         // A running service restarts through the stop edge (optimistic `Stopping`); a
         // stopped/crashed one re-arms with no local edge (the daemon settles it via
         // events). Mid-transition (starting/stopping) is a gated no-op, as on the run side.
+        // No poison gate on this arm: `can_stop()` is `Idle|Busy` and a poisoned card is
+        // always `Crashed`, so it can only reach the terminal arm below.
         Control::RestartSelected if card.badge.can_stop() => Some((
             Command::Restart {
                 service: name.clone(),
             },
             Some(ServiceEvent::Stopping { service: name }),
         )),
-        Control::RestartSelected if matches!(card.badge, Badge::Stopped | Badge::Crashed) => {
+        // …which carries the same poison gate `[s]` does: the daemon no-ops a `Restart` on a
+        // force-abandoned service, and this arm mints no optimistic edge, so an ungated
+        // dispatch would leave `ack_flash` asserting a `Restarting <name>` that never
+        // happened. With nothing dispatched its `[] => None` arm suppresses the flash.
+        Control::RestartSelected
+            if matches!(card.badge, Badge::Stopped | Badge::Crashed) && !card.poisoned =>
+        {
             Some((Command::Restart { service: name }, None))
         }
         _ => None,
@@ -5274,6 +5282,33 @@ mod tests {
     }
 
     #[test]
+    fn restart_on_a_poisoned_card_writes_nothing_and_flashes_nothing() {
+        // The lie the poison gate removes: `[r]` on a force-abandoned card used to dispatch a
+        // `Command::Restart` the daemon no-ops, and because that arm mints no optimistic edge
+        // the "no badge moved" ack fired anyway — so the footer positively asserted
+        // `Restarting <name>` for a restart that never happened. Both halves are asserted (the
+        // written frames AND the footer), because either alone would still pass a half-fix.
+        let mut model = selected_row(Badge::Crashed);
+        model.cards[0].poisoned = true;
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::RestartSelected, &mut model, now);
+        assert!(
+            recorded.is_empty(),
+            "a poisoned card's restart never reaches the wire; wrote {recorded:?}"
+        );
+        assert_eq!(
+            model.flash_message(now),
+            None,
+            "…so nothing acks a restart that did not happen",
+        );
+        assert_eq!(
+            model.cards[0].badge,
+            Badge::Crashed,
+            "and the card is untouched"
+        );
+    }
+
+    #[test]
     fn a_group_fire_acks_the_dispatched_count_not_the_selected_one() {
         // A group `[t]` reaches the wire only through the confirm modal's `y`, which
         // re-gates — so the ack must count what was *dispatched*. Four selected, three
@@ -5835,15 +5870,17 @@ mod tests {
     }
 
     #[test]
-    fn command_for_card_refuses_start_on_a_poisoned_card() {
-        // Decision 2: a poisoned (force-abandoned) Crashed card refuses `StartSelected` — the
-        // client never sends a `Start` the daemon would no-op.
+    fn command_for_card_refuses_start_and_restart_on_a_poisoned_card() {
+        // Decision 2: a poisoned (force-abandoned) Crashed card refuses `StartSelected` **and**
+        // `RestartSelected` — the client never sends a re-arm the daemon would no-op.
         let mut poisoned = card("a", Badge::Crashed);
         poisoned.poisoned = true;
         assert_eq!(command_for_card(&Control::StartSelected, &poisoned), None);
-        // A plain (non-poisoned) Crashed card still starts.
+        assert_eq!(command_for_card(&Control::RestartSelected, &poisoned), None);
+        // A plain (non-poisoned) Crashed card still starts and still restarts.
         let plain = card("a", Badge::Crashed);
         assert!(command_for_card(&Control::StartSelected, &plain).is_some());
+        assert!(command_for_card(&Control::RestartSelected, &plain).is_some());
     }
 
     #[test]

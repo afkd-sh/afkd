@@ -1642,11 +1642,12 @@ fn footer(
             let icon = model.selected_card().map_or(DEFAULT_ICON, card_icon);
             let mut hints = vec![Hint::bare(format!("{icon} {name} · "))];
             hints.extend(control_hints(badge, poisoned, keys));
-            // A poisoned `Crashed` card has no `[s]` (control_hints suppressed it); rather
-            // than leave the operator guessing at the empty slot, an inert note states why it
-            // can't be started and that a daemon restart recovers it — the ✕ Crashed glyph in
-            // the key column (like the orphan 🪦 marker), same wording as the info-view
-            // `Recovery` row and the force-abandon modal so the surfaces agree.
+            // A poisoned `Crashed` card has neither `[s]` (control_hints suppressed it) nor
+            // `[r]` (suppressed below); rather than leave the operator guessing at the two
+            // empty slots, an inert note states why it can't be started and what lifts the
+            // gate — its abandoned thread finishing — under the ✕ Crashed glyph in the key
+            // column (like the orphan 🪦 marker), same wording as the info-view `Recovery`
+            // row and the force-abandon modal so the surfaces agree.
             if poisoned {
                 hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
             }
@@ -1664,8 +1665,14 @@ fn footer(
             }
             // Omit `r restart` while the card is mid-transition (Starting/Stopping), so
             // the advertised hint matches the now-inert restart routing — mirrors how
-            // `control_hints` omits `s`/`x`. A settled orphan still shows it (drop).
-            if !matches!(badge, Badge::Starting | Badge::Stopping) {
+            // `control_hints` omits `s`/`x`. A settled orphan still shows it (drop). The
+            // poison gate is the same one `control_hints` applies to `[s]` and
+            // `command_for_card` applies to the dispatch: a force-abandoned card's restart
+            // is a daemon-side no-op, so advertising it would promise a restart that never
+            // lands. The hint stays here rather than moving into `control_hints`, which
+            // returns `s`/`x` and would reorder the footer to `s x r t` — the documented
+            // order is `s x t r`, and `group_control_hints` mirrors it.
+            if !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping) {
                 hints.extend(keys.hint(act::LIST_RESTART, "restart"));
             }
             hints.extend(
@@ -1745,12 +1752,14 @@ fn control_hints(badge: Badge, poisoned: bool, keys: Keys<'_>) -> Vec<Hint> {
 /// member can take it**, omitted otherwise (never dimmed), exactly as [`control_hints`]
 /// and the service branch's `[t]`/`[r]` additions gate at the per-service grain. Folds the
 /// same `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates
-/// over `members`, so the advertised group key and the fanned-out dispatch
+/// over `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so
+/// a group whose only otherwise-eligible members are force-abandoned advertises neither and
+/// never dispatches an empty batch — so the advertised group key and the fanned-out dispatch
 /// ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
 /// `s x t r`.
 fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
-    if members.iter().any(|c| c.badge.can_start()) {
+    if members.iter().any(|c| c.badge.can_start() && !c.poisoned) {
         hints.extend(keys.hint(act::LIST_START, "start"));
     }
     if members.iter().any(|c| c.badge.can_stop()) {
@@ -1766,7 +1775,7 @@ fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
     }
     if members
         .iter()
-        .any(|c| !matches!(c.badge, Badge::Starting | Badge::Stopping))
+        .any(|c| !c.poisoned && !matches!(c.badge, Badge::Starting | Badge::Stopping))
     {
         hints.extend(keys.hint(act::LIST_RESTART, "restart"));
     }
@@ -4391,6 +4400,50 @@ mod tests {
     }
 
     #[test]
+    fn group_footer_hides_start_and_restart_when_every_eligible_member_is_poisoned() {
+        // `group_control_hints` promises it folds the *per-service* gates over the members,
+        // so a group whose only otherwise-eligible members are force-abandoned must advertise
+        // neither `[s]` nor `[r]` — otherwise the key fans out into an empty batch and the
+        // footer flashes an op that never left the client. Driven through the real `Crashed`
+        // fold, poison bit and all, over both `web.conf` members.
+        let mut m = grouped();
+        for name in ["s1", "s2"] {
+            m.apply(
+                ServiceEvent::Crashed {
+                    service: name.into(),
+                    reason: "force-stopped; thread abandoned — it reclaims once the thread \
+                             finishes (the fix is bounding the trigger I/O)"
+                        .into(),
+                    poisoned: true,
+                },
+                m.started,
+            );
+        }
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        let v = view(&m, m.started);
+        assert!(
+            !v.footer_text().contains("s start") && !v.footer_text().contains("r restart"),
+            "an all-poisoned group advertises neither re-arm key: {:?}",
+            v.footer_text()
+        );
+
+        // Un-poison one member — a *plain* crash, still `Crashed`, still the only eligible
+        // member — and both keys come back. The badge did not move, so the poison gate is
+        // the only thing that changed.
+        m.cards
+            .iter_mut()
+            .find(|c| c.name == "s2")
+            .expect("s2 is a web.conf member")
+            .poisoned = false;
+        let v = view(&m, m.started);
+        assert!(
+            v.footer_text().contains("s start") && v.footer_text().contains("r restart"),
+            "one re-armable member restores both keys: {:?}",
+            v.footer_text()
+        );
+    }
+
+    #[test]
     fn column_labels_are_title_case() {
         // Column headers are Title-case *labels* (ADR-0032), guarded by the one shared casing
         // source `assert_title_case_labels` that also guards `Badge::label` and the info-view
@@ -5867,10 +5920,12 @@ mod tests {
     }
 
     #[test]
-    fn footer_suppresses_start_for_a_poisoned_crashed_card() {
-        // A force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2), so its
-        // `[s] start` is suppressed — matching the `command_for_card` dispatch gate. A plain
-        // (non-poisoned) crash still advertises `[s]` (proven above).
+    fn footer_suppresses_start_and_restart_for_a_poisoned_crashed_card() {
+        // A force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2), so
+        // **both** re-arming keys are suppressed — `[s] start` and `[r] restart`, matching
+        // the two `command_for_card` dispatch gates. A plain (non-poisoned) crash still
+        // advertises both, and that asymmetry is the whole signal, so both halves are
+        // asserted over the same fixture.
         let mut m = model();
         m.apply(
             ServiceEvent::Crashed {
@@ -5886,9 +5941,14 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // The empty operator slot is explained by an inert `✕` note, not left blank: it
-        // states why `[s]` is gone and the daemon-restart recovery (the shared
-        // `POISON_RECOVERY` wording, aligned with the info-view row and the modal).
+        assert!(
+            !v.footer_text().contains("r restart"),
+            "a poisoned card's restart is a daemon-side no-op, so it is not advertised; got {:?}",
+            v.footer_text()
+        );
+        // The two empty operator slots are explained by an inert `✕` note, not left blank: it
+        // states why the keys are gone and what lifts the gate (the shared `POISON_RECOVERY`
+        // wording, aligned with the info-view row and the modal).
         assert!(
             v.footer_text()
                 .contains(&format!("✕ {}", crate::model::POISON_RECOVERY)),
@@ -5896,7 +5956,7 @@ mod tests {
             v.footer_text()
         );
 
-        // A plain (non-poisoned) crash keeps `[s]` and shows no recovery note.
+        // A plain (non-poisoned) crash keeps both keys and shows no recovery note.
         let mut plain = model();
         plain.apply(
             ServiceEvent::Crashed {
@@ -5908,7 +5968,9 @@ mod tests {
         );
         let v = view(&plain, plain.started);
         assert!(
-            v.footer_text().contains("s start") && !v.footer_text().contains("force-abandoned"),
+            v.footer_text().contains("s start")
+                && v.footer_text().contains("r restart")
+                && !v.footer_text().contains("force-abandoned"),
             "got {:?}",
             v.footer_text()
         );

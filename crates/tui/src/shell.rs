@@ -1888,9 +1888,10 @@ fn render_overlays(
                 // be stated *before* `y`: (1) the blast-radius count — how many stuck services
                 // `y` hits (Decision 5); and (2) what force does and does not do — it SIGKILLs
                 // the running work (the agent + its children, so no orphaned side effect,
-                // ADR-0026) but cannot kill a wedged *thread*, which it abandons/leaks, so the
-                // daemon must be restarted to reclaim that thread. Both halves are present so a
-                // future edit that drops either honesty half fails the render test.
+                // ADR-0026) but cannot kill a wedged *thread*, which it abandons/leaks — the
+                // service stays poisoned until that thread finishes on its own, and only then
+                // reclaims. Both halves are present so a future edit that drops either
+                // honesty half fails the render test.
                 let count = pending.targets.len();
                 let noun = if count == 1 { "service" } else { "services" };
                 let mut lines: Vec<Line> = vec![
@@ -1904,7 +1905,9 @@ fn render_overlays(
                 lines.push(Line::from(
                     "Force kills the running work & abandons the wedged thread",
                 ));
-                lines.push(Line::from("Restart the daemon to reclaim the thread"));
+                lines.push(Line::from(
+                    "The service reclaims once the abandoned thread finishes",
+                ));
                 lines.push(Line::from(""));
                 lines.push(hint_line(
                     &confirm_hints(keys, "force"),
@@ -7779,8 +7782,9 @@ mod tests {
         // Drive a real force-abandon poison through the actual paint (not just the pure
         // layout): a poisoned `Crashed` service must paint the recovery sentence on both the
         // list footer (an inert `✕` note where `[s]` would be) and the info-view `Recovery`
-        // row — so the operator learns why `[s]` is gone and that a daemon restart recovers
-        // it. Exercises the ratatui wrap/style path the layout unit test skips.
+        // row — so the operator learns why `[s]` is gone and that it returns once the
+        // abandoned thread finishes. Exercises the ratatui wrap/style path the layout unit
+        // test skips.
         use crate::event::ServiceEvent;
         use crate::infoview::info_view;
         use crate::model::{CardModel, DashboardModel, UiIntent, POISON_RECOVERY};
@@ -8569,7 +8573,8 @@ mod tests {
         // Blocking #1 ("do not oversell it"): the force-stop confirm modal must state BOTH
         // the blast-radius count AND, before `y`, what force does and does not do — it kills
         // the running work (the agent + its children die, so no orphaned side effect) but
-        // abandons the wedged *thread*, which only a daemon restart reclaims. A `y force`
+        // abandons the wedged *thread*, which the service only reclaims once that thread
+        // finishes on its own. A `y force`
         // key that over- or under-sells either half is exactly the failure this change and the
         // rip-out warn against. Asserted on the real render, so a future edit that drops
         // either honesty half fails.
@@ -8620,10 +8625,11 @@ mod tests {
             screen.contains("Force kills the running work") && screen.contains("abandons"),
             "the modal states the running work is killed: {screen}"
         );
-        // (2b) the thread-abandon/reclaim honesty half — the wedged thread is still leaked.
+        // (2b) the thread-abandon/reclaim honesty half — the wedged thread is still leaked,
+        // and the service stays poisoned until it finishes on its own.
         assert!(
-            screen.contains("Restart the daemon to reclaim the thread"),
-            "the modal warns the thread is abandoned and names the cure: {screen}"
+            screen.contains("The service reclaims once the abandoned thread finishes"),
+            "the modal warns the thread is abandoned and names what lifts it: {screen}"
         );
         // The confirm legend — bracket-free, keys whitened structurally.
         assert!(

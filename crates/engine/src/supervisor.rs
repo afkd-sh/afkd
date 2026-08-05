@@ -403,21 +403,25 @@ enum ServiceState {
     /// stop that would not complete, so the supervisor stopped waiting on the thread's join
     /// and force-settled the service here **now**. The thread is **leaked** — it keeps
     /// running detached (with whatever socket/fd/children it holds) until the daemon exits;
-    /// this state holds no handle to it. Terminal and **poisoned**: a re-`Start` is refused
-    /// (the `Start` guard admits only `Stopped`), because a zombie poller may still hold the
-    /// trigger's board claim and arming a second thread on the same service is a correctness
-    /// hazard — the only cure is restarting the daemon. A late [`Event::Stopped`] from the
-    /// leaked thread finally joining is swallowed by [`finish_stop`] (its non-`Stopping`/
-    /// `Restarting` guard restores this state), so the abandon never double-settles.
+    /// this state holds no handle to it. **Poisoned**: a re-`Start` is refused (the `Start`
+    /// guard admits only `Stopped`), because a zombie poller may still hold the trigger's
+    /// board claim and arming a second thread on the same service is a correctness hazard.
+    /// The poison is the *thread's* liveness and lasts exactly as long: the joiner spawned
+    /// at `Stop`/`Restart` dispatch survives the abandon (neither `Stopping` nor this state
+    /// holds the handle), so when the leaked thread finally exits its late
+    /// [`Event::Stopped`] is **reclaimed** by [`finish_stop`] — the service parks `Stopped`
+    /// with a `service_paused(true)`, un-poisoning every carrier, and `[s]`/`[r]` re-arm it
+    /// with no daemon restart (ADR-0026's force-abandon amendment).
     Abandoned,
 }
 
 /// The poison message a force-abandoned service carries (Decision 1): honest about the
-/// leak and about the real cure — bounding the trigger I/O, not the force key. Rendered by
-/// the front-end as the `Crashed` reason on a poisoned card, and pointed at by the `[s]`
-/// re-arm gate the front-end suppresses.
+/// leak, about when it lifts (the abandoned thread's own join), and about the real cure —
+/// bounding the trigger I/O, not the force key. Rendered by the front-end as the `Crashed`
+/// reason on a poisoned card, and pointed at by the `[s]`/`[r]` re-arm gates the front-end
+/// suppresses while the thread runs.
 pub(crate) const FORCE_ABANDON_REASON: &str =
-    "force-stopped; thread abandoned — restart the daemon to reclaim it (the fix is bounding the trigger I/O)";
+    "force-stopped; thread abandoned — it reclaims once the thread finishes (the fix is bounding the trigger I/O)";
 
 /// One supervised service the run loop owns: its retained recipe (so a stopped service
 /// is **re-armed**, not rebuilt) paired with its live control [`ServiceState`]. Folding
@@ -959,6 +963,9 @@ fn drain_or_force(
             // Force-abandoned (Decision 3): its thread is leaked, not joined, so the drain
             // neither waits on it nor counts it — that leaked thread is reaped by the
             // second-interrupt `kill_all` on exit. Restore the terminal state and move on.
+            // Its surviving joiner may still land an `Event::Stopped` mid-drain; that
+            // reclaims the entry through `finish_stop` (`Abandoned → Stopped`) and returns
+            // `false`, so it does not decrement a `draining` it was never counted into.
             ServiceState::Abandoned => service.state = ServiceState::Abandoned,
         }
     }
@@ -1032,10 +1039,15 @@ fn drain_or_force(
 /// Either edge then resolves the waiters parked on it `Completed` (ADR-0052 §5a) —
 /// **after** that edge's own work, so `Completed` implies the park (or the re-arm) is done.
 ///
-/// Returns `true` iff it actually took one of those edges, so the drain loop decrements
-/// its `draining` counter only on a **real** settle (mirroring the old `remaining.remove`
-/// → `Some`). A `Stopped` that races a global shutdown — the entry is gone, or is already
-/// `Running`/`Stopped` — returns `false` and is ignored. Phase 1's caller ignores the
+/// A third, **uncounted** edge settles a force-abandoned service: `Abandoned → Stopped`,
+/// emitting the same `service_paused(true)` — the reclaim that lifts the poison once the
+/// leaked thread's join finally lands (see [`ServiceState::Abandoned`]).
+///
+/// Returns `true` iff it actually took one of the two *counted* edges, so the drain loop
+/// decrements its `draining` counter only on a **real** settle (mirroring the old
+/// `remaining.remove` → `Some`). A `Stopped` that races a global shutdown — the entry is
+/// gone, or is already `Running`/`Stopped` — returns `false` and is ignored, as does the
+/// abandon reclaim (the drain never counted that service). Phase 1's caller ignores the
 /// return (it tracks no completion count); the drain never sees `Restarting` (it is
 /// downgraded to `Stopping` in the prelude).
 fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
@@ -1066,6 +1078,21 @@ fn finish_stop(name: &str, services: &mut HashMap<String, Service>) -> bool {
         ServiceState::Crashing { reason } => {
             service.spec.report.service_crashed(&reason);
             true
+        }
+        // The force-abandon reclaim: the leaked thread finally joined, so the one hazard the
+        // poison guards against — a zombie poller still holding the trigger's claim — is
+        // over. The `Stopped` placeholder the `mem::replace` left *is* the parked state, and
+        // `service_paused(true)` is the edge that announces it: the terminal-stop edge every
+        // carrier of the poison bit (the host snapshot entry, the tui card, the headless
+        // reload set) clears on. Holds no acks — the `Force` resolved them `Undelivered`.
+        //
+        // Returns **`false`**: the drain never counted an abandoned service into `draining`
+        // (its prelude arm restores the state and takes no handle from it), so a `true` here
+        // would decrement for a service the drain is not waiting on and end a real drain one
+        // settle early.
+        ServiceState::Abandoned => {
+            service.spec.report.service_paused(true);
+            false
         }
         // A late/racing `Stopped`: nothing to transition — restore what was there.
         prev => {
@@ -1162,8 +1189,10 @@ fn spawn_join_notifier(
 /// - `Force(name)`: the manual abandon (Decision 1) — force-settle a service **wedged in
 ///   `Stopping`/`Restarting`** into a terminal poisoned `Abandoned` state now, resolving its
 ///   parked waiters `Undelivered` (the stop can no longer be honestly answered) and emitting
-///   `service_abandoned`. The thread is leaked, not joined; a later `Event::Stopped` from it
-///   lands on `Abandoned` and is swallowed by `finish_stop`. A no-op on any other state (a
+///   `service_abandoned`. The thread is leaked, not joined; when it finally exits, its late
+///   `Event::Stopped` lands on `Abandoned` and is **reclaimed** by [`finish_stop`] — the
+///   service parks `Stopped` with a `service_paused(true)` (uncounted by the drain) and the
+///   poison lifts, so a re-arm works again. A no-op on any other state (a
 ///   plain `Stop` handles a live service; a `Stopped` one has nothing to force) or unknown name.
 /// - `Crashed { name, reason, thread }`: the engine-internal init-crash park — join the
 ///   thread that announced it (off-loaded like every other exit) and settle the entry
@@ -1277,6 +1306,17 @@ fn dispatch_control(
                     // is the first and only announcement on that path — no double-emit.
                     service.spec.report.service_stopping();
                 }
+                // Force-abandoned: restore the poison and ack `NoOp`, emitting **nothing**.
+                // `service_paused(true)` is the reclaim edge — every carrier of the poison
+                // bit clears on it — so it must mean "genuinely parked `Stopped`", never
+                // "a stale client stopped a service whose thread is still leaked". Only the
+                // leaked thread's own join (via `finish_stop`) lifts the poison. Unreachable
+                // from the UI (`can_stop()` is `Idle|Busy`, so `[x]` is never offered on a
+                // poisoned `Crashed` card); this is the daemon-side backstop.
+                ServiceState::Abandoned => {
+                    service.state = ServiceState::Abandoned;
+                    resolve_ack(ack, LifecycleOutcome::NoOp);
+                }
                 // Already Stopped: restore the state and ack `NoOp` (no live stop to join),
                 // but still emit `service_paused(true)` so a front-end that applied the
                 // optimistic `Stopping` badge folds it to `Stopped`. Idempotent — the
@@ -1365,9 +1405,11 @@ fn dispatch_control(
             match std::mem::replace(&mut service.state, ServiceState::Abandoned) {
                 // Force-settle out of the in-flight stop: the parked waiters lose their join
                 // target (the thread is abandoned, not joined), so the stop question can no
-                // longer be honestly answered — resolve them `Undelivered`. The leaked joiner
-                // thread's later `Event::Stopped` lands on `Abandoned` and `finish_stop`
-                // swallows it. Announce the poisoned terminal so the front-end paints it.
+                // longer be honestly answered — resolve them `Undelivered`. The joiner survives
+                // the abandon, so when the leaked thread finally exits its `Event::Stopped`
+                // lands on `Abandoned` and `finish_stop` **reclaims** it to `Stopped`, lifting
+                // the poison. Announce the poisoned terminal so the front-end paints it until
+                // then.
                 ServiceState::Stopping { acks } | ServiceState::Restarting { acks } => {
                     resolve_acks(acks, LifecycleOutcome::Undelivered);
                     // Resolve the token(s) via `active_runs` (the run path registered them for
@@ -5943,14 +5985,145 @@ mod tests {
     }
 
     #[test]
-    fn force_abandons_a_wedged_stopping_service_and_refuses_re_arm() {
-        // The manual-abandon Proof (Decision 1/2): a service wedged in `Stopping` (its
-        // stop join blocked on a fire that never drains) is force-settled into a terminal
-        // poisoned `Abandoned` state *now* — its parked `wait true` ack resolves
-        // `Undelivered` (the stop can no longer be honestly answered), a `service_abandoned`
-        // fires, a subsequent `Start` is a no-op (re-arm refused), and the leaked thread's
-        // *late* join lands on `Abandoned` and is swallowed (no double-settle). The daemon
-        // stays up and drains gracefully with nothing left in `Stopping`.
+    fn a_reclaimed_abandoned_service_parks_stopped_and_re_arms() {
+        // The abandoned thread's late join is a **reclaim**, not a
+        // swallow. `finish_stop` keeps the `Stopped` its `mem::replace` wrote, emits the
+        // terminal `service_paused(true)` every poison carrier clears on, and returns
+        // `false` (the drain never counted an abandoned service). The `Start` that was
+        // refused while the entry was `Abandoned` then re-arms it — no daemon restart.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+
+        let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
+        let mut services = HashMap::new();
+        services.insert(
+            "svc".to_string(),
+            Service {
+                spec,
+                staged: None,
+                state: ServiceState::Abandoned,
+            },
+        );
+
+        assert!(
+            !finish_stop("svc", &mut services),
+            "the reclaim is uncounted: a `true` would decrement a drain that never counted it",
+        );
+        assert!(
+            matches!(services["svc"].state, ServiceState::Stopped),
+            "the join retires the hazard, so the entry parks Stopped",
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["paused:svc:true".to_string()],
+            "the reclaim announces itself as the ordinary terminal-stop edge, and nothing else",
+        );
+
+        dispatch(
+            ServiceControl::Start {
+                name: "svc".into(),
+                recipe: None,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+        );
+        assert!(
+            matches!(services["svc"].state, ServiceState::Running { .. }),
+            "a reclaimed service is plainly Stopped, so `[s]` re-arms it",
+        );
+        wait_for(&events, "armed:svc");
+        // The first three, not the whole list: the re-armed thread may report on past
+        // `armed` (this fixture's `NoneTrigger` does not, but the order is what is pinned).
+        assert_eq!(
+            events.lock().unwrap()[..3],
+            [
+                "paused:svc:true".to_string(),
+                "paused:svc:false".to_string(),
+                "armed:svc".to_string(),
+            ],
+            "the re-arm is an ordinary one: un-pause then armed",
+        );
+    }
+
+    #[test]
+    fn a_late_abandoned_join_does_not_short_circuit_a_graceful_drain() {
+        // The reclaim's `false` return is load-bearing. A drain counting one real
+        // `Stopping` service meets the *abandoned* service's late join first; if that
+        // reclaim decremented `draining`, the drain would return with `slow` still
+        // `Stopping` and its own `Event::Stopped` never consumed. Both events are
+        // pre-queued (ghost first) so the ordering is deterministic and no thread is needed.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, rx) = mpsc::channel();
+
+        let mut services = HashMap::new();
+        services.insert(
+            "slow".to_string(),
+            Service {
+                spec: build_retained(self_terminating_service("slow"), &reporter, &sender),
+                staged: None,
+                state: ServiceState::Stopping { acks: Vec::new() },
+            },
+        );
+        services.insert(
+            "ghost".to_string(),
+            Service {
+                spec: build_retained(self_terminating_service("ghost"), &reporter, &sender),
+                staged: None,
+                state: ServiceState::Abandoned,
+            },
+        );
+        tx.send(Event::Stopped("ghost".into())).unwrap();
+        tx.send(Event::Stopped("slow".into())).unwrap();
+
+        let groups = MockProcessGroups::new();
+        assert_eq!(
+            drain_or_force(&rx, &tx, &mut services, &groups),
+            Shutdown::Graceful
+        );
+
+        assert!(
+            matches!(services["slow"].state, ServiceState::Stopped),
+            "the drain waited for the one service it counted, then settled it",
+        );
+        assert!(
+            matches!(services["ghost"].state, ServiceState::Stopped),
+            "the mid-drain join still reclaims the abandoned entry",
+        );
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            seen.contains(&"paused:ghost:true".to_string())
+                && seen.contains(&"paused:slow:true".to_string()),
+            "both settles announce themselves; saw {seen:?}",
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "an early return would have left `slow`'s Stopped unconsumed on the channel",
+        );
+        assert!(!groups.killed());
+    }
+
+    #[test]
+    fn force_abandons_a_wedged_stopping_service_and_reclaims_it_on_the_join() {
+        // The manual-abandon Proof (Decision 1/2), through a **real** joiner: a service
+        // wedged in `Stopping` (its stop join blocked on a fire that never drains) is
+        // force-settled into a poisoned `Abandoned` state *now* — its parked `wait true`
+        // ack resolves `Undelivered` (the stop can no longer be honestly answered), a
+        // `service_abandoned` fires, and a `Start` issued while the thread is genuinely
+        // still wedged is a no-op (re-arm refused).
+        //
+        // Release the wedge **without** shutting down. The leaked thread
+        // finally exits, its surviving joiner posts the late `Event::Stopped`, and
+        // `finish_stop` reclaims the entry — `paused:svc:true` — so the *same* `Start` that
+        // was refused a moment ago now re-arms it. Only then does the daemon drain, still
+        // gracefully, with nothing left in `Stopping`.
         let runner = GatedFireRunner::new();
         let entered = runner.entered_signal();
         let gate = runner.gate();
@@ -6026,9 +6199,23 @@ mod tests {
             *events.lock().unwrap()
         );
 
-        // Release the gate: the leaked thread finally joins and posts its late Event::Stopped,
-        // which finish_stop swallows (the service is Abandoned) — no `paused:svc:true` settle.
+        // Release the gate ONLY — no shutdown. The wedged fire completes, the drive loop
+        // sees the token it was already asked to stop on, the thread exits, and the joiner
+        // that survived the `Force` posts its late `Event::Stopped`. `finish_stop` reclaims
+        // the entry: the poison lifts and the service parks `Stopped`.
         set_flag(&gate);
+        wait_for(&events, "paused:svc:true");
+
+        // The reclaim is the whole point: the `Start` that was refused above now re-arms
+        // the service, with the daemon still up.
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        wait_for_count(&events, "armed:svc", 2);
+
+        // The re-armed instance parks on its stop token (its `FakeClock` script is spent, so
+        // it replies `Tick::UntilStop`) and the gate flag is still set, so it drains normally.
         signals.release();
         let outcome = run.join().unwrap();
         assert_eq!(
@@ -6048,10 +6235,9 @@ mod tests {
             "Force must SIGKILL the wedged service's in-flight run group; saw {:?}",
             groups.killed_groups(),
         );
-        assert_eq!(
-            count_of(&events, "paused:svc:true"),
-            0,
-            "the abandoned service never parks Stopped; the late join is swallowed",
+        assert!(
+            count_of(&events, "paused:svc:true") >= 1,
+            "the late join reclaims the abandoned service: it parks Stopped and un-poisons",
         );
     }
 

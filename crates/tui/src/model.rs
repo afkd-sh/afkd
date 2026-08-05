@@ -235,11 +235,13 @@ pub(crate) const PEEK_LINES: usize = 5;
 pub(crate) const PEEK_EMPTY: &str = "empty";
 
 /// The lone recovery sentence for a **poisoned** (force-abandoned) `Crashed` service: why
-/// `[s]` is gated off and the one cure (a daemon restart). A single source of truth for the
-/// two surfaces that surface it — the info view's `Recovery` row (`infoview.rs`) and the
-/// selected-service footer note (`layout.rs`) — so the wording can't drift between them (and
-/// they stay aligned with the force-abandon confirm modal in `shell.rs`).
-pub(crate) const POISON_RECOVERY: &str = "force-abandoned; restart the daemon to reclaim it";
+/// `[s]` and `[r]` are both gated off, and what lifts the gate — the abandoned thread's own
+/// finish, at which point the daemon parks the service `Stopped` and un-poisons it (no
+/// daemon restart). A single source of truth for the two surfaces that surface it — the info
+/// view's `Recovery` row (`infoview.rs`) and the selected-service footer note (`layout.rs`) —
+/// so the wording can't drift between them (and they stay aligned with the force-abandon
+/// confirm modal in `shell.rs`).
+pub(crate) const POISON_RECOVERY: &str = "force-abandoned; its thread has not finished yet";
 
 /// The card fields one **optimistic** transitional edge overwrote (ADR-0026), kept so a
 /// daemon `NoOp` can put them back — the losing branch of the bet `[s]`/`[x]`/`[r]` makes
@@ -433,11 +435,13 @@ pub struct CardModel {
     /// Whether this service was **force-abandoned** into a poisoned terminal (Decision 1/2):
     /// a `Crashed` card carrying this flag is **non-re-armable** (its leaked thread may still
     /// hold the trigger's claim). A **flag**, not a distinct [`Badge`], so the fold stays
-    /// single-pathed on `Crashed`; read at the two sites that gate `[s]` — the footer legend
-    /// (`layout.rs`) and the client's `command_for_card` dispatch (`top.rs`). Set by the
-    /// `Crashed { poisoned: true }` fold and re-seeded from the snapshot on reconnect, so the
-    /// poison survives a disconnect (blocking #2). A plain init-fault `Crashed` leaves it
-    /// `false` and stays re-armable.
+    /// single-pathed on `Crashed`; read at the sites that gate `[s]`/`[r]` — the footer
+    /// legend (`layout.rs`) and the client's `command_for_card` dispatch (`top.rs`). Set by
+    /// the `Crashed { poisoned: true }` fold and re-seeded from the snapshot on reconnect, so
+    /// the poison survives a disconnect (blocking #2), and **cleared** by the
+    /// `Paused { paused: true }` reclaim — the daemon sends that edge for a poisoned service
+    /// only once its abandoned thread has joined. A plain init-fault `Crashed` never sets it
+    /// and stays re-armable.
     pub poisoned: bool,
     /// The heartbeat-ticked last-output anchor for the list `Liveness` cell (ADR-0030): when
     /// this service last emitted **observable output from a run** — a child/log line
@@ -3793,7 +3797,14 @@ impl DashboardModel {
                     // the (optimistically `Stopping`) card to the terminal `Stopped`.
                     // `paused == false` is the resume mirror → back to `Idle`.
                     let badge = if paused { Badge::Stopped } else { Badge::Idle };
-                    if !paused {
+                    if paused {
+                        // The force-abandon reclaim: a poisoned service reaches this
+                        // terminal-stop edge by exactly one route — the daemon's
+                        // `finish_stop` settling it once the abandoned thread finally
+                        // joined. The leak is over, so the card is re-armable again and
+                        // `[s]`/`[r]` come back with no daemon restart.
+                        card.poisoned = false;
+                    } else {
                         // The re-arm edge (`rearm` emits this before spawning the thread):
                         // re-open the crash count, since a service whose `init` faults again
                         // never reaches `Armed` and would otherwise go uncounted.
@@ -3910,9 +3921,9 @@ impl DashboardModel {
                     }
                     card.enter(Badge::Crashed, at);
                     card.in_flight_since = None;
-                    // Set-only: a poisoned card never un-poisons (the leaked thread is never
-                    // reclaimed short of a daemon restart), so a later plain Crashed can't
-                    // clear it.
+                    // Set-only *within the crash fold*: a plain init-fault `Crashed` says
+                    // nothing about a leaked thread, so it must not clear a poison. Only the
+                    // `Paused { paused: true }` reclaim above lifts it.
                     if poisoned {
                         card.poisoned = true;
                     }
@@ -6229,14 +6240,19 @@ mod tests {
     }
 
     #[test]
-    fn a_poison_bit_is_set_only_and_a_later_plain_crash_cannot_clear_it() {
-        // Set-only (the leaked thread is never reclaimed short of a daemon restart): once
-        // poisoned, a subsequent plain `Crashed { poisoned: false }` leaves the flag set.
+    fn only_the_reclaim_clears_the_poison_bit_never_a_later_plain_crash() {
+        // Set-only *within the crash fold*: a plain `Crashed { poisoned: false }` says nothing
+        // about the leaked thread, so it leaves the flag set. The one edge that does clear it
+        // is `Paused { paused: true }` — the daemon's terminal-stop settle, which a poisoned
+        // service reaches only once its abandoned thread has joined. Both halves over one
+        // fixture, so the asymmetry cannot drift.
         let mut m = model();
         m.apply(
             ServiceEvent::Crashed {
                 service: "svc".into(),
-                reason: "force-stopped".into(),
+                reason: "force-stopped; thread abandoned — it reclaims once the thread \
+                         finishes (the fix is bounding the trigger I/O)"
+                    .into(),
                 poisoned: true,
             },
             Instant::now(),
@@ -6252,6 +6268,23 @@ mod tests {
         assert!(
             card(&m, "svc").poisoned,
             "poison is never cleared by a plain crash"
+        );
+
+        m.apply(
+            ServiceEvent::Paused {
+                service: "svc".into(),
+                paused: true,
+            },
+            Instant::now(),
+        );
+        assert!(
+            !card(&m, "svc").poisoned,
+            "the reclaim lifts the poison: the abandoned thread finished",
+        );
+        assert_eq!(
+            card(&m, "svc").badge,
+            Badge::Stopped,
+            "…and parks the card, which is re-armable",
         );
     }
 

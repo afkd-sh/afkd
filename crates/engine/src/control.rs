@@ -73,9 +73,12 @@ use crate::sync::StopToken;
 ///   the live agent and everything it spawned die immediately, so a killed service can no
 ///   longer act on the world (send its mail, write its file) after the operator stopped it.
 ///   Rust cannot kill a *thread*, though, so the abandoned thread itself is still **leaked**
-///   — with whatever socket/fd it holds — until the daemon exits; the service is marked
-///   poisoned and refuses a re-arm, and the reason string tells the operator to restart the
-///   daemon to reclaim that thread. A no-op on any state that is not mid-stop (a
+///   — with whatever socket/fd it holds — until it finally exits on its own; the service is
+///   marked poisoned and refuses a re-arm for exactly that long, and the reason string says
+///   so. The joiner spawned at `Stop`/`Restart` dispatch outlives the abandon, so the leaked
+///   thread's late `Event::Stopped` is **reclaimed**: the service parks `Stopped`, the poison
+///   lifts, and a re-arm works with no daemon restart. A no-op on any state that is not
+///   mid-stop (a
 ///   `Running`/`Idle` service takes a plain `Stop`; a `Stopped` one has nothing to force),
 ///   on an unknown name, or when the wedged fire's child already exited (no group to cut).
 /// - [`Crashed`](ServiceControl::Crashed) — the **engine-internal** notice a service

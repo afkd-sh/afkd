@@ -756,8 +756,11 @@ pub struct ServiceState {
     /// Whether this service is **poisoned** — force-abandoned into a terminal state its
     /// leaked thread may still hold the trigger's claim behind (Decision 1/2). Made durable
     /// on the snapshot entry (not only the live [`Event::ServiceCrashed`] edge) so a
-    /// disconnect/reconnect brings the card back poisoned — `[s]` stays suppressed and the
-    /// re-arm gate still refuses — rather than as a plain re-armable crash. `#[serde(default)]`
+    /// disconnect/reconnect brings the card back poisoned — `[s]`/`[r]` stay suppressed and
+    /// the re-arm gate still refuses — rather than as a plain re-armable crash. Cleared on
+    /// the reclaim edge ([`Event::ServicePaused`] with `paused: true`), which the daemon
+    /// sends once the abandoned thread joins, so a reconnect after that reads a plain
+    /// `stopped` entry. `#[serde(default)]`
     /// so an older daemon's snapshot decodes to `false`; additive, so no `PROTO_VERSION` bump
     /// (ADR-0060 §3).
     #[serde(default)]

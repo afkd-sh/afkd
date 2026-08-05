@@ -548,9 +548,19 @@ fn headless_reload(
                         name: name.clone(),
                         recipe: Box::new(recipe.clone()),
                     });
-                    log_detail(&format!(
-                        "Service `{name}` config changed; staged (restart to adopt)"
-                    ));
+                    // A **force-abandoned** service is running in the only sense reconcile
+                    // can see (its leaked thread is alive), but `restart to adopt` is advice
+                    // it cannot take: a poisoned entry refuses every re-arm until that thread
+                    // finishes. Say what actually adopts the staged recipe instead — the
+                    // staging itself is unchanged either way.
+                    log_detail(&if reporter.is_poisoned(name) {
+                        format!(
+                            "Service `{name}` config changed; staged, but the service is \
+                             force-abandoned — it adopts the new config once its thread finishes"
+                        )
+                    } else {
+                        format!("Service `{name}` config changed; staged (restart to adopt)")
+                    });
                 }
             }
 
@@ -1051,6 +1061,13 @@ impl SignalSource for InterruptInbox {
 struct HeadlessReporter {
     /// The names of services believed to be running (armed, not since crashed/paused).
     running: Mutex<HashSet<String>>,
+    /// The names of services **force-abandoned** into a poisoned terminal: their thread is
+    /// leaked and still running, so they stay in [`running`](Self::running) (a config-removed
+    /// one is honestly `orphaned`, not `dropped`) while being unable to adopt a staged
+    /// recipe. The reload wording reads this to tell a poisoned service from a plainly
+    /// running one. Cleared by the `service_paused(true)` reclaim, i.e. when that thread
+    /// finally joins.
+    poisoned: Mutex<HashSet<String>>,
     /// The interrupt inbox an `afkd_quit` request raises to begin the drain.
     inbox: Arc<InterruptInbox>,
     /// The signal listener an `afkd_reload` request feeds — the SAME coalescing
@@ -1075,6 +1092,7 @@ impl HeadlessReporter {
     ) -> Self {
         Self {
             running: Mutex::new(HashSet::new()),
+            poisoned: Mutex::new(HashSet::new()),
             inbox,
             listener,
             status: OnceLock::new(),
@@ -1098,6 +1116,15 @@ impl HeadlessReporter {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Whether `name` is currently force-abandoned (poisoned): its thread is leaked, so it
+    /// cannot adopt a staged recipe until that thread finishes. Read by the reload wording.
+    fn is_poisoned(&self, name: &str) -> bool {
+        self.poisoned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(name)
     }
 
     /// Stamp a clean exit into the status snapshot (ADR-0059) — no-op when the run has
@@ -1140,6 +1167,14 @@ impl Reporter for HeadlessReporter {
     fn service_paused(&self, service: &str, paused: bool) {
         if paused {
             self.running
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(service);
+            // The force-abandon reclaim, and the one place the poison lifts: a poisoned
+            // service reaches this terminal-stop edge only when its abandoned thread finally
+            // joins and `finish_stop` parks it `Stopped`. Un-poisoning here is what moves the
+            // reload wording back to the ordinary line.
+            self.poisoned
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(service);
@@ -1216,6 +1251,25 @@ impl Reporter for HeadlessReporter {
         }
     }
 
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        // A **distinct** daemon.log verb from `crashed`, so the transcript tells a re-armable
+        // init fault from a poisoned force-abandon — the two read identically on the wire
+        // (both fold to the coarse `crashed` status state, matching `BroadcastReporter`), and
+        // the log is where an operator reconstructs what happened after the fact.
+        self.daemon.service(service, "abandoned", Some(reason));
+        self.poisoned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(service.to_string());
+        // Deliberately NOT removed from `running`, unlike `service_crashed`: the abandoned
+        // thread really is still alive, so dropping the name would reclassify a
+        // config-removed poisoned service from `orphaned` to `dropped` and hide a zombie
+        // that may still be polling. The `poisoned` set carries the difference instead.
+        if let Some(status) = self.status() {
+            status.crashed(service, reason);
+        }
+    }
+
     fn quit_requested(&self, _service: &str) {
         // Raise the inbox so the supervisor drains; the run loop maps the graceful drain
         // to `Outcome::Success` (exit 0) and the process manager relaunches us (ADR-0049,
@@ -1247,6 +1301,13 @@ mod tests {
             .load()
             .unwrap()
     }
+
+    /// The poison reason the supervisor's `Force` arm actually passes to
+    /// `service_abandoned` (engine `FORCE_ABANDON_REASON`, which is crate-private there):
+    /// long, em-dashed and parenthesised, so the daemon.log rendering is driven with the
+    /// string production hands it rather than a short placeholder.
+    const FORCE_ABANDON_REASON: &str = "force-stopped; thread abandoned — it reclaims once \
+         the thread finishes (the fix is bounding the trigger I/O)";
 
     #[test]
     fn build_first_is_ready_for_a_well_formed_config() {
@@ -2220,10 +2281,28 @@ mod tests {
     /// is opaque trait objects). The whole bug this guards is a *missing* wire message, so
     /// the assertion has to be over the drained channel, not over `Reconcile`'s verdicts.
     fn reload_commands(old_src: &str, new_src: &str, running: &[&str]) -> Vec<String> {
+        reload_run(old_src, new_src, running, |_| {}).0
+    }
+
+    /// [`reload_commands`] over a **real** `DaemonLog`, also handing back the lines the
+    /// reload wrote to it — the surface the poison-aware staging wording lives on. `running`
+    /// is armed through the real reporter, then `prep` drives any further lifecycle edges on
+    /// that same reporter (a force-abandon, a reclaim) before the reload runs, so the poison
+    /// set the apply path consults is built exactly as the daemon builds it.
+    fn reload_run(
+        old_src: &str,
+        new_src: &str,
+        running: &[&str],
+        prep: impl FnOnce(&HeadlessReporter),
+    ) -> (Vec<String>, Vec<String>) {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("afkd.conf");
         std::fs::write(&path, new_src).expect("write config");
-        let daemon = Arc::new(DaemonLog::disabled());
+        let daemon = Arc::new(DaemonLog::start(
+            dir.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
@@ -2235,6 +2314,7 @@ mod tests {
         for name in running {
             reporter.service_armed(name);
         }
+        prep(&reporter);
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
             config: load_src(old_src),
@@ -2256,7 +2336,7 @@ mod tests {
             &daemon,
         );
         drop(control);
-        control_rx
+        let commands = control_rx
             .into_iter()
             .map(|req| match req.command {
                 ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
@@ -2266,7 +2346,109 @@ mod tests {
                 ServiceControl::Restart { name } => format!("Restart:{name}"),
                 other => format!("{other:?}"),
             })
+            .collect();
+        (commands, daemon_log_lines(dir.path()))
+    }
+
+    /// The `daemon.log` this run wrote, one entry per line (the stamp prefix included —
+    /// assertions needle on the message).
+    fn daemon_log_lines(home: &Path) -> Vec<String> {
+        std::fs::read_to_string(home.join(crate::paths::DAEMON_LOG_FILENAME))
+            .expect("the daemon log exists")
+            .lines()
+            .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn service_abandoned_logs_a_distinct_verb_and_the_reclaim_clears_it() {
+        // The missing override, through the **real** reporter over a real `DaemonLog` and a
+        // real `StatusHandle` — no double. Before this, a force-abandon took the trait's
+        // no-op default, so daemon.log said nothing at all and `afkd status` kept showing
+        // the service on its last live value (`idle`) while it sat poisoned. The verb is
+        // deliberately distinct from `crashed`, so a transcript tells a re-armable init
+        // fault from a poisoned abandon.
+        let home = tempfile::TempDir::new().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            LogFormat::Console,
+            Arc::new(SystemLogClock::new()),
+        ));
+        let reporter = HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        );
+        let status_path = home.path().join(crate::paths::STATUS_FILENAME);
+        reporter.set_status(Arc::new(StatusHandle::new(
+            status_path.clone(),
+            &home.path().join("afkd.conf"),
+            &["lunchbox::printouts".to_string()],
+        )));
+        let state_of = || {
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&status_path).expect("status"))
+                    .expect("valid json");
+            json["services"][0]["state"].as_str().unwrap().to_string()
+        };
+
+        reporter.service_armed("lunchbox::printouts");
+        assert_eq!(
+            state_of(),
+            "idle",
+            "the live value the abandon must move off"
+        );
+
+        reporter.service_abandoned("lunchbox::printouts", FORCE_ABANDON_REASON);
+        let lines = daemon_log_lines(home.path());
+        let abandoned: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("service lunchbox::printouts: abandoned"))
+            .collect();
+        assert_eq!(
+            abandoned.len(),
+            1,
+            "exactly one abandon line, carrying its reason; log={lines:?}"
+        );
+        assert!(
+            abandoned[0].contains(FORCE_ABANDON_REASON),
+            "the line carries the poison reason verbatim: {}",
+            abandoned[0]
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains(": crashed")),
+            "a distinct verb: an abandon is not logged as a plain crash; log={lines:?}"
+        );
+        assert_eq!(
+            state_of(),
+            "crashed",
+            "`afkd status` moves off its last live value onto the coarse `crashed` state the \
+             wire folds an abandon to",
+        );
+        assert!(
+            reporter.is_poisoned("lunchbox::printouts"),
+            "the reload wording's poison set carries the name",
+        );
+        assert!(
+            reporter.running_snapshot().contains("lunchbox::printouts"),
+            "and it stays 'running': the leaked thread is alive, so a config-removed one is \
+             an orphan, not a drop",
+        );
+
+        // The reclaim: the abandoned thread joined, so the supervisor parks the service.
+        reporter.service_paused("lunchbox::printouts", true);
+        let lines = daemon_log_lines(home.path());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("service lunchbox::printouts: stopped")),
+            "the reclaim writes the ordinary stopped line; log={lines:?}"
+        );
+        assert_eq!(state_of(), "stopped", "…and `afkd status` follows it");
+        assert!(
+            !reporter.is_poisoned("lunchbox::printouts"),
+            "the poison lifts with the thread",
+        );
     }
 
     #[test]
@@ -2340,6 +2522,64 @@ mod tests {
             commands,
             vec!["Insert:infra::discuss".to_string()],
             "a rename must leave exactly one live instance: the new name parked, the orphan untouched",
+        );
+    }
+
+    #[test]
+    fn a_reload_tells_a_poisoned_service_it_adopts_when_its_thread_finishes() {
+        // The advice that could not be taken: `staged (restart to adopt)` for a service whose
+        // every re-arm the daemon refuses. Three legs over ONE drift fixture, so the wording
+        // is read off the same input and only the service's lifecycle differs.
+        let (old, new) = (drift_fixture(true, OLD_INIT), drift_fixture(true, NEW_INIT));
+        let running = ["infra::keeper", "infra::mongo"];
+        const POISON_LINE: &str = "staged, but the service is force-abandoned — it adopts the \
+                                   new config once its thread finishes";
+
+        // 1. Plainly running: today's wording, the control.
+        let (commands, log) = reload_run(&old, &new, &running, |_| {});
+        assert_eq!(commands, vec!["Restage:infra::mongo".to_string()]);
+        assert!(
+            log.iter().any(|l| l.contains("staged (restart to adopt)")),
+            "a re-armable running service still hears the ordinary advice; log={log:?}"
+        );
+
+        // 2. Force-abandoned: the staging is unchanged (and it landed in `stale` at all, which
+        // proves the name stayed in `running_snapshot`), but the advice names what it can
+        // actually do — wait for the thread.
+        let (commands, log) = reload_run(&old, &new, &running, |r| {
+            r.service_abandoned("infra::mongo", FORCE_ABANDON_REASON);
+        });
+        assert_eq!(
+            commands,
+            vec!["Restage:infra::mongo".to_string()],
+            "the poison changes the wording, never the staging",
+        );
+        assert!(
+            log.iter().any(|l| l.contains(POISON_LINE)),
+            "a poisoned service is told what actually adopts the recipe; log={log:?}"
+        );
+        assert!(
+            !log.iter().any(|l| l.contains("(restart to adopt)")),
+            "…and is not also told to do the thing it cannot do; log={log:?}"
+        );
+
+        // 3. Abandoned, then reclaimed by the thread's join: the reclaim parks the service, so
+        // it leaves the running set and its verdict moves to the non-running `changed` arm —
+        // whose ordinary wording is the honest one for a parked service.
+        let (commands, log) = reload_run(&old, &new, &running, |r| {
+            r.service_abandoned("infra::mongo", FORCE_ABANDON_REASON);
+            r.service_paused("infra::mongo", true);
+        });
+        assert_eq!(commands, vec!["Restage:infra::mongo".to_string()]);
+        assert!(
+            log.iter()
+                .any(|l| l.contains("applied (takes effect on next start)")),
+            "a reclaimed service is parked, so staging IS adoption; log={log:?}"
+        );
+        assert!(
+            !log.iter().any(|l| l.contains(POISON_LINE))
+                && !log.iter().any(|l| l.contains("(restart to adopt)")),
+            "…and neither the poison line nor the running one survives the reclaim; log={log:?}"
         );
     }
 

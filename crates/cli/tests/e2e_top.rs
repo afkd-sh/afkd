@@ -4910,18 +4910,26 @@ fn top_group_t_confirms_then_fires_every_member() {
     detach_and_drain(tui, daemon);
 }
 
-/// The force-stop Proof (ADR-0026): a service wedged in a `Stopping` it cannot
-/// leave — its fire blocked on a FIFO the stop can never drain — is force-abandoned by the
-/// `x` `x` `y` gesture and reaches its **terminal poisoned `Crashed`** state without the
-/// daemon dying. The daemon stays up (it still drains cleanly at the end). Also gates the
-/// **second `x`**: while the service is a live `Busy` (running) the footer offers `x stop`
-/// and **no** force; only once it is wedged `Stopping` does `x force-stop` appear.
+/// The force-stop Proof (ADR-0026): a service wedged in a `Stopping` it cannot leave — its
+/// fire blocked on a FIFO the stop can never drain — is force-abandoned by the `x` `x` `y`
+/// gesture without the daemon dying. Also gates the **second `x`**: while the service is a
+/// live `Busy` (running) the footer offers `x stop` and **no** force; only once it is wedged
+/// `Stopping` does `x force-stop` appear.
 ///
-/// `Force` SIGKILLs `cat`'s process group, so at teardown a **non-blocking** write-open of the FIFO
-/// finds no reader and fails `ENXIO` — proving the child died at force time (not that it leaked).
-/// With `cat` dead the fire already unblocked, so the daemon drains exit 0 (liveness).
+/// …and the **reclaim**, which is the transcript that motivated it: because
+/// `Force` SIGKILLs the wedge's process group, the abandoned thread joins within
+/// milliseconds, so the poison lifts on its own — the card settles `Stopped` and un-poisoned
+/// (the `[s]` hint back, the `✕` note gone) and `s` re-arms it, **with no daemon restart**.
+/// The daemon-side half is read back off the real `daemon.log`: `abandoned` under its own
+/// distinct verb, then `stopped`, then a second `armed`. The daemon stays up throughout (it
+/// still drains cleanly at the end).
+///
+/// `Force` SIGKILLs `cat`'s process group, so at teardown a **non-blocking** write-open of
+/// the FIFO finds no reader and fails `ENXIO` — proving the child died at force time (not
+/// that it leaked). With `cat` dead the fire already unblocked, so the daemon drains exit 0
+/// (liveness).
 #[test]
-fn top_force_stops_a_wedged_stopping_service() {
+fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -4987,7 +4995,7 @@ fn top_force_stops_a_wedged_stopping_service() {
 
     // Second `x`: opens the confirm modal, which states the blast radius AND both honesty
     // halves before `y` (the "do not oversell it" bar) — the running work is killed, the
-    // wedged thread is abandoned and only a daemon restart reclaims it.
+    // wedged thread is abandoned, and the service reclaims once that thread finishes.
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Force-stop 1 stuck service?")
@@ -4998,14 +5006,25 @@ fn top_force_stops_a_wedged_stopping_service() {
         tui.screen()
     );
 
-    // `y`: confirm → wire `Force` → the daemon abandons the wedged thread and settles the card
-    // into its terminal poisoned `Crashed` — reached without the daemon dying (no reconnect).
+    // `y`: confirm → wire `Force` → the daemon abandons the wedged thread. `Force` SIGKILLs
+    // `cat`'s process group first, so the wedge dies immediately, the abandoned thread joins,
+    // and `finish_stop` **reclaims** the entry: the card settles `Stopped`, not a permanent
+    // poisoned `Crashed` (the poisoned window here is sub-frame by construction). Reached
+    // without the daemon dying — no reconnect, no restart.
     tui.send(b"y");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Crashed")
+        tui.wait_until(BUDGET, |s| s.contains("Stopped")
             && !s.to_lowercase().contains("reconnecting")
             && !s.to_lowercase().contains("lost connection")),
-        "wedged never reached terminal Crashed after force (or the daemon died); last screen:\n{}",
+        "wedged never reclaimed to Stopped after force (or the daemon died); last screen:\n{}",
+        tui.screen()
+    );
+    // The poison lifted on the client too (the model half, end to end): the recovery note is
+    // gone and `[s]` is offered again.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("s start")
+            && !s.contains("force-abandoned")),
+        "the reclaimed card must drop its poison note and offer `s` again; last screen:\n{}",
         tui.screen()
     );
 
@@ -5022,6 +5041,40 @@ fn top_force_stops_a_wedged_stopping_service() {
         no_reader.raw_os_error(),
         Some(libc::ENXIO),
         "opening the FIFO for write must fail ENXIO (no reader) — force killed `cat`; got {no_reader}"
+    );
+
+    // The whole point: `[s]` re-arms the force-abandoned service, with no daemon
+    // restart in between. The `none` trigger parks it `Idle` once `init` returns.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle")
+            && !s.to_lowercase().contains("reconnecting")),
+        "the reclaimed service never re-armed after `s`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Today's tree can produce none of it (no `abandoned` line at all, and nothing after
+    // it). The `armed` count is the write barrier the ordering read waits on.
+    assert!(
+        wait_for_log_count(dir.path(), "service grp::wedged: armed", 2),
+        "the re-arm never reached daemon.log"
+    );
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    let at = |needle: &str| {
+        log.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` missing from daemon.log:\n{log}"))
+    };
+    let abandoned = at("service grp::wedged: abandoned (");
+    let stopped = at("service grp::wedged: stopped");
+    let rearmed = log
+        .match_indices("service grp::wedged: armed")
+        .nth(1)
+        .unwrap_or_else(|| panic!("the re-arm never reached daemon.log:\n{log}"))
+        .0;
+    assert!(
+        abandoned < stopped && stopped < rearmed,
+        "the transcript must read abandon → reclaim → re-arm, in that order:\n{log}"
     );
 
     // The client detaches (exit 0), and the daemon — still alive after the force — drains
