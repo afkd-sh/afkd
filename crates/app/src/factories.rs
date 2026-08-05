@@ -1603,7 +1603,7 @@ mod tests {
         )
         .expect("the issue trigger builds");
 
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         let stop = StopToken::new();
         let driver = {
             let trigger = Arc::clone(&built.trigger);

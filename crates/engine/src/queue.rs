@@ -2,10 +2,18 @@
 //! itself, the process-wide registry that shares one slot per name, and the
 //! [`StepsRunner`] decorator that runs a service's bodies through it.
 //!
-//! A queue's parallelism is always **1**. Everything a joined service does — `init`,
-//! every fire of `run`, `cleanup` — holds the lane for its whole extent, so no two
-//! services on one queue ever overlap in any of it. A body that comes due while the
-//! lane is held **waits** its turn (FIFO) and runs when the holder finishes.
+//! A queue's parallelism is always **1**, and it covers a joined service's **fires**:
+//! every fire of `run` holds the lane for its whole extent, so no two services on one
+//! queue ever overlap in the work they do. A fire that comes due while the lane is held
+//! **waits** its turn (FIFO) and runs when the holder finishes.
+//!
+//! A service's `init`/`cleanup` never take the lane, in either direction. The lane
+//! serializes jobs, not the brackets around them: a service parked on its `init` has
+//! not armed — its trigger is not watching, and an edit or a delivery in that window is
+//! gone — and a control `Restart`, which tears the service down through `cleanup` and
+//! back up through `init`, would hang for as long as a lane-mate's fire. A lifecycle
+//! body therefore runs the moment the service thread reaches it, on a held lane exactly
+//! as on a free one, which is byte-for-byte an unqueued service's path.
 //!
 //! A **claim-bearing** (forge) trigger takes the same lane one level higher: its beat
 //! does irreversible remote work — the claim lock, the vendor's `on_claim` moves —
@@ -90,9 +98,10 @@ impl QueueSlot {
     /// Take the lane, **abandoning the wait** if `stop` flips first: `Some(guard)` once
     /// this caller is the head of a free lane, `None` when the stop won.
     ///
-    /// This is the **fire** entry. The wait parks in [`STOP_POLL`] slices and re-checks
-    /// the token on each wake, so a `q`/SIGINT drains a daemon whose services are all
-    /// blocked on one queue within the normal grace.
+    /// This is the lane's **only** entry, so every wait it can produce is stop-aware.
+    /// The wait parks in [`STOP_POLL`] slices and re-checks the token on each wake, so a
+    /// `q`/SIGINT drains a daemon whose services are all blocked on one queue within the
+    /// normal grace.
     ///
     /// It is the **wait** the stop cuts, not the acquire: a free lane is taken even
     /// under an already-flipped token, so a queued service's uncontended fire behaves
@@ -153,35 +162,23 @@ impl QueueSlot {
         }
     }
 
-    /// Take the lane, waiting **unconditionally** for the holder to release it.
+    /// Take a **free** lane, for a test that needs it held while it asserts.
     ///
-    /// This is the **lifecycle** (`init`/`cleanup`) entry, and it cannot be stop-aware:
-    /// on every drain and every control `Stop` the loop's token is already flipped by
-    /// the time `cleanup` runs (the supervisor's §6 graceful-drain contract), so a
-    /// stop-aware acquire would bail every time and the lane would be inert exactly
-    /// where two heavy `cleanup` bodies collide. That adds no new way to hang: the
-    /// waiters on a lane are other service threads and each releases when its body
-    /// ends, so the queue drains in FIFO order under the flipped token. The only stuck
-    /// case is a wedged run that never drops its guard — and a wedged run already parks
-    /// the graceful drain forever, backstopped by the second interrupt.
-    pub fn acquire_blocking(&self) -> QueueGuard<'_> {
-        let mut state = lock(&self.state);
-        // Re-entrant here too, not just on the fire entry: the invariant is "this thread
-        // already holds this lane ⇒ it may proceed", and it must not depend on which
-        // entry the re-entry arrives through.
-        if state.holder == Some(std::thread::current().id()) {
-            return QueueGuard::reentrant();
-        }
-        let ticket = take_ticket(&mut state);
-        loop {
-            if is_head(&state, ticket) {
-                grant(&mut state);
-                return QueueGuard::held(self);
-            }
-            state = self
-                .woken
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+    /// A pure test seam with no production caller: it acquires under an already-flipped
+    /// stop, so a fixture that meets a *contended* lane panics on the spot instead of
+    /// parking on it. `pub` for the same reason [`waiting`](Self::waiting) is — the
+    /// forge spine's and the app's lane tests live outside this crate, where a
+    /// `pub(crate)` seam is invisible.
+    ///
+    /// # Panics
+    ///
+    /// If the lane is already held by another thread.
+    pub fn hold(&self) -> QueueGuard<'_> {
+        let stop = StopToken::new();
+        stop.stop();
+        match self.acquire(&stop) {
+            Some(guard) => guard,
+            None => panic!("`{}` was already held; `hold` takes a free lane", self.name),
         }
     }
 
@@ -199,18 +196,10 @@ impl QueueSlot {
     /// **`notify_all`, never `notify_one`:** one `Condvar` serves every waiter and the
     /// wake condition is *per-ticket* (the head of the line), so a `notify_one` may wake
     /// a non-head waiter, which re-checks, fails, and parks again while the head is
-    /// never woken. On [`acquire`](Self::acquire) that self-heals within one
-    /// `STOP_POLL` slice; on [`acquire_blocking`](Self::acquire_blocking), whose wait is
-    /// unbounded, it is a permanent hang on the one path (`cleanup`) that cannot poll
-    /// its way out.
-    ///
-    /// No test here can red on the difference, and that is the point rather than an
-    /// omission: a waiter parks in the same critical section that hands it its ticket,
-    /// so park order *equals* ticket order and a FIFO-waking condvar (glibc's) hands
-    /// `notify_one` the head anyway. The wrong wake needs a spurious wakeup or a
-    /// non-FIFO condvar to shuffle that order — unreproducible on demand, which is
-    /// exactly why the correctness may not rest on it. `notify_all` is the same choice
-    /// [`crate::sync`]'s stop flip and the test doubles already make.
+    /// never woken. Every wait on this lane is [`acquire`](Self::acquire)'s, which
+    /// re-checks within a `STOP_POLL` slice, so that is promptness and ordering hygiene
+    /// rather than a hang guard — the same choice [`crate::sync`]'s stop flip and the
+    /// test doubles already make.
     fn release(&self) {
         {
             let mut state = lock(&self.state);
@@ -312,8 +301,9 @@ impl QueueRegistry {
     }
 }
 
-/// A [`StepsRunner`] decorator that runs the service's bodies through one
-/// [`QueueSlot`].
+/// A [`StepsRunner`] decorator that runs the service's **fires** through one
+/// [`QueueSlot`]; `init`/`cleanup` pass straight through (see
+/// [`run_body`](StepsRunner::run_body)).
 ///
 /// Wired **beneath** the `ReportingRunner` (`ReportingRunner { QueuedRunner {
 /// ServiceRunner } }`), deliberately: `fire_started` is emitted before the wait, so a
@@ -326,14 +316,14 @@ impl QueueRegistry {
 /// Both costs are a **keyless** trigger's now: a claim-bearing (forge) trigger holds the
 /// lane from before its poll, so by the time its fire reaches here the acquire is a
 /// re-entrant no-op that neither waits nor can be cut short. The decorator stays the
-/// unconditional backstop for every trigger kind and for `init`/`cleanup` regardless.
+/// unconditional backstop for every trigger kind.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     slot: Arc<QueueSlot>,
 }
 
 impl QueuedRunner {
-    /// Gate `inner`'s every entry on `slot`.
+    /// Gate `inner`'s every fire on `slot`.
     pub fn new(inner: Arc<dyn StepsRunner + Send + Sync>, slot: Arc<QueueSlot>) -> Self {
         Self { inner, slot }
     }
@@ -341,8 +331,9 @@ impl QueuedRunner {
     /// Announce the lane on the context's report handle. Emitted on the **fire** path
     /// before the acquire, whether or not it ends up waiting: a breadcrumb marks
     /// entering a scope — the same contract `in_worktree`/`in_sandbox` have. A
-    /// lifecycle acquire is silent: it runs outside the `fire_started`/`fire_ok`
-    /// bracket, so a breadcrumb there would paint a crumb on a row that is not `Busy`.
+    /// lifecycle body is silent because it never takes the lane at all, so there is no
+    /// wait to narrate — and a crumb there would land on a row that is not `Busy`, since
+    /// it runs outside the `fire_started`/`fire_ok` bracket.
     fn announce(&self, base: &RunContext) {
         base.report
             .step_entered(&format!("queue {}", self.slot.name()));
@@ -374,14 +365,12 @@ impl StepsRunner for QueuedRunner {
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-        // ADR-0012: an empty `init`/`cleanup` is an immediate success that gates
-        // nothing, so it never touches the lane. If it queued, every service on a busy
-        // lane would sit un-armed at boot — trigger not yet watching — waiting to run
-        // nothing.
-        if body.is_empty() {
-            return self.inner.run_body(base, body);
-        }
-        let _guard = self.slot.acquire_blocking();
+        // Deliberately transparent: the lane serializes jobs, not the brackets around
+        // them. Gating `init` would park a service un-armed behind a lane-mate's fire —
+        // trigger not yet watching, an edit in that window gone — and gating `cleanup`
+        // would make a control `Restart` hang for the length of that fire, since it
+        // tears the service down through `cleanup` and back up through `init`. Empty or
+        // not, a lifecycle body runs the moment the service thread reaches it.
         self.inner.run_body(base, body)
     }
 }
@@ -397,9 +386,11 @@ mod tests {
     use crate::report::{ReportHandle, Reporter};
     use crate::testutil::{RecordingReporter, RecordingRunner, ScriptRunner};
 
-    /// A runner that holds each entry for a beat and increments a shared live-holder
-    /// counter that **panics on a second holder**, so an overlap fails loudly however
-    /// brief it is. Each entry also records its kind, so the test can assert what ran.
+    /// A runner that holds each entry for a beat and records its kind, so the test can
+    /// assert what ran. A **fire** also increments a shared live-holder counter that
+    /// **panics on a second holder**, so two overlapping fires fail loudly however brief
+    /// the overlap is. A lifecycle body is deliberately not counted: it never takes the
+    /// lane, so it may legitimately run beside anything.
     struct Recorder {
         live: Arc<AtomicUsize>,
         runs: Arc<Mutex<Vec<String>>>,
@@ -413,23 +404,28 @@ mod tests {
             }
         }
 
-        fn hold(&self, tag: &str) -> Signal {
+        fn enter(&self, tag: &str) -> Signal {
             lock(&self.runs).push(tag.to_string());
-            let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
-            assert_eq!(seen, 1, "two holders were inside the lane at once");
+            let exclusive = tag == "fire";
+            if exclusive {
+                let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+                assert_eq!(seen, 1, "two fires were inside the lane at once");
+            }
             thread::sleep(Duration::from_millis(5));
-            self.live.fetch_sub(1, Ordering::SeqCst);
+            if exclusive {
+                self.live.fetch_sub(1, Ordering::SeqCst);
+            }
             Signal::Proceed
         }
     }
 
     impl StepsRunner for Recorder {
         fn run_once(&self, _base: &RunContext) -> Signal {
-            self.hold("fire")
+            self.enter("fire")
         }
 
-        fn run_body(&self, _base: &RunContext, _body: &[Step]) -> Signal {
-            self.hold("body")
+        fn run_body(&self, _base: &RunContext, body: &[Step]) -> Signal {
+            self.enter(if body.is_empty() { "empty" } else { "body" })
         }
     }
 
@@ -438,7 +434,8 @@ mod tests {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
 
-    /// A non-empty lifecycle body; the decorator only reads `is_empty`.
+    /// A non-empty lifecycle body — the shape a queued service's `init`/`cleanup` hands
+    /// the decorator.
     fn a_body() -> Vec<Step> {
         RecordingRunner::body("cleanup")
     }
@@ -495,40 +492,10 @@ mod tests {
     }
 
     #[test]
-    fn acquire_blocking_serves_every_waiter_under_contention() {
-        // Liveness on the **unbounded** path — the `cleanup` acquire, which has no
-        // `STOP_POLL` slice to poll itself out of a lost wake. Every waiter must come
-        // back, so a wake that never reaches the head of the line hangs here rather
-        // than mis-counting, and the harness deadline is the assertion. (It does not
-        // red on `notify_one`; see `QueueSlot::release` for why nothing can.)
-        let slot = QueueSlot::new("heavy");
-        let live = Arc::new(AtomicUsize::new(0));
-        let done = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            for _ in 0..8 {
-                let slot = Arc::clone(&slot);
-                let live = Arc::clone(&live);
-                let done = Arc::clone(&done);
-                scope.spawn(move || {
-                    for _ in 0..50 {
-                        let _guard = slot.acquire_blocking();
-                        let seen = live.fetch_add(1, Ordering::SeqCst) + 1;
-                        assert_eq!(seen, 1, "two holders were inside the lane at once");
-                        thread::sleep(Duration::from_micros(50));
-                        live.fetch_sub(1, Ordering::SeqCst);
-                    }
-                    done.fetch_add(1, Ordering::SeqCst);
-                });
-            }
-        });
-        assert_eq!(done.load(Ordering::SeqCst), 8, "a waiter never came back");
-    }
-
-    #[test]
     fn waiters_acquire_in_arrival_order() {
         let slot = QueueSlot::new("heavy");
         let order = Arc::new(Mutex::new(Vec::new()));
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         thread::scope(|scope| {
             // Each waiter is demonstrably behind the previous one: the next is spawned
             // only once this one has joined the line.
@@ -536,7 +503,9 @@ mod tests {
                 let waiter = Arc::clone(&slot);
                 let order = Arc::clone(&order);
                 scope.spawn(move || {
-                    let _guard = waiter.acquire_blocking();
+                    let _guard = waiter
+                        .acquire(&StopToken::new())
+                        .expect("an un-flipped stop");
                     lock(&order).push(id);
                 });
                 wait_until(|| queued(&slot) == id + 1);
@@ -549,7 +518,7 @@ mod tests {
     #[test]
     fn acquire_abandons_the_wait_when_the_stop_flips_and_leaves_the_line_usable() {
         let slot = QueueSlot::new("heavy");
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         let stop = StopToken::new();
         let next = Arc::new(AtomicUsize::new(0));
         thread::scope(|scope| {
@@ -566,7 +535,7 @@ mod tests {
                 let slot = Arc::clone(&slot);
                 let next = Arc::clone(&next);
                 scope.spawn(move || {
-                    let _guard = slot.acquire_blocking();
+                    let _guard = slot.acquire(&StopToken::new()).expect("an un-flipped stop");
                     next.store(1, Ordering::SeqCst);
                 });
             }
@@ -593,48 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn acquire_blocking_waits_out_a_holder_under_a_flipped_stop() {
-        // The `cleanup` contract: on every drain the loop's token is already flipped by
-        // the time `cleanup` runs, so where a *fire* abandons a contended wait, the
-        // lifecycle acquire must sit it out — otherwise the lane would be inert exactly
-        // where two heavy `cleanup` bodies collide.
-        let slot = QueueSlot::new("heavy");
-        let held = slot.acquire_blocking();
-        let stop = StopToken::new();
-        stop.stop();
-        let ran = Arc::new(AtomicUsize::new(0));
-        thread::scope(|scope| {
-            // The fire gives up on the contended lane… It runs on its own thread, and
-            // that is load-bearing: the holder's thread would now *re-enter* the lane
-            // (a granted no-op guard) instead of contending for it. Joined before the
-            // lifecycle waiter is spawned, so the `queued == 1` wait below still refers
-            // to that waiter alone.
-            let abandoning = {
-                let slot = Arc::clone(&slot);
-                let stop = stop.clone();
-                scope.spawn(move || slot.acquire(&stop).is_none())
-            };
-            assert!(
-                abandoning.join().unwrap(),
-                "the stop-cut wait took the lane"
-            );
-            // …while the lifecycle acquire waits for the holder and then runs.
-            {
-                let slot = Arc::clone(&slot);
-                let ran = Arc::clone(&ran);
-                scope.spawn(move || {
-                    let _guard = slot.acquire_blocking();
-                    ran.store(1, Ordering::SeqCst);
-                });
-            }
-            wait_until(|| queued(&slot) == 1);
-            assert_eq!(ran.load(Ordering::SeqCst), 0, "it took a held lane");
-            drop(held);
-        });
-        assert_eq!(ran.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn a_reentrant_acquire_is_a_no_op_guard_and_only_the_outer_drop_releases() {
         // The shape a claim-bearing trigger creates: it holds the lane across its own
         // fire, and the `QueuedRunner` beneath it acquires again on that same thread.
@@ -647,7 +574,7 @@ mod tests {
                 let slot = Arc::clone(&slot);
                 let granted = Arc::clone(&granted);
                 scope.spawn(move || {
-                    let _guard = slot.acquire_blocking();
+                    let _guard = slot.acquire(&StopToken::new()).expect("an un-flipped stop");
                     granted.store(1, Ordering::SeqCst);
                 });
             }
@@ -667,25 +594,6 @@ mod tests {
             1,
             "the outer drop never freed the lane"
         );
-    }
-
-    #[test]
-    fn a_reentrant_acquire_blocking_is_a_no_op_guard_too() {
-        // The invariant is "this thread already holds this lane ⇒ it may proceed", not
-        // "it arrived through the fire entry": the unbounded lifecycle wait re-enters as
-        // well, which without the fast path would be a permanent self-deadlock.
-        let slot = QueueSlot::new("heavy");
-        let outer = slot.acquire_blocking();
-        let inner = slot.acquire_blocking();
-        assert_eq!(queued(&slot), 0, "the re-entry took a ticket");
-        drop(inner);
-        assert!(lock(&slot.state).held, "the inner drop freed the lane");
-        drop(outer);
-        assert!(!lock(&slot.state).held);
-        // …and the lane is a plain free lane again for anyone else.
-        thread::scope(|scope| {
-            scope.spawn(|| drop(slot.acquire_blocking()));
-        });
     }
 
     #[test]
@@ -728,7 +636,7 @@ mod tests {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
         thread::scope(|scope| {
@@ -750,7 +658,7 @@ mod tests {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
         thread::scope(|scope| {
@@ -767,25 +675,26 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_body_never_touches_the_lane() {
-        // ADR-0012: an empty `init`/`cleanup` is an immediate success that gates
-        // nothing. The lane is held for the whole call, so a body that queued would
-        // never return.
+    fn no_lifecycle_body_touches_the_lane() {
+        // The carve-out, both halves: empty or not, a lifecycle body runs the moment the
+        // service thread reaches it. A body that queued would park an un-armed service —
+        // and a control `Restart` — behind a lane-mate's fire.
         let slot = QueueSlot::new("heavy");
-        let inner = Arc::new(ScriptRunner::proceeding());
-        let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
-        // The holder is a *different* thread, and that is load-bearing: `run_body` is the
-        // thing that must not be the holder, or it would re-enter the lane and pass even
-        // with the carve-out gone. The holder parks until the assertion is done — but
-        // gives up after a bounded grace, so a regression fails on the elapsed assertion
-        // below instead of deadlocking the suite.
+        let inner = Arc::new(Recorder::new());
+        let runs = Arc::clone(&inner.runs);
+        let runner = QueuedRunner::new(inner as Arc<_>, Arc::clone(&slot));
+        // The holder is a *different* thread, and that is load-bearing: `run_body` on the
+        // holder's own thread would re-enter the lane and pass even with the carve-out
+        // gone. The holder parks until the assertions are done — but gives up after a
+        // bounded grace, so a regression fails on the elapsed assertion below instead of
+        // deadlocking the suite.
         let release = Arc::new(AtomicUsize::new(0));
         thread::scope(|scope| {
             {
                 let slot = Arc::clone(&slot);
                 let release = Arc::clone(&release);
                 scope.spawn(move || {
-                    let _held = slot.acquire_blocking();
+                    let _held = slot.hold();
                     let deadline = Instant::now() + Duration::from_secs(2);
                     while release.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
                         thread::sleep(Duration::from_millis(2));
@@ -794,42 +703,26 @@ mod tests {
             }
             wait_until(|| lock(&slot.state).held);
             let started = Instant::now();
-            assert!(matches!(runner.run_body(&base(), &[]), Signal::Proceed));
+            for body in [Vec::new(), a_body()] {
+                assert!(matches!(runner.run_body(&base(), &body), Signal::Proceed));
+                assert_eq!(queued(&slot), 0, "a lifecycle body took a ticket");
+            }
             assert!(
                 started.elapsed() < Duration::from_secs(1),
-                "the empty body waited on the lane"
+                "a lifecycle body waited on the lane"
             );
             release.store(1, Ordering::SeqCst);
         });
+        // Both reached the inner runner, so neither was skipped rather than un-gated.
+        assert_eq!(*lock(&runs), vec!["empty".to_string(), "body".to_string()]);
     }
 
     #[test]
-    fn a_non_empty_body_waits_for_the_holder() {
-        let slot = QueueSlot::new("heavy");
-        let inner = Arc::new(Recorder::new());
-        let runs = Arc::clone(&inner.runs);
-        let runner = QueuedRunner::new(inner as Arc<_>, Arc::clone(&slot));
-        let held = slot.acquire_blocking();
-        let ctx = base();
-        let body = a_body();
-        thread::scope(|scope| {
-            let queued_body = scope.spawn(|| runner.run_body(&ctx, &body));
-            wait_until(|| queued(&slot) == 1);
-            assert!(
-                lock(&runs).is_empty(),
-                "the body ran while the lane was held"
-            );
-            drop(held);
-            assert!(matches!(queued_body.join().unwrap(), Signal::Proceed));
-        });
-        assert_eq!(*lock(&runs), vec!["body".to_string()]);
-    }
-
-    #[test]
-    fn every_entry_of_one_runner_serializes_against_the_others() {
-        // The decorator's three entries share one lane: a facts fire, a lifecycle body
-        // and a bare-signal fire driven concurrently never overlap (the recorder's live
-        // counter panics if two are ever inside at once).
+    fn every_fire_of_one_runner_serializes_but_a_lifecycle_body_does_not() {
+        // The decorator's two fire entries share one lane — a facts fire and a
+        // bare-signal fire driven concurrently never overlap (the recorder's live counter
+        // panics if two are ever inside at once) — while the lifecycle body alongside
+        // them runs whenever it likes and is not counted.
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
@@ -848,6 +741,8 @@ mod tests {
 
     #[test]
     fn a_fire_announces_the_lane_but_a_lifecycle_body_is_silent() {
+        // Same claim as before the lane narrowed, for a new reason: a lifecycle body
+        // never takes the lane, so there is no wait for a crumb to narrate.
         let slot = QueueSlot::new("ops::heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = QueuedRunner::new(inner as Arc<_>, slot);

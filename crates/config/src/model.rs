@@ -701,10 +701,11 @@ pub struct Service {
     /// ADR-0015 amendment note).
     pub sandbox: Option<String>,
     /// The cross-service mutual-exclusion lane declared by `queue NAME`, or `None`
-    /// when the service names none. A `Some(name)` serializes **everything** the
-    /// service does — `init`, every fire of `run`, and `cleanup` — against every other
-    /// service on the same lane: parallelism is 1 and a body that comes due while the
-    /// lane is held waits its turn (FIFO). The name resolves against a top-level
+    /// when the service names none. A `Some(name)` serializes the service's **fires** —
+    /// every fire of `run` — against every other service on the same lane: parallelism
+    /// is 1 and a fire that comes due while the lane is held waits its turn (FIFO).
+    /// `init`/`cleanup` are not on the lane, so a service on a busy lane still arms at
+    /// once and a restart never waits for it. The name resolves against a top-level
     /// `queue NAME`; an unknown name is a load-time
     /// [`ConfigError::UnknownQueue`](crate::ConfigError).
     ///
@@ -814,10 +815,10 @@ pub struct Sandbox {
 /// A named cross-service **mutual-exclusion lane** — the fifth top-level definition
 /// kind, and the only **bodyless** one.
 ///
-/// A queue is a name and nothing else: its parallelism is always 1, so everything a
-/// joined service does (`init`, every fire of `run`, `cleanup`) holds the lane for its
-/// whole extent and no two services on one queue ever overlap. A body that comes due
-/// while the lane is held waits its turn (FIFO). There is no property to carry — a
+/// A queue is a name and nothing else: its parallelism is always 1, so every fire of a
+/// joined service's `run` holds the lane for its whole extent and no two services on one
+/// queue ever overlap in the work they do. A fire that comes due while the lane is held
+/// waits its turn (FIFO); `init`/`cleanup` never take it. There is no property to carry — a
 /// `queue NAME { }` whose body is always empty would be noise — so the declaration is
 /// written `queue NAME` on its own line and a block is a
 /// [`ConfigError::QueueWithBlock`](crate::ConfigError).

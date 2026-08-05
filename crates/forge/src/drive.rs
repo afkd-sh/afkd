@@ -1595,7 +1595,7 @@ mod tests {
             // The lane guard is a closure local: an assertion that unwinds below
             // releases it before `thread::scope` joins, so the parked waiters finish
             // their beats and the panic lands instead of hanging in the join.
-            let held = slot.acquire_blocking();
+            let held = slot.hold();
             scope.spawn(|| {
                 ta.drive(
                     &runner_a,
@@ -1658,7 +1658,7 @@ mod tests {
         // and not the release. The wait therefore cannot panic inside the scope — the
         // beat it would leave parked is the one the join waits on — so the miss is
         // carried out and asserted below; the stop is flipped either way and unwedges it.
-        let held = slot.acquire_blocking();
+        let held = slot.hold();
         let mut parked = false;
         thread::scope(|scope| {
             scope
@@ -1702,7 +1702,7 @@ mod tests {
         thread::scope(|scope| {
             // Closure-local guard: unwinding releases the lane before the join (see
             // `wait_until`).
-            let held = slot.acquire_blocking();
+            let held = slot.hold();
             scope.spawn(|| {
                 trigger.drive(
                     &runner,
@@ -1791,7 +1791,7 @@ mod tests {
         thread::scope(|scope| {
             // Closure-local guard: unwinding releases the lane before the join (see
             // `wait_until`).
-            let held = slot.acquire_blocking();
+            let held = slot.hold();
             scope.spawn(|| {
                 trigger.drive(
                     &runner,

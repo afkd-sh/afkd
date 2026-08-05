@@ -615,10 +615,11 @@ The two services now interleave instead of overlapping: whichever takes the lane
 first runs, and the other blocks at its fire boundary until the slot frees.
 
 The declaration is **bodyless** — a queue has no properties, so `queue heavy { … }` is
-an error. Its parallelism is always **1**, and it covers everything a joined service
-does: `init`, every fire of `run`, and `cleanup`. A body that comes due while the lane
-is held **waits** its turn (FIFO); nothing is ever dropped. An empty `init`/`cleanup`
-never touches the lane.
+an error. Its parallelism is always **1**, and it covers **every fire of `run`**. A fire
+that comes due while the lane is held **waits** its turn (FIFO); nothing is ever
+dropped. A joined service's `init`/`cleanup` never take the lane — it serializes the
+jobs, not the brackets around them — so a service on a busy lane arms at once and a
+restart (`r`) never waits for a lane-mate's fire.
 
 A service names **at most one** queue, and the name must be declared — an undeclared
 name is a load error with a "did you mean …?", exactly like an unknown `sandbox`. That
@@ -631,8 +632,9 @@ Three consequences worth knowing:
   gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
   with no catch-up, so a wait spanning the next civil instant **skips** it. Do not put a
   `daily` service on a busy queue.
-- A service waiting on its `init` **is not armed yet**, so services on one lane arm in
-  queue order at boot and an `fswatch` service is not watching until it gets the lane.
+- Setup and teardown are **not protected**. A service's `init`/`cleanup` may run while a
+  lane-mate is mid-fire, so a teardown that disturbs the shared resource is not held off
+  by the lane.
 - The lane is **process-local**: two daemons on one host share nothing.
 
 While a fire waits, its `afkd top` row reads `Busy` with a `queue NAME` breadcrumb.

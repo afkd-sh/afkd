@@ -1898,9 +1898,9 @@ fn build_service(
         // puts this onto every fire/lifecycle context.
         trace,
         // The service's mutual-exclusion lane (resolved above the ctx, so the trigger
-        // factories get the same `Arc`): every runner entry — `init`, each fire,
-        // `cleanup` — is gated on it. For a claim-bearing trigger the lane is already in
-        // hand by then, and the acquire beneath is the re-entrant no-op.
+        // factories get the same `Arc`): every **fire** is gated on it, while
+        // `init`/`cleanup` pass through un-gated. For a claim-bearing trigger the lane is
+        // already in hand by then, and the acquire beneath is the re-entrant no-op.
         queue,
     })
 }
