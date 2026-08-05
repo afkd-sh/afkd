@@ -1332,8 +1332,21 @@ Three consequences to plan for:
 - **The lane is process-local**: an in-memory lock, so two daemons on one host share
   nothing.
 
-While a fire waits for the lane its `afkd top` row reads `Busy` with a `queue <name>`
-breadcrumb — the wait is visible, not silent.
+For a **claim-bearing** trigger — `trello` and the six forge issue/PR/MR kinds — the
+lane covers the **poll and the claim** as well as the run. Such a trigger takes a unit
+on the vendor's side (a claim comment, an `on_claim` list move, a member added) before
+any step runs, so gating only the run would let a service claim work it then waits
+minutes to start. Instead, a beat that comes due on a held lane blocks in FIFO arrival
+order and touches the vendor **not at all**: no poll, so no claim, so no card sitting in
+"In Progress" for the length of someone else's run. The block is stop-aware — a
+`stop`/drain during the wait ends the beat with nothing claimed and nothing finished —
+and the lane is released between beats, so waiters get their turn.
+
+While a **keyless** service's fire waits for the lane its `afkd top` row reads `Busy`:
+the fire is bracketed before the wait. A claim-bearing service's pre-poll wait is
+outside any fire, so it writes one line into the service's stream instead —
+`afkd: waiting for queue heavy` — visible in the scrollback, under `run -i`, and in
+every attached `afkd top`.
 
 ---
 

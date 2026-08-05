@@ -518,6 +518,9 @@ fn build_service_trigger(
         // Hermetic: a `webhook` trigger here uses a detached source and never binds a
         // socket (ADR-0055) — the same never-fire posture as `run_log: None`.
         webhook_bind: false,
+        // No lane either: nothing here ever polls, claims or fires, so a claim-bearing
+        // trigger has nothing to serialize against.
+        queue: None,
     };
     factory(&service.trigger.settings, &ctx, process_groups)
 }
@@ -1580,6 +1583,16 @@ fn build_service(
         None => afkd_engine::report::ReportHandle::noop(),
     };
 
+    // The service's mutual-exclusion lane, resolved BEFORE the trigger is built: the
+    // engine is handed the slot, never a name. `validate` stamped the **canonical
+    // qualified** name, so a bare cross-namespace reference and its qualified spelling
+    // are the same string and therefore the same `Arc`; and because the registry is the
+    // retained one, a cold reload re-derives that same slot rather than minting a rival
+    // lane. The same `Arc` rides the ctx into the claim-bearing trigger factories below
+    // (which take the lane above their poll) and the `SupervisedService` at the end
+    // (which gates every runner entry on it).
+    let queue = service.queue.as_deref().map(|name| queues.slot(name));
+
     let ctx = ServiceCtx {
         root: service.root.clone(),
         scratch_root: scratch_root(config, service),
@@ -1605,6 +1618,9 @@ fn build_service(
         // reporter and must not bind. (Previously keyed off `interactive`, which wrongly
         // left a headless webhook trigger unbound.)
         webhook_bind: running,
+        // The lane resolved just above, for the claim-bearing triggers that must hold it
+        // across their poll and claim rather than only across the fire beneath them.
+        queue: queue.clone(),
     };
     // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
     // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
@@ -1881,12 +1897,11 @@ fn build_service(
         // (`run_log`/`trace_sink` are `None`). The supervisor's `ReportingRunner::stamp`
         // puts this onto every fire/lifecycle context.
         trace,
-        // The service's mutual-exclusion lane, resolved here — the engine is handed the
-        // slot, never a name. `validate` stamped the **canonical qualified** name, so a
-        // bare cross-namespace reference and its qualified spelling are the same string
-        // and therefore the same `Arc`; and because the registry is the retained one, a
-        // cold reload re-derives that same slot rather than minting a rival lane.
-        queue: service.queue.as_deref().map(|name| queues.slot(name)),
+        // The service's mutual-exclusion lane (resolved above the ctx, so the trigger
+        // factories get the same `Arc`): every runner entry — `init`, each fire,
+        // `cleanup` — is gated on it. For a claim-bearing trigger the lane is already in
+        // hand by then, and the acquire beneath is the re-entrant no-op.
+        queue,
     })
 }
 

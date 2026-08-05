@@ -7,6 +7,14 @@
 //! services on one queue ever overlap in any of it. A body that comes due while the
 //! lane is held **waits** its turn (FIFO) and runs when the holder finishes.
 //!
+//! A **claim-bearing** (forge) trigger takes the same lane one level higher: its beat
+//! does irreversible remote work — the claim lock, the vendor's `on_claim` moves —
+//! before it ever reaches the runner, so it acquires before it polls and holds across
+//! its own fire. The [`QueuedRunner`] beneath it then re-acquires on that same thread,
+//! which is why [`QueueSlot`] is **re-entrant per owning thread**: the decorator stays
+//! the unconditional backstop for every trigger kind without deadlocking against a
+//! trigger that already owns the lane.
+//!
 //! Nothing is ever dropped and no waiter limit is needed, because the depth is
 //! structural: a service is one thread with a synchronous drive loop and a single
 //! coalescing pending slot ([`crate::fire`]), so it can have at most **one** thing
@@ -21,6 +29,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 
 use afkd_config::Step;
 
@@ -45,6 +54,16 @@ pub struct QueueSlot {
 struct SlotState {
     /// Whether a guard is currently out.
     held: bool,
+    /// The thread the live guard belongs to, `None` when the lane is free. A second
+    /// acquire from that **same** thread is a re-entry, not a waiter: it is granted a
+    /// no-op guard, takes no ticket, and leaves `held`/`holder` to the outer guard.
+    ///
+    /// This exists for exactly one shape: a claim-bearing (forge) trigger takes the lane
+    /// above its poll and then fires through the [`QueuedRunner`] beneath it *inline, on
+    /// its own service thread*. It is not a general recursive lock — a runner that ever
+    /// handed a fire to **another** thread would make that thread a genuine waiter on a
+    /// lane its own beat holds, and it would park until the stop.
+    holder: Option<ThreadId>,
     /// The next ticket to hand out; monotonic for the lifetime of the slot.
     next_ticket: u64,
     /// The live tickets, in arrival order. A ticket is removed when it wins the lane
@@ -80,13 +99,36 @@ impl QueueSlot {
     /// exactly like an unqueued one and the decorator adds no second reason to skip a
     /// fire the drive loop already decided to run.
     pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
+        self.acquire_notifying(stop, || {})
+    }
+
+    /// [`acquire`](Self::acquire), calling `on_wait` **once** if this caller actually has
+    /// to wait — the seam a forge beat narrates its pre-poll block through, so a wait is
+    /// never silent.
+    ///
+    /// The decision to notify is taken inside the acquire's own critical section, off the
+    /// state the loop is looping on, so the harmful half of the race cannot happen: a
+    /// caller that waits always notifies. The harmless half is not ruled out — `on_wait`
+    /// runs with the state lock **dropped** (a notice must never run under the slot
+    /// mutex), so a lane freed in that window narrates a wait that turned out to be
+    /// microseconds. The line is true at the instant it was decided, and claims no more.
+    ///
+    /// A free lane and a re-entrant acquire both notify nothing: neither waited.
+    pub fn acquire_notifying(
+        &self,
+        stop: &StopToken,
+        on_wait: impl FnOnce(),
+    ) -> Option<QueueGuard<'_>> {
         let mut state = lock(&self.state);
+        if state.holder == Some(std::thread::current().id()) {
+            return Some(QueueGuard::reentrant());
+        }
         let ticket = take_ticket(&mut state);
+        let mut notify = Some(on_wait);
         loop {
             if is_head(&state, ticket) {
-                state.held = true;
-                state.waiting.pop_front();
-                return Some(QueueGuard { slot: self });
+                grant(&mut state);
+                return Some(QueueGuard::held(self));
             }
             if stop.is_stopped() {
                 // Drop this ticket and wake the line: the next waiter is now the head,
@@ -94,6 +136,14 @@ impl QueueSlot {
                 state.waiting.retain(|t| *t != ticket);
                 self.woken.notify_all();
                 return None;
+            }
+            if let Some(notify) = notify.take() {
+                // Announce the wait off the mutex, then re-read: the loop head decides
+                // afresh, so a lane freed in the gap is taken rather than waited on.
+                drop(state);
+                notify();
+                state = lock(&self.state);
+                continue;
             }
             let (next, _timeout) = self
                 .woken
@@ -116,12 +166,17 @@ impl QueueSlot {
     /// the graceful drain forever, backstopped by the second interrupt.
     pub fn acquire_blocking(&self) -> QueueGuard<'_> {
         let mut state = lock(&self.state);
+        // Re-entrant here too, not just on the fire entry: the invariant is "this thread
+        // already holds this lane ⇒ it may proceed", and it must not depend on which
+        // entry the re-entry arrives through.
+        if state.holder == Some(std::thread::current().id()) {
+            return QueueGuard::reentrant();
+        }
         let ticket = take_ticket(&mut state);
         loop {
             if is_head(&state, ticket) {
-                state.held = true;
-                state.waiting.pop_front();
-                return QueueGuard { slot: self };
+                grant(&mut state);
+                return QueueGuard::held(self);
             }
             state = self
                 .woken
@@ -132,10 +187,10 @@ impl QueueSlot {
 
     /// How many callers are currently in the waiting line — an observation point for
     /// the tests that need "the other service really *is* blocked on this lane" as a
-    /// fact rather than as a sleep. Test-only: nothing in the production path reads it,
-    /// and the lane's behaviour must never depend on it.
-    #[cfg(test)]
-    pub(crate) fn waiting(&self) -> usize {
+    /// fact rather than as a sleep. `pub` because the forge spine's own lane tests live
+    /// in `afkd-forge`, where a `pub(crate)` seam is invisible; nothing in the production
+    /// path reads it, and the lane's behaviour must never depend on it.
+    pub fn waiting(&self) -> usize {
         lock(&self.state).waiting.len()
     }
 
@@ -157,7 +212,11 @@ impl QueueSlot {
     /// exactly why the correctness may not rest on it. `notify_all` is the same choice
     /// [`crate::sync`]'s stop flip and the test doubles already make.
     fn release(&self) {
-        lock(&self.state).held = false;
+        {
+            let mut state = lock(&self.state);
+            state.held = false;
+            state.holder = None;
+        }
         self.woken.notify_all();
     }
 }
@@ -187,14 +246,39 @@ fn is_head(state: &SlotState, ticket: u64) -> bool {
     !state.held && state.waiting.front() == Some(&ticket)
 }
 
+/// Hand the lane to the calling thread: mark it held, record the holder, and pop the
+/// winning ticket. Both grant sites go through here so the two cannot drift.
+fn grant(state: &mut SlotState) {
+    state.held = true;
+    state.holder = Some(std::thread::current().id());
+    state.waiting.pop_front();
+}
+
 /// The held lane, released on drop.
 pub struct QueueGuard<'a> {
-    slot: &'a QueueSlot,
+    /// The lane to release when this guard drops, or `None` for a **re-entrant** guard:
+    /// one handed to a thread that already holds the lane, which owns nothing and must
+    /// release nothing. Only the outer guard's drop frees the lane.
+    slot: Option<&'a QueueSlot>,
+}
+
+impl<'a> QueueGuard<'a> {
+    /// The guard for a caller that just won `slot`.
+    fn held(slot: &'a QueueSlot) -> Self {
+        Self { slot: Some(slot) }
+    }
+
+    /// The no-op guard for a thread that already holds the lane.
+    fn reentrant() -> Self {
+        Self { slot: None }
+    }
 }
 
 impl Drop for QueueGuard<'_> {
     fn drop(&mut self) {
-        self.slot.release();
+        if let Some(slot) = self.slot {
+            slot.release();
+        }
     }
 }
 
@@ -238,6 +322,11 @@ impl QueueRegistry {
 /// order and are accepted: the engine-measured fire span *includes* the wait, and a fire
 /// whose wait the stop cuts short is still bracketed by `fire_started`/`fire_ok`, so a
 /// shutdown can log one fire that never ran.
+///
+/// Both costs are a **keyless** trigger's now: a claim-bearing (forge) trigger holds the
+/// lane from before its poll, so by the time its fire reaches here the acquire is a
+/// re-entrant no-op that neither waits nor can be cut short. The decorator stays the
+/// unconditional backstop for every trigger kind and for `init`/`cleanup` regardless.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     slot: Arc<QueueSlot>,
@@ -515,8 +604,20 @@ mod tests {
         stop.stop();
         let ran = Arc::new(AtomicUsize::new(0));
         thread::scope(|scope| {
-            // The fire gives up on the contended lane…
-            assert!(slot.acquire(&stop).is_none());
+            // The fire gives up on the contended lane… It runs on its own thread, and
+            // that is load-bearing: the holder's thread would now *re-enter* the lane
+            // (a granted no-op guard) instead of contending for it. Joined before the
+            // lifecycle waiter is spawned, so the `queued == 1` wait below still refers
+            // to that waiter alone.
+            let abandoning = {
+                let slot = Arc::clone(&slot);
+                let stop = stop.clone();
+                scope.spawn(move || slot.acquire(&stop).is_none())
+            };
+            assert!(
+                abandoning.join().unwrap(),
+                "the stop-cut wait took the lane"
+            );
             // …while the lifecycle acquire waits for the holder and then runs.
             {
                 let slot = Arc::clone(&slot);
@@ -531,6 +632,95 @@ mod tests {
             drop(held);
         });
         assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_reentrant_acquire_is_a_no_op_guard_and_only_the_outer_drop_releases() {
+        // The shape a claim-bearing trigger creates: it holds the lane across its own
+        // fire, and the `QueuedRunner` beneath it acquires again on that same thread.
+        let slot = QueueSlot::new("heavy");
+        let stop = StopToken::new();
+        let outer = slot.acquire(&stop).expect("a free lane");
+        let granted = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            {
+                let slot = Arc::clone(&slot);
+                let granted = Arc::clone(&granted);
+                scope.spawn(move || {
+                    let _guard = slot.acquire_blocking();
+                    granted.store(1, Ordering::SeqCst);
+                });
+            }
+            wait_until(|| queued(&slot) == 1);
+            let inner = slot.acquire(&stop).expect("a re-entry is granted at once");
+            assert_eq!(queued(&slot), 1, "the re-entry took a ticket");
+            assert!(lock(&slot.state).held);
+            // Dropping the INNER guard releases nothing: the lane is still the outer
+            // guard's, and the waiter is still parked behind it.
+            drop(inner);
+            assert!(lock(&slot.state).held, "the inner drop freed the lane");
+            assert_eq!(granted.load(Ordering::SeqCst), 0, "it took a held lane");
+            drop(outer);
+        });
+        assert_eq!(
+            granted.load(Ordering::SeqCst),
+            1,
+            "the outer drop never freed the lane"
+        );
+    }
+
+    #[test]
+    fn a_reentrant_acquire_blocking_is_a_no_op_guard_too() {
+        // The invariant is "this thread already holds this lane ⇒ it may proceed", not
+        // "it arrived through the fire entry": the unbounded lifecycle wait re-enters as
+        // well, which without the fast path would be a permanent self-deadlock.
+        let slot = QueueSlot::new("heavy");
+        let outer = slot.acquire_blocking();
+        let inner = slot.acquire_blocking();
+        assert_eq!(queued(&slot), 0, "the re-entry took a ticket");
+        drop(inner);
+        assert!(lock(&slot.state).held, "the inner drop freed the lane");
+        drop(outer);
+        assert!(!lock(&slot.state).held);
+        // …and the lane is a plain free lane again for anyone else.
+        thread::scope(|scope| {
+            scope.spawn(|| drop(slot.acquire_blocking()));
+        });
+    }
+
+    #[test]
+    fn a_notifying_acquire_announces_a_real_wait_once_and_an_unwaited_lane_never() {
+        let slot = QueueSlot::new("heavy");
+        let stop = StopToken::new();
+        let notices = Arc::new(AtomicUsize::new(0));
+        let notice = || {
+            let notices = Arc::clone(&notices);
+            move || {
+                notices.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        // A free lane waited for nothing, so it announces nothing…
+        let outer = slot
+            .acquire_notifying(&stop, notice())
+            .expect("a free lane");
+        // …and neither does a re-entry on the holder's own thread.
+        drop(slot.acquire_notifying(&stop, notice()));
+        assert_eq!(notices.load(Ordering::SeqCst), 0, "an unwaited lane spoke");
+        thread::scope(|scope| {
+            let waiter = {
+                let slot = Arc::clone(&slot);
+                let stop = stop.clone();
+                let notice = notice();
+                scope.spawn(move || slot.acquire_notifying(&stop, notice).is_some())
+            };
+            wait_until(|| queued(&slot) == 1);
+            // Several `STOP_POLL` slices of waiting: the notice is once per wait, never
+            // once per wake.
+            thread::sleep(STOP_POLL * 3);
+            drop(outer);
+            assert!(waiter.join().unwrap(), "the waiter never got the lane");
+        });
+        assert_eq!(notices.load(Ordering::SeqCst), 1, "one notice per wait");
     }
 
     #[test]
@@ -584,13 +774,33 @@ mod tests {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
         let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
-        let _held = slot.acquire_blocking();
-        let started = Instant::now();
-        assert!(matches!(runner.run_body(&base(), &[]), Signal::Proceed));
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "the empty body waited on the lane"
-        );
+        // The holder is a *different* thread, and that is load-bearing: `run_body` is the
+        // thing that must not be the holder, or it would re-enter the lane and pass even
+        // with the carve-out gone. The holder parks until the assertion is done — but
+        // gives up after a bounded grace, so a regression fails on the elapsed assertion
+        // below instead of deadlocking the suite.
+        let release = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            {
+                let slot = Arc::clone(&slot);
+                let release = Arc::clone(&release);
+                scope.spawn(move || {
+                    let _held = slot.acquire_blocking();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while release.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                });
+            }
+            wait_until(|| lock(&slot.state).held);
+            let started = Instant::now();
+            assert!(matches!(runner.run_body(&base(), &[]), Signal::Proceed));
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "the empty body waited on the lane"
+            );
+            release.store(1, Ordering::SeqCst);
+        });
     }
 
     #[test]

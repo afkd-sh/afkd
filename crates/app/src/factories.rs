@@ -150,6 +150,13 @@ pub(crate) struct ServiceCtx {
     /// hermetic `validate`/`doctor` build, which constructs the trigger only to read its
     /// warnings and must never bind a socket (a detached source is used instead).
     pub(crate) webhook_bind: bool,
+    /// The `queue NAME` lane this service joined (ADR-0009), `None` when it named none.
+    /// Read only by the seven **claim-bearing** trigger factories — exactly as
+    /// `webhook_bind` is read only by one — because a forge beat claims a unit remotely
+    /// before it reaches the runner and so has to hold the lane from above the poll. The
+    /// keyless triggers keep gating through the `QueuedRunner` alone. `None` on the
+    /// hermetic `validate`/`doctor` build, like `run_log`/`trace_sink`.
+    pub(crate) queue: Option<Arc<afkd_engine::queue::QueueSlot>>,
 }
 
 /// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
@@ -729,7 +736,11 @@ fn trello_trigger_factory(
     // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
     .with_trace_sink(ctx.trace_sink.clone())
     // The claim journal (ADR-0059): record/release/reap claimed cards.
-    .with_claim_journal(claim_tracker(ctx));
+    .with_claim_journal(claim_tracker(ctx))
+    // The `queue NAME` lane (ADR-0009), when the service named one: a claim-bearing
+    // beat holds it from before the poll, so a waiting service has claimed nothing.
+    // `None` (no queue) is byte-for-byte today's beat.
+    .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -765,7 +776,9 @@ fn gitea_issue_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -798,7 +811,9 @@ fn gitea_pr_review_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed PRs.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -832,7 +847,9 @@ fn gitlab_issue_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -865,7 +882,9 @@ fn gitlab_mr_review_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed MRs.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -898,7 +917,9 @@ fn github_issue_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed issues.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -931,7 +952,9 @@ fn github_pr_review_trigger_factory(
             // `CallerPrepared` seam owns the dir-mint, so it arms the shared trace sink here.
             .with_trace_sink(ctx.trace_sink.clone())
             // The claim journal (ADR-0059): record/release/reap claimed PRs.
-            .with_claim_journal(claim_tracker(ctx));
+            .with_claim_journal(claim_tracker(ctx))
+            // The `queue NAME` lane, as the Trello factory above.
+            .with_queue(ctx.queue.clone());
     Ok(BuiltTrigger {
         trigger: Arc::new(trigger),
         prepares_scratch: true,
@@ -1124,6 +1147,7 @@ mod tests {
             run_log: None,
             trace_sink: None,
             webhook_bind: false,
+            queue: None,
         }
     }
 
@@ -1526,6 +1550,88 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_forge_factory_hands_the_lane_to_the_trigger() {
+        // The plumb is one line per claim-bearing factory and a forgotten one degrades
+        // silently (back to claiming a unit it then waits minutes to start), so it gets a
+        // wired test rather than a reading. With the lane held, the built trigger's beat
+        // must park BEFORE it resolves its identity — the narrated wait line is the proof
+        // the slot really reached it. Without `.with_queue` the beat would instead reach
+        // for `base_url` and log a connection error; either way nothing leaves the
+        // loopback interface (port 1 refuses).
+        use afkd_config::{SettingsEntry, SettingsValue};
+        use afkd_engine::queue::QueueSlot;
+        use afkd_engine::sync::StopToken;
+        use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
+
+        let slot = QueueSlot::new("ops::heavy");
+        let capture = RecordingSink::shared();
+        let ctx = ServiceCtx {
+            root: PathBuf::from("/work"),
+            scratch_root: PathBuf::from("/scratch"),
+            service_name: "triage".to_string(),
+            sink: Arc::clone(&capture) as Arc<dyn afkd_engine::log::LogSink>,
+            report: afkd_engine::report::ReportHandle::noop(),
+            naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
+            run_log: None,
+            trace_sink: None,
+            webhook_bind: false,
+            queue: Some(Arc::clone(&slot)),
+        };
+        let scalars = |entries: &[(&str, &str)]| {
+            SettingsTree::from_entries(
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, v))| SettingsEntry {
+                        key: (*k).to_string(),
+                        line: 10 + i,
+                        value: Some(SettingsValue::Scalar((*v).to_string())),
+                        block: None,
+                    })
+                    .collect(),
+            )
+        };
+        let groups = ChildProcessGroups::new();
+        let built = gitea_issue_trigger_factory(
+            &scalars(&[
+                ("base_url", "http://127.0.0.1:1"),
+                ("repo", "acme/widgets"),
+                ("token", "PAT"),
+            ]),
+            &ctx,
+            &groups,
+        )
+        .expect("the issue trigger builds");
+
+        let held = slot.acquire_blocking();
+        let stop = StopToken::new();
+        let driver = {
+            let trigger = Arc::clone(&built.trigger);
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                trigger.drive(
+                    &ScriptRunner::proceeding(),
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &stop,
+                );
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !capture.saw("waiting for queue ops::heavy") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the factory never handed the lane to the trigger: {:?}",
+                capture.texts()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Cut the wait rather than granting it: the beat ends having polled nothing.
+        stop.stop();
+        driver.join().unwrap();
+        drop(held);
+    }
+
+    #[test]
     fn watch_glob_fires_on_a_direct_child_of_an_absolute_paths_root() {
         use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::sync::StopToken;
@@ -1549,6 +1655,7 @@ mod tests {
             run_log: None,
             trace_sink: None,
             webhook_bind: false,
+            queue: None,
         };
         let groups = ChildProcessGroups::new();
         // Scalar values (not the `settings` helper's whitespace lists) so `debounce`
