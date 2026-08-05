@@ -257,6 +257,17 @@ pub enum Event {
         /// The service the event is about.
         service: String,
     },
+    /// [`Reporter::queue_waiting`](afkd_engine::report::Reporter::queue_waiting): the
+    /// service's fire is parked at a `queue` lane's door and has not run a step. Its
+    /// matching close is the [`FireStarted`](Event::FireStarted) that follows on acquire.
+    /// Additive under the [`Unknown`](Event::Unknown) catch-all, so an older client
+    /// decodes it to nothing and `PROTO_VERSION` is untouched (ADR-0060 §3).
+    ServiceQueued {
+        /// The service the event is about.
+        service: String,
+        /// The resolved lane it is waiting on.
+        queue: String,
+    },
     /// [`Reporter::fire_started`](afkd_engine::report::Reporter::fire_started).
     FireStarted {
         /// The service the event is about.
@@ -1120,6 +1131,11 @@ mod tests {
             Event::ServiceStopping {
                 service: "a".into(),
             },
+            // A queue wait, on the namespaced lane the resolver stamps.
+            Event::ServiceQueued {
+                service: "a".into(),
+                queue: "ops::heavy".into(),
+            },
             Event::FireStarted {
                 service: "a".into(),
             },
@@ -1171,7 +1187,7 @@ mod tests {
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
         // reuses `ServiceCrashed`, and `service_next_fire` now carries a live re-anchor);
         // the daemon-wide drain edge rides `Meta::Quitting`.
-        assert_eq!(events.len(), 13);
+        assert_eq!(events.len(), 14);
         for ev in events {
             round_trip_event(ev);
         }

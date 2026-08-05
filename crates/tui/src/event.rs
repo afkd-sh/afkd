@@ -50,6 +50,13 @@ pub enum ServiceEvent {
         /// The new pause state.
         paused: bool,
     },
+    /// [`Reporter::queue_waiting`].
+    Queued {
+        /// The service whose fire is parked at a lane's door.
+        service: String,
+        /// The resolved lane it is waiting on.
+        queue: String,
+    },
     /// [`Reporter::fire_started`].
     FireStarted {
         /// The service whose fire began.
@@ -294,6 +301,13 @@ impl Reporter for ChannelReporter {
     fn service_stopping(&self, service: &str) {
         self.emit(ServiceEvent::Draining {
             service: service.to_string(),
+        });
+    }
+
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        self.emit(ServiceEvent::Queued {
+            service: service.to_string(),
+            queue: queue.to_string(),
         });
     }
 

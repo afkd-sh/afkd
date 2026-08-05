@@ -19,7 +19,7 @@ use crate::treeview::{self, TreeRow};
 
 /// A service's current lifecycle state badge.
 ///
-/// The six service states form a total machine: a service begins
+/// The seven service states form a total machine: a service begins
 /// [`Starting`](Badge::Starting) (arming — its `init` is running), lifts to
 /// [`Idle`](Badge::Idle) on `service_armed`, and a fire moves it to
 /// [`Busy`](Badge::Busy) and back to `Idle`. A control stop drives it
@@ -27,6 +27,16 @@ use crate::treeview::{self, TreeRow};
 /// `Stopped`/`Crashed` → `Starting`. An **involuntary** exit (an `init` fault,
 /// [`ServiceEvent::Crashed`]) lands it [`Crashed`](Badge::Crashed) — the terminal
 /// alarm, distinct from a voluntary `Stopped`.
+///
+/// [`Queued`](Badge::Queued) is the one detour on that machine: a fire that has to wait
+/// at a `queue NAME` lane's door sits `Idle → Queued → Busy`, so the wait reads as a wait
+/// instead of wearing `Busy`'s accent while it burns nothing. It can only ever displace
+/// `Idle` — a fire runs only from an armed service and a service has at most one fire in
+/// flight — so it needs no "what did I displace" bookkeeping. A **lifecycle** wait is not
+/// one of these states, for two reasons: the lane does not cover `init`/`cleanup` at all
+/// (they run the moment the service thread reaches them, held lane or not), and a service
+/// that has been *asked* to stop is `Stopping` from the request whatever its drain is
+/// doing.
 ///
 /// `Starting` and `Stopping` are the two **transitional** states. They are sourced
 /// front-end side: the dashboard owns the control channel, so it sets them
@@ -49,6 +59,11 @@ pub enum Badge {
     Starting,
     /// Armed and waiting for the next fire.
     Idle,
+    /// A fire has come due but is parked at its `queue NAME` lane's door, waiting for a
+    /// lane-mate to finish. Nothing of the fire has run yet, so the run clock has not
+    /// started — the elapsed beside this badge is the dwell in the wait, and `Busy`'s
+    /// re-anchors at acquire.
+    Queued,
     /// A fire is in flight.
     Busy,
     /// A control stop is in flight: its drain has begun, not yet confirmed `Stopped`. A
@@ -65,7 +80,7 @@ pub enum Badge {
 
 impl Badge {
     /// The label rendered in the list's `state` cell: the full state word
-    /// (`Starting` / `Idle` / `Busy` / `Stopping` / `Stopped` / `Crashed`).
+    /// (`Starting` / `Idle` / `Queued` / `Busy` / `Stopping` / `Stopped` / `Crashed`).
     ///
     /// **Casing system (ADR-0032).** A status *state word* is a named status **value**,
     /// exactly like the Title-Case column labels ([`Column::label`]), so it leads with a
@@ -76,12 +91,16 @@ impl Badge {
     /// carries its alarm in the red+bold style and the word, not in caps beyond the lead.
     /// The labels are full words (not the old jammed 4-char abbreviations), so the `state`
     /// column is sized to the widest (`Stopping`/`Starting`); casing leaves width unchanged.
+    /// `Queued` — not `Waiting` — because [`Idle`](Badge::Idle) is already documented as
+    /// "armed and waiting for the next fire", so the two side by side would need a decoder
+    /// ring; `Queued` names the mechanism with the DSL's own noun.
     ///
     /// [`Column::label`]: crate::layout::Column::label
     pub fn label(self) -> &'static str {
         match self {
             Badge::Starting => "Starting",
             Badge::Idle => "Idle",
+            Badge::Queued => "Queued",
             Badge::Busy => "Busy",
             Badge::Stopping => "Stopping",
             Badge::Stopped => "Stopped",
@@ -97,10 +116,12 @@ impl Badge {
     }
 
     /// Whether `x` (stop) applies to a service in this state (ADR-0026 §key gating):
-    /// only a live **idle** or **busy** service can be stopped — not one already
-    /// `stopping`/`stopped` or terminal.
+    /// only a live **idle**, **queued** or **busy** service can be stopped — not one
+    /// already `stopping`/`stopped` or terminal. A `queued` service is stoppable for the
+    /// same reason an idle one is (it is live and nothing is mid-flight), and the stop is
+    /// exactly what the lane's stop-aware acquire abandons its wait on.
     pub fn can_stop(self) -> bool {
-        matches!(self, Badge::Idle | Badge::Busy)
+        matches!(self, Badge::Idle | Badge::Queued | Badge::Busy)
     }
 
     /// Whether `t` (trigger) applies to a service in this state: the single source of
@@ -108,29 +129,33 @@ impl Badge {
     /// (`layout.rs`) and the client's fire-command dispatch (`afkd top`) so the advertised
     /// key and the acted-on key can never drift. A fire forces one run of any idle service
     /// whatever its trigger kind; only **idle** (armed and waiting) qualifies — a
-    /// stopped/crashed/transitional/busy service cannot fire.
+    /// stopped/crashed/transitional/busy service cannot fire, and neither can a `queued`
+    /// one: its fire is already pending, waiting only on the lane.
     pub fn can_fire(self) -> bool {
         matches!(self, Badge::Idle)
     }
 
-    /// Whether the service is **alive**: the four live/transitional states
-    /// (`Starting`/`Idle`/`Busy`/`Stopping`) count toward the header's `up N/total`
-    /// tally, while the terminal / not-running states (`Stopped`/`Crashed`) do not. The
-    /// single source of the alive ⟹ up split `layout.rs` reads.
+    /// Whether the service is **alive**: the five live/transitional states
+    /// (`Starting`/`Idle`/`Queued`/`Busy`/`Stopping`) count toward the header's `up
+    /// N/total` tally, while the terminal / not-running states (`Stopped`/`Crashed`) do
+    /// not. The single source of the alive ⟹ up split `layout.rs` reads.
     pub(crate) fn is_alive(self) -> bool {
         matches!(
             self,
-            Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping
+            Badge::Starting | Badge::Idle | Badge::Queued | Badge::Busy | Badge::Stopping
         )
     }
 
     /// The leading status glyph for the `state` cell: `◌` starting (dotted circle =
-    /// forming/not-yet-armed), `●` idle (full circle = armed), `▶` busy, `■` stopping
-    /// (filled square = actively draining), `□` stopped (hollow square = emptied/terminal),
-    /// `✕` crashed. Circles arm, squares tear down.
+    /// forming/not-yet-armed), `●` idle (full circle = armed), `▷` queued, `▶` busy,
+    /// `■` stopping (filled square = actively draining), `□` stopped (hollow square =
+    /// emptied/terminal), `✕` crashed. Circles arm, squares tear down — and hollow-vs-filled
+    /// is that same shape-as-meaning axis one step further: `▷` is `▶`'s hollow twin, the
+    /// work exists but is not running.
     ///
     /// Alignment matters, but this set is **not** uniformly East Asian Width *Narrow*:
-    /// `▶` (U+25B6) is EAW *Ambiguous* with emoji-presentation, and `■` (U+25A0),
+    /// `▶` (U+25B6) is EAW *Ambiguous* with emoji-presentation, and `▷` (U+25B7),
+    /// `■` (U+25A0),
     /// `□` (U+25A1) and the pre-existing `●` (U+25CF) are EAW *Ambiguous* too — an
     /// emoji-first or CJK-wide terminal may render any of them double-width and shift the
     /// columns to their right. The single-width guarantee is therefore **best-effort**:
@@ -142,6 +167,7 @@ impl Badge {
         match self {
             Badge::Starting => '◌',
             Badge::Idle => '●',
+            Badge::Queued => '▷',
             Badge::Busy => '▶',
             Badge::Stopping => '■',
             Badge::Stopped => '□',
@@ -3820,6 +3846,21 @@ impl DashboardModel {
                     card.enter(badge, at);
                 }
             }
+            ServiceEvent::Queued { service, queue } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The lane the engine named at the instant of the wait. Assigning is
+                    // idempotent for a card the snapshot already seeded from config, and
+                    // it names the lane on the metadata-less husk entry the host appends
+                    // for a service the seed never saw.
+                    card.queue = queue;
+                    // `enter` (which also clears the seeded `next_fire_at`), and
+                    // deliberately **nothing else**: `in_flight_since` stays `None`, so
+                    // `is_executing()` stays false — the icon strip keeps the small 🔹 and
+                    // the header's `(n busy)` never counts a card that is burning nothing.
+                    // The `FireStarted` that closes the wait is what starts the fire clock.
+                    card.enter(Badge::Queued, at);
+                }
+            }
             ServiceEvent::FireStarted { service } => {
                 if let Some(card) = self.card_mut(&service) {
                     card.enter(Badge::Busy, at);
@@ -6620,6 +6661,7 @@ mod tests {
         let labels: Vec<&str> = [
             Badge::Starting,
             Badge::Idle,
+            Badge::Queued,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,
@@ -6639,6 +6681,7 @@ mod tests {
         assert!(Badge::Idle.can_fire(), "an armed idle service can fire");
         for badge in [
             Badge::Starting,
+            Badge::Queued,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,
@@ -6646,6 +6689,25 @@ mod tests {
         ] {
             assert!(!badge.can_fire(), "{badge:?} cannot fire");
         }
+    }
+
+    #[test]
+    fn a_queued_badge_offers_stop_alone() {
+        // The key gating a `Queued` card carries. `x` is offered: the card is a live
+        // service with nothing in flight, and the stop is exactly what the lane's
+        // stop-aware acquire abandons the wait on. `s` is not — the service is not
+        // terminal — and neither is `t`, even though the state `Queued` displaced is the
+        // fireable `Idle`: its fire is already pending, waiting only on the lane, so a
+        // second one would be a lie.
+        assert!(Badge::Queued.can_stop(), "a queued service is stoppable");
+        assert!(
+            !Badge::Queued.can_start(),
+            "a queued service is not stopped"
+        );
+        assert!(!Badge::Queued.can_fire(), "its fire is already pending");
+        // And it counts as up: the operator's `up N/total` must not read a lane-blocked
+        // service as down.
+        assert!(Badge::Queued.is_alive(), "a queued service is up");
     }
 
     #[test]

@@ -1347,9 +1347,17 @@ order and touches the vendor **not at all**: no poll, so no claim, so no card si
 `stop`/drain during the wait ends the beat with nothing claimed and nothing finished —
 and the lane is released between beats, so waiters get their turn.
 
-While a **keyless** service's fire waits for the lane its `afkd top` row reads `Busy`:
-the fire is bracketed before the wait. A claim-bearing service's pre-poll wait is
-outside any fire, so it writes one line into the service's stream instead —
+While a **keyless** service's fire waits for the lane its `afkd top` row reads
+`▷ Queued <elapsed>` — its own state, with the wait's age beside it and a blank
+`Next Run`. It is not `▶ Busy`: nothing of the fire has run, and the run clock starts
+at the instant the lane is taken, so `Busy 0s` is what you see the moment it acquires.
+`afkd status` prints the same service as `queued` with a trailing `[queue heavy]`, and
+neither surface bills the wait as run time — the reported fire duration is the body's.
+A `Queued` service is stoppable (`x`) like any other live one, and the stop abandons the
+wait; it cannot be force-fired (`t`), since its fire is already pending.
+
+A claim-bearing service's pre-poll wait is outside any fire, so it has no fire to be
+queued *for*; it writes one line into the service's stream instead —
 `afkd: waiting for queue heavy` — visible in the scrollback, under `run -i`, and in
 every attached `afkd top`.
 

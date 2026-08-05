@@ -272,7 +272,9 @@ struct RetainedSpec {
     name: String,
     trigger: Arc<dyn Trigger + Send + Sync>,
     /// The fire runner, already wrapped in the [`ReportingRunner`] decorator so
-    /// every (re-)arm routes fires/lifecycle bodies through the observer.
+    /// every (re-)arm routes fires/lifecycle bodies through the observer — and, when
+    /// the service names a `queue`, in the [`QueuedRunner`] **outside** that, so a fire
+    /// takes the lane before the observer brackets it.
     runner: Arc<dyn StepsRunner + Send + Sync>,
     clock: Arc<dyn Clock + Send + Sync>,
     init: Vec<Step>,
@@ -698,18 +700,6 @@ fn build_retained(
     // re-arms. Transparent under the no-op default. Clone the sink: it is also
     // retained on the spec for the init/cleanup-fault path.
     let report = ReportHandle::new(Arc::clone(reporter), name.clone());
-    // The lane, when the service named one: gate every **fire** on it (`init`/`cleanup`
-    // pass through untouched), **beneath** the reporter wrap below. That order is
-    // load-bearing: `fire_started` is emitted before the wait, so a waiting service
-    // reads `Busy` rather than silently idle, and the `queue <name>` breadcrumb rides
-    // the report handle the reporter has already stamped on the context. A service
-    // naming no queue keeps byte-for-byte today's runner.
-    let runner = match queue {
-        Some(slot) => {
-            Arc::new(QueuedRunner::new(runner, slot)) as Arc<dyn StepsRunner + Send + Sync>
-        }
-        None => runner,
-    };
     let runner: Arc<dyn StepsRunner + Send + Sync> = Arc::new(ReportingRunner::new(
         runner,
         report.clone(),
@@ -718,6 +708,19 @@ fn build_retained(
         name.clone(),
         trace,
     ));
+    // The lane, when the service named one: gate every **fire** on it (`init`/`cleanup`
+    // pass through untouched), **outside** the reporter wrap above. That order is
+    // load-bearing: the wait is announced before the fire (`queue_waiting`, the
+    // front-end's own `Queued` state), the fire span therefore measures body time rather
+    // than body + wait, and a wait the stop cuts short never reaches the reporter at all,
+    // so no fire bracket is emitted for a fire that never ran. Sitting above the reporter,
+    // the decorator carries its own `report` — the context it is handed has not been
+    // stamped yet. A service naming no queue keeps byte-for-byte today's runner.
+    let runner = match queue {
+        Some(slot) => Arc::new(QueuedRunner::new(runner, slot, report.clone()))
+            as Arc<dyn StepsRunner + Send + Sync>,
+        None => runner,
+    };
     Arc::new(RetainedSpec {
         name,
         trigger,
@@ -7877,84 +7880,247 @@ mod tests {
             "`a`'s cleanup never finished under the hold: {:?}",
             shared.entries()
         );
+        // …and the whole run, both `init`s and both `cleanup`s under a permanently held
+        // lane, is **silent** on the lane: no `Queued` badge ever displaces a `Starting`
+        // or a `Stopping`, because there is no lifecycle wait to announce in the first
+        // place. Neither service ever took a ticket either (asserted above at boot and
+        // again here across the drain), so the silence is structural, not a race won.
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|e| e.starts_with("queued:")),
+            "a lifecycle body announced a lane wait: {seen:?}"
+        );
+        assert_eq!(slot.waiting(), 0, "a lifecycle body took a ticket");
         drop(held);
     }
 
     #[test]
-    fn an_unqueued_fire_announces_no_queue_breadcrumb() {
-        // A service naming no queue is byte-for-byte today's service — no wait, no
-        // crumb, no path change.
-        let shared = LaneLog::default();
-        let svc = lane_service(
-            "svc",
-            LaneRunner::new("svc", &shared),
-            vec![Tick::Elapsed, Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
-        let reporter = Arc::new(RecordingReporter::new());
-        let events = reporter.events();
-        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
-        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
-        let groups = MockProcessGroups::new();
+    fn an_unqueued_fire_announces_no_queue_event() {
+        // An **uncontended** fire is byte-for-byte today's fire. Two legs, because
+        // there are two ways to be uncontended: a service naming no queue at all, and a
+        // service naming one whose lane happens to be free — neither waits, so neither
+        // announces. And no `step:*:queue *` crumb survives anywhere; the state replaced
+        // it.
+        for lane in [None, Some(QueueSlot::new("heavy"))] {
+            let shared = LaneLog::default();
+            let svc = lane_service(
+                "svc",
+                LaneRunner::new("svc", &shared),
+                vec![Tick::Elapsed, Tick::UntilStop],
+                Vec::new(),
+                Vec::new(),
+                lane.clone(),
+            );
+            let reporter = Arc::new(RecordingReporter::new());
+            let events = reporter.events();
+            let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+            let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+            let groups = MockProcessGroups::new();
 
-        assert_eq!(
-            supervisor.run(signals, &groups, &|_: &str| {}),
-            Shutdown::Graceful
-        );
+            assert_eq!(
+                supervisor.run(signals, &groups, &|_: &str| {}),
+                Shutdown::Graceful
+            );
 
-        let seen = events.lock().unwrap();
-        assert!(
-            seen.iter().any(|e| e == "fire_ok:svc"),
-            "the fire did not run: {seen:?}"
-        );
-        assert!(
-            !seen.iter().any(|e| e.starts_with("step:svc:queue")),
-            "an unqueued service announced a lane: {seen:?}"
-        );
+            let seen = events.lock().unwrap();
+            assert!(
+                seen.iter().any(|e| e == "fire_ok:svc"),
+                "the fire did not run (lane {lane:?}): {seen:?}"
+            );
+            assert!(
+                !seen
+                    .iter()
+                    .any(|e| e.starts_with("queued:") || e.starts_with("step:svc:queue")),
+                "an uncontended fire announced a lane (lane {lane:?}): {seen:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_queued_fire_announces_the_lane_inside_the_fire_bracket() {
-        // The wait is visible — the crumb lands between `fire_started` and
-        // `fire_ok`, so a waiting service reads `Busy` with `queue heavy` rather than
-        // sitting silently idle. That ordering is the whole reason the queue wrap sits
-        // *beneath* the reporter, so it is asserted as a sequence, not a set.
+    fn a_queued_fire_announces_its_wait_before_the_fire_bracket() {
+        // The wait is visible, and it is visible **before** the fire — `queued`,
+        // then the `fire_started`/`fire_ok` bracket of the run that finally happened. That
+        // ordering is the whole reason the queue wrap sits *outside* the reporter (it is
+        // what lets the front-end paint `Queued` instead of a `Busy` burning nothing), so
+        // it is asserted as a sequence, not a set. `svc` is boot-stopped and started only
+        // once `holder` is an *observed* fact inside its own gated fire, so it provably
+        // meets a busy lane rather than racing one for it.
         let shared = LaneLog::default();
         let slot = QueueSlot::new("heavy");
-        let svc = lane_service(
+        let gate = Arc::new(Gate::default());
+        let mut svc = lane_service(
             "svc",
             LaneRunner::new("svc", &shared),
             vec![Tick::Elapsed, Tick::UntilStop],
             Vec::new(),
             Vec::new(),
-            Some(slot),
+            Some(Arc::clone(&slot)),
         );
+        svc.autostart = false;
         let reporter = Arc::new(RecordingReporter::new());
         let events = reporter.events();
-        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
-        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
-        let groups = MockProcessGroups::new();
-
-        assert_eq!(
-            supervisor.run(signals, &groups, &|_: &str| {}),
-            Shutdown::Graceful
+        let (sender, signals, run) = spawn_lane_run(
+            vec![gated_lane_holder(&shared, &gate, &slot), svc],
+            reporter,
         );
+
+        shared.wait_for_entry("enter holder/fire");
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "svc".into(),
+                    recipe: None,
+                },
+                &StopToken::new()
+            ),
+            LifecycleOutcome::Completed,
+            "`svc` never armed against the held lane"
+        );
+
+        // `svc` really is parked behind the holder's fire — and it has announced that,
+        // with **no** fire bracket open yet: the wait is not a fire.
+        wait_for(&events, "queued:svc:heavy");
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.starts_with("fire_started:svc")),
+            "a fire was bracketed around the wait: {:?}",
+            events.lock().unwrap()
+        );
+
+        gate.open();
+        wait_for(&events, "fire_ok:svc");
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
 
         let seen = events.lock().unwrap().clone();
         let fire: Vec<&String> = seen
             .iter()
-            .filter(|e| e.starts_with("fire_") || e.starts_with("step:"))
+            .filter(|e| {
+                (e.starts_with("fire_") || e.starts_with("queued:") || e.starts_with("step:"))
+                    && e.contains(":svc")
+            })
             .collect();
         assert_eq!(
             fire,
             vec![
+                &"queued:svc:heavy".to_string(),
                 &"fire_started:svc".to_string(),
-                &"step:svc:queue heavy".to_string(),
                 &"fire_ok:svc".to_string(),
             ],
-            "the lane crumb must ride inside the fire bracket: {seen:?}"
+            "the wait must be announced before the fire bracket, and no crumb after it: \
+             {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_queued_fires_span_excludes_the_wait() {
+        // The engine-measured fire
+        // duration is the **body's**, not body + wait. `svc` is parked behind `holder`'s
+        // gated fire for a measurable stretch; once released, its own body is a
+        // `LaneRunner`'s 20 ms. A span that still bracketed the wait would report the
+        // whole wait, so the two are orders of magnitude apart and the assertion needs no
+        // tight timing.
+        const PARKED: Duration = Duration::from_millis(300);
+
+        /// `fire_ok`'s engine-measured elapsed, **per service** — `FireSpanRecorder` is
+        /// service-blind, and here the whole point is telling the waiter's span from the
+        /// holder's.
+        #[derive(Default)]
+        struct LaneSpans(Mutex<Vec<(String, Duration)>>);
+
+        impl LaneSpans {
+            fn of(&self, service: &str) -> Option<Duration> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(name, _)| name == service)
+                    .map(|(_, elapsed)| *elapsed)
+            }
+        }
+
+        impl Reporter for LaneSpans {
+            fn service_armed(&self, _service: &str) {}
+            fn service_paused(&self, _service: &str, _paused: bool) {}
+            fn service_stopping(&self, _service: &str) {}
+            fn fire_started(&self, _service: &str) {}
+            fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+            fn fire_ok(&self, service: &str, elapsed: Duration) {
+                self.0.lock().unwrap().push((service.to_string(), elapsed));
+            }
+            fn fire_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
+            fn agent_finished(
+                &self,
+                _service: &str,
+                _turns: Option<u32>,
+                _tokens: Option<u64>,
+                _cost: Option<f64>,
+            ) {
+            }
+            fn service_error(&self, _service: &str, _reason: &str) {}
+            fn service_crashed(&self, _service: &str, _reason: &str) {}
+        }
+
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let gate = Arc::new(Gate::default());
+        let mut svc = lane_service(
+            "svc",
+            LaneRunner::new("svc", &shared),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            Some(Arc::clone(&slot)),
+        );
+        // Boot-stopped and started only once the holder is observably inside its fire, so
+        // `svc` cannot win the lane first and make the assertion vacuous.
+        svc.autostart = false;
+        let spans = Arc::new(LaneSpans::default());
+        let (sender, signals, run) = spawn_lane_run(
+            vec![gated_lane_holder(&shared, &gate, &slot), svc],
+            Arc::clone(&spans) as Arc<dyn Reporter>,
+        );
+
+        shared.wait_for_entry("enter holder/fire");
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "svc".into(),
+                    recipe: None,
+                },
+                &StopToken::new()
+            ),
+            LifecycleOutcome::Completed,
+            "`svc` never armed against the held lane"
+        );
+
+        // Park `svc` on the lane for a stretch that dwarfs its own body…
+        let waited = std::time::Instant::now();
+        while slot.waiting() == 0 {
+            assert!(
+                waited.elapsed() < RUN_DEADLINE,
+                "`svc` never parked on the held lane: {:?}",
+                shared.entries()
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(PARKED);
+        gate.open();
+        // …then let both finish and read the span the reporter measured for it.
+        shared.wait_for_entry("exit svc/fire");
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+
+        let span = spans.of("svc").expect("`svc`'s fire never completed");
+        assert!(
+            span < PARKED,
+            "`svc`'s fire span ({span:?}) still brackets its {PARKED:?} wait — it must \
+             measure the body alone",
         );
     }
 
@@ -7998,9 +8164,9 @@ mod tests {
         let run =
             thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
-        // Both fires are announced and then parked on the lane the test holds.
-        wait_for(&events, "step:a:queue heavy");
-        wait_for(&events, "step:b:queue heavy");
+        // Both fires announce their wait and then park on the lane the test holds.
+        wait_for(&events, "queued:a:heavy");
+        wait_for(&events, "queued:b:heavy");
         assert!(
             shared.entries().is_empty(),
             "a body ran while the lane was held: {:?}",
@@ -8008,28 +8174,19 @@ mod tests {
         );
 
         signals.release();
-        // The lane is still held while the drain starts: the queued *fires* must bail
-        // on the flipped token rather than wait for it.
-        wait_for(&events, "fire_ok:a");
-        wait_for(&events, "fire_ok:b");
-        // Not "nothing ran": each `cleanup` follows its stop-cut fire immediately and is
-        // un-gated, so one may already be in the log by now. The claim that is still
-        // true — and the one that proves the *fire* path was not loosened along with the
-        // lifecycle one — is that no fire body ran.
-        let entries = shared.entries();
-        assert!(
-            entries.iter().all(|e| !e.ends_with("/fire")),
-            "a stop-cut fire ran its body anyway: {entries:?}"
-        );
-
         // The lane is never freed: both `cleanup` bodies run anyway, and the daemon
-        // drains with the hold still in place.
+        // drains with the hold still in place. The queued *fires* must bail on the
+        // flipped token rather than wait for it.
         assert_eq!(
             join_within(run, RUN_DEADLINE),
             Shutdown::Graceful,
             "a queue-blocked daemon must drain"
         );
         let entries = shared.entries();
+        assert!(
+            entries.iter().all(|e| !e.ends_with("/fire")),
+            "a stop-cut fire ran its body anyway: {entries:?}"
+        );
         assert_eq!(
             entries
                 .iter()
@@ -8038,7 +8195,111 @@ mod tests {
             2,
             "both queued services must still clean up: {entries:?}"
         );
+        // The second cost the flip cancels: a fire whose wait the stop cuts short never
+        // reaches the reporter at all, so the shutdown logs **no** fire for a fire that
+        // never ran — no `fire_started`, no `fire_ok`/`fire_failed`. The front-end's
+        // `fires` counter and `Last run` row are pure folds of exactly those two events,
+        // so this is what "the counter does not move" *is*.
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|e| e.starts_with("fire_")),
+            "a stop-cut wait was still bracketed as a fire: {seen:?}"
+        );
         drop(held);
+    }
+
+    #[test]
+    fn a_control_stop_abandons_a_queued_fires_wait_and_emits_no_fire() {
+        let shared = LaneLog::default();
+        let slot = QueueSlot::new("heavy");
+        let held = slot.hold();
+        let svc = lane_service(
+            "svc",
+            LaneRunner::new("svc", &shared),
+            vec![Tick::Elapsed, Tick::UntilStop],
+            Vec::new(),
+            RecordingRunner::body("cleanup"),
+            Some(Arc::clone(&slot)),
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, signals, run) = spawn_lane_run(vec![svc], reporter);
+
+        wait_for(&events, "queued:svc:heavy");
+        let stop = StopToken::new();
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("svc".into()), &stop),
+            LifecycleOutcome::Completed,
+            "the stop never settled while the fire was parked on the lane"
+        );
+        // It really was the stop and not a freed lane: `held` is a live `QueueGuard` and
+        // its `drop` is the lane's only release, so the lane cannot have come free here.
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|e| e.starts_with("fire_")),
+            "an abandoned wait was billed as a fire: {seen:?}"
+        );
+        assert!(
+            shared.entries().iter().all(|e| !e.ends_with("/fire")),
+            "the fire body ran on a held lane: {:?}",
+            shared.entries()
+        );
+        drop(held);
+    }
+
+    /// [`spawn_run`] with a caller-supplied `reporter`: the lane tests need one that
+    /// records the fire/queue vocabulary, where [`StoppingRecorder`] deliberately records
+    /// only the drain edges. Returns the control sender, the interrupt gate, and the run
+    /// handle — the control sender is what lets a test hold a service **boot-stopped** and
+    /// start it only once a lane-mate is an observed fact inside its own fire, rather than
+    /// racing two autostarting services for the lane.
+    fn spawn_lane_run(
+        services: Vec<SupervisedService>,
+        reporter: Arc<dyn Reporter>,
+    ) -> (
+        ControlSender,
+        Arc<GatedSignals>,
+        thread::JoinHandle<Shutdown>,
+    ) {
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(services)
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, &MockProcessGroups::new(), &|_| {}));
+        (sender, signals, run)
+    }
+
+    /// [`QueueSlot::hold`], retried to a deadline instead of panicking on the first
+    /// refusal.
+    ///
+    /// For the one shape `hold` cannot serve: taking the lane the instant a **fire
+    /// completion event** is observed. The queue wrap sits *outside* the reporter, so a
+    /// fire's lane guard is released after its `fire_ok`/`fire_failed` is emitted — the
+    /// lane is free microseconds later, but `hold` panics on the spot rather than waiting.
+    /// A free lane is taken even under a flipped stop and a held one returns `None` at
+    /// once, so this is a poll, never a wait on the lane itself.
+    fn hold_when_free(slot: &QueueSlot) -> crate::queue::QueueGuard<'_> {
+        let deadline = std::time::Instant::now() + RUN_DEADLINE;
+        loop {
+            let stop = StopToken::new();
+            stop.stop();
+            if let Some(guard) = slot.acquire(&stop) {
+                return guard;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "`{}` never came free",
+                slot.name()
+            );
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     /// A lane-mate pinned **inside its fire** by `gate`, holding `slot` until the test
@@ -8245,10 +8506,12 @@ mod tests {
 
     #[test]
     fn a_cleanup_runs_on_a_held_lane_after_a_faulted_fire() {
-        // The lane is deliberately free at boot, because the fault has to happen
-        // inside a fire that really ran; the hold is taken only once `fire_failed` is
-        // observed, which (the reporter sitting *above* the queue wrap) is after the
-        // fire's lane guard has already dropped.
+        // The lane is deliberately free at boot, because the fault has to happen inside
+        // a fire that really ran; the hold is taken only once `fire_failed` is
+        // observed. That observation *races* the guard drop — the queue wrap sits
+        // **outside** the reporter, so the fire's lane guard is released just after its
+        // `fire_failed` — which is why the hold is `hold_when_free`'s retrying one
+        // rather than `hold`'s panicking single shot.
         let slot = QueueSlot::new("heavy");
         let runner = RecordingRunner::faulting_on("fire");
         let log = runner.log();
@@ -8276,8 +8539,8 @@ mod tests {
             reporter.snapshot()
         );
         // Its only remaining tick is `UntilStop`, so nothing can be contending for the
-        // lane now — `hold()`'s free-lane precondition holds by construction.
-        let held = slot.hold();
+        // lane now — the retry only ever absorbs the faulted fire's own guard drop.
+        let held = hold_when_free(&slot);
         assert_eq!(
             *log.lock().unwrap(),
             vec!["init".to_string(), "fire".to_string()],

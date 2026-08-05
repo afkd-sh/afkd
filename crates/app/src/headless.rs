@@ -1203,6 +1203,15 @@ impl Reporter for HeadlessReporter {
         }
     }
 
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        if let Some(status) = self.status() {
+            status.queued(service, queue);
+        }
+        // The one per-fire verb in the transcript, taken deliberately — see the
+        // `DaemonLog::service` doc for why it earns its place there.
+        self.daemon.service(service, "queued", Some(queue));
+    }
+
     fn fire_started(&self, service: &str) {
         if let Some(status) = self.status() {
             status.fire_started(service);

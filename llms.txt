@@ -637,7 +637,9 @@ Three consequences worth knowing:
   by the lane.
 - The lane is **process-local**: two daemons on one host share nothing.
 
-While a fire waits, its `afkd top` row reads `Busy` with a `queue NAME` breadcrumb.
+While a fire waits, its `afkd top` row reads `▷ Queued <elapsed>` — its own state, not
+`▶ Busy` — with a blank `Next Run`; the run clock starts when the lane is taken, so the
+wait is never billed as run time. `afkd status` prints it as `queued [queue NAME]`.
 
 ### `workflow`
 

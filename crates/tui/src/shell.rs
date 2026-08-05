@@ -911,19 +911,23 @@ fn color_enabled() -> bool {
 }
 
 /// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
-/// unconditionally (`crashed` and `busy` bold; `stopped` dims) so the no-color render
+/// unconditionally (`crashed` and `busy` bold; `stopped` and `queued` dim) so the no-color render
 /// still carries the signal. When `color`, the palette fg is layered on **additively**
 /// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
-/// cyan (the one accent), `crashed` is red, and the two resting states recede in two shades:
-/// `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct side by side.
+/// cyan (the one accent), `queued` is that same cyan but **dim** (the work exists, nothing is
+/// running — so `busy` stays the only thing that shouts, and under `NO_COLOR` the dim alone
+/// carries it, as `stopped`'s does), `crashed` is red, and the two resting states recede in two
+/// shades: `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct
+/// side by side.
 /// All `Color` decisions live here, never on the neutral `Row`.
 fn badge_style(badge: Badge, color: bool) -> Style {
     let base = match badge {
         // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
         // read even with color off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
-        // A voluntarily `stopped` service reads dimmed.
-        Badge::Stopped => Style::default().add_modifier(Modifier::DIM),
+        // A voluntarily `stopped` service reads dimmed — and so does a `queued` one, which
+        // is what keeps its cyan from competing with the `busy` it sits beside.
+        Badge::Stopped | Badge::Queued => Style::default().add_modifier(Modifier::DIM),
         _ => Style::default(),
     };
     if !color {
@@ -933,8 +937,10 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         // The arming/draining states pop in yellow — transitional/caution against the dimmed
         // table (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
         Badge::Starting | Badge::Stopping => base.fg(Color::Yellow),
-        // `busy` is the lone accent — cyan reads "in progress", not a health verdict.
-        Badge::Busy => base.fg(Color::Cyan),
+        // `busy` is the lone accent — cyan reads "in progress", not a health verdict. A
+        // `queued` fire is the same family (it is about to be that work), told apart by the
+        // DIM the baseline above already applied rather than by a second hue.
+        Badge::Busy | Badge::Queued => base.fg(Color::Cyan),
         Badge::Crashed => base.fg(Color::Red),
         // The two resting states recede in two named shades so they read below the
         // active/transitional badges yet stay distinct on vs off. Tuning point: if a theme
@@ -2397,7 +2403,7 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
 /// no fg of its own (the per-cell `badge_style` still patches its own hue over
 /// it):
 ///   - `stopped` → [`Color::DarkGray`] (drained/quiet — a de-emphasis, not an alarm),
-///   - `crashed`/`idle`/`starting`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
+///   - `crashed`/`idle`/`starting`/`queued`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
 ///     so it stays out of the whole-row fg: the red alarm lives in the `state` cell's
 ///     `badge_style` (red+bold `✕ Crashed`) alone, not flooded across the line. The live and
 ///     transitional states stay neutral too — the table is not painted everywhere.
@@ -2414,7 +2420,12 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
         Badge::Stopped => base.fg(Color::DarkGray),
         // `crashed` keeps its alarm in the badge cell, not the whole row; idle and the
         // live/transitional states stay neutral — don't paint everything.
-        Badge::Crashed | Badge::Starting | Badge::Idle | Badge::Busy | Badge::Stopping => base,
+        Badge::Crashed
+        | Badge::Starting
+        | Badge::Idle
+        | Badge::Queued
+        | Badge::Busy
+        | Badge::Stopping => base,
     }
 }
 
@@ -6111,7 +6122,8 @@ mod tests {
         // exact string `badge_cell` paints) with the real formatter at every unit band up to that
         // ceiling and pin the worst case, not a hand-typed string. The three composite-bearing
         // badges are Busy (run age) and the transitional Starting/Stopping (dwell time); the
-        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve. This pins
+        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve (`▷ Queued
+        // 365d 23h` is 17). This pins
         // the *const*; that the rendered column is actually that wide is the narrow shed's job
         // (`the_visible_set_and_the_service_column_always_fit_the_terminal`) — before it, a
         // 60-col terminal laid `State` out at 13 and cut the badge to `▶ Busy 1m 3`.
@@ -6125,7 +6137,7 @@ mod tests {
             86_400,
             365 * 86_400 + 23 * 3600,
         ];
-        for badge in [Badge::Busy, Badge::Starting, Badge::Stopping] {
+        for badge in [Badge::Busy, Badge::Starting, Badge::Queued, Badge::Stopping] {
             for &e in &bounds {
                 let elapsed = format_elapsed(Duration::from_secs(e));
                 let text = badge_state_text(badge, Some(&elapsed));
@@ -6139,6 +6151,7 @@ mod tests {
         for badge in [
             Badge::Starting,
             Badge::Idle,
+            Badge::Queued,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,

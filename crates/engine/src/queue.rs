@@ -5,7 +5,9 @@
 //! A queue's parallelism is always **1**, and it covers a joined service's **fires**:
 //! every fire of `run` holds the lane for its whole extent, so no two services on one
 //! queue ever overlap in the work they do. A fire that comes due while the lane is held
-//! **waits** its turn (FIFO) and runs when the holder finishes.
+//! **waits** its turn (FIFO) and runs when the holder finishes — announcing that wait as
+//! [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting), which the
+//! front-end renders as its own `Queued` state rather than as a fire that has begun.
 //!
 //! A service's `init`/`cleanup` never take the lane, in either direction. The lane
 //! serializes jobs, not the brackets around them: a service parked on its `init` has
@@ -42,6 +44,7 @@ use std::thread::ThreadId;
 use afkd_config::Step;
 
 use crate::context::RunContext;
+use crate::report::ReportHandle;
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
@@ -51,7 +54,7 @@ use crate::sync::{lock, StopToken, STOP_POLL};
 /// Waiters take a ticket on arrival and win only as the **head** of the line, so the
 /// lane is granted in arrival order rather than to whoever the OS happens to wake.
 pub struct QueueSlot {
-    /// The lane's resolved name, carried for the fire breadcrumb only — never a
+    /// The lane's resolved name, carried for the wait's announcement only — never a
     /// lookup key (the registry owns the name → slot mapping).
     name: String,
     state: Mutex<SlotState>,
@@ -90,7 +93,7 @@ impl QueueSlot {
         })
     }
 
-    /// The lane's name — the breadcrumb a queued fire announces.
+    /// The lane's name — the lane a queued fire names on its `queue_waiting` event.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -112,8 +115,8 @@ impl QueueSlot {
     }
 
     /// [`acquire`](Self::acquire), calling `on_wait` **once** if this caller actually has
-    /// to wait — the seam a forge beat narrates its pre-poll block through, so a wait is
-    /// never silent.
+    /// to wait — the seam a forge beat narrates its pre-poll block through and the one
+    /// [`QueuedRunner`] announces a queued fire on, so a wait is never silent.
     ///
     /// The decision to notify is taken inside the acquire's own critical section, off the
     /// state the loop is looping on, so the harmful half of the race cannot happen: a
@@ -305,38 +308,54 @@ impl QueueRegistry {
 /// [`QueueSlot`]; `init`/`cleanup` pass straight through (see
 /// [`run_body`](StepsRunner::run_body)).
 ///
-/// Wired **beneath** the `ReportingRunner` (`ReportingRunner { QueuedRunner {
-/// ServiceRunner } }`), deliberately: `fire_started` is emitted before the wait, so a
-/// waiting service reads `Busy` rather than silently idle, and the wait announces itself
-/// through the report handle already stamped on the context. Two costs come with that
-/// order and are accepted: the engine-measured fire span *includes* the wait, and a fire
-/// whose wait the stop cuts short is still bracketed by `fire_started`/`fire_ok`, so a
-/// shutdown can log one fire that never ran.
+/// Wired **outside** the `ReportingRunner` (`QueuedRunner { ReportingRunner {
+/// ServiceRunner } }`), deliberately: the wait is a state of its own
+/// (`Reporter::queue_waiting`, the front-end's `Queued` badge), and it can only be
+/// announced *before* the fire if it happens above the bracket. Two consequences fall
+/// out of that order, and they are the point of it: the engine-measured fire span
+/// **excludes** the wait, so a fire that queued an hour still reports its body time; and
+/// a fire whose wait the stop cuts short returns [`RunFacts::none`] without ever reaching
+/// the reporter, so a shutdown never logs a fire that did not run.
 ///
-/// Both costs are a **keyless** trigger's now: a claim-bearing (forge) trigger holds the
-/// lane from before its poll, so by the time its fire reaches here the acquire is a
-/// re-entrant no-op that neither waits nor can be cut short. The decorator stays the
-/// unconditional backstop for every trigger kind.
+/// Because the decorator is outermost, **both** of its fire entries are live production
+/// paths: a keyless trigger's bare-signal fire enters at `run_once` here and is funnelled
+/// into `run_once_facts` by the reporter beneath.
+///
+/// A claim-bearing (forge) trigger holds the lane from before its poll, so by the time
+/// its fire reaches here the acquire is a re-entrant no-op that neither waits nor can be
+/// cut short — it announces nothing, and the beat's own pre-poll wait carries its
+/// narration. The decorator stays the unconditional backstop for every trigger kind.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     slot: Arc<QueueSlot>,
+    /// The service's report handle. Carried rather than read off the context: sitting
+    /// *above* the `ReportingRunner` means the context reaching here has not been
+    /// stamped yet, so this is the same handle `build_retained` hands the reporter,
+    /// cloned.
+    report: ReportHandle,
 }
 
 impl QueuedRunner {
-    /// Gate `inner`'s every fire on `slot`.
-    pub fn new(inner: Arc<dyn StepsRunner + Send + Sync>, slot: Arc<QueueSlot>) -> Self {
-        Self { inner, slot }
+    /// Gate `inner`'s every fire on `slot`, announcing a real wait on `report`.
+    pub fn new(
+        inner: Arc<dyn StepsRunner + Send + Sync>,
+        slot: Arc<QueueSlot>,
+        report: ReportHandle,
+    ) -> Self {
+        Self {
+            inner,
+            slot,
+            report,
+        }
     }
 
-    /// Announce the lane on the context's report handle. Emitted on the **fire** path
-    /// before the acquire, whether or not it ends up waiting: a breadcrumb marks
-    /// entering a scope — the same contract `in_worktree`/`in_sandbox` have. A
-    /// lifecycle body is silent because it never takes the lane at all, so there is no
-    /// wait to narrate — and a crumb there would land on a row that is not `Busy`, since
-    /// it runs outside the `fire_started`/`fire_ok` bracket.
-    fn announce(&self, base: &RunContext) {
-        base.report
-            .step_entered(&format!("queue {}", self.slot.name()));
+    /// Take the lane for a fire, announcing the wait **once** if it actually parks: the
+    /// service is `Queued` for as long as this call takes, and the `fire_started` the
+    /// reporter beneath emits on the way in is the announcement's matching close. A free
+    /// lane and a re-entrant (forge) acquire notify nothing — neither waited.
+    fn acquire(&self, base: &RunContext) -> Option<QueueGuard<'_>> {
+        self.slot
+            .acquire_notifying(&base.stop, || self.report.queue_waiting(self.slot.name()))
     }
 }
 
@@ -345,11 +364,10 @@ impl StepsRunner for QueuedRunner {
         // NOT delegated to `self.run_once_facts` the way `ReportingRunner::run_once`
         // does: `run_once` and `run_once_facts` are distinct **inner** entry points, so
         // funnelling would silently re-route an inner runner's bare-signal fire into its
-        // facts entry. (In the wired stack this method is unreachable — the reporter
-        // above funnels every fire through `run_once_facts` — so only its test
-        // exercises it.)
-        self.announce(base);
-        match self.slot.acquire(&base.stop) {
+        // facts entry. (With the decorator outermost this is a live production path — a
+        // keyless trigger's bare-signal fire enters here first, and the reporter beneath
+        // is what funnels it onward.)
+        match self.acquire(base) {
             // The stop cut the wait: nothing ran and nothing failed.
             None => Signal::Proceed,
             Some(_guard) => self.inner.run_once(base),
@@ -357,8 +375,7 @@ impl StepsRunner for QueuedRunner {
     }
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
-        self.announce(base);
-        match self.slot.acquire(&base.stop) {
+        match self.acquire(base) {
             None => RunFacts::none(),
             Some(_guard) => self.inner.run_once_facts(base),
         }
@@ -635,7 +652,11 @@ mod tests {
     fn a_queued_fire_whose_stop_flips_never_runs_the_body() {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
-        let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
+        let runner = QueuedRunner::new(
+            Arc::clone(&inner) as Arc<_>,
+            Arc::clone(&slot),
+            ReportHandle::noop(),
+        );
         let held = slot.hold();
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
@@ -653,11 +674,16 @@ mod tests {
 
     #[test]
     fn a_bare_signal_fire_is_gated_and_stop_aware_too() {
-        // `run_once` is unreachable in the wired stack (the reporter above funnels every
-        // fire through `run_once_facts`), so this is the only thing exercising it.
+        // With the decorator outermost, `run_once` is a live production path: a keyless
+        // trigger's bare-signal fire enters here, and the reporter *beneath* is what
+        // funnels it onward — so both entries have to gate and both have to be stop-aware.
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(ScriptRunner::proceeding());
-        let runner = QueuedRunner::new(Arc::clone(&inner) as Arc<_>, Arc::clone(&slot));
+        let runner = QueuedRunner::new(
+            Arc::clone(&inner) as Arc<_>,
+            Arc::clone(&slot),
+            ReportHandle::noop(),
+        );
         let held = slot.hold();
         let stop = StopToken::new();
         let ctx = base().with_stop(stop.clone());
@@ -682,7 +708,7 @@ mod tests {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
-        let runner = QueuedRunner::new(inner as Arc<_>, Arc::clone(&slot));
+        let runner = QueuedRunner::new(inner as Arc<_>, Arc::clone(&slot), ReportHandle::noop());
         // The holder is a *different* thread, and that is load-bearing: `run_body` on the
         // holder's own thread would re-enter the lane and pass even with the carve-out
         // gone. The holder parks until the assertions are done — but gives up after a
@@ -726,7 +752,7 @@ mod tests {
         let slot = QueueSlot::new("heavy");
         let inner = Arc::new(Recorder::new());
         let runs = Arc::clone(&inner.runs);
-        let runner = QueuedRunner::new(inner as Arc<_>, slot);
+        let runner = QueuedRunner::new(inner as Arc<_>, slot, ReportHandle::noop());
         let ctx = base();
         let body = a_body();
         thread::scope(|scope| {
@@ -740,23 +766,68 @@ mod tests {
     }
 
     #[test]
-    fn a_fire_announces_the_lane_but_a_lifecycle_body_is_silent() {
-        // Same claim as before the lane narrowed, for a new reason: a lifecycle body
-        // never takes the lane, so there is no wait for a crumb to narrate.
+    fn a_waiting_fire_names_its_lane_but_a_lifecycle_body_is_silent() {
+        // The announcement is the **wait**, not the fire: a fire that genuinely parks
+        // names the lane it is parked on, once, before it has run a step — while a
+        // lifecycle body, which never takes the lane at all, has no wait to announce.
+        // The lane name is namespaced, since that is what the resolver stamps on a
+        // cross-namespace reference and what the info view has to render.
         let slot = QueueSlot::new("ops::heavy");
-        let inner = Arc::new(ScriptRunner::proceeding());
-        let runner = QueuedRunner::new(inner as Arc<_>, slot);
+        let inner = Arc::new(Recorder::new());
+        let runs = Arc::clone(&inner.runs);
         let reporter = RecordingReporter::shared();
-        let ctx = base().with_report(ReportHandle::new(
-            Arc::clone(&reporter) as Arc<dyn Reporter>,
-            "svc",
-        ));
-        runner.run_once_facts(&ctx);
-        runner.run_body(&ctx, &a_body());
+        let runner = QueuedRunner::new(
+            inner as Arc<_>,
+            Arc::clone(&slot),
+            ReportHandle::new(Arc::clone(&reporter) as Arc<dyn Reporter>, "svc"),
+        );
+        let ctx = base();
+        // The holder is a *different* thread, and that is load-bearing twice over: a hold
+        // taken here would make the fire's own acquire a silent re-entry, and `run_body`
+        // would re-enter too and pass with the carve-out gone. It gives up after a bounded
+        // grace so a regression fails rather than deadlocking the suite.
+        let release = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            {
+                let slot = Arc::clone(&slot);
+                let release = Arc::clone(&release);
+                scope.spawn(move || {
+                    let _held = slot.hold();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while release.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                });
+            }
+            wait_until(|| lock(&slot.state).held);
+            // Both lifecycle shapes, empty and not, against the held lane: silent.
+            for body in [Vec::new(), a_body()] {
+                runner.run_body(&ctx, &body);
+            }
+            assert!(
+                reporter.snapshot().is_empty(),
+                "a lifecycle body announced a lane it never took: {:?}",
+                reporter.snapshot()
+            );
+            // Now a fire, which does park — and is released only once it is observably in
+            // the line, so the wait it announces is a real one.
+            let fire = scope.spawn(|| runner.run_once_facts(&ctx));
+            wait_until(|| queued(&slot) == 1);
+            // Several `STOP_POLL` slices parked: one announcement per wait, not per wake.
+            thread::sleep(STOP_POLL * 3);
+            release.store(1, Ordering::SeqCst);
+            fire.join().unwrap();
+        });
+        // Every entry reached the inner runner, so each was un-gated or released rather
+        // than skipped — the silence above is the announcement's, not a dead path's.
+        assert_eq!(
+            *lock(&runs),
+            vec!["empty".to_string(), "body".to_string(), "fire".to_string()]
+        );
         assert_eq!(
             reporter.snapshot(),
-            vec!["step:svc:queue ops::heavy".to_string()],
-            "the lane breadcrumb is fire-only"
+            vec!["queued:svc:ops::heavy".to_string()],
+            "a waiting fire names its lane exactly once, and nothing else does"
         );
     }
 

@@ -967,6 +967,7 @@ fn event_repaint(event: &Event) -> Repaint {
         Event::ServiceArmed { .. }
         | Event::ServicePaused { .. }
         | Event::ServiceStopping { .. }
+        | Event::ServiceQueued { .. }
         | Event::FireStarted { .. }
         | Event::FireOk { .. }
         | Event::FireFailed { .. }
@@ -1877,6 +1878,7 @@ fn badge_from_state(state: &str) -> Badge {
         "starting" => Badge::Starting,
         "armed" => Badge::Idle,
         "busy" => Badge::Busy,
+        "queued" => Badge::Queued,
         "stopping" => Badge::Stopping,
         "stopped" => Badge::Stopped,
         "crashed" => Badge::Crashed,
@@ -1893,6 +1895,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServiceArmed { service } => ServiceEvent::Armed { service },
         Event::ServicePaused { service, paused } => ServiceEvent::Paused { service, paused },
         Event::ServiceStopping { service } => ServiceEvent::Draining { service },
+        Event::ServiceQueued { service, queue } => ServiceEvent::Queued { service, queue },
         Event::FireStarted { service } => ServiceEvent::FireStarted { service },
         Event::StepEntered {
             service,
@@ -2174,6 +2177,7 @@ mod tests {
         assert_eq!(badge_from_state("starting"), Badge::Starting);
         assert_eq!(badge_from_state("armed"), Badge::Idle);
         assert_eq!(badge_from_state("busy"), Badge::Busy);
+        assert_eq!(badge_from_state("queued"), Badge::Queued);
         assert_eq!(badge_from_state("stopping"), Badge::Stopping);
         assert_eq!(badge_from_state("stopped"), Badge::Stopped);
         assert_eq!(badge_from_state("crashed"), Badge::Crashed);
@@ -2209,6 +2213,16 @@ mod tests {
             }),
             Some(ServiceEvent::Draining {
                 service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceQueued {
+                service: "a".into(),
+                queue: "ops::heavy".into()
+            }),
+            Some(ServiceEvent::Queued {
+                service: "a".into(),
+                queue: "ops::heavy".into()
             })
         );
         assert_eq!(
@@ -2617,6 +2631,7 @@ mod tests {
         match e {
             ServiceEvent::Armed { .. }
             | ServiceEvent::Paused { .. }
+            | ServiceEvent::Queued { .. }
             | ServiceEvent::FireStarted { .. }
             | ServiceEvent::StepEntered { .. }
             | ServiceEvent::FireOk { .. }
@@ -4060,6 +4075,54 @@ mod tests {
         assert!(
             legacy >= before && legacy <= after,
             "an older daemon's card falls back to the attach instant"
+        );
+    }
+
+    #[test]
+    fn seed_from_snapshot_seeds_a_mid_wait_attach_with_its_true_dwell_and_lane() {
+        // Attaching mid-wait: the card comes up `Queued` with the **true** dwell (from the
+        // wire's `state_ms`, not the attach instant) and names the lane it is parked on —
+        // both off fields already on the snapshot, which is why the wait needed no field of
+        // its own. And it seeds **no** fire clock: `busy_ms` is 0 through a wait, so the
+        // info view's `Total run time` cannot pick the wait up on a reconnect either.
+        let services = vec![ServiceState {
+            name: "reindexer".into(),
+            state: "queued".into(),
+            queue: "ops::heavy".into(),
+            state_ms: Some(120_000),
+            busy_ms: 0,
+            ..uptime_seed_service()
+        }];
+        let before = Instant::now();
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            None,
+            0,
+            None,
+        );
+        let after = Instant::now();
+
+        let card = &model.cards[0];
+        assert_eq!(card.badge, Badge::Queued);
+        assert_eq!(card.queue, "ops::heavy", "the lane rides the snapshot");
+        assert_eq!(
+            card.in_flight_since, None,
+            "a wait seeds no fire clock, so the run time cannot pick it up"
+        );
+        let entered = card
+            .state_entered_at
+            .expect("a seeded card carries the anchor");
+        let ceiling = after
+            .checked_sub(Duration::from_millis(120_000))
+            .expect("a monotonic clock at least 2m past boot");
+        let floor = before
+            .checked_sub(Duration::from_millis(125_000))
+            .expect("a monotonic clock at least 2m past boot");
+        assert!(
+            entered >= floor && entered <= ceiling,
+            "the dwell anchors ~2m back, not at the attach instant"
         );
     }
 

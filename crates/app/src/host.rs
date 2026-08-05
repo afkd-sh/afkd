@@ -1005,7 +1005,10 @@ impl BroadcastReporter {
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
             // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`; `stopping`
-            // (a drain) leaves the marker, since the fire may still be running.
+            // (a drain) leaves the marker, since the fire may still be running. `queued`
+            // touches it deliberately in **neither** direction: the fire has not begun, so
+            // there is nothing to stamp, and the `busy` that follows on acquire is what
+            // starts the clock — which is what keeps the wait out of `busy_ms`.
             match state {
                 "busy" => {
                     inner
@@ -1019,12 +1022,13 @@ impl BroadcastReporter {
                 _ => {}
             }
             // Manage the next-fire deadline in lock-step (ADR-0070 §5 "exactly one timing
-            // cell live"): a fire in flight (`busy`) has no next fire, and a stopped or
-            // crashed service is not armed — clear all three. `armed` leaves it alone: the
-            // drive loop re-reports the fresh deadline via `service_next_fire` on its next
-            // beat, and `stopping` (a drain, the daemon exiting) is a harmless transient.
+            // cell live"): a fire in flight (`busy`) or waiting at a lane's door
+            // (`queued`) has no next fire, and a stopped or crashed service is not armed —
+            // clear all four. `armed` leaves it alone: the drive loop re-reports the fresh
+            // deadline via `service_next_fire` on its next beat, and `stopping` (a drain,
+            // the daemon exiting) is a harmless transient.
             match state {
-                "busy" | "stopped" | "crashed" => {
+                "busy" | "queued" | "stopped" | "crashed" => {
                     inner.next_fire_at.remove(service);
                 }
                 _ => {}
@@ -1120,6 +1124,23 @@ impl Reporter for BroadcastReporter {
             Some("stopping"),
             Event::ServiceStopping {
                 service: service.to_string(),
+            },
+        );
+    }
+
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        self.inner.queue_waiting(service, queue);
+        // A wait is not a fire: the coarse state is its own `queued`, and the `busy` the
+        // acquire's `fire_started` folds next is what starts the fire clock. So the
+        // snapshot's `busy_ms` — and with it the info view's `Total run time` and `afkd
+        // status`'s `run` — stays free of the wait, while the badge's elapsed rides the
+        // `state_ms` `emit` stamps for free on a real change.
+        self.emit(
+            service,
+            Some("queued"),
+            Event::ServiceQueued {
+                service: service.to_string(),
+                queue: queue.to_string(),
             },
         );
     }
@@ -3800,6 +3821,66 @@ mod tests {
             "a crashed service clears the countdown"
         );
         drop(host);
+    }
+
+    #[test]
+    fn a_queue_wait_folds_to_queued_and_starts_no_fire_clock() {
+        // The wire half of the `Queued` state. A wait broadcasts its own additive event
+        // and folds the coarse state to `queued`, which (a) blanks the `Next Run`
+        // countdown — the fire is due, there is nothing left to count down to — and
+        // (b) starts **no** fire clock: `busy_ms` stays 0 through the wait, so the info
+        // view's `Total run time` and `afkd status`'s `run` never bill it. The badge's own
+        // elapsed rides `state_ms`, which `emit` stamps for free on the change. The
+        // acquire's `fire_started` is what flips it `busy` and starts the clock.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        observer.service_next_fire("web", Some(Duration::from_secs(1800)));
+        assert!(snapshot_next_ms(&path, "web").is_some());
+        // Attached *after* the countdown report, so the first frame this client reads is
+        // the wait's own.
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.queue_waiting("web", "ops::heavy");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceQueued {
+                service: "web".into(),
+                queue: "ops::heavy".into(),
+            }),
+            "the wait broadcasts its own event, naming the lane"
+        );
+
+        let waiting = snapshot_service(&path, "web");
+        assert_eq!(waiting.state, "queued");
+        assert_eq!(waiting.next_ms, None, "a fire that is due has no next fire");
+        assert_eq!(waiting.busy_ms, 0, "the wait must not start the fire clock");
+        assert!(
+            waiting.state_ms.is_some(),
+            "the dwell is stamped, so a mid-wait attach reads the true age"
+        );
+
+        // The acquire: the fire clock starts here, not at the wait.
+        observer.fire_started("web");
+        let running = snapshot_service(&path, "web");
+        assert_eq!(running.state, "busy");
+        assert_eq!(running.next_ms, None);
+        drop(host);
+    }
+
+    /// Connect a fresh client, read its attach snapshot, and return the named service's
+    /// whole entry — for a test asserting several of its live fields at once.
+    fn snapshot_service(path: &Path, service: &str) -> ServiceState {
+        let mut client = TestClient::connect(path);
+        client.hello(PROTO_VERSION);
+        let _welcome: Handshake = client.read();
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Snapshot { services, .. }) => services
+                .into_iter()
+                .find(|s| s.name == service)
+                .unwrap_or_else(|| panic!("service {service} in the snapshot")),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
     }
 
     /// Connect a fresh client, read its attach snapshot, and return the named service's

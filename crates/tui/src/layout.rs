@@ -854,14 +854,16 @@ pub(crate) fn service_row(
     // needs no `is_quitting()` remap — the model already carries the truthful drain state.
     let badge = card.badge;
     let next = next_cell(card, now);
-    // The elapsed rides three badges, each off its own clock — computed once here, where the
+    // The elapsed rides four badges, each off its own clock — computed once here, where the
     // card + `now` live: a live `▶ Busy` fire shows the running fire's age (`in_flight_since`),
-    // a transitional `Starting`/`Stopping` shows its dwell time in that state
-    // (`state_entered_at`), and no other badge (nor an idle card) carries one. Same
-    // `format_elapsed` and front-end clock throughout.
+    // a transitional `Starting`/`Stopping` and a lane-blocked `Queued` show their dwell time in
+    // that state (`state_entered_at`), and no other badge (nor an idle card) carries one. That
+    // split is what re-anchors the run clock at acquire: the wait's minutes belong to `Queued`,
+    // and `Busy <elapsed>` keeps meaning "has been running for". Same `format_elapsed` and
+    // front-end clock throughout.
     let elapsed = match badge {
         Badge::Busy => card.in_flight_since,
-        Badge::Starting | Badge::Stopping => card.state_entered_at,
+        Badge::Starting | Badge::Queued | Badge::Stopping => card.state_entered_at,
         _ => None,
     }
     .map(|since| format_elapsed(now.saturating_duration_since(since)));
@@ -4583,6 +4585,95 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_fire_reads_queued_with_a_blank_next_and_re_anchors_on_acquire() {
+        //
+        // While it waits it is `▷ Queued <dwell>`, not `▶ Busy`: its `Next` countdown is
+        // gone (the fire is due, so there is nothing to count down to), its icon stays the
+        // *small* 🔹 (nothing is executing) and the header's busy tally never counts it.
+        // At the instant it acquires, the run clock **re-anchors** — `▶ Busy 0s`, not
+        // `Busy 10m 12s` — so `Busy <elapsed>` keeps meaning "has been running for".
+        let mut m = next_model(Badge::Idle);
+        let t0 = Instant::now();
+        m.cards[0].next_fire_at = Some(t0 + Duration::from_secs(30 * 60));
+        // A namespaced lane, which is what the resolver stamps on a cross-namespace
+        // reference — the shape the info view has to render.
+        m.cards[0].queue = "ops::heavy".to_string();
+
+        m.apply(
+            crate::event::ServiceEvent::Queued {
+                service: "svc".into(),
+                queue: "ops::heavy".into(),
+            },
+            t0,
+        );
+        let card = &m.cards[0];
+        assert_eq!(card.badge, Badge::Queued);
+        assert_eq!(
+            card.state_entered_at,
+            Some(t0),
+            "the dwell anchors at the wait"
+        );
+        assert_eq!(
+            card.next_fire_at, None,
+            "a fire that is due has no next fire"
+        );
+        assert_eq!(
+            card.in_flight_since, None,
+            "nothing is in flight: the wait is not a run"
+        );
+        assert_eq!(card.queue, "ops::heavy", "the lane the engine named");
+        assert!(!card.is_executing(), "a parked fire is not executing");
+        assert_eq!(m.in_flight_count(), 0, "the header must not count it busy");
+
+        let waited = t0 + Duration::from_secs(10 * 60 + 12);
+        let row = view(&m, waited).rows[0].clone();
+        assert_eq!(elapsed_of(&row), Some("10m 12s".to_string()));
+        assert!(
+            matches!(
+                row.kind,
+                RowKind::Service {
+                    badge: Badge::Queued,
+                    ..
+                }
+            ),
+            "the row renders the `Queued` badge: {:?}",
+            row.kind
+        );
+        assert_eq!(row.next, "", "a queued row's Next is blank");
+        assert!(
+            row.service.contains(DEFAULT_ICON) && !row.service.contains(EXEC_ICON),
+            "a queued row keeps the small parked diamond: {:?}",
+            row.service
+        );
+
+        // The lane frees and the fire begins, at that same instant.
+        m.apply(
+            crate::event::ServiceEvent::FireStarted {
+                service: "svc".into(),
+            },
+            waited,
+        );
+        let row = view(&m, waited).rows[0].clone();
+        assert!(
+            matches!(
+                row.kind,
+                RowKind::Service {
+                    badge: Badge::Busy,
+                    ..
+                }
+            ),
+            "the acquire moves the card to Busy: {:?}",
+            row.kind
+        );
+        assert_eq!(
+            elapsed_of(&row),
+            Some("0s".to_string()),
+            "the run clock re-anchors at acquire — it must not continue through the wait",
+        );
+        assert_eq!(m.in_flight_count(), 1, "now it really is busy");
+    }
+
+    #[test]
     fn stopped_and_crashed_services_render_a_blank_next() {
         // Stopped/crashed carry no next-fire deadline (the model clears it off-Idle), so
         // their `Next` is blank — never a `—`.
@@ -5151,6 +5242,7 @@ mod tests {
     fn badges_render_the_state_vocabulary() {
         assert_eq!(Badge::Starting.label(), "Starting");
         assert_eq!(Badge::Idle.label(), "Idle");
+        assert_eq!(Badge::Queued.label(), "Queued");
         assert_eq!(Badge::Busy.label(), "Busy");
         assert_eq!(Badge::Stopping.label(), "Stopping");
         assert_eq!(Badge::Stopped.label(), "Stopped");
@@ -5159,12 +5251,13 @@ mod tests {
         for b in [
             Badge::Starting,
             Badge::Idle,
+            Badge::Queued,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,
             Badge::Crashed,
         ] {
-            assert!(['●', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
+            assert!(['●', '▷', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
         }
     }
 
@@ -5173,7 +5266,7 @@ mod tests {
         // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN — it ties each
         // state-cell glyph to a known codepoint so a careless swap is caught. This set is
         // the deliberate authored vocabulary and is NOT uniformly East Asian Width Narrow:
-        // `▶`(U+25B6), `■`(U+25A0), `□`(U+25A1) and the pre-existing `●`(U+25CF) are
+        // `▶`(U+25B6), `▷`(U+25B7), `■`(U+25A0), `□`(U+25A1) and the pre-existing `●`(U+25CF) are
         // EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
         // double-width. The single-width guarantee is therefore best-effort (holds on
         // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
@@ -5185,9 +5278,11 @@ mod tests {
         let pinned = [
             (Badge::Idle, '●', 0x25CF), // BLACK CIRCLE (EAW=Ambiguous; best-effort, see above)
             (Badge::Busy, '▶', 0x25B6), // BLACK RIGHT-POINTING TRIANGLE (EAW=Ambiguous)
-            (Badge::Crashed, '✕', 0x2715), // MULTIPLICATION X (EAW=N)
+            // WHITE RIGHT-POINTING TRIANGLE (EAW=Ambiguous) — `Busy`'s hollow twin.
+            (Badge::Queued, '▷', 0x25B7),
+            (Badge::Crashed, '✕', 0x2715),  // MULTIPLICATION X (EAW=N)
             (Badge::Stopping, '■', 0x25A0), // BLACK SQUARE (EAW=Ambiguous)
-            (Badge::Stopped, '□', 0x25A1), // WHITE SQUARE (EAW=Ambiguous)
+            (Badge::Stopped, '□', 0x25A1),  // WHITE SQUARE (EAW=Ambiguous)
             (Badge::Starting, '◌', 0x25CC), // DOTTED CIRCLE (EAW=N)
         ];
         for (badge, glyph, codepoint) in pinned {
@@ -5857,6 +5952,29 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
+    }
+
+    #[test]
+    fn contextual_footer_on_a_queued_card_offers_stop_alone() {
+        // The keys the operator is actually shown for a
+        // lane-blocked card. `x stop` is live (it is what abandons the wait), while `s` is
+        // omitted — the service is not terminal — and so is `t`, even though `Queued`
+        // displaced the fireable `Idle`: a fire is already pending on it.
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Queued {
+                service: "deploy_stage".into(),
+                queue: "ops::heavy".into(),
+            },
+            m.started,
+        );
+        let ft = view(&m, m.started).footer_text();
+        assert!(ft.contains("x stop"), "got {ft:?}");
+        for absent in ["s start", "t trigger", "(s)", "(x)", "(t)"] {
+            assert!(!ft.contains(absent), "{absent:?} on a queued card: {ft:?}");
+        }
+        // `r restart` is still offered: a queued card is not mid-transition.
+        assert!(ft.contains("r restart"), "got {ft:?}");
     }
 
     #[test]

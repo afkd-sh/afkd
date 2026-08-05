@@ -1518,7 +1518,7 @@ mod tests {
     //
     // A forge beat claims a unit REMOTELY before it reaches the runner, so the lane has
     // to cover the whole beat, not just the fire. These drive the real
-    // `ReportingRunner { QueuedRunner { … } }` stack wherever the claim is about the two
+    // `QueuedRunner { ReportingRunner { … } }` stack wherever the claim is about the two
     // layers meeting, rather than a hand-rolled one.
 
     /// A fresh shared poll witness for two contending scripts.
@@ -1555,20 +1555,26 @@ mod tests {
     }
 
     /// The real wired fire stack a supervised queued service runs through:
-    /// `ReportingRunner { QueuedRunner { inner } }`, in `build_retained`'s exact order.
-    /// The reporter is the one authoritative fire span — it brackets *above* the lane
-    /// decorator, which is the whole reason a pre-poll wait must not sit inside it.
+    /// `QueuedRunner { ReportingRunner { inner } }`, in `build_retained`'s exact order.
+    /// The reporter is the one authoritative fire span and it is the **innermost** layer,
+    /// so the lane decorator's wait sits outside the bracket entirely — which is why a
+    /// pre-poll wait, taken a level above both, cannot land inside it either.
     fn production_stack(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         slot: &Arc<QueueSlot>,
-    ) -> ReportingRunner {
-        ReportingRunner::new(
-            Arc::new(QueuedRunner::new(inner, Arc::clone(slot))),
-            RecordingReporter::shared().handle("svc"),
-            RecordingSink::shared() as Arc<dyn LogSink>,
-            ControlHandle::noop(),
-            "svc".to_string(),
-            TraceHandle::noop(),
+    ) -> QueuedRunner {
+        let report = RecordingReporter::shared().handle("svc");
+        QueuedRunner::new(
+            Arc::new(ReportingRunner::new(
+                inner,
+                report.clone(),
+                RecordingSink::shared() as Arc<dyn LogSink>,
+                ControlHandle::noop(),
+                "svc".to_string(),
+                TraceHandle::noop(),
+            )),
+            Arc::clone(slot),
+            report,
         )
     }
 

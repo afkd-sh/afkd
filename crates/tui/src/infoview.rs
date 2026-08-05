@@ -358,7 +358,7 @@ fn sandbox_label(confined: bool) -> &'static str {
     }
 }
 
-/// The `State` row phrase for `card`'s current badge (ADR-0034 §4), one of three
+/// The `State` row phrase for `card`'s current badge (ADR-0034 §4), one of four
 /// families keyed off the badge:
 /// - **active/transitional** (`Starting`/`Idle`/`Stopping`) →
 ///   `<Word> for <elapsed>`;
@@ -367,18 +367,22 @@ fn sandbox_label(confined: bool) -> &'static str {
 ///   wall-clock moment the service settled, at minute precision.
 ///
 /// `<elapsed>` is always the time in the current state (`now − state_entered_at`),
-/// falling back to the model launch instant if the anchor is somehow unset.
+/// falling back to the model launch instant if the anchor is somehow unset — the same
+/// anchor the list's `State` cell reads for this badge, so the two surfaces cannot drift.
 fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     let entered = card.state_entered_at.unwrap_or(model.started);
     let elapsed = format_elapsed(now.saturating_duration_since(entered));
     let word = card.badge.label();
     match card.badge {
         Badge::Busy => format!("{word} {elapsed} (running)"),
+        Badge::Queued if !card.queue.is_empty() => {
+            format!("{word} for {elapsed} (waiting on {})", card.queue)
+        }
         Badge::Stopped | Badge::Crashed => {
             let at = format_hm(time_of_day_secs(model, entered));
             format!("{word} since {at} ({elapsed} ago)")
         }
-        Badge::Starting | Badge::Idle | Badge::Stopping => {
+        Badge::Starting | Badge::Idle | Badge::Queued | Badge::Stopping => {
             format!("{word} for {elapsed}")
         }
     }
@@ -1130,6 +1134,7 @@ mod tests {
             (Badge::Stopping, "Stopping for 1h 53m"),
             (Badge::Starting, "Starting for 1h 53m"),
             (Badge::Idle, "Idle for 1h 53m"),
+            (Badge::Queued, "Queued for 1h 53m"),
             (Badge::Busy, "Busy 1h 53m (running)"),
             (Badge::Stopped, "Stopped since 22:27 (1h 53m ago)"),
             (Badge::Crashed, "Crashed since 22:27 (1h 53m ago)"),
@@ -1180,6 +1185,50 @@ mod tests {
             badge_elapsed, "1h 53m",
             "…and that shared value is the real pre-attach dwell"
         );
+    }
+
+    #[test]
+    fn a_queued_cards_badge_elapsed_and_state_row_read_one_dwell() {
+        // The same parity claim for the lane wait, over one fixture driven through the
+        // **real** fold: the list's `▷ Queued <elapsed>` cell and this view's `State`
+        // phrase must read the one `state_entered_at`, so the two cannot disagree about
+        // how long a service has been blocked. The fixture is deliberately in the hour
+        // band (so the two-unit formatter is exercised, not a bare `12s`) with a
+        // namespaced lane, which is what the resolver stamps and what the phrase renders.
+        let mut m = five();
+        let t = m.started;
+        m.cards
+            .iter_mut()
+            .find(|c| c.name == "deploy_stage")
+            .unwrap()
+            .queue = "ops::heavy".to_string();
+        m.apply(
+            ServiceEvent::Queued {
+                service: "deploy_stage".into(),
+                queue: "ops::heavy".into(),
+            },
+            t,
+        );
+        let now = t + Duration::from_secs(4_412); // 1h 13m
+
+        let list = crate::layout::list_view(&m, now, stock());
+        let badge_elapsed = list
+            .rows
+            .iter()
+            .find(|r| r.name == "deploy_stage")
+            .and_then(|r| match &r.kind {
+                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
+                _ => None,
+            })
+            .expect("a Queued row carries a badge elapsed");
+        open_info(&mut m);
+        let state = row_value(&info_view_stock(&m, now).unwrap(), "State");
+        assert_eq!(
+            state,
+            format!("Queued for {badge_elapsed} (waiting on ops::heavy)"),
+            "both surfaces fold the one anchor through the one formatter"
+        );
+        assert_eq!(badge_elapsed, "1h 13m", "…and it is the real dwell");
     }
 
     #[test]

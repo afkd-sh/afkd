@@ -913,8 +913,8 @@ fn afkd_status_reports_liveness_and_per_service_state() {
 
 /// The queue end-to-end (`queue NAME`), through the real daemon and the real `afkd
 /// status` surface: two services sharing one declared lane never overlap, and the one
-/// waiting for it reads **busy** with a `[queue heavy]` breadcrumb rather than sitting
-/// silently idle.
+/// waiting for it reads **queued** with a `[queue ops::heavy]` breadcrumb rather than
+/// wearing `busy` while it burns nothing.
 ///
 /// The lane is proven by the *bodies*, not by a log line: `holder`'s fire writes
 /// `holder.begin`, sleeps a second, then writes `holder.end`, while `waiter`'s fire
@@ -924,7 +924,7 @@ fn afkd_status_reports_liveness_and_per_service_state() {
 /// reached bare from inside `ops` and qualified from outside, which must be one lane at
 /// run time and not two.
 #[test]
-fn two_services_on_one_queue_take_turns_and_the_waiter_reads_busy() {
+fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     let config = r#"
         queue ops::heavy
 
@@ -959,9 +959,9 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_busy() {
     );
 
     // While the holder is inside its second-long body, the waiter's fire is parked on the
-    // lane — and `afkd status` shows that wait: `busy`, with the lane as its breadcrumb.
-    // Polled rather than slept on: the window is the holder's body, which is always open
-    // again within a fire or two.
+    // lane — and `afkd status` shows that wait as its own state: `queued`, with the lane as
+    // its breadcrumb. Not `busy`: nothing of that fire has run. Polled rather than slept
+    // on: the window is the holder's body, which is always open again within a fire or two.
     let mut saw_wait = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
@@ -974,7 +974,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_busy() {
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         if stdout
             .lines()
-            .any(|l| l.contains("busy") && l.contains("[queue ops::heavy]"))
+            .any(|l| l.contains("queued") && l.contains("[queue ops::heavy]"))
         {
             saw_wait = stdout;
             break;
@@ -983,7 +983,24 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_busy() {
     }
     assert!(
         !saw_wait.is_empty(),
-        "no service ever read `busy` with a `[queue ops::heavy]` breadcrumb"
+        "no service ever read `queued` with a `[queue ops::heavy]` breadcrumb"
+    );
+    // …and the wait is not billed as run time. The waiter's own body is a `touch` and a
+    // test — milliseconds — while every wait it serves is the holder's second-long body,
+    // so its cumulative `run` figure stays in `human_duration`'s sub-second `Nms` form. A
+    // fire bracketed *around* the wait would have added a whole second per contended fire,
+    // which is a hundredfold margin, not a tight one.
+    let waiting = saw_wait
+        .lines()
+        .find(|l| l.contains("queued"))
+        .expect("the queued line was just matched");
+    let run = waiting
+        .split("  run ")
+        .nth(1)
+        .and_then(|tail| tail.split_whitespace().next());
+    assert!(
+        run.is_none_or(|figure| figure.ends_with("ms")),
+        "the wait was billed as run time: {waiting:?}"
     );
 
     signal_child(&child, libc::SIGINT);

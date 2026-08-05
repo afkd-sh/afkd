@@ -224,6 +224,18 @@ impl StatusHandle {
         self.update(|m| m.service_mut(service).state = "idle".to_string());
     }
 
+    /// A fire is parked at a `queue` lane's door: its own state, with the lane as the
+    /// breadcrumb. Neither `busy_ms` nor `fire_started_ms` is touched — the fire has not
+    /// begun, so the `run` figure must not grow while it waits; the `fire_started` that
+    /// follows on acquire clears both this state and this breadcrumb.
+    pub(crate) fn queued(&self, service: &str, queue: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            s.state = "queued".to_string();
+            s.breadcrumb = Some(format!("queue {queue}"));
+        });
+    }
+
     /// A fire began: mark the service busy and clear any stale step breadcrumb.
     pub(crate) fn fire_started(&self, service: &str) {
         self.update(|m| {
@@ -461,9 +473,9 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     if cost > 0.0 {
         line.push_str(&format!("  ${cost:.2}"));
     }
-    // A busy service shows what step it is on; an idle one shows how long since its
-    // last fire.
-    if state == "busy" {
+    // A busy service shows what step it is on and a queued one the lane it is parked at;
+    // an idle one shows how long since its last fire.
+    if matches!(state, "busy" | "queued") {
         if let Some(crumb) = s["breadcrumb"].as_str() {
             line.push_str(&format!("  [{crumb}]"));
         }
@@ -622,6 +634,63 @@ mod tests {
             read_service(&path, "z").expect("z lazily created")["state"],
             "idle"
         );
+    }
+
+    #[test]
+    fn a_queued_wait_reads_queued_and_bills_no_run_time() {
+        // A service parked at a
+        // lane's door reads `queued` with the lane as its trailing breadcrumb, and its
+        // `run` figure does **not** grow while it waits — neither the completed `busy_ms`
+        // nor the live `fire_started_ms` tail, which is the whole point of the wait
+        // sitting outside the fire bracket. The acquire then flips it to `busy` with the
+        // breadcrumb cleared, and the completing fire bills the body alone.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["reindexer".to_string()],
+        );
+        handle.armed("reindexer");
+        handle.queued("reindexer", "ops::heavy");
+
+        let waiting = read_service(&path, "reindexer").expect("reindexer present");
+        assert_eq!(waiting["state"], "queued");
+        assert_eq!(waiting["breadcrumb"], "queue ops::heavy");
+        assert_eq!(waiting["busy_ms"], 0, "a wait bills no run time");
+        assert!(
+            waiting["fire_started_ms"].is_null(),
+            "a wait must not start the fire clock: {waiting:?}"
+        );
+        // The renderer shows it: `queued`, with the lane in the trailing breadcrumb slot a
+        // `busy` service uses for its step — and no `run` figure at all. Observed with the
+        // daemon **running** (`Some(pid)`), which is when a live tail would be added.
+        let snapshot = std::fs::read_to_string(&path).unwrap();
+        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("reindexer"))
+            .expect("the service line");
+        assert!(line.contains("queued"), "{line:?}");
+        assert!(line.contains("[queue ops::heavy]"), "{line:?}");
+        assert!(
+            !line.contains("run "),
+            "ten minutes of waiting billed as run time: {line:?}"
+        );
+
+        // The acquire: `busy`, breadcrumb cleared, and the fire clock starts here.
+        handle.fire_started("reindexer");
+        let running = read_service(&path, "reindexer").expect("present");
+        assert_eq!(running["state"], "busy");
+        assert!(running["breadcrumb"].is_null(), "{running:?}");
+        assert!(running["fire_started_ms"].as_u64().unwrap() > 0);
+
+        // …and the completed fire bills its body alone.
+        handle.fire_ok("reindexer", 1_200);
+        let done = read_service(&path, "reindexer").expect("present");
+        assert_eq!(done["state"], "idle");
+        assert_eq!(done["busy_ms"], 1_200, "only the body is billed");
     }
 
     #[test]

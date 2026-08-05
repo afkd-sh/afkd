@@ -1441,6 +1441,120 @@ fn top_default_icon_grows_the_diamond_while_a_fire_executes() {
     );
 }
 
+/// A queue-blocked fire's `▷ Queued` state on a real screen: two services on one `queue heavy`
+/// lane, one pinned inside a slow run, the other force-fired behind it.
+///
+/// The blocked row must read `▷ Queued <elapsed>` with the **small** 🔹 (nothing of its fire is
+/// executing) and a **blank** `Next Run` — asserted as a *change* from the `59m` countdown it
+/// carried a moment earlier, so the blank is the wait's doing and not a cell that was empty all
+/// along — while the lane-holder reads `🔷 … ▶ Busy`. The dwell is then watched past `Queued 3s`,
+/// so the wait is a measured stretch rather than a sub-second artefact.
+///
+/// The payoff is the acquire: the instant the lane frees, the row must read `▶ Busy` with an
+/// elapsed in the low seconds. A run clock that continued through the wait — the bug this state
+/// exists to kill — would read the whole six-second block instead, so the accepted band
+/// (`0s`/`1s`/`2s`) is wide enough to absorb the badge's ~1 s render lag and still fail a
+/// regression by a factor of three.
+#[test]
+fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
+    let dir = dir_with_config(
+        r#"
+        queue heavy
+
+        service holder {
+          queue heavy
+          trigger interval { every 1h }
+          run { run_cmd "sleep 6" }
+        }
+
+        service waiter {
+          queue heavy
+          trigger interval { every 1h }
+          run { run_cmd "sleep 4" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // Both are armed and parked with an hour to go, so `waiter` carries a live countdown — the
+    // cell whose disappearance under the wait is asserted below. Read out of its own grid
+    // column, so the neighbouring `Last Activity` age can never stand in for it.
+    assert!(
+        tui.wait_until(BUDGET, |_| tui
+            .column_cell("Next Run", "waiter")
+            .is_some_and(|c| c.starts_with("59m"))),
+        "the waiter row never rendered its armed countdown; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Force-fire `holder` (the boot cursor is on the first row): it takes the lane and holds it
+    // for six seconds.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("holder")
+            && l.contains("🔷")
+            && l.contains("▶ Busy"))),
+        "the holder row never went 🔷 ▶ Busy; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …then force-fire `waiter` behind it. Its fire is due but cannot start: `▷ Queued`, the
+    // small 🔹 (nothing is executing), and the countdown it had a moment ago is gone.
+    tui.send(b"j");
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("waiter")
+            && l.contains("🔹")
+            && l.contains("▷ Queued"))
+            && tui.column_cell("Next Run", "waiter").as_deref() == Some("")),
+        "the waiter row never rendered `▷ Queued` with a small 🔹 and a blanked countdown; \
+         last screen:\n{}",
+        tui.screen()
+    );
+    // Not a sub-second flicker: the dwell really climbs while the lane is held, and it is the
+    // *wait's* clock — the holder is still inside its own run.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("▷ Queued 3s"))
+            && s.lines()
+                .any(|l| l.contains("holder") && l.contains("▶ Busy"))),
+        "the waiter row never dwelled a measurable `▷ Queued 3s` behind the holder; last \
+         screen:\n{}",
+        tui.screen()
+    );
+
+    // The holder finishes and `waiter` takes the lane: the run clock re-anchors at the acquire.
+    // A clock continued through the wait would read `Busy 6s`+ in this same frame.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("waiter")
+            && ["▶ Busy 0s", "▶ Busy 1s", "▶ Busy 2s"]
+                .iter()
+                .any(|b| l.contains(b)))),
+        "the waiter row never re-anchored to a freshly-started `▶ Busy`; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The list `Last Activity` column's last-**run**-output age end-to-end (ADR-0030 as amended): the age since a service last emitted output *from a run*, live over the
 /// wire — **blank** before it has ever run, **refreshing** on a fire's output, and **ticking**
 /// between emissions. A `none`-trigger `svc` (never self-fires, so its `Next` cell is blank and

@@ -160,6 +160,21 @@ pub trait Reporter: Send + Sync {
     fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
         let _ = (service, remaining);
     }
+
+    /// Blocked at a queue's door: this service's fire is in the line for `queue` and has
+    /// not run one step yet. Emitted **only when the acquire actually waits** — a free
+    /// lane and a re-entrant acquire announce nothing, so an uncontended fire is
+    /// byte-identical to an unqueued one. The fire's
+    /// [`fire_started`](Reporter::fire_started) is the matching close (the wait ends
+    /// exactly one way: the lane is taken and the fire begins), so there is no separate
+    /// "acquired" edge; a wait the stop cuts short is closed instead by the drain's own
+    /// [`service_stopping`](Reporter::service_stopping), which lands microseconds later.
+    /// Fires only — a service's `init`/`cleanup` never take the lane at all. Defaulted to
+    /// a no-op so every existing `Reporter` (and test-double) keeps compiling untouched —
+    /// only the observing front-end reporters override it.
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        let _ = (service, queue);
+    }
 }
 
 /// The default no-op observer: every method is empty, so attaching it costs
@@ -189,6 +204,7 @@ impl Reporter for NoopReporter {
     fn reload_requested(&self, _service: &str) {}
     fn draining(&self) {}
     fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
+    fn queue_waiting(&self, _service: &str, _queue: &str) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared
@@ -250,6 +266,11 @@ impl ReportHandle {
     /// Forward [`Reporter::service_stopping`] for the bound service.
     pub fn service_stopping(&self) {
         self.reporter.service_stopping(&self.service);
+    }
+
+    /// Forward [`Reporter::queue_waiting`] for the bound service.
+    pub fn queue_waiting(&self, queue: &str) {
+        self.reporter.queue_waiting(&self.service, queue);
     }
 
     /// Forward [`Reporter::fire_started`] for the bound service.
@@ -401,6 +422,12 @@ mod tests {
                 remaining.map(|d| d.as_millis())
             ));
         }
+        fn queue_waiting(&self, service: &str, queue: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("queued:{service}:{queue}"));
+        }
     }
 
     #[test]
@@ -418,6 +445,7 @@ mod tests {
         handle.service_abandoned("force-stopped; thread abandoned");
         handle.next_fire(Some(Duration::from_millis(1800)));
         handle.next_fire(None);
+        handle.queue_waiting("ops::heavy");
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![
@@ -435,6 +463,8 @@ mod tests {
                 // The next-fire countdown forwards through the handle, `Some` and `None`.
                 "next_fire:svc:Some(1800)",
                 "next_fire:svc:None",
+                // The lane forwards verbatim, with the bound service stamped onto it.
+                "queued:svc:ops::heavy",
             ],
         );
     }
@@ -462,6 +492,7 @@ mod tests {
         reporter.draining();
         reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_fire("svc", None);
+        reporter.queue_waiting("svc", "ops::heavy");
     }
 
     /// Silence by omission: a `Reporter` that overrides **nothing** optional still
@@ -507,6 +538,7 @@ mod tests {
         reporter.draining();
         reporter.service_next_fire("lunchbox::develop", Some(Duration::from_secs(16_260)));
         reporter.service_next_fire("lunchbox::develop", None);
+        reporter.queue_waiting("lunchbox::develop", "lunchbox::heavy");
         assert!(
             unaware.0.lock().unwrap().is_empty(),
             "a defaulted arm is inert: it reaches nothing the reporter did override",

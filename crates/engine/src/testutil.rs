@@ -1713,6 +1713,12 @@ impl Reporter for RecordingReporter {
             self.push(format!("stopping:{service}"));
         }
     }
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        // Recorded unconditionally, unlike `stopping`/`agent_finished`: it fires only
+        // when a fire genuinely parks on a **contended** lane, so it cannot splice into
+        // an exact-match vector no lane test owns.
+        self.push(format!("queued:{service}:{queue}"));
+    }
     fn fire_started(&self, service: &str) {
         self.push(format!("fire_started:{service}"));
     }
