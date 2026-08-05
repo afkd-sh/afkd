@@ -2853,6 +2853,7 @@ mod surface {
             trigger: trig,
             autostart,
             persist_runs,
+            stop_on_error,
             env,
             sandbox,
             queue,
@@ -2876,6 +2877,15 @@ mod surface {
             by(root, &[ops::WORK_DIR]),
             by(autostart, &[ops::AUTOSTART]),
             by(persist_runs, &[ops::PERSIST_RUNS]),
+            excused(
+                stop_on_error,
+                "the identical shape one field up: a service-level `bool` already driven end \
+                 to end by `ops::AUTOSTART` / `ops::PERSIST_RUNS`, which cover the \
+                 kept-not-zeroed bool axis this field shares. A `StopOnError` op would re-run \
+                 that same stripped-config compare under a different field name, at the cost \
+                 of a property-generator widening — a card of its own, like the `queue` row \
+                 below",
+            ),
             by(sandbox, &[ops::SANDBOX_KEY]),
             excused(
                 queue,

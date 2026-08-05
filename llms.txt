@@ -487,6 +487,7 @@ service noop {
 | `env`        | `{ <bindings> }`    | no       | empty                         |
 | `autostart`  | boolean             | no       | `true`                        |
 | `persist_runs` | boolean           | no       | `true`                        |
+| `stop_on_error`| boolean           | no       | `false`                       |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `queue`      | a `queue` name      | no       | no lane (runs whenever)       |
 | `instances`  | integer `1`–`10`    | no       | `1`                           |
@@ -501,6 +502,13 @@ is a load error, because a relative path has no well-defined anchor.
 
 `autostart false` boots the service `Stopped`: it exists, its trigger is un-armed,
 and it waits for the `s` key.
+
+`stop_on_error true` stops the service on the **first** faulted `run` fire: the
+faulting fire finishes, `cleanup` runs, and the service parks in the same `Stopped`
+an `afkd_stop self` gives — re-armable with `s`. It covers the `run` body only; an
+`init` fault keeps crashing the service and a `cleanup` fault stays logged-and-ignored.
+The default `false` is today's behaviour, where a fault is reported and the next fire
+comes anyway.
 
 `persist_runs false` moves the service's scratch **off the runs tree entirely**: each
 run is minted under the OS temp dir instead, at `$TMPDIR/afkd/runs/<service>/<stamp>/`

@@ -1883,6 +1883,10 @@ fn build_service(
         // boot (`arm_all`); the reload recipe carries it too but it is not consulted on
         // reload.
         autostart: service.autostart,
+        // The per-service run-fault policy: carried onto the recipe so the retained
+        // `ReportingRunner` stops the service on its first faulted fire. Unlike
+        // `autostart` it outlives boot — a re-armed service still carries it.
+        stop_on_error: service.stop_on_error,
         trigger: built.trigger,
         runner: Arc::new(runner),
         clock: Arc::new(SystemClock::new()),

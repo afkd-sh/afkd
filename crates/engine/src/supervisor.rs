@@ -61,6 +61,13 @@ pub struct SupervisedService {
     /// deliberately **not** carried onto [`RetainedSpec`] — a control `Start` always
     /// arms regardless (ADR-0026), so the spec needs no memory of it.
     pub autostart: bool,
+    /// Whether the **first** faulted fire of the drive body stops the service. `false`
+    /// (today's behaviour) reports the fault and fires on; `true` enqueues a
+    /// [`ServiceControl::Stop`] for this service the moment a fire faults, parking it
+    /// `Stopped` by the same route `afkd_stop self` takes. Unlike [`Self::autostart`]
+    /// it is **not** boot-only: it rides the retained [`ReportingRunner`], so a
+    /// fault-stopped service that is re-armed still carries the policy.
+    pub stop_on_error: bool,
     /// The trigger owning when this service fires. Held behind an `Arc` so the
     /// supervisor can **retain** it and re-arm the service on a fresh thread after
     /// a control `Stop`/`Start` (ADR-0026): a re-arm reuses the same recipe rather
@@ -181,6 +188,14 @@ pub struct ReportingRunner {
     /// observes nothing; the run wiring installs a per-service handle over a
     /// `JsonlTraceSink`.
     trace: TraceHandle,
+    /// The service's `stop_on_error` policy: when set, the first faulted fire enqueues
+    /// a [`ServiceControl::Stop`] for [`Self::service`] through [`Self::control`]. The
+    /// flag rides *this* wrapper rather than the drive loops because every fire of every
+    /// trigger kind — interval/watch/webhook via [`StepsRunner::run_once`], a provider
+    /// fan-out via [`StepsRunner::run_once_facts`] — funnels through the one fire
+    /// bracket below. `init`/`cleanup` go through [`StepsRunner::run_body`], which has
+    /// no fault arm, so the policy is `run`-only by construction.
+    stop_on_error: bool,
 }
 
 impl ReportingRunner {
@@ -195,6 +210,7 @@ impl ReportingRunner {
         control: ControlHandle,
         service: String,
         trace: TraceHandle,
+        stop_on_error: bool,
     ) -> Self {
         Self {
             inner,
@@ -203,6 +219,7 @@ impl ReportingRunner {
             control,
             service,
             trace,
+            stop_on_error,
         }
     }
 
@@ -243,7 +260,24 @@ impl StepsRunner for ReportingRunner {
         let facts = self.inner.run_once_facts(&base);
         let elapsed = started.elapsed();
         match &facts.outcome {
-            Signal::Fault(reason) => self.handle.fire_failed(reason, elapsed),
+            Signal::Fault(reason) => {
+                self.handle.fire_failed(reason, elapsed);
+                if self.stop_on_error {
+                    // The same route `afkd_stop self` takes (ADR-0052 §6): enqueue,
+                    // never re-enter. The supervisor flips this service's `StopToken`,
+                    // the drive loop observes it at its next boundary, and `cleanup`
+                    // runs on the way out — the in-flight fire is never cut short. A
+                    // `Stop` for an already-stopping service is a dispatch no-op, so a
+                    // fan-out that faults twice before the loop drains does no harm.
+                    fault_line(
+                        self.sink.as_ref(),
+                        &self.service,
+                        &format!("stopped after a faulted fire: {reason}"),
+                    );
+                    self.control
+                        .send(ServiceControl::Stop(self.service.clone()));
+                }
+            }
             Signal::Proceed | Signal::Break => self.handle.fire_ok(elapsed),
         }
         // Stamp the one authoritative fire span onto the inner runner's
@@ -682,6 +716,7 @@ fn build_retained(
         // The boot-only arming decision is read in `arm_all` before this build; the
         // retained spec deliberately does not carry it (a `Start` always arms).
         autostart: _,
+        stop_on_error,
         trigger,
         runner,
         clock,
@@ -707,6 +742,7 @@ fn build_retained(
         ControlHandle::new(control.clone()),
         name.clone(),
         trace,
+        stop_on_error,
     ));
     // The lane, when the service named one: gate every **fire** on it (`init`/`cleanup`
     // pass through untouched), **outside** the reporter wrap above. That order is
@@ -1727,6 +1763,7 @@ mod tests {
             name: name.to_string(),
             // Boot-arm as today by default; the autostart tests set this explicitly.
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -1793,6 +1830,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(NoneTrigger::new(base())),
             runner: Arc::clone(runner) as Arc<dyn StepsRunner + Send + Sync>,
             // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
@@ -1815,6 +1853,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(switch))),
@@ -1936,6 +1975,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -1967,6 +2007,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::parkable(ticks, Arc::clone(switch))),
@@ -2506,6 +2547,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -2656,6 +2698,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -2789,6 +2832,7 @@ mod tests {
             ControlHandle::new(control),
             "svc".to_string(),
             TraceHandle::noop(),
+            false,
         )
     }
 
@@ -2869,6 +2913,325 @@ mod tests {
         assert_eq!(
             facts.run_name.as_deref(),
             Some("260722-141802-card-IZBI0GeQ-2")
+        );
+    }
+
+    // ---- service `stop_on_error` seam --------------------------------------
+
+    use crate::testutil::ScriptRunner;
+
+    /// The fault reason the `stop_on_error` seam tests carry: a real toolchain failure,
+    /// not a `boom` placeholder — multi-line, non-ASCII, and punctuated, so the
+    /// `format!` into [`fault_line`] and the sink's own `[name] … \n` framing are
+    /// exercised on a reason that would expose any trimming, splitting, or
+    /// single-line assumption on the way through.
+    const FAULT_REASON: &str = "cargo test failed\n  ✗ 3 tests · 无法编译 `afkd-engine`";
+
+    /// The pieces one `stop_on_error` seam assertion needs: a [`ReportingRunner`] over
+    /// `inner` carrying the policy, the receiver the enqueued [`ServiceControl::Stop`]
+    /// lands on, the service's own capturing sink, and the reporter that still has to
+    /// see its fire events. Named `svc`, like the sibling `reporting_runner_over`.
+    fn fault_stop_rig(
+        inner: Arc<dyn StepsRunner + Send + Sync>,
+        stop_on_error: bool,
+    ) -> (
+        ReportingRunner,
+        std::sync::mpsc::Receiver<ControlRequest>,
+        Arc<RecordingSink>,
+        Arc<RecordingReporter>,
+    ) {
+        let (control, rx) = control_channel();
+        let sink = RecordingSink::shared();
+        let reporter = RecordingReporter::shared();
+        let runner = ReportingRunner::new(
+            inner,
+            reporter.handle("svc"),
+            Arc::clone(&sink) as Arc<dyn LogSink>,
+            ControlHandle::new(control),
+            "svc".to_string(),
+            TraceHandle::noop(),
+            stop_on_error,
+        );
+        (runner, rx, sink, reporter)
+    }
+
+    /// Every command the rig's receiver holds, drained without blocking and rendered
+    /// through `ServiceControl`'s own `Debug` (`Stop("svc")`) — the enum is not `PartialEq`
+    /// (it carries an opaque recipe), and the hand-written `Debug` is exactly the
+    /// variant-plus-service rendering these assertions are about.
+    fn drain(rx: &std::sync::mpsc::Receiver<ControlRequest>) -> Vec<String> {
+        rx.try_iter()
+            .map(|req| format!("{:?}", req.command))
+            .collect()
+    }
+
+    /// One faulted fire under `stop_on_error true` enqueues **exactly one** `Stop`
+    /// naming this service — the drive loops are untouched, so this one bracket is where
+    /// every trigger kind's fire acquires the policy.
+    #[test]
+    fn a_faulted_fire_under_stop_on_error_enqueues_exactly_one_stop() {
+        let inner = Arc::new(ScriptRunner::new([Signal::Fault(FAULT_REASON.to_string())]));
+        let (runner, rx, _sink, reporter) = fault_stop_rig(inner, true);
+
+        assert!(matches!(runner.run_once(&base()), Signal::Fault(_)));
+
+        assert_eq!(drain(&rx), vec![r#"Stop("svc")"#.to_string()]);
+        assert!(reporter.saw("fire_failed:svc"), "{:?}", reporter.snapshot());
+    }
+
+    /// A fire that proceeds or breaks enqueues nothing, however the flag is set —
+    /// `Signal::Break` is a body's own early exit, not a fault.
+    #[test]
+    fn a_clean_or_breaking_fire_under_stop_on_error_enqueues_nothing() {
+        for signal in [Signal::Proceed, Signal::Break] {
+            let inner = Arc::new(ScriptRunner::new([signal.clone()]));
+            let (runner, rx, sink, reporter) = fault_stop_rig(inner, true);
+
+            assert_eq!(runner.run_once(&base()), signal);
+
+            assert_eq!(drain(&rx), Vec::<String>::new(), "no stop for {signal:?}");
+            assert_eq!(sink.texts(), Vec::<String>::new(), "silent for {signal:?}");
+            assert!(
+                reporter.saw("fire_ok:svc"),
+                "{signal:?}: {:?}",
+                reporter.snapshot()
+            );
+        }
+    }
+
+    /// The `false` twin of the two above — a faulted fire without the flag is
+    /// byte-for-byte today's fire: the reporter still gets its `fire_failed`, but the
+    /// control channel and the service's sink both stay empty.
+    #[test]
+    fn a_faulted_fire_without_stop_on_error_enqueues_nothing() {
+        let inner = Arc::new(ScriptRunner::new([Signal::Fault(FAULT_REASON.to_string())]));
+        let (runner, rx, sink, reporter) = fault_stop_rig(inner, false);
+
+        assert!(matches!(runner.run_once(&base()), Signal::Fault(_)));
+
+        assert_eq!(drain(&rx), Vec::<String>::new());
+        assert_eq!(sink.texts(), Vec::<String>::new());
+        assert!(reporter.saw("fire_failed:svc"), "{:?}", reporter.snapshot());
+    }
+
+    /// The stop explains itself — exactly one line, on the service's own
+    /// [`Stderr`](LogStream::Stderr) stream, tagged with the service and carrying the
+    /// fault reason verbatim (embedded newline and all), so an operator can tell a
+    /// fault-stopped card from one they stopped. Under the TUI that lands in the
+    /// service's scrollback rather than on the alternate screen.
+    #[test]
+    fn the_fault_stop_writes_one_diagnostic_line_naming_the_reason() {
+        let inner = Arc::new(ScriptRunner::new([Signal::Fault(FAULT_REASON.to_string())]));
+        let (runner, _rx, sink, _reporter) = fault_stop_rig(inner, true);
+
+        runner.run_once(&base());
+
+        assert_eq!(
+            sink.stream_texts(),
+            vec![(
+                LogStream::Stderr,
+                format!("[svc] stopped after a faulted fire: {FAULT_REASON}\n")
+            )]
+        );
+    }
+
+    /// `run` only, by construction. `run_body` — the one entry `init` and `cleanup`
+    /// take — has no fault arm at all, so a lifecycle body that faults under
+    /// `stop_on_error true` enqueues nothing and emits no fire event. `init`'s own
+    /// hardwired crash gate (ADR-0012 §5) is untouched and still the only policy there.
+    #[test]
+    fn an_init_or_cleanup_fault_under_stop_on_error_enqueues_nothing() {
+        let inner = Arc::new(RecordingRunner::faulting_on("init"));
+        let (runner, rx, sink, reporter) = fault_stop_rig(inner, true);
+
+        for tag in ["init", "cleanup"] {
+            let body = RecordingRunner::body(tag);
+            let outcome = runner.run_body(&base(), &body);
+            assert_eq!(
+                matches!(outcome, Signal::Fault(_)),
+                tag == "init",
+                "{tag} faulted as scripted"
+            );
+        }
+
+        assert_eq!(drain(&rx), Vec::<String>::new());
+        assert_eq!(sink.texts(), Vec::<String>::new());
+        assert_eq!(reporter.snapshot(), Vec::<String>::new());
+    }
+
+    /// A service carrying the `stop_on_error` policy under test, with tagged
+    /// `init`/`cleanup` bodies and its **own** capturing sink so an end-to-end
+    /// assertion reads the operator-visible diagnostic as well as the tag log. The
+    /// [`recording_service`] sibling, plus the two knobs this section is about.
+    fn fault_policy_service(
+        name: &str,
+        runner: RecordingRunner,
+        ticks: Vec<Tick>,
+        stop_on_error: bool,
+        sink: &Arc<RecordingSink>,
+    ) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            stop_on_error,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            runner: Arc::new(runner),
+            clock: Arc::new(FakeClock::new(ticks)),
+            init: RecordingRunner::body("init"),
+            cleanup: RecordingRunner::body("cleanup"),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: Arc::clone(sink) as Arc<dyn LogSink>,
+            trace: SupervisedService::noop_trace(),
+            queue: None,
+        }
+    }
+
+    /// An interval service whose `run` always
+    /// faults fires **once** under `stop_on_error true`, runs `cleanup` exactly once,
+    /// and parks `Stopped` — while its `false` twin, under one supervisor and the same
+    /// always-faulting runner, chews through its whole scripted tick script. The twin is
+    /// the load-bearing half: without it a bug that stopped *every* service after a fault
+    /// would still pass.
+    #[test]
+    fn a_stop_on_error_service_whose_run_always_faults_parks_stopped_after_one_fire() {
+        let hot_runner = RecordingRunner::faulting_on("fire");
+        let hot_log = hot_runner.log();
+        let hot_sink = RecordingSink::shared();
+        let hot = fault_policy_service(
+            "hot",
+            hot_runner,
+            // One fire, then a park the enqueued `Stop` ends.
+            vec![Tick::Elapsed, Tick::UntilStop],
+            true,
+            &hot_sink,
+        );
+
+        let cold_runner = RecordingRunner::faulting_on("fire");
+        let cold_log = cold_runner.log();
+        let cold_sink = RecordingSink::shared();
+        let cold = fault_policy_service(
+            "cold",
+            cold_runner,
+            // Three fires; the exhausted script then parks until the graceful drain.
+            vec![Tick::Elapsed, Tick::Elapsed, Tick::Elapsed],
+            false,
+            &cold_sink,
+        );
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(vec![hot, cold]).with_reporter(reporter);
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // The fault-stop lands without anyone asking for it: `hot` parks while the run
+        // is still going, and `cold` keeps firing right through it.
+        wait_for(&events, "paused:hot:true");
+        wait_for_count(&cold_log, "fire", 3);
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+
+        assert_eq!(
+            *hot_log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string()
+            ],
+            "one fire, and cleanup exactly once on the way out",
+        );
+        assert_eq!(
+            *cold_log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "fire".to_string(),
+                "fire".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string()
+            ],
+            "the `false` twin keeps firing",
+        );
+        // And the stop explains itself in `hot`'s own scrollback — the twin's is silent.
+        assert_eq!(
+            hot_sink.stream_texts(),
+            vec![(
+                LogStream::Stderr,
+                "[hot] stopped after a faulted fire: scripted fault in fire\n".to_string()
+            )]
+        );
+        assert_eq!(cold_sink.texts(), Vec::<String>::new());
+    }
+
+    /// The flag survives a re-arm. The policy rides the retained
+    /// [`ReportingRunner`] that `build_retained` wraps once, so a `Start` on a
+    /// fault-stopped service re-runs `init`, fires, faults, and stops again — a second
+    /// identical `init → fire → cleanup` cycle, and a second diagnostic line.
+    #[test]
+    fn a_fault_stopped_service_re_arms_and_stops_again() {
+        let runner = RecordingRunner::faulting_on("fire");
+        let log = runner.log();
+        let sink = RecordingSink::shared();
+        let svc = fault_policy_service(
+            "svc",
+            runner,
+            // One fire + one park per arm; the re-arm shares this clock's script.
+            vec![
+                Tick::Elapsed,
+                Tick::UntilStop,
+                Tick::Elapsed,
+                Tick::UntilStop,
+            ],
+            true,
+            &sink,
+        );
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&events, "paused:svc:true");
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        wait_for_count(&events, "paused:svc:true", 2);
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string(),
+                "init".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string()
+            ],
+        );
+        assert_eq!(
+            sink.texts(),
+            vec!["[svc] stopped after a faulted fire: scripted fault in fire\n".to_string(); 2],
+            "the re-armed service stopped on its own fault too",
         );
     }
 
@@ -4081,6 +4444,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // One Elapsed → exactly one fire (which then hangs on the gate); the loop
             // never reaches a second tick.
@@ -4161,6 +4525,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // One Elapsed → one fire (which hangs on the gate). On gate-open the drive
             // sees the flipped stop on its next tick (UntilStop) and returns.
@@ -4269,6 +4634,7 @@ mod tests {
         let a = SupervisedService {
             name: "A".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
@@ -4453,6 +4819,7 @@ mod tests {
         let a = SupervisedService {
             name: "A".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
@@ -4560,6 +4927,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -4652,6 +5020,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -4723,6 +5092,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -4813,6 +5183,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -4988,6 +5359,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -5203,6 +5575,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // Arm 1 fires once (gated), then parks; every later re-arm has an exhausted
             // script and simply parks on `UntilStop` (no fire), so only arm 1 gates.
@@ -5345,6 +5718,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -5636,6 +6010,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(NoneTrigger::new(base())),
             runner: Arc::new(RecordingRunner::new()),
             clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
@@ -6505,6 +6880,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner,
             // One fire, then park until this service's stop.
@@ -6615,6 +6991,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(SelfStoppingRunner),
             // Park in the drive until the self-sent Stop flips this loop's token.
@@ -7451,6 +7828,7 @@ mod tests {
         let svc = SupervisedService {
             name: "svc".to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // A cooperative drive: the flipped stop ends it on the next tick (no wedge).
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
@@ -7667,6 +8045,7 @@ mod tests {
         SupervisedService {
             name: name.to_string(),
             autostart: true,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner,
             clock: Arc::new(FakeClock::new(ticks)),

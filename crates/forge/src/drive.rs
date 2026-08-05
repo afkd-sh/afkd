@@ -1572,6 +1572,7 @@ mod tests {
                 ControlHandle::noop(),
                 "svc".to_string(),
                 TraceHandle::noop(),
+                false,
             )),
             Arc::clone(slot),
             report,

@@ -703,6 +703,7 @@ fn lower_services(
                 trigger,
                 autostart: svc.autostart,
                 persist_runs: svc.persist_runs,
+                stop_on_error: svc.stop_on_error,
                 env: svc.env,
                 sandbox: svc.sandbox,
                 // Carried through as written; `resolve_queue_refs` stamps the canonical
@@ -1383,8 +1384,8 @@ fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
 /// space + parens, decision #2), each with two extra `env` bindings baked onto its
 /// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
 /// (decision #5). Every other field — `line`, `root`, `trigger`, `autostart`,
-/// `persist_runs`, `sandbox`, `init`, `on_trigger`, `cleanup`, `group` — is cloned
-/// verbatim; the shared
+/// `persist_runs`, `stop_on_error`, `sandbox`, `init`, `on_trigger`, `cleanup`,
+/// `group` — is cloned verbatim; the shared
 /// authored `line` keeps all copies going stale/reload together under reconcile
 /// (`[[effectivedef-includes-source-line]]`). Counts come from `counts` (keyed by the
 /// authored name), defaulting to `1` for any service not present.

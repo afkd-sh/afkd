@@ -679,6 +679,24 @@ pub struct Service {
     /// It defaults to `true` — a service with no `persist_runs` key is byte-for-byte
     /// today's service — following the per-field additive idiom of `init`/`cleanup`.
     pub persist_runs: bool,
+    /// Whether the **first** faulted fire of `run` stops the service. `false` (the
+    /// default, and the value of an absent key) fires on regardless, exactly as
+    /// today; `true` parks the service `Stopped` after one fault, by the same route
+    /// `afkd_stop self` takes — the in-flight body finishes, `cleanup` runs, and the
+    /// entry is re-armable with `s`.
+    ///
+    /// Scoped to the `run` body: `init` keeps its hardwired crash gate (ADR-0012 §5)
+    /// and a `cleanup` fault stays best-effort/logged.
+    ///
+    /// Like [`Self::persist_runs`] and unlike [`Self::autostart`], this is **not**
+    /// initial-state-only: it is baked into the retained runner, so a reload that
+    /// flips it is a real definition change that marks the running service stale.
+    ///
+    /// Note: `stop_on_error` is a newly added public `Service` field.
+    /// It defaults to `false` — a service with no `stop_on_error` key is
+    /// byte-for-byte today's service — following the per-field additive idiom of
+    /// `init`/`cleanup`.
+    pub stop_on_error: bool,
     /// The service-level environment baseline (ADR-0023): bindings merged onto
     /// every spawn this service makes, beneath any enclosing `in_env` scope. Empty
     /// by default — a service with no `env` block is byte-for-byte today's service.

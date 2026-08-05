@@ -123,6 +123,10 @@ impl StripSpans for Service {
             // that flips it is a real definition change — kept (never zeroed) so the
             // running service is correctly marked stale and the next fire honours it.
             persist_runs: _,
+            // Not a span either: `stop_on_error` is baked into the retained runner at
+            // build time, so a reload that flips it must rebuild the running service —
+            // otherwise it would keep the old fault policy silently.
+            stop_on_error: _,
             env,
             sandbox: _,
             // Not a span either: re-queueing a service (or dropping its lane) changes

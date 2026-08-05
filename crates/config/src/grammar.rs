@@ -150,6 +150,7 @@ pub(crate) const SERVICE_KEYS: &[&str] = &[
     "env",
     "autostart",
     "persist_runs",
+    "stop_on_error",
     "sandbox",
     "queue",
     "instances",
@@ -496,6 +497,11 @@ pub(crate) struct RawService {
     /// run). When `false`, a **successful** keyless fire deletes its own run dir at
     /// teardown; a **faulted** fire keeps it for debugging.
     pub persist_runs: bool,
+    /// Whether the **first** faulted fire of `run` stops the service
+    /// (`stop_on_error`); defaults to `false` (an absent key ⇒ today's service, which
+    /// keeps firing regardless). Covers the `run` body only: `init` keeps its
+    /// hardwired crash gate and a `cleanup` fault stays best-effort.
+    pub stop_on_error: bool,
     /// How many byte-identical copies this service materializes (`instances N`,
     /// ADR-0047); defaults to `1` (an absent key ⇒ today's single service, no
     /// suffix). The parsed count is unbounded here — the `1..=MAX_INSTANCES` range
@@ -1064,6 +1070,10 @@ impl<'t> Productions<'t> {
         let mut autostart = true;
         // absent ⇒ `true`, byte-for-byte today's always-persisted run dir.
         let mut persist_runs = true;
+        // The one service bool that defaults **off**: absent ⇒ `false`, byte-for-byte
+        // today's service, whose faulted fires are cosmetic and whose next fire comes
+        // anyway.
+        let mut stop_on_error = false;
         // ADR-0047: absent ⇒ `1`, a single service with no `(N)` suffix.
         let mut instances = 1;
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
@@ -1206,6 +1216,24 @@ impl<'t> Productions<'t> {
                             }
                         }
                     }
+                    // A per-service run-fault policy flag, read through the shared
+                    // `parse_bool` exactly like `autostart` above: a bare or quoted
+                    // value is accepted, a truly-absent operand is a hard
+                    // `InvalidServiceProp`.
+                    "stop_on_error" => {
+                        self.cur.bump();
+                        let raw = read_opt_value(&mut self.cur);
+                        match raw.as_deref().and_then(crate::settings::parse_bool) {
+                            Some(b) => stop_on_error = b,
+                            None => {
+                                return Err(ConfigError::InvalidServiceProp {
+                                    prop: "stop_on_error",
+                                    value: raw.unwrap_or_default(),
+                                    line: tok.line,
+                                })
+                            }
+                        }
+                    }
                     // ADR-0015 §2: the whole-service `sandbox NAME` sugar — a NAME
                     // read through `read_opt_value`, so a bare or quoted value is
                     // accepted; only a truly-absent operand (newline/`;`/`}`/EOF)
@@ -1340,6 +1368,7 @@ impl<'t> Productions<'t> {
             trigger,
             autostart,
             persist_runs,
+            stop_on_error,
             instances,
             env,
             sandbox,
@@ -4779,8 +4808,9 @@ mod tests {
     // ---- ADR-0043 service `autostart` property ---------------------------------
 
     /// The whole boolean vocabulary [`parse_bool`](crate::settings::parse_bool)
-    /// accepts, with the value each token means — shared by the `autostart` and
-    /// `persist_runs` vocabulary tests so the two service bools cannot drift apart.
+    /// accepts, with the value each token means — shared by the `autostart`,
+    /// `persist_runs`, and `stop_on_error` vocabulary tests so the three service bools
+    /// cannot drift apart.
     const BOOL_VOCABULARY: [(&str, bool); 8] = [
         ("true", true),
         ("yes", true),
@@ -4900,6 +4930,87 @@ mod tests {
                 }
                 other => panic!("expected InvalidServiceProp for {src:?}, got {other:?}"),
             }
+        }
+    }
+
+    // ---- service `stop_on_error` property ---------------------------------------
+
+    /// A service with no `stop_on_error` key defaults to `false` — the one service
+    /// bool that defaults **off**, so a config that does not name it is byte-for-byte
+    /// today's service, whose faulted fires are cosmetic.
+    #[test]
+    fn service_without_stop_on_error_defaults_false() {
+        let cfg = load(r#"service s { trigger interval { } run { run_cmd "true" } }"#).unwrap();
+        assert!(!cfg.services[0].stop_on_error);
+    }
+
+    /// `stop_on_error` takes the **whole** shared
+    /// [`parse_bool`](crate::settings::parse_bool) vocabulary, and each token means the
+    /// same bare as quoted — `stop_on_error on` == `stop_on_error "on"`.
+    #[test]
+    fn stop_on_error_accepts_the_whole_bool_vocabulary_bare_or_quoted() {
+        for (token, want) in BOOL_VOCABULARY {
+            let bare = format!(
+                r#"service s {{ stop_on_error {token}; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            let quoted = format!(
+                r#"service s {{ stop_on_error "{token}"; trigger interval {{ }} run {{ run_cmd "true" }} }}"#
+            );
+            let bare_v = load(&bare).unwrap().services[0].stop_on_error;
+            let quoted_v = load(&quoted).unwrap().services[0].stop_on_error;
+            assert_eq!(bare_v, want, "bare {token}");
+            assert_eq!(quoted_v, bare_v, "quoted {token} must equal bare");
+        }
+    }
+
+    /// A non-boolean value and a bare `stop_on_error` with no value are each a hard
+    /// load error (`InvalidServiceProp` naming the `stop_on_error` prop), never a silent
+    /// default — matching the `autostart` idiom.
+    #[test]
+    fn stop_on_error_bad_value_is_a_load_error() {
+        for (src, value) in [
+            (
+                r#"service s { stop_on_error maybe trigger interval { } run { run_cmd "true" } }"#,
+                "maybe",
+            ),
+            (
+                "service s { stop_on_error\n trigger interval { } run { run_cmd \"true\" } }",
+                "",
+            ),
+        ] {
+            match load(src).unwrap_err() {
+                ConfigError::InvalidServiceProp {
+                    prop, value: got, ..
+                } => {
+                    assert_eq!(prop, "stop_on_error");
+                    assert_eq!(got, value, "for source {src:?}");
+                }
+                other => panic!("expected InvalidServiceProp for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// A near-miss spelling is an `UnknownProperty` that *offers* `stop_on_error` —
+    /// the key joined `SERVICE_KEYS`, so the shared did-you-mean suggester over that
+    /// allowlist finds it within its 2-edit bound.
+    #[test]
+    fn stop_on_error_is_offered_for_a_near_miss_service_key() {
+        let err = load(
+            r#"service s { trigger interval { } stop_on_errors true run { run_cmd "true" } }"#,
+        )
+        .unwrap_err();
+        match err {
+            ConfigError::UnknownProperty {
+                key,
+                context,
+                suggestion,
+                ..
+            } => {
+                assert_eq!(key, "stop_on_errors");
+                assert_eq!(context, "service");
+                assert_eq!(suggestion.as_deref(), Some("stop_on_error"));
+            }
+            other => panic!("expected UnknownProperty, got {other:?}"),
         }
     }
 

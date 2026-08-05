@@ -501,6 +501,7 @@ mod tests {
         Box::new(SupervisedService {
             name: name.to_string(),
             autostart: false,
+            stop_on_error: false,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base.clone())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(Vec::new())),

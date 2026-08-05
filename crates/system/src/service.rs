@@ -1135,6 +1135,7 @@ mod tests {
             afkd_engine::control::ControlHandle::noop(),
             "probe".into(),
             SupervisedService::noop_trace(),
+            false,
         );
 
         assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);

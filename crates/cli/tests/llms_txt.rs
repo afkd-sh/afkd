@@ -73,6 +73,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "env",
             "autostart",
             "persist_runs",
+            "stop_on_error",
             "sandbox",
             "queue",
             "instances",
