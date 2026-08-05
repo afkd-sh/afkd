@@ -2,7 +2,7 @@
 //! looser-nested-in-stricter **widening** validation warning, driven through the
 //! real `afkd` binary (ADR-0015 §2, ADR-0011 §2).
 //!
-//! Two layers:
+//! Three layers:
 //!
 //! - **Hermetic (always-on):** the `validate` subcommand surface — a service
 //!   `sandbox NAME` resolves (exit 0) or faults on an unknown name (exit 1); a
@@ -16,6 +16,12 @@
 //!   `crates/app/tests/live_bwrap_confinement.rs`); the always-on structural wiring
 //!   test (`afkd_app::service_sandbox_property_wraps_lifecycle_bodies_outermost`)
 //!   plus that confiner suite carry the non-gated proof.
+//!
+//! - **Booted (lightly gated):** the property over **empty** lifecycle bodies mints no
+//!   run dir and narrates no sandbox scope. Nothing ever spawns inside the sandbox
+//!   there, so no namespace is created and the gate is only `bwrap` on `PATH` — what
+//!   the daemon itself fails closed on (`confinement::bwrap_available`) before it will
+//!   boot a config applying a policy.
 //!
 //! Note: a confined spawn needs an **absolute** working dir — bwrap can only bind
 //! absolute paths, and `compose` folds `SpawnSpec::working_dir` into the grant as
@@ -297,4 +303,116 @@ fn service_sandbox_property_confines_init_run_and_cleanup() {
              lifecycle body"
         );
     }
+}
+
+// ── Booted (gated on `bwrap` on PATH): empty bodies mint nothing ─────────────
+
+/// Skip-or-run gate for the section below: `bwrap` merely **on `PATH`**, no exec.
+/// Mirrors `afkd_app::confinement::bwrap_available`, which is the predicate the daemon
+/// itself fails closed on (ADR-0011 §5) — a config applying a policy refuses to boot on
+/// a host without the binary. Deliberately *not* [`can_confine`]: that execs a real
+/// `--unshare-user` namespace, and these fixtures never spawn anything inside the
+/// sandbox, so a host with unusable user namespaces still runs this test correctly.
+fn bwrap_on_path() -> bool {
+    let ok = cfg!(target_os = "linux")
+        && std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
+            .unwrap_or(false);
+    if !ok {
+        eprintln!(
+            "SKIP e2e_service_sandbox booted: no `bwrap` on PATH, so a config applying a \
+             sandbox policy will not boot here. The hermetic app-crate tests \
+             (afkd_app::the_service_sandbox_property_leaves_an_empty_lifecycle_body_empty \
+             and ::wrap_service_sandbox_leaves_an_empty_body_unwrapped) remain the proof."
+        );
+    }
+    ok
+}
+
+/// The whole-service `sandbox NAME` property over **empty** lifecycle bodies leaves
+/// nothing on disk. This is the shape that produced 45 of one field service's 46 run
+/// dirs: the property used to wrap an empty `init`/`cleanup` in one `in_sandbox` step,
+/// which made the body non-empty at the minting seam, so every arm and every stop wrote
+/// a run dir holding a two-line `[sbox] enter`/`leave` `run.log` and a one-node
+/// `trace.jsonl` — a record of nothing.
+///
+/// Three services, driven together so one daemon covers both halves: `boxed_none` never
+/// fires, so *any* dir under it is lifecycle litter; `boxed_empty` fires an empty
+/// `run { }` on a fast interval, so its dirs exist (a fire is still a fire) but must now
+/// be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
+/// the daemon actually booted and reached a fire.
+#[test]
+fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
+    if !bwrap_on_path() {
+        return;
+    }
+
+    let dir = dir_with_config(
+        r#"
+        sandbox locked { network none }
+
+        service boxed_none {
+          sandbox locked
+          trigger none
+          init { }
+          run { run_cmd "true" }
+          cleanup { }
+        }
+
+        service boxed_empty {
+          sandbox locked
+          trigger interval { every 100ms }
+          run { }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The arm and the stop each called `run_body` for a body the property no longer
+    // wraps, so the service segment was never created at all.
+    let runs = dir.path().join(".afkd").join("runs");
+    assert!(
+        !runs.join("boxed_none").exists(),
+        "a sandboxed service with empty lifecycle bodies mints no run dir; it holds {:?}",
+        std::fs::read_dir(runs.join("boxed_none"))
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+
+    // The fires of an empty `run { }` still mint their dirs (`run_once` is untouched),
+    // but the body is empty all the way down: no `[sbox]` pair narrated into the
+    // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
+    let logs = run_logs(dir.path(), "boxed_empty");
+    assert!(
+        !logs.is_empty(),
+        "the 100ms interval fired at least once, so the fire dirs are there to inspect",
+    );
+    for log in &logs {
+        let body = std::fs::read_to_string(log).expect("read a fire's run.log");
+        assert!(
+            !body.contains("[sbox]"),
+            "an empty `run {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
+        );
+    }
+    assert!(
+        run_traces(dir.path(), "boxed_empty").is_empty(),
+        "…and opens no node, so no trace file is created: {:?}",
+        run_traces(dir.path(), "boxed_empty"),
+    );
 }

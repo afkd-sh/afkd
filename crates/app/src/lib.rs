@@ -1892,7 +1892,8 @@ fn build_service(
 
 /// Desugar the service-level `sandbox NAME` property (ADR-0015 §2) for one lifecycle
 /// body: `None` ⇒ the body unchanged (byte-for-byte today's service); `Some(name)` ⇒
-/// the body wrapped in a single **outermost** `in_sandbox NAME`. This is the one
+/// the body wrapped in a single **outermost** `in_sandbox NAME`, unless the body is
+/// empty, in which case there is nothing to confine and it stays empty. This is the one
 /// place the property becomes runtime confinement — at construction — so nothing
 /// downstream learns a new concept: `init`, `run`, and `cleanup` each pass through
 /// here identically, and because the result is a genuine [`Step::InSandbox`], the
@@ -1902,6 +1903,12 @@ fn build_service(
 fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
     match sandbox {
         None => body.to_vec(),
+        // Wrapping zero steps confines nothing, and it is not free: the interpreter
+        // enters and leaves a scope nothing spawns in, narrating an `[sbox]` pair into
+        // a `run.log` and opening a `sandbox` node into a `trace.jsonl` — a whole run
+        // dir recording no step. An empty body stays empty, so the `run_body` guard
+        // (`ServiceRunner::run_body`) sees it as empty and mints no run at all.
+        Some(_) if body.is_empty() => Vec::new(),
         Some(name) => vec![Step::InSandbox {
             name: name.clone(),
             body: body.to_vec(),
@@ -3883,6 +3890,104 @@ mod tests {
     }
 
     #[test]
+    fn the_service_sandbox_property_leaves_an_empty_lifecycle_body_empty() {
+        // The property must not turn an EMPTY `init`/`cleanup` into one `in_sandbox`
+        // step around nothing: that scope confines nothing, yet it makes the body
+        // non-empty at the `ServiceRunner::run_body` seam, so the arm and the stop each
+        // mint a run dir recording no step (45 of one field service's 46 dirs). Proven
+        // on the built `SupervisedService`, beside a sibling carrying the same property
+        // over a REAL `init` — the wrapped half is what stops the new arm over-applying.
+        // `SupervisedService` exposes no trigger body, so the `run { }` leg is asserted
+        // at the helper instead, in `wrap_service_sandbox_leaves_an_empty_body_unwrapped`.
+        let cfg = load_src(
+            r#"
+            sandbox locked { network none }
+            service boxed_idle {
+              trigger interval { every 5s }
+              sandbox locked
+              init { }
+              run { }
+              cleanup { }
+            }
+            service boxed_busy {
+              trigger interval { every 5s }
+              sandbox locked
+              init { run_cmd "i" }
+              run { run_cmd "r" }
+              cleanup { run_cmd "c" }
+            }
+            "#,
+        );
+        let process_groups = ChildProcessGroups::new();
+        let services = build_services(
+            &cfg,
+            &process_groups,
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("constructs");
+
+        let idle = services.iter().find(|s| s.name == "boxed_idle").unwrap();
+        assert!(
+            idle.init.is_empty(),
+            "an empty init stays empty under `sandbox NAME`, not [InSandbox {{ body: [] }}]: {:?}",
+            idle.init
+        );
+        assert!(
+            idle.cleanup.is_empty(),
+            "and so does an empty cleanup: {:?}",
+            idle.cleanup
+        );
+
+        // The same property over non-empty bodies is byte-for-byte today's wrapping.
+        let busy = services.iter().find(|s| s.name == "boxed_busy").unwrap();
+        assert!(matches!(
+            busy.init.as_slice(),
+            [Step::InSandbox { name, body }] if name == "locked" && body.len() == 1
+        ));
+        assert!(matches!(
+            busy.cleanup.as_slice(),
+            [Step::InSandbox { name, body }] if name == "locked" && body.len() == 1
+        ));
+    }
+
+    #[test]
+    fn wrap_service_sandbox_leaves_an_empty_body_unwrapped() {
+        // The helper seam, called directly because it is the ONE path all three call
+        // sites take — `init`, `cleanup`, and the trigger body, the last of which the
+        // built `SupervisedService` does not expose (it moves into `ServiceDef`). An
+        // empty `run { }` under the property therefore produces no `InSandbox` step for
+        // the interpreter to enter, so no `[sbox] enter`/`leave` pair is narrated into a
+        // `run.log` and no `sandbox` node is opened into a `trace.jsonl`.
+        let body = vec![Step::RunCmd {
+            cmd: "r".into(),
+            timeout: None,
+            detached: false,
+        }];
+        let locked = Some("locked".to_string());
+
+        assert!(
+            wrap_service_sandbox(&locked, &[]).is_empty(),
+            "an empty body under `sandbox NAME` stays empty"
+        );
+        // Parity: the same property over a real step still wraps exactly as before, so
+        // the empty arm cannot over-apply.
+        assert!(
+            matches!(
+                wrap_service_sandbox(&locked, &body).as_slice(),
+                [Step::InSandbox { name, body: inner }] if name == "locked" && inner == &body
+            ),
+            "a non-empty body is still wrapped outermost"
+        );
+        // Parity: the unsandboxed arm is untouched on both shapes.
+        assert!(wrap_service_sandbox(&None, &[]).is_empty());
+        assert_eq!(wrap_service_sandbox(&None, &body), body);
+    }
+
+    #[test]
     fn build_services_drives_both_gitea_kinds() {
         // A config naming each Gitea kind validates and builds a service, the same
         // way interval/trello do — proving both factories are registered and wired
@@ -5140,6 +5245,41 @@ mod tests {
         assert!(
             matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "repo-only"),
             "the confinable requirement names its policy: {confinables:?}"
+        );
+    }
+
+    #[test]
+    fn gather_still_probes_the_policy_of_a_sandboxed_service_with_empty_bodies() {
+        // The service-level `sandbox NAME` property no longer wraps an EMPTY body, so
+        // a service whose `init`/`run`/`cleanup` are all empty carries no `InSandbox`
+        // step at all. `doctor` must still probe its policy: `confinable_stacks` folds
+        // `service.sandbox` in from the CONFIG, not from the built body, so the
+        // requirement survives — and it is that requirement `doctor` walks.
+        let reqs = gather_for(
+            r#"
+            sandbox locked { network none; read_write "/repo" }
+            service boxed_idle {
+              work_dir "/repo"
+              trigger interval { }
+              sandbox locked
+              init { }
+              run { }
+              cleanup { }
+            }
+            "#,
+        );
+        let confinables: Vec<_> = reqs
+            .iter()
+            .filter(|r| matches!(r, HostRequirement::Confinable { .. }))
+            .collect();
+        assert_eq!(
+            confinables.len(),
+            1,
+            "the property still declares one probe: {reqs:?}"
+        );
+        assert!(
+            matches!(confinables[0], HostRequirement::Confinable { name, .. } if name == "locked"),
+            "and it still names the policy: {confinables:?}"
         );
     }
 

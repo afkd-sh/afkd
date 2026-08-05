@@ -566,6 +566,129 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
     );
 }
 
+/// A service declaring **no** `init` and no `cleanup`, armed and then stopped through the
+/// real binary, leaves no run dir at all. The supervisor calls `run_body` unconditionally
+/// for both hooks, and each call used to mint a §5 run dir holding a 0-byte `run.log` and
+/// nothing else — two per arm/stop cycle, which is every daemon start, every cold reload
+/// and every operator `Start`/`Stop`.
+///
+/// `quiet` takes `trigger none` deliberately: with no fires, **every** dir under it would
+/// be lifecycle litter, so `.afkd/runs/quiet` not existing at all is an exact assertion
+/// rather than a count. `keeper` beside it carries the other half of the contract — a
+/// real `init` and a real `cleanup` still each get their dir, `run.log` and `trace.jsonl`.
+#[test]
+fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
+    let dir = dir_with_config(
+        r#"
+        service quiet {
+          trigger none
+          run { run_cmd "true" }
+        }
+
+        service keeper {
+          init { run_cmd "echo INITMARK >> boot.log" }
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "touch done.marker"
+            }
+          }
+          cleanup { run_cmd "echo CLEANMARK >> boot.log" }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+
+    // `quiet` was armed (the supervisor ran its empty `init`) and stopped (its empty
+    // `cleanup`) and never fired, so the service segment was never created at all.
+    let runs = dir.path().join(".afkd").join("runs");
+    assert!(
+        !runs.join("quiet").exists(),
+        "a service with no lifecycle bodies mints no run dir; `.afkd/runs/quiet` holds {:?}",
+        std::fs::read_dir(runs.join("quiet"))
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+
+    // The keep half, existentially over `keeper`'s dirs (the 100ms interval fires an
+    // unknown number of times): the arm and the stop each minted a dir whose `run.log`
+    // carries the body's narration, and each of those two dirs also holds the
+    // `trace.jsonl` its `run_cmd` node opened.
+    let logs = run_logs(dir.path(), "keeper");
+    for needle in ["INITMARK", "CLEANMARK"] {
+        let dirs: Vec<&PathBuf> = logs
+            .iter()
+            .filter(|log| {
+                std::fs::read_to_string(log)
+                    .unwrap_or_default()
+                    .contains(needle)
+            })
+            .collect();
+        assert_eq!(
+            dirs.len(),
+            1,
+            "exactly one run dir records {needle}; logs = {logs:?}",
+        );
+        let run_dir = dirs[0].parent().expect("a run.log sits inside its run dir");
+        assert!(
+            run_dir.join("trace.jsonl").is_file(),
+            "…and its `run_cmd` node opened a trace there; {run_dir:?} holds {:?}",
+            std::fs::read_dir(run_dir)
+                .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        );
+    }
+    // Both hooks really did run their bodies, not just their dirs.
+    assert_eq!(read_trimmed(dir.path(), "boot.log"), "INITMARK\nCLEANMARK");
+}
+
+/// A **faulting** `init` is untouched by the empty-body guard: it still skips the drive
+/// loop, still announces itself, and still leaves its run dir behind to read. `broken`'s
+/// `cleanup` is empty, though, so the fault's dir is now the *only* one under it — the
+/// count is what pins that the guard fires on emptiness and nothing else.
+#[test]
+fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
+    let dir = dir_with_config(
+        r#"
+        service broken {
+          init { run_cmd "false" }
+          trigger interval { every 100ms }
+          run { run_cmd "touch never.marker" }
+        }
+
+        service driver {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f done.marker" {
+              run_cmd "touch done.marker"
+            }
+          }
+        }
+        "#,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        !dir.path().join("never.marker").exists(),
+        "a faulted init skips the drive loop entirely",
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("init failed, skipping its work"),
+        "the fault is announced; stderr=\n{stderr}",
+    );
+
+    let logs = run_logs(dir.path(), "broken");
+    assert_eq!(
+        logs.len(),
+        1,
+        "the faulted init's dir is kept, and the empty cleanup adds none; logs = {logs:?}",
+    );
+}
+
 /// The reported leak, driven through the real binary: a `persist_runs false` service
 /// bounced start → fire → stop used to leave two run dirs behind — the `init` body's and
 /// the `cleanup` body's — because the opt-out governed trigger fires only. After the

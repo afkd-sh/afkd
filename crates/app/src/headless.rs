@@ -1909,6 +1909,7 @@ mod tests {
         mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
             r#"
+                runs_dir "{work}/runs"
                 service worker {{
                   work_dir "{work}"
                   trigger interval {{ every "50ms" }}
@@ -1990,6 +1991,7 @@ mod tests {
         mkfifo(&release);
         let sup = spawn_supervisor(&format!(
             r#"
+                runs_dir "{work}/runs"
                 service worker {{
                   work_dir "{work}"
                   trigger interval {{ every "50ms" }}

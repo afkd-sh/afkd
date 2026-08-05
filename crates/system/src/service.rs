@@ -790,6 +790,15 @@ impl StepsRunner for ServiceRunner {
     }
 
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+        // Nothing to run ⇒ no run. Minting a §5 run dir and creating its `run.log` for
+        // a body with no steps leaves a record of nothing that outnumbers the real runs
+        // (ADR-0050 §3): every arm and every stop of a service declaring no `init`/
+        // `cleanup` left one such dir each. `Proceed` is exactly what interpreting an
+        // empty body already returned, so ADR-0012 §5 (an empty `init` is success and
+        // gates nothing) is unchanged — this is observationally inert above the seam.
+        if body.is_empty() {
+            return Signal::Proceed;
+        }
         // Derive the per-run context exactly as a fire does — same scratch policy
         // and run-token minting — and hand the interpreter the same `in_sandbox`
         // registry, so an `init`/`cleanup` spawn is confined identically to an
@@ -1205,6 +1214,31 @@ mod tests {
                 "persist_runs {explicit:?}: a successful lifecycle run dir is kept",
             );
         }
+    }
+
+    /// An **empty** lifecycle body mints no run at all: no run name, no dir, no
+    /// `run.log`. A service declaring no `init`/`cleanup` is armed and stopped on every
+    /// daemon start, cold reload and operator `Start`/`Stop`, and each of those calls
+    /// left a dir behind holding a 0-byte `run.log` and nothing else. Asserting the
+    /// service root itself is absent is what pins the guard *ahead* of `context_for`:
+    /// a create-then-reap would leave the same end state for the run dir but would
+    /// still have statted the same-second collision rule and opened the file.
+    ///
+    /// `persist_runs` is left at its default (keep), so nothing but the guard can
+    /// explain the missing dir — the opted-out sibling above would reap it either way.
+    #[test]
+    fn an_empty_lifecycle_body_mints_no_run_dir() {
+        let dir = TempDir::new().unwrap();
+        let runner = reaping_runner(&dir, Vec::new());
+        assert_eq!(runner.run_body(&base_in(&dir), &[]), Signal::Proceed);
+        assert!(
+            !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
+            "an empty lifecycle body mints no run dir",
+        );
+        assert!(
+            !dir.path().join("scratch").exists(),
+            "and the service root is never created either",
+        );
     }
 
     /// A **faulted** lifecycle body keeps its run dir under `persist_runs false` —
