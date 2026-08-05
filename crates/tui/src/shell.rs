@@ -1066,6 +1066,9 @@ fn hint_line(row: &[Hint], base: Style, color: bool) -> Line<'static> {
                 spans.push(Span::styled(format!(" {label}"), base));
             }
             Hint::Bare(s) => spans.push(Span::styled(s.clone(), base)),
+            // A category seam is a marker for the layout pass ([`legend::grid_rows`]), never
+            // a painted cell — both row builders strip it before we get here.
+            Hint::Break => {}
         }
     }
     Line::from(spans)
@@ -2063,6 +2066,8 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
             Hint::Key { keys, .. } => UnicodeWidthStr::width(keys.as_str()),
             Hint::Note { glyph, .. } => UnicodeWidthStr::width(glyph.as_str()),
             Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
+            // The `?` overlay carries no category seam (it is labelled, one hint per row).
+            Hint::Break => 0,
         })
         .max()
         .unwrap_or(0);
@@ -2084,6 +2089,7 @@ fn help_overlay_lines(hints: &[Hint], color: bool) -> Vec<Line<'static>> {
                 ])
             }
             Hint::Bare(s) => Line::from(Span::styled(s.clone(), base)),
+            Hint::Break => Line::default(),
         })
         .collect()
 }
@@ -2588,15 +2594,22 @@ const FOOTER_BODY_FLOOR: u16 = 3;
 /// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
 const TITLE_ROWS: u16 = 2;
 
-/// The wrapped footer rows the shell renders — the single source of truth for footer
+/// The footer rows the shell renders — the single source of truth for footer
 /// geometry, shared by all four render fns and by [`draw_split`](Shell::draw_split)'s viewport stamp so the
-/// stamped body height and the drawn footer height cannot disagree. [`legend::wrap_hints`]
-/// to the terminal width (the wrap math lives in the pure `legend` module), then cap to
-/// `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1) so a footer can never eat past the
-/// [`FOOTER_BODY_FLOOR`] the body keeps under the pinned [`TITLE_ROWS`] title band. **Pure**.
+/// stamped body height and the drawn footer height cannot disagree. A footer that marks its
+/// category seams takes [`legend::grid_rows`]' column grid whenever it fits the width *and*
+/// the cap; otherwise [`legend::wrap_hints`] to the terminal width (the wrap math lives in
+/// the pure `legend` module), capped to `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows
+/// (min 1) so a footer can never eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the
+/// pinned [`TITLE_ROWS`] title band. **Pure**.
 fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
-    let mut rows = legend::wrap_hints(footer, width as usize);
     let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
+    // The grid is unconditional wherever it fits — a narrow or short terminal is what falls
+    // back to the flat greedy wrap, never a wide one.
+    if let Some(grid) = legend::grid_rows(footer, width as usize).filter(|rows| rows.len() <= cap) {
+        return grid;
+    }
+    let mut rows = legend::wrap_hints(footer, width as usize);
     rows.truncate(cap);
     rows
 }
@@ -4382,7 +4395,7 @@ mod tests {
                 match h {
                     Hint::Note { .. } => assert!(!white, "the sigil row stays un-whitened"),
                     Hint::Key { .. } => assert!(white, "a key row whitens its key cell"),
-                    Hint::Bare(_) => {}
+                    Hint::Bare(_) | Hint::Break => {}
                 }
             }
         }
@@ -4426,8 +4439,11 @@ mod tests {
             v.footer
         );
 
+        // `hint_line` paints a *row*, never the raw footer: the row builders own the category
+        // seams, so read the flat row the shell would hand it at a fitting width.
+        let row = legend::wrap_hints(&v.footer, 200).remove(0);
         let dim = Style::default().add_modifier(Modifier::DIM);
-        let line = hint_line(&v.footer, dim, true);
+        let line = hint_line(&row, dim, true);
         let white: Vec<String> = line
             .spans
             .iter()
@@ -4470,7 +4486,7 @@ mod tests {
         // Under `NO_COLOR` the whole line reads unhued — the key degrades to the BOLD
         // baseline (covered by `hint_line_whitens_the_key_structurally_no_brackets`), and
         // nothing else asks for a colour on either path.
-        let plain = hint_line(&v.footer, dim, false);
+        let plain = hint_line(&row, dim, false);
         for span in &plain.spans {
             assert_eq!(
                 span.style.fg, None,
@@ -4601,9 +4617,16 @@ mod tests {
         // Regression guard: when the legend already fits, the wrap is a no-op — one row equal
         // to the original hints, so every existing footer assertion is untouched.
         let footer = contextual_footer();
+        // Modulo the zero-width category seams, which the flat projection strips first — the
+        // flat fallback of a categorised footer is byte-for-byte an uncategorised one's.
+        let flat: Vec<Hint> = footer
+            .iter()
+            .filter(|h| !matches!(h, Hint::Break))
+            .cloned()
+            .collect();
         assert_eq!(
             legend::wrap_hints(&footer, 200),
-            vec![footer.clone()],
+            vec![flat],
             "a fitting legend is returned unchanged as one row",
         );
         // A lone-`Bare` footer (a flash) survives the fits-case verbatim.
@@ -4664,6 +4687,205 @@ mod tests {
         );
     }
 
+    /// The armed one-service model under a wide-glyph, namespace-qualified, non-ASCII name —
+    /// the shape the grid's header row and its display-column math have to survive.
+    fn idle_unicode_model() -> crate::model::DashboardModel {
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "lunchbox.conf",
+            Instant::now(),
+            vec![CardModel::seed(
+                "lunchbox::stäubchen-north",
+                "Every 5m",
+                false,
+            )],
+        );
+        m.select_initial();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "lunchbox::stäubchen-north".into(),
+            },
+            m.started,
+        );
+        m
+    }
+
+    #[test]
+    fn footer_rows_prefers_the_grid_and_falls_back_when_narrow() {
+        // The categorised footer takes the grid wherever it fits, and today's flat wrap
+        // wherever it does not — one column narrower than the grid's minimum, and all the way
+        // down to 40.
+        let footer = contextual_footer();
+        let h = 24u16;
+        assert_eq!(
+            footer_rows(&footer, 80, h),
+            legend::grid_rows(&footer, 80).expect("the service footer grids at 80"),
+            "a fitting width takes the grid",
+        );
+        for w in [57u16, 40] {
+            assert_eq!(
+                footer_rows(&footer, w, h),
+                legend::wrap_hints(&footer, w as usize),
+                "below the grid's minimum the footer is today's flat wrap at {w}",
+            );
+        }
+        // Narrowing one column at a time: every width is either the (identical) grid or the
+        // flat wrap, and no key is ever lost on the way down.
+        let grid = legend::grid_rows(&footer, 200).expect("the grid fits at 200");
+        for w in (40u16..=120).rev() {
+            let rows = footer_rows(&footer, w, h);
+            assert!(
+                rows == grid || rows == legend::wrap_hints(&footer, w as usize),
+                "at {w} the footer is the grid or the flat wrap: {rows:?}",
+            );
+            let text = rows
+                .iter()
+                .map(|r| crate::legend::render_text(r))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for key in [
+                "x stop",
+                "t trigger",
+                "o output",
+                "Enter peek",
+                "Ctrl+R reload",
+                "q quit",
+            ] {
+                assert!(text.contains(key), "{key:?} survives at {w}: {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_footer_paints_its_columns_on_a_real_grid() {
+        // Observed on a real `TestBackend`, not asserted about the pure rows: every cell of a
+        // category starts on the same **screen** column, the category seam is 4 cells against
+        // the 2 inside a spilled one, and the selection prefix owns the header row without its
+        // trailing ` · `.
+        let (w, h) = (80u16, 24u16);
+        let m = idle_unicode_model();
+        let terminal = render_list_buf(&m, w, h, false);
+        let buf = terminal.backend().buffer();
+        let painted: Vec<String> = (h - 4..h).map(|y| row_text(buf, y, w)).collect();
+        assert_eq!(
+            painted.iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
+            [
+                // The wide icon occupies two cells, so the buffer dump reads a placeholder
+                // space after it — the header row is `🔹 name`, with no trailing ` · `.
+                "🔹  lunchbox::stäubchen-north",
+                "x stop       o output      g/G first/last    Ctrl+R reload",
+                "t trigger    i info        v grouped         ? help",
+                "r restart    Enter peek    / find            q quit",
+            ],
+        );
+        // The rails, read off the buffer: each column's cells begin at one screen column.
+        for column in [
+            ["x stop", "t trigger", "r restart"],
+            ["o output", "i info", "Enter peek"],
+            ["g/G first/last", "v grouped", "/ find"],
+            ["Ctrl+R reload", "? help", "q quit"],
+        ] {
+            let rails: Vec<Option<usize>> = column
+                .iter()
+                .zip(&painted[1..])
+                .map(|(cell, row)| row.find(cell))
+                .collect();
+            assert_eq!(
+                rails
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                1,
+                "the column {column:?} keeps one rail: {rails:?} in {painted:?}",
+            );
+        }
+        // The seam between two categories is 4 cells wide; nothing inside a category is.
+        let widest = &painted[1];
+        assert!(
+            widest.contains("x stop       o output"),
+            "the actions cell pads to its column, then the 4-cell seam: {widest:?}"
+        );
+        assert!(
+            widest.contains("g/G first/last    Ctrl+R reload"),
+            "the widest cell of a column is followed by the bare seam: {widest:?}"
+        );
+    }
+
+    #[test]
+    fn footer_rows_falls_back_to_the_flat_wrap_on_a_short_terminal() {
+        // A terminal too short for the grid's rows keeps today's behaviour exactly: the flat
+        // wrap, capped at the body floor. (h = 9 → a cap of 4, one row under the grid's 4… so
+        // the grid fits; h = 8 → 3, and it does not.)
+        let footer = contextual_footer();
+        let (w, h) = (80u16, 8u16);
+        assert!(
+            legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > 3),
+            "the grid would want more rows than this terminal's cap",
+        );
+        let mut flat = legend::wrap_hints(&footer, w as usize);
+        flat.truncate((h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize);
+        assert_eq!(footer_rows(&footer, w, h), flat);
+    }
+
+    #[test]
+    fn the_split_footer_takes_the_grid_on_both_panes() {
+        // The run view's footer grids on either focus, with the nav category spilling into a
+        // sibling column — and a zoomed pane's `maximized` tag alone on the header row.
+        let (w, h) = (80u16, 24u16);
+        for focus in [Pane::Tree, Pane::Log] {
+            let footer = treeview::split_footer(focus, true, false, stock());
+            assert_eq!(
+                footer_rows(&footer, w, h),
+                legend::grid_rows(&footer, w as usize)
+                    .unwrap_or_else(|| panic!("the {focus:?} split footer grids at 80")),
+            );
+            let zoomed = treeview::split_footer(focus, true, true, stock());
+            let rows = footer_rows(&zoomed, w, h);
+            assert_eq!(
+                crate::legend::render_text(&rows[0]),
+                "maximized",
+                "the zoom tag is the header row on {focus:?}: {rows:?}",
+            );
+            assert_eq!(rows.len(), 4, "header + three grid rows: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn the_uncategorised_footers_are_unchanged() {
+        // The info footer, a flash and the filter-typing prompt carry no category, so they
+        // render exactly as they did — the flat wrap, at every width.
+        let m = idle_unicode_model();
+        let filtering = {
+            let mut m = m.clone();
+            m.apply_intent(crate::model::UiIntent::FilterBegin);
+            for c in "stäub".chars() {
+                m.apply_intent(crate::model::UiIntent::FilterPush(c));
+            }
+            crate::layout::list_view(&m, m.started, stock()).footer
+        };
+        let info = {
+            let mut m = m.clone();
+            m.apply_intent(crate::model::UiIntent::InfoToggle);
+            crate::infoview::info_view(&m, m.started, stock())
+                .expect("the info view opens")
+                .footer
+        };
+        for footer in [
+            info,
+            vec![Hint::bare("Config reloaded - no changes")],
+            filtering,
+        ] {
+            for w in [16u16, 80] {
+                assert_eq!(
+                    footer_rows(&footer, w, 24),
+                    legend::wrap_hints(&footer, w as usize),
+                    "an uncategorised footer keeps the flat wrap at {w}: {footer:?}",
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_tree_paints_a_group_header_and_indented_members() {
         // Observed on a real `TestBackend`: a file-derived group header (📜 + name, and nothing
@@ -4721,7 +4943,7 @@ mod tests {
             );
         }
         assert!(
-            whole.contains("web.conf · 2 services · "),
+            whole.contains("web.conf · 2 services"),
             "the footer words the count instead: {whole:?}",
         );
         // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
@@ -10062,27 +10284,27 @@ mod tests {
         // A short viewport: charlie (1) + its peek (workflow ancestor + 3 leaves = 4) is 5 rows,
         // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
         // offset must advance to reveal the tail.
-        // Wide enough that the service footer still fits on one row: it wraps by *hint*, and a
-        // wrapped second footer row would eat the body row this test is about (the fixture is
-        // widened rather than the footer trimmed).
-        let (w, h) = (150u16, 9u16);
+        // Tall enough that the categorised footer's grid leaves the 6 body rows this test is
+        // about: the grid is width-stable, so widening cannot buy them back — the fixture grows
+        // in `h` rather than the footer being trimmed.
+        let (w, h) = (150u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
-        let buf = terminal.backend().buffer();
-        let whole = whole_buf(buf, w, h);
+        // Read through the body band, never the whole buffer: the footer's header row spells
+        // the *selected* service, which would satisfy the `charlie` needle for free.
+        let body = body_rows(&m, m.started, w, h).join("\n");
         assert!(
-            whole.contains("LASTLEAF"),
-            "the last peek row is dragged into the drawn body: {whole:?}"
+            body.contains("LASTLEAF"),
+            "the last peek row is dragged into the drawn body: {body:?}"
         );
         assert!(
-            whole.contains("charlie"),
-            "the selected service stays visible — not scrolled off the top: {whole:?}"
+            body.contains("charlie"),
+            "the selected service stays visible — not scrolled off the top: {body:?}"
         );
         // Prove the offset actually advanced (the test isn't vacuous): the first service scrolled
         // off the top of the body.
         assert!(
-            !whole.contains("alpha"),
-            "the body scrolled past the top service: {whole:?}"
+            !body.contains("alpha"),
+            "the body scrolled past the top service: {body:?}"
         );
     }
 
@@ -10096,15 +10318,16 @@ mod tests {
         let mut m = multi_service_model();
         m.select_initial();
         m.apply_intent(UiIntent::SelectLast); // onto `charlie`, but do NOT expand
-        let (w, h) = (120u16, 9u16);
+                                              // Tall enough to leave the same 6 body rows under the categorised footer's grid.
+        let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        let terminal = render_list_buf(&m, w, h, false);
-        let whole = whole_buf(terminal.backend().buffer(), w, h);
+        // The body band, not the whole buffer — the footer names the selected service.
+        let body = body_rows(&m, m.started, w, h).join("\n");
         // All three services fit and render from the top — no bias moved the offset.
         for name in ["alpha", "bravo", "charlie"] {
             assert!(
-                whole.contains(name),
-                "the unexpanded frame shows {name} from the top of the list: {whole:?}"
+                body.contains(name),
+                "the unexpanded frame shows {name} from the top of the list: {body:?}"
             );
         }
     }
@@ -12144,14 +12367,19 @@ mod tests {
 
     #[test]
     fn content_fills_the_reclaimed_edges() {
-        // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // `g/G first/last` nav key pushes it past 100 cols, and the flat board it boots on
-        // advertises the longer `v grouped` destination label (ADR-0066 amendment) — so the footer
-        // pins to the last row below.
+        // Wide enough that the (dense) selected-service footer takes its column grid — a
+        // `Starting` card's three categories measure 45 columns — so the footer band is the
+        // header row plus the grid, pinned to the bottom below.
         let (w, h) = (130u16, 24u16);
         let m = one_service_model();
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
+        let footer_h = footer_rows(
+            &crate::layout::list_view(&m, m.started, stock()).footer,
+            w,
+            h,
+        )
+        .len() as u16;
 
         // The title begins at row 0, column 0 — no top/left inset where the frame was.
         let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
@@ -12160,18 +12388,21 @@ mod tests {
             "the header pins to row 0 at col 0: {row0:?}"
         );
 
-        // The footer sits on the last row, also flush to column 0 — its first painted cell is
+        // The footer band is flush to column 0 — the first painted cell of its header row is
         // the selected card's **icon**, no cursor glyph before it (the list has none). Read
-        // through `card_icon` rather than typed out, so an icon change moves the assertion.
+        // through `card_icon` rather than typed out, so an icon change moves the assertion, and
+        // off `footer_rows` rather than assuming a height.
         let last: String = (0..w).map(|x| glyph(buf, x, h - 1)).collect();
         let icon = crate::layout::card_icon(m.selected_card().expect("a service is selected"));
         assert_eq!(
-            glyph(buf, 0, h - 1),
+            glyph(buf, 0, h - footer_h),
             icon,
-            "the footer pins to the last row at col 0, icon first"
+            "the footer pins to the bottom band at col 0, icon first"
         );
+        // …and the band reaches the terminal's last row: `q quit` is the global column's bottom
+        // cell, so it is always on it.
         assert!(
-            last.contains("reload"),
+            last.contains("q quit"),
             "the footer is on the last row: {last:?}"
         );
 

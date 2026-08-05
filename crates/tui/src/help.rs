@@ -287,6 +287,9 @@ mod tests {
                     b.is_empty(),
                     "the only bare list-help row is the blank separator: {b:?}"
                 ),
+                // The overlay is the labelled reference surface: it groups with its own rows,
+                // never with the footer's category seams.
+                Hint::Break => panic!("the help legend carries no category seam"),
             }
         }
         // The blank separator sits immediately before the first `Note` (marker) row, so the

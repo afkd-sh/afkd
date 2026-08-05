@@ -186,10 +186,28 @@ trailing bare `· maximized` tag when a pane is zoomed (slice B). The `s scope` 
 (`Log · <node>` when scoped to the tree cursor's node, `Log · all` whole-service),
 so cursor movement re-titles the pane rather than the footer (slice C).
 
+**A footer that carries categories renders as a column grid.** `layout::footer` and
+`treeview::split_footer` mark their category seams with a zero-width `Hint::Break` — *act on
+this service · inspect it · move around the list · the daemon* on the list, *navigate the
+focused pane · the frame · the daemon* on the run view, cut along the keymap scopes — and
+`legend::grid_rows` runs each category **down** a short column of at most `GRID_ROWS` (3),
+the columns side by side. The grouping is spatial, so it costs no words: no labels, no
+rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ordinary 2
+inside a category that spills into a sibling column; each cell is left-aligned, so every
+column has exactly one rail and no interior padding. A category with no live keys (a
+`Starting` card's operator keys) contributes **no column**, not a blank one. The selection
+prefix — its trailing ` · ` trimmed — and any affordance are the **header row** above the
+grid; a `Hint::Note` (the poison `✕` line) takes a full-width row **under** it. The gutters
+are constants, so the grid is byte-identical at 80 and at 200 columns: the seams stop moving
+on resize. The flat greedy `wrap_hints` is the fallback for a terminal too **narrow** for the
+grid's minimum (which is one column per category — there is nothing narrower to fall back
+to) or too **short** for its rows; a wide terminal never collapses the grid back to a line.
+
 The list footer is the **control line for the selection**, so its prefix names what is
-selected and nothing more: `<icon> <qualified name> · ` on a service,
-`<group icon> <full path> · N services · ` on a group header, with the first live key
-following the ` · ` join immediately. The selection's *state* is not restated here — the
+selected and nothing more: `<icon> <qualified name>` on a service,
+`<group icon> <full path> · N services` on a group header — the header row of the grid, and
+in the flat fallback the same prefix with its ` · ` join running straight into the first
+live key. The selection's *state* is not restated here — the
 row's own `State` cell carries it a line or two above and survives every shed rung (§6),
 so a second printing would only cost the line that wraps first. Every footer hint is a
 glued `Bare` or a `Hint::Key`, and none is hued: whitening a key is the footer's only
@@ -204,9 +222,11 @@ reserved for **state** (§5, `layout.rs`'s `group_row_label` note). A chevron be
 row that has a subtree to toggle; the group footer arm words that state in the
 `Enter/h collapse` hint beside it instead.
 
-*Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`)
-and the `assert_canonical_key_glyphs` call on every footer + the help legend
-(dimension 2), and the two glyph guards —
+*Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`, one
+`grid_rows`) and the `assert_canonical_key_glyphs` call on every footer + the help legend
+(dimension 2); the grid rule by `legend::tests::grid_rows_lays_the_categories_down_columns`,
+`the_grid_is_byte_identical_at_every_width_it_fits` and
+`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; and the two glyph guards —
 `layout::tests::contextual_footer_leads_with_the_rows_icon_and_carries_no_state`
 (the service arm leads with the icon, carries no `▸` and no state readout) and
 `layout::tests::a_nested_group_footer_names_the_full_path_without_tree_connectors` (the

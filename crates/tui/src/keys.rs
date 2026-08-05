@@ -484,6 +484,8 @@ pub(crate) mod testkit {
                         );
                     }
                 }
+                // A category seam carries no text at all, so it can hide no glyph.
+                Hint::Break => {}
             }
         }
     }

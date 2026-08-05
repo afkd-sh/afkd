@@ -1498,6 +1498,11 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// the contextual / no-selection branches (precedence 3) mix a `Bare` prefix/affordance
 /// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
 /// is never dressed up as a key.
+///
+/// Those three branches also mark their **category seams** with [`Hint::Break`] — actions ·
+/// inspect · view · global, cut along the keymap scopes — so the shell lays them out as a
+/// column grid ([`legend::grid_rows`]) instead of wrapping at whatever atom happens to fit.
+/// The markers are zero-width and stripped by the flat fallback.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -1586,6 +1591,9 @@ fn footer(
                 group_label(&row.name).0,
             ))];
             hints.extend(group_control_hints(&targets, keys));
+            // Category seams (`Hint::Break`) cut the same way as the service arm, minus the
+            // inspect category — no log/info/peek key applies to a group.
+            hints.push(Hint::Break);
             hints.extend(collapse);
             hints.extend(
                 [
@@ -1593,9 +1601,16 @@ fn footer(
                     // A group header only exists in grouped view, so this arm's flat hint
                     // always names the direction it can go: `flat`.
                     keys.hint(act::LIST_VIEW, "flat"),
-                    keys.hint(act::RELOAD, "reload"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
                     keys.hint(act::LIST_FILTER, "find"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint(act::RELOAD, "reload"),
                     keys.hint(act::HELP, "help"),
                     keys.hint(act::QUIT, "quit"),
                 ]
@@ -1684,9 +1699,12 @@ fn footer(
             if !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping) {
                 hints.extend(keys.hint(act::LIST_RESTART, "restart"));
             }
+            // Category seams (`Hint::Break`): act on this service · inspect it · move around
+            // the list · the daemon. `grid_rows` runs each down its own column, so the
+            // grouping is spatial and a gated-off category is just a missing column.
+            hints.push(Hint::Break);
             hints.extend(
                 [
-                    keys.hint(act::RELOAD, "reload"),
                     keys.hint(act::LIST_OUTPUT, "output"),
                     keys.hint(act::LIST_INFO, "info"),
                     // `Enter` (also `Space`) opens this service's activity peek (the third expand
@@ -1695,6 +1713,13 @@ fn footer(
                     // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
                     // Enter/Space only — the hint teaches it.
                     keys.hint(act::LIST_PEEK, "peek"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.push(Hint::Break);
+            hints.extend(
+                [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
                     // The label names the view the key would switch *to* (the `z zoom`/`split`
                     // precedent, `docs/tui-style.md` §7), so it reads as a destination rather
@@ -1704,6 +1729,14 @@ fn footer(
                         if model.is_flat() { "grouped" } else { "flat" },
                     ),
                     keys.hint(act::LIST_FILTER, "find"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint(act::RELOAD, "reload"),
                     keys.hint(act::HELP, "help"),
                     keys.hint(act::QUIT, "quit"),
                 ]
@@ -1721,18 +1754,34 @@ fn footer(
             kind: RowKind::Peek { .. },
             ..
         }) => {
+            // Category seams as on the service arm, minus the actions category — nothing here
+            // acts on a selection.
             let mut hints: Vec<Hint> = [
-                keys.hint(act::RELOAD, "reload"),
                 keys.hint(act::LIST_OUTPUT, "output"),
                 keys.hint(act::LIST_INFO, "info"),
-                keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                keys.hint(act::LIST_FILTER, "find"),
-                keys.hint(act::HELP, "help"),
-                keys.hint(act::QUIT, "quit"),
             ]
             .into_iter()
             .flatten()
             .collect();
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
+                    keys.hint(act::LIST_FILTER, "find"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+            hints.push(Hint::Break);
+            hints.extend(
+                [
+                    keys.hint(act::RELOAD, "reload"),
+                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::QUIT, "quit"),
+                ]
+                .into_iter()
+                .flatten(),
+            );
             hints.extend(affordance);
             hints
         }
@@ -5532,6 +5581,69 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_marks_its_category_seams() {
+        // The seams are semantic, not arithmetic: every arm cuts along the keymap scopes —
+        // actions · inspect · view · global — and `Ctrl+R reload` is `Scope::Global`, so it
+        // sits with `? help`/`q quit` rather than mid-legend where the flat array had it.
+        let categories = |footer: &[Hint]| -> Vec<String> {
+            footer
+                .split(|h| matches!(h, Hint::Break))
+                .map(crate::legend::render_text)
+                .collect()
+        };
+        let mut m = model();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        assert_eq!(
+            categories(&view(&m, m.started).footer),
+            [
+                "🔹 deploy_stage · x stop  t trigger  r restart",
+                "o output  i info  Enter peek",
+                "g/G first/last  v flat  / find",
+                "Ctrl+R reload  ? help  q quit",
+            ]
+        );
+        // A `Starting` card gates every operator key off, so its actions category is empty —
+        // nothing but the prefix that precedes it.
+        let starting = model();
+        assert_eq!(
+            categories(&view(&starting, starting.started).footer)[0],
+            "🔷 deploy_stage · "
+        );
+        // The group arm: the fan-out operators, then the view keys (no inspect category).
+        let mut g = grouped();
+        g.cards[0].badge = Badge::Idle;
+        g.apply_intent(crate::model::UiIntent::SelectFirst);
+        assert_eq!(
+            categories(&list_view_stock(&g, g.started).footer),
+            [
+                "📜 web.conf · 2 services · x stop  t trigger  r restart",
+                "Enter/h collapse  H/L fold all  v flat  g/G first/last  / find",
+                "Ctrl+R reload  ? help  q quit",
+            ]
+        );
+        // The no-selection arm: no actions category at all.
+        let mut empty = model();
+        empty.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            empty.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        empty.apply_intent(crate::model::UiIntent::FilterConfirm);
+        assert_eq!(
+            categories(&view(&empty, empty.started).footer),
+            [
+                "o output  i info",
+                "g/G first/last  / find",
+                "Ctrl+R reload  ? help  q quit · /zzz (esc)",
+            ]
+        );
+    }
+
+    #[test]
     fn no_list_footer_glyph_survives_a_total_rebind() {
         // Rendered against a keymap where **every** action is rebound to a
         // unique pool char, no key character in the footer may still be a default literal —
@@ -5911,10 +6023,15 @@ mod tests {
                 Hint::bare(format!("{want_icon} lunchbox::stäubchen-north · ")),
                 "the {badge:?} prefix is one glued Bare"
             );
+            // A badge whose actions are all gated off leaves only that category's zero-width
+            // seam marker behind the prefix, so the first *painted* hint is what matters.
+            let first = v.footer[1..]
+                .iter()
+                .find(|h| !matches!(h, Hint::Break))
+                .expect("the footer advertises at least one key");
             assert!(
-                matches!(v.footer[1], Hint::Key { .. }),
-                "a key follows the {badge:?} prefix directly: {:?}",
-                v.footer[1]
+                matches!(first, Hint::Key { .. }),
+                "a key follows the {badge:?} prefix directly: {first:?}"
             );
 
             // …and on the rendered footer, with exactly one space around the ` · ` join.
@@ -6312,9 +6429,10 @@ mod tests {
             v.footer_text()
         );
         // The prefix's own ` · ` connector runs straight into the first surviving key — the
-        // empty control segment leaves no gap and no dangling connector behind it.
+        // empty control segment (and the seam marker behind it) leaves no gap and no dangling
+        // connector behind it.
         assert!(
-            v.footer_text().contains("· Ctrl+R reload"),
+            v.footer_text().contains("· o output"),
             "got {:?}",
             v.footer_text()
         );

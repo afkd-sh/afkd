@@ -968,6 +968,11 @@ pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
 /// `maximized` word sidesteps the glyph-family single-source rule (like the `(esc)`
 /// affordance). Bracket-free and `NO_COLOR`-safe — keys whiten structurally via the [`Hint`]
 /// enum.
+///
+/// Two [`Hint::Break`] markers cut it into the categories the shell's column grid lays out
+/// ([`crate::legend::grid_rows`]): the focused pane's nav keys · `switch`/`zoom`/`scope` ·
+/// the globals. The `maximized` tag stays the trailing `Bare` it is, and rides the grid's
+/// header row.
 pub(crate) fn split_footer(
     focus: Pane,
     following: bool,
@@ -978,6 +983,10 @@ pub(crate) fn split_footer(
         Pane::Tree => tree_nav_hints(following, keys),
         Pane::Log => crate::logview::log_nav_hints(following, keys),
     };
+    // Category seams (`Hint::Break`) for the shell's column grid: navigate the focused pane ·
+    // the frame · the daemon. The nav category is five hints, so it spills into a second
+    // column beside itself.
+    hints.push(Hint::Break);
     hints.extend(keys.hint(act::RUN_FOCUS_NEXT, "switch"));
     // The zoom key's label carries the mode (mirrors `f follow ●/○`): `zoom` when split, `split`
     // when maximized (the key that undoes it).
@@ -986,6 +995,7 @@ pub(crate) fn split_footer(
     // service (ADR-0071 slice C). Stateless here — the *current* scope lives in the log pane's
     // title (`Log · <node>` vs `Log · all`), like the `f`/`z` state-in-label pattern's sibling.
     hints.extend(keys.hint(act::RUN_SCOPE, "scope"));
+    hints.push(Hint::Break);
     hints.extend(
         [
             keys.hint_all(act::RUN_BACK, "back"),
@@ -1868,6 +1878,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_split_footer_marks_its_category_seams() {
+        // The run view cuts the same way the list arm does: navigate the focused pane · the
+        // frame · the daemon. The seams are what the shell's column grid lays out, so they are
+        // asserted on the pure footer, per focus and per zoom state.
+        let categories = |footer: &[Hint]| -> Vec<String> {
+            footer
+                .split(|h| matches!(h, Hint::Break))
+                .map(crate::legend::render_text)
+                .collect()
+        };
+        assert_eq!(
+            categories(&split_footer(Pane::Tree, false, false, stock())),
+            [
+                "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ○",
+                "Tab switch  z zoom  s scope",
+                "o/Esc back  ? help  q quit",
+            ]
+        );
+        // The zoomed log focus: the nav category tracks the focused pane, `z` names the key
+        // that undoes the zoom, and the `maximized` tag stays glued to the last global.
+        assert_eq!(
+            categories(&split_footer(Pane::Log, true, true, stock())),
+            [
+                "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ●",
+                "Tab switch  z split  s scope",
+                "o/Esc back  ? help  q quit · maximized",
+            ]
+        );
     }
 
     #[test]

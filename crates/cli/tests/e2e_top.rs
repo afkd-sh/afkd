@@ -155,10 +155,15 @@ const CARD_ICONS: [&str; 5] = ["🔹", "🔸", "🔷", "🔶", "▪"];
 /// view too), every group header row starts with `⊞`/`⊟` and its footer arm with a folder icon,
 /// and the no-selection arm starts with a key glyph. `CapturedTui::screen()` trims trailing
 /// blanks only, so a leading-column match is sound.
+///
+/// The name ends the footer's header row (the grid below it carries the keys), so this is a
+/// **bare prefix** match: a qualified name that prefixes another's would false-positive. The
+/// live call sites (`grp::svc`, `grp::alpha`, `grp::beta`) are pairwise non-prefixing, which is
+/// what keeps it sound.
 fn footer_names(screen: &str, icon: &str, qualified: &str) -> bool {
     screen
         .lines()
-        .any(|l| l.starts_with(&format!("{icon} {qualified} · ")))
+        .any(|l| l.starts_with(&format!("{icon} {qualified}")))
 }
 
 /// True when *some* service row is selected — name-agnostic, for the attach wait. List-board
@@ -3366,7 +3371,7 @@ fn top_stopping_an_orphan_drops_its_row() {
     tui.send(b"v");
     tui.send(b"g");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains(" · 1 service · ")
+        tui.wait_until(BUDGET, |s| s.contains(" · 1 service")
             && !s.contains("victim")),
         "the grouped header never re-derived its member set after the drop; last screen:\n{}",
         tui.screen()
@@ -6450,10 +6455,10 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     // inspection views, the peek, nav, filter, help and quit.
     for live in [
         // The prefix is dressed like the row it controls: the card's icon (🔷 — draining
-        // service code still executes) leading at column 0, the name, then the ` · ` join
-        // straight into the keys. Footer-unique on its own — a table row separates its cells
-        // with padding, never ` · `. Proved here on a real grid.
-        "🔷 stäubchen-north · ",
+        // service code still executes) leading at column 0, then the name — the footer's header
+        // row, with the surviving keys in the grid under it. Footer-unique: a table row spends
+        // an indent or a connector before its icon. Proved here on a real grid.
+        "🔷 stäubchen-north",
         "o output",
         "i info",
         "Enter peek",
