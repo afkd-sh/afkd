@@ -1,23 +1,28 @@
-//! The `llms.txt` contract: the repo-root, self-contained config-authoring manual
-//! stays true to the parser it documents.
+//! The config-manual contract: afkd's **two** full-length config manuals —
+//! `llms.txt` at the repo root and `docs/configuration.md` — stay true to the parser
+//! they document, and therefore to each other.
 //!
-//! `llms.txt` is prose, so nothing but a test keeps it honest. Four properties are
-//! machine-checked here:
+//! Both are prose, so nothing but a test keeps them honest. Four properties are
+//! machine-checked here; the key-inventory pair (2, 3) runs over [`MANUALS`], the
+//! other two are `llms.txt`-only for the reasons given:
 //!
 //! 1. **Every ```` ```conf ```` block is a complete config that `afkd validate`
-//!    accepts.** Blocks fenced as ```` ```text ```` are grammar sketches and shell
+//!    accepts.** `llms.txt` only: `docs/configuration.md`'s `conf` blocks are
+//!    deliberate fragments (a bare `const NAME value` line), not loadable configs.
+//!    Blocks fenced as ```` ```text ```` are grammar sketches and shell
 //!    transcripts, and are deliberately not validated. The *real binary* is the
 //!    oracle rather than `afkd_app::validate`, because the two disagree: the
 //!    in-process `load` accepts a service with no `run` block, which the CLI's
 //!    collecting path rejects — and that is exactly the mistake a doc snippet could
 //!    make.
-//! 2. **Every key the parser accepts is documented** ([`KEY_INVENTORY`] →
-//!    `llms.txt`).
-//! 3. **Every key the doc names exists in the parser** (`llms.txt` →
+//! 2. **Every key the parser accepts is documented** ([`KEY_INVENTORY`] → each
+//!    manual). A key documented in one manual and missing from the other is red.
+//! 3. **Every key a manual names exists in the parser** (each manual →
 //!    [`KEY_INVENTORY`] ∪ [`NON_KEY_TOKENS`]). This closes the universe: an
 //!    invented key cannot reach a *table* — where no snippet would catch it —
 //!    without someone deliberately allowlisting it here.
-//! 4. **No secrets, and no stray `~`-paths.**
+//! 4. **No secrets, and no stray `~`-paths.** `llms.txt` only — it is the file an
+//!    LLM is handed wholesale.
 //!
 //! [`KEY_INVENTORY`] is a hand-mirrored list, not a live one: the key sets are
 //! private consts in five crates, and exporting them all for a docs test would be
@@ -31,8 +36,21 @@ use std::collections::BTreeSet;
 
 use common::{dir_with_config, run_subcommand};
 
-/// The manual under test, read from the repo root at compile time.
+/// The repo-root manual, read at compile time.
 const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
+
+/// The `docs/` manual, read at compile time.
+const CONFIGURATION_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/configuration.md"
+));
+
+/// The manuals the key-inventory pair runs over: the two full-length config
+/// references, which must name the same key set.
+const MANUALS: &[(&str, &str)] = &[
+    ("llms.txt", LLMS_TXT),
+    ("docs/configuration.md", CONFIGURATION_MD),
+];
 
 /// `README.md`, which must point a human at the manual.
 const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
@@ -46,8 +64,8 @@ const ALLOWED_HOME_PATHS: &[&str] = &["~/.afkd/afkd.conf", "~/.afkd/selfdev.conf
 const MIN_CONF_SNIPPETS: usize = 12;
 
 /// Every word the parser recognizes as a key, a step keyword, or a registered
-/// kind, grouped by the source const each row mirrors. `llms.txt` must name every
-/// one of them in a backtick span.
+/// kind, grouped by the source const each row mirrors. **Every** manual in
+/// [`MANUALS`] must name every one of them in a backtick span.
 ///
 /// Rows are a **union**, so a word that is a key in two places (`timeout`,
 /// `sandbox`, `at`) needs only one entry to satisfy the doc, and a word that is
@@ -323,9 +341,10 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Every backticked lowercase-identifier token in `llms.txt`'s prose that is
-/// legitimately **not** a parser key. The doc→parser test is only as strong as this
-/// list is small, so each entry is deliberate.
+/// Every backticked lowercase-identifier token in either manual's prose that is
+/// legitimately **not** a parser key. The list is shared, so an entry earned by one
+/// manual is allowlisted in both; the doc→parser test is only as strong as this list
+/// is small, so each entry is deliberate and names the line that justifies it.
 ///
 /// Note `none` and `host` are absent: both are already in [`KEY_INVENTORY`] (a
 /// trigger kind and a github key), and membership is tested against the union.
@@ -443,6 +462,37 @@ const NON_KEY_TOKENS: &[&str] = &[
     "add_labels",    // a GitLab REST field name, not a config key
     "remove_labels", // a GitLab REST field name, not a config key
     "assignee_ids",  // a GitLab REST field name, not a config key
+    // --- Earned by `docs/configuration.md`: its example names and code-voice
+    // non-keys. Grouped as above, each with the line that justifies it.
+    //
+    // Example names in its snippets and prose — namespaces, services, queues.
+    "foo",       // `:140`
+    "ns",        // `:141`
+    "blog_pr",   // `:319`
+    "ops",       // `:348`, `:1325`, `:1367`
+    "a",         // `:351`
+    "b",         // `:351`
+    "workerbot", // `:704`
+    "vite",      // `:1142`
+    // The `@{run:…}` interpolation fields — the four valid ones (`:307-308`), read
+    // by the vendor layer, not names the config parser accepts.
+    "duration",
+    "cost",
+    "turns",
+    "name",
+    // Grammar metasyntax written in code voice: `foreach k v… in NAME { body }`
+    // (`:202-203`) — positional words, not keys.
+    "body",
+    "in",
+    // Service state words `afkd top` / `afkd status` print.
+    "stopped", // `:597`
+    "stop",    // `:1348` — the operator verb, spelled as the daemon narrates it
+    "queued",  // `:1355`
+    // More deliberately-named **non**-keys, same device as `recursive` above.
+    "group",      // `:872` — "there is no `group`/org key" (retired by ADR-0072)
+    "worktree",   // `:1037` — there is no bare `worktree` step, only `in_worktree`
+    "first_mon",  // `:482` — a rejected `monthly` `day` spelling
+    "commenting", // `:1478` — a skill sub-name that does not exist
 ];
 
 /// Strip fenced code blocks, returning the surviving prose lines as
@@ -572,46 +622,50 @@ fn every_conf_snippet_passes_afkd_validate() {
 #[test]
 fn every_parser_key_is_documented() {
     // A backtick span, not a bare substring: weak names (`run`, `env`, `at`) would
-    // otherwise be satisfied by prose accident, and the point is to force the
-    // author to actually list the key.
-    let documented: BTreeSet<String> = prose_lines(LLMS_TXT)
-        .into_iter()
-        .flat_map(|(_, line)| inline_code_tokens(line))
-        .collect();
+    // otherwise be satisfied by prose accident, and the point is to force the author
+    // to actually list the key. Both manuals accumulate into one `missing`, so a
+    // single run reports every gap in both.
     let mut missing: Vec<String> = Vec::new();
-    for (source, keys) in KEY_INVENTORY {
-        for key in *keys {
-            if !documented.contains(*key) {
-                missing.push(format!("`{key}` ({source})"));
+    for (name, text) in MANUALS {
+        let documented: BTreeSet<String> = prose_lines(text)
+            .into_iter()
+            .flat_map(|(_, line)| inline_code_tokens(line))
+            .collect();
+        for (source, keys) in KEY_INVENTORY {
+            for key in *keys {
+                if !documented.contains(*key) {
+                    missing.push(format!("{name}: `{key}` ({source})"));
+                }
             }
         }
     }
     assert!(
         missing.is_empty(),
-        "llms.txt documents no such key — add each as a `backticked` span in prose \
-         or a table:\n  {}",
+        "a manual documents no such key — add each as a `backticked` span in prose \
+         or a table, in the file named:\n  {}",
         missing.join("\n  ")
     );
 }
 
 #[test]
 fn every_documented_key_exists_in_the_parser() {
-    // Closes the universe over the doc: this is the test that catches a key
-    // living only in a table (`auto_start` for `autostart`, forge `remove_label`
-    // for `label_remove`), which no snippet contains and the inventory cannot
-    // see.
+    // Closes the universe over each doc: this is the test that catches a key living
+    // only in a table (`auto_start` for `autostart`, forge `remove_label` for
+    // `label_remove`), which no snippet contains and the inventory cannot see.
     let known = inventory();
     let mut strays: Vec<String> = Vec::new();
-    for (line, text) in prose_lines(LLMS_TXT) {
-        for tok in inline_code_tokens(text) {
-            if !known.contains(tok.as_str()) && !NON_KEY_TOKENS.contains(&tok.as_str()) {
-                strays.push(format!("llms.txt:{line}: `{tok}`"));
+    for (name, doc) in MANUALS {
+        for (line, text) in prose_lines(doc) {
+            for tok in inline_code_tokens(text) {
+                if !known.contains(tok.as_str()) && !NON_KEY_TOKENS.contains(&tok.as_str()) {
+                    strays.push(format!("{name}:{line}: `{tok}`"));
+                }
             }
         }
     }
     assert!(
         strays.is_empty(),
-        "llms.txt backticks a lowercase token that is neither a parser key nor an \
+        "a manual backticks a lowercase token that is neither a parser key nor an \
          allowlisted non-key. Either it is a typo, or add it to NON_KEY_TOKENS on \
          purpose:\n  {}",
         strays.join("\n  ")

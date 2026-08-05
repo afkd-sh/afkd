@@ -197,8 +197,7 @@ flowchart TD
 
 Quality is enforced, not aspirational: **~170 test files across the workspace**
 (verified `grep -rl '#[test]'` = 170), and `tools/bcx` runs fmt-check, clippy,
-build, and test exactly as CI does. See [`docs/manifest.md`](docs/manifest.md)
-for the full crate graph and gates.
+build, and test exactly as CI does.
 
 ---
 
@@ -338,6 +337,8 @@ afkd trace path/to/run/trace.jsonl  # or a path to the file / its run dir
   stock binding, as a copy-paste `keys` block.
 - **[Architecture Decision Records](docs/adr/README.md)** — the design story, one
   record at a time.
+- **[`docs/README.md`](docs/README.md)** — the docs index: what is true at HEAD,
+  what is a running ledger, and what is frozen in `archive/`.
 
 ### CLI at a glance
 
@@ -477,8 +478,7 @@ under follow), hidden when everything fits.
 
 afkd is a Cargo workspace; build and test with `cargo build` / `cargo test`.
 `tools/bcx` runs fmt-check, clippy, build, and test exactly as CI does — a green
-`bcx` predicts a green CI. See [`docs/manifest.md`](docs/manifest.md) for the
-crate graph and gates.
+`bcx` predicts a green CI.
 
 ## License
 

@@ -9,9 +9,9 @@
 //!
 //! The property is enforced here rather than asserted once in a commit message,
 //! because a commit-message claim rots the moment the next slice lands an allow.
-//! It follows the repo-walking precedent in [`llms_txt`](../llms_txt.rs) (reach the
-//! repo root through `CARGO_MANIFEST_DIR`) and the colocated drift guards in
-//! `crates/tui/src/legend.rs`.
+//! It follows the repo-walking precedent in [`config_manuals`](../config_manuals.rs)
+//! (reach the repo root through `CARGO_MANIFEST_DIR`) and the colocated drift guards
+//! in `crates/tui/src/legend.rs`.
 //!
 //! **What it can and cannot check.** Nothing can machine-check that a comment is
 //! *true*; what is enforceable is that the allow has a comment **of its own** — a

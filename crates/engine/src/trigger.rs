@@ -410,8 +410,8 @@ impl Trigger for MonthlyTrigger {
 /// jump (NTP correction / manual clock set): the loop refuses to fire an instant not
 /// strictly greater than the last it fired, so a rewind that re-selects an already-
 /// fired instant is suppressed rather than double-fired (the exactly-once audit,
-/// `docs/timed-trigger-fire-once-audit.md`). The ratchet is loop-local, so a re-arm
-/// (`Stop`/`Start`, reload) starts a fresh `drive` with `last_fired == None` —
+/// `docs/archive/timed-trigger-fire-once-audit.md`). The ratchet is loop-local, so a
+/// re-arm (`Stop`/`Start`, reload) starts a fresh `drive` with `last_fired == None` —
 /// cross-restart de-dup stays on the `next_gap` edge-skip, never a persisted back-fire.
 ///
 /// An operator `[t]` force-fire (`gate`) rides the same wait via [`wait_or_fire`]: a
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(wall_handle.seen_zones()[0], "Europe/Amsterdam");
     }
 
-    // --- exactly-once dedup (the fire-once audit, docs/timed-trigger-fire-once-audit.md)
+    // --- exactly-once dedup (the fire-once audit, docs/archive/timed-trigger-fire-once-audit.md)
 
     #[test]
     fn wall_clock_backward_jump_does_not_refire() {

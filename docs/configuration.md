@@ -639,6 +639,17 @@ The actions inside an `on_claim` / `on_done` / `on_fail` block are:
 | `remove_member "<name>" \| self`    | remove a member from the card (`self` = the member the trigger's credentials authenticate as); idempotent (removing a member not on the card is a no-op) |
 | `comment "<text>"`                  | post a comment on the card; `@{run:…}` interpolates run facts in `on_done`/`on_fail`, rejected in `on_claim` |
 
+**Repeating an action.** The label and member verbs are all idempotent, so a
+retried card cannot fault on its own lifecycle: `add_label` and `add_member` are
+additive — attaching what is already attached is a no-op — and `remove_label` and
+`remove_member` succeed against a card that never carried the label or the member.
+The asymmetry to know is board-level: `add_label` **creates** the named label on the
+board when it does not exist yet, while `remove_label` never does (a name the board
+does not know simply has nothing to remove); a *member* who is not on the board is
+an error either way. `move_to` is the one action whose effect is positional rather
+than additive — it re-lists the card at the target's `top` or `bottom` — so two
+`move_to`s leave the card wherever the last one put it.
+
 **Cadence.** **Polls** the board every `poll_interval` and fires for cards in
 `pick_from`; a service works **one card at a time, to completion**, and
 `max_attempts` bounds the retries per card. The lifecycle blocks move, complete,
@@ -740,6 +751,12 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
 | `comment "<text>"`      | post a comment on the issue/PR; `@{run:…}` interpolates run facts in `on_done`/`on_fail`/`on_needs_input`, rejected in `on_claim` |
+
+**Mind the spelling.** All three forges — `gitea`, `github`, `gitlab` — write their
+label actions verb-last, `label_add` and `label_remove`; `trello` writes the same
+two verb-first, `add_label` and `remove_label`. Neither spelling is accepted by the
+other vendor, and the mistake is easy to make when converting a config from one to
+the other.
 
 **Cadence.** Polls the forge every `poll_interval` for open issues **assigned to
 the bot** (or carrying `source_label`, if set) across a single `repo` or every
@@ -1035,6 +1052,26 @@ Notes:
   policy block here is rejected.
 - `in_worktree` takes a revision directly: `in_worktree origin/main { … }`. There
   is no `from` keyword and no bare `worktree` step.
+- `run_workflow` calls a named top-level `workflow`, whose steps then run **inline**
+  in the calling run: same `work_dir`, same `env`, same enclosing sandbox or
+  worktree, and its agent cost and turns fold into the caller's totals. It is a
+  call, not a fork — a `break` inside the callee still breaks the caller's `times`.
+  A name that no `workflow` defines is **not** caught by `validate`: the
+  `run_workflow` step faults when the run reaches it.
+- `in_parallel` runs each **direct child** of its body as a concurrent branch, then
+  joins fail-fast: the first branch to fault cancels the others and becomes the
+  step's fault. Only the direct children fan out — nesting inside one of them is
+  sequential, as written. An empty body proceeds.
+- `sleep` takes a duration, and is the one step that waits without running a child
+  process or an agent. The wait is interruptible: stopping the service, or draining
+  the daemon, wakes it immediately, and being cut short that way is **not** a
+  fault — the sequence simply proceeds from there.
+- The three filesystem verbs that mutate take a same-line boolean prop bag, and each
+  flag relaxes exactly one refusal: `force` on `delete_file` (an absent file is no
+  longer a fault) and on `delete_dir` (likewise), `recurse` on `delete_dir` (remove
+  a non-empty tree, not just an empty one), and `create_parents` on `create_dir`
+  (`mkdir -p` rather than plain `mkdir`). All three default to false, so the strict
+  behaviour is what you get by writing nothing.
 - `run_cmd "<cmd>"` takes an optional same-line prop bag: `{ timeout <duration> }`
   bounds an awaited command, and `{ detached <bool> }` (see below) launches it in
   the background. The two are **mutually exclusive**.
@@ -1055,7 +1092,8 @@ Notes:
 - A trailing `else { … }` — placed directly after the body's `}` — runs when that
   body was skipped. `fail` aborts the sequence outright, with an optional `"reason"`
   string for the fault message.
-- The four **per-service** lifecycle verbs take a required operand: `self` (the
+- The four **per-service** lifecycle verbs — `afkd_start`, `afkd_stop`,
+  `afkd_restart`, `afkd_trigger` — take a required operand: `self` (the
   service running the step) or the name of a defined `service`. `afkd_start` takes a
   name only — a `self` start is meaningless, and rejected at load, as is an operand
   naming no service. Don't confuse them with **`afkd_quit`**, which takes
@@ -1373,7 +1411,10 @@ same lane. A service that joined no queue has no `Queue` row at all.
 ## Environment
 
 Environment bindings appear in a service-level `env { … }` block (the baseline)
-and in the `in_env { <bindings> } { <body> }` step (scoped to a region). One
+and in the `in_env { <bindings> } { <body> }` step (scoped to a region). `in_env`
+takes **two** blocks — the bindings, then the body — and its additions layer over
+the service `env` for the body's duration only; a nested `in_env` layers again, and
+a binding that names an existing key shadows it rather than appending. One
 binding shape:
 
 | Shape              | Meaning                                                          |
