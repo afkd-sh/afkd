@@ -1353,6 +1353,12 @@ outside any fire, so it writes one line into the service's stream instead —
 `afkd: waiting for queue heavy` — visible in the scrollback, under `run -i`, and in
 every attached `afkd top`.
 
+Which lane a service is on is on the page too: `afkd top`'s info view (`i`) names it on a
+`Queue` row in the **Overview** block, right under `Group`. The value is the *resolved*
+name, so a service inside `ops` writing the bare `queue heavy` and one outside writing
+`queue ops::heavy` both read `ops::heavy` — two cards showing the same string are on the
+same lane. A service that joined no queue has no `Queue` row at all.
+
 ---
 
 ## Environment

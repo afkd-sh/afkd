@@ -608,7 +608,7 @@ fn headless_reload(
             let added_registry = sandbox_registry(&new.sandboxes);
             let added = added_service_states(&new, &result.added, &added_registry);
             // Surviving services whose **wire metadata** drifted: build each one's fresh
-            // `ServiceState` via the SAME path, keyed on the five wire fields differing
+            // `ServiceState` via the SAME path, keyed on the six wire fields differing
             // (not on the reconcile's `stale`/`changed` verdict), so an icon or a
             // cadence change updates the client's card while an autostart-only flip — which
             // moves `state` but no wire field — does not spuriously push. `cor.config` is
@@ -760,6 +760,10 @@ fn service_state(
         busy_ms: 0,
         group: svc.group.clone(),
         icon: svc.icon.clone(),
+        // `validate` stores the lane **resolved** (the namespace walk's canonical name), so
+        // the seed is a plain unwrap: a service naming no lane crosses as `""`, which is the
+        // info view's "no `Queue` row" key. No resolution is repeated client-side.
+        queue: svc.queue.clone().unwrap_or_default(),
         // A boot/added service is never orphaned; the orphan bit is folded in later by
         // `broadcast_reload_result` when a running service falls out of the config.
         orphan: false,
@@ -812,18 +816,20 @@ fn is_poller(kind: &str) -> bool {
 
 /// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
 /// derived from config and not from the live run: the trigger label/detail, the sandbox
-/// flag, the dashboard group, and the icon. The reload's changed-set keys on these
-/// differing (not on `state`, which an autostart flip moves, nor `busy_ms`, which is
+/// flag, the dashboard group, the icon, and the `queue` lane. The reload's changed-set keys
+/// on these differing (not on `state`, which an autostart flip moves, nor `busy_ms`, which is
 /// per-fire), so a cosmetic-only drift — an icon recolour included — still pushes a
-/// `Changed`, and a state-only flip does not. Borrows to avoid a clone in the diff hot
-/// path.
-fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str) {
+/// `Changed`, and a state-only flip does not. A lane move is in the set because the info
+/// view's `Queue` row would otherwise freeze on an attached client's boot seed. Borrows to
+/// avoid a clone in the diff hot path.
+fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str) {
     (
         &ss.trigger_label,
         &ss.trigger_detail,
         ss.confined,
         &ss.group,
         &ss.icon,
+        &ss.queue,
     )
 }
 
@@ -1563,6 +1569,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: "🔹".into(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -1598,6 +1605,130 @@ mod tests {
             wire_meta(&busier),
             "a state/busy_ms/next_ms flip is not a metadata drift"
         );
+    }
+
+    #[test]
+    fn wire_meta_treats_a_lane_move_as_a_drift() {
+        // Moving a service between `queue` lanes is a `Changed` metadata drift: `wire_meta`
+        // carries `queue`, so two `ServiceState`s differing only in it compare unequal and
+        // the reload's changed-set picks the service up. Without this the info view's `Queue`
+        // row would freeze on an already-attached client's boot seed.
+        let base = ServiceState {
+            name: "s".into(),
+            state: "armed".into(),
+            trigger_label: "Every 1h".into(),
+            trigger_detail: "interval · every 1h".into(),
+            trigger_fields: Vec::new(),
+            confined: false,
+            busy_ms: 0,
+            group: "ops".into(),
+            icon: "🔹".into(),
+            queue: "ops::heavy".into(),
+            orphan: false,
+            stale: false,
+            next_ms: None,
+            last_activity_ms: None,
+            state_ms: None,
+            is_poller: false,
+            tokens: 0,
+            cost: 0.0,
+            turns: 0,
+            poisoned: false,
+        };
+        let moved = ServiceState {
+            queue: "ops::light".into(),
+            ..base.clone()
+        };
+        assert_ne!(
+            wire_meta(&base),
+            wire_meta(&moved),
+            "a lane move is a wire drift"
+        );
+        // Leaving the lane entirely is the drift that *removes* the row — also a push.
+        let unqueued = ServiceState {
+            queue: String::new(),
+            ..base.clone()
+        };
+        assert_ne!(
+            wire_meta(&base),
+            wire_meta(&unqueued),
+            "dropping the lane is a wire drift"
+        );
+        // Two states equal *including* the lane stay equal (no phantom drift)…
+        assert_eq!(
+            wire_meta(&base),
+            wire_meta(&base.clone()),
+            "an identical state is not a drift"
+        );
+        // …and live-state churn over a lane-holding base is still not a drift: a service
+        // waiting on (or holding) its lane must not push a `Changed` on every fire.
+        let busier = ServiceState {
+            state: "busy".into(),
+            busy_ms: 4200,
+            next_ms: Some(1_800_000),
+            ..base.clone()
+        };
+        assert_eq!(
+            wire_meta(&base),
+            wire_meta(&busier),
+            "a state/busy_ms/next_ms flip over a queued service is not a metadata drift"
+        );
+    }
+
+    #[test]
+    fn the_queue_seed_carries_the_resolved_lane_name() {
+        // The wire seam of the lane's identity guarantee: `validate` stores the queue
+        // **resolved**, so a bare in-namespace reference (`ops::a` writing `queue heavy`) and
+        // an outside qualified one (`b` writing `queue ops::heavy`) seed the *same* string —
+        // which is what lets two info-view cards reading `ops::heavy` prove one lane. A
+        // service naming none seeds `""`, the render's "no `Queue` row" key.
+        let config = load_src(
+            r#"
+            queue ops::heavy
+            service ops::a {
+              work_dir "/repo"
+              queue heavy
+              trigger interval { every "1s" }
+              run { run_cmd "true" }
+            }
+            service b {
+              work_dir "/repo"
+              queue ops::heavy
+              trigger interval { every "1s" }
+              run { run_cmd "true" }
+            }
+            service unqueued {
+              work_dir "/repo"
+              trigger interval { every "1s" }
+              run { run_cmd "true" }
+            }
+        "#,
+        );
+        let registry = sandbox_registry(&config.sandboxes);
+        let seed_of = |name: &str| {
+            let svc = config
+                .services
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("no service `{name}`"));
+            service_state(&config, svc, &registry).queue
+        };
+        assert_eq!(
+            seed_of("ops::a"),
+            "ops::heavy",
+            "the bare reference resolves"
+        );
+        assert_eq!(
+            seed_of("b"),
+            "ops::heavy",
+            "the qualified spelling is verbatim"
+        );
+        assert_eq!(
+            seed_of("ops::a"),
+            seed_of("b"),
+            "both spellings seed one lane identity"
+        );
+        assert_eq!(seed_of("unqueued"), "", "a lane-less service seeds empty");
     }
 
     #[test]

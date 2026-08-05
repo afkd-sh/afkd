@@ -1156,6 +1156,7 @@ where
                         confined: svc.confined,
                         group: svc.group,
                         icon: svc.icon,
+                        queue: svc.queue,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1171,6 +1172,7 @@ where
                         confined: svc.confined,
                         group: svc.group,
                         icon: svc.icon,
+                        queue: svc.queue,
                         is_poller: svc.is_poller,
                     },
                     now,
@@ -1716,6 +1718,7 @@ pub(crate) fn seed_from_snapshot(
             card.trigger_fields.clone_from(&svc.trigger_fields);
             card.group.clone_from(&svc.group);
             card.icon.clone_from(&svc.icon);
+            card.queue.clone_from(&svc.queue);
             // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
             // folds the reconcile verdict into the entry), so a cold attach and a reconnect
             // both light it — not only a client attached at the reload instant.
@@ -2341,6 +2344,9 @@ mod tests {
         // re-adopted name clears it.
         let mut web = card("web", Badge::Idle);
         web.group = "old".into();
+        // A stale boot-seed lane, so the `Changed` fold has something to overwrite: a lane
+        // edit must repaint an already-attached client's `Queue` row, not freeze it.
+        web.queue = "old::lane".into();
         let mut model = model_with(vec![
             web,
             card("gone", Badge::Idle),
@@ -2362,6 +2368,7 @@ mod tests {
                     busy_ms: 0,
                     group: "fresh.conf".into(),
                     icon: "📁".into(),
+                    queue: "fresh::lane".into(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2383,6 +2390,7 @@ mod tests {
                     busy_ms: 0,
                     group: "new".into(),
                     icon: "🎯".into(),
+                    queue: "ops::heavy".into(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2425,6 +2433,12 @@ mod tests {
             "the added service lands under its declared group"
         );
         assert_eq!(fresh.icon, "📁", "the added service's icon crossed");
+        // …as did its `queue` lane — a *distinct* one from the changed service's below, so a
+        // copy-paste between the two `Meta::Reloaded` loops fails here rather than passing.
+        assert_eq!(
+            fresh.queue, "fresh::lane",
+            "the added service's queue lane crossed the Added seam"
+        );
         // The changed service's card metadata was overwritten in place: the regroup moved
         // it to `new` and its fresh trigger label/detail + sandbox flag landed.
         let web = model
@@ -2439,6 +2453,10 @@ mod tests {
         assert_eq!(
             web.icon, "🎯",
             "the recoloured icon crossed the Changed seam"
+        );
+        assert_eq!(
+            web.queue, "ops::heavy",
+            "the lane move crossed the Changed seam, overwriting the stale boot-seed lane"
         );
         assert_eq!(web.trigger_label, "interval 45m");
         assert_eq!(web.trigger_detail, "interval · every 45m");
@@ -3222,6 +3240,7 @@ mod tests {
             busy_ms: 0,
             group: "fresh.conf".into(),
             icon: "🔹".into(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3322,6 +3341,7 @@ mod tests {
             busy_ms: 0,
             group: group.into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3645,6 +3665,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3683,6 +3704,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: "🚀".into(),
+                queue: "ops::heavy".into(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3704,6 +3726,7 @@ mod tests {
                 busy_ms: 5_000,
                 group: "workers.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3747,6 +3770,12 @@ mod tests {
         // Each card lands stamped with its snapshot group (ADR-0066) and icon.
         assert_eq!(web.group, "web.conf");
         assert_eq!(web.icon, "🚀", "the snapshot icon is seeded onto the card");
+        // …and with its `queue` lane, so a **cold attach** names the lane on the info view
+        // rather than an empty row-less Overview.
+        assert_eq!(
+            web.queue, "ops::heavy",
+            "the snapshot queue lane is seeded onto the card"
+        );
         assert_eq!(web.badge, Badge::Stopped);
         // A non-firing card carries no in-flight marker.
         assert_eq!(web.in_flight_since, None);
@@ -3754,6 +3783,10 @@ mod tests {
         assert_eq!(worker.name, "worker");
         assert_eq!(worker.trigger_detail, "fswatch · paths src");
         assert_eq!(worker.group, "workers.conf");
+        assert_eq!(
+            worker.queue, "",
+            "a lane-less service seeds an empty lane — the info view's no-row key"
+        );
         assert!(!worker.confined);
         assert_eq!(worker.badge, Badge::Busy);
         // The busy card's fire is back-dated ~5s so the graph shows it from attach — the
@@ -4067,6 +4100,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: Some(40_000),
@@ -4088,6 +4122,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4164,6 +4199,7 @@ mod tests {
                 busy_ms: 0,
                 group: "afkd.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -4185,6 +4221,7 @@ mod tests {
                 busy_ms: 0,
                 group: "afkd.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4232,6 +4269,7 @@ mod tests {
                 busy_ms: 0,
                 group: "afkd.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: true,
                 next_ms: None,
@@ -4253,6 +4291,7 @@ mod tests {
                 busy_ms: 0,
                 group: "afkd.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4296,6 +4335,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4387,6 +4427,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4509,6 +4550,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6133,6 +6175,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -6409,6 +6452,7 @@ mod tests {
             busy_ms: 0,
             group: "afkd.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,

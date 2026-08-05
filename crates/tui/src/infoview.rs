@@ -107,11 +107,12 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     };
 
     // **Overview** — who the service is and when it fires, at a glance: the accented state
-    // phrase, its dashboard group, and the live next-fire countdown (`Next run`, the same datum
-    // the list `Next` cell shows, routed through the one `format_elapsed` formatter). The `Icon`
-    // row is intentionally gone — the diamond already rides the list row and is not detail worth
-    // a line. The trigger block is its own **Trigger** section now (below), so these three
-    // at-a-glance scalars no longer sit level with loose config keys.
+    // phrase, its dashboard group, its `queue` exclusion lane when it joined one, and the live
+    // next-fire countdown (`Next run`, the same datum the list `Next` cell shows, routed through
+    // the one `format_elapsed` formatter). The `Icon` row is intentionally gone — the diamond
+    // already rides the list row and is not detail worth a line. The trigger block is its own
+    // **Trigger** section now (below), so these at-a-glance scalars no longer sit level with
+    // loose config keys.
     let overview = Section {
         header: "Overview".to_string(),
         rows: overview_rows(card, model, now),
@@ -226,15 +227,28 @@ fn group_label(card: &CardModel) -> String {
     }
 }
 
-/// The Overview section's rows (ADR-0030): the fixed `State`/`Group`/`Next run` at-a-glance
-/// scalars. The trigger block moved out to its own [`trigger_rows`] section, so Overview is
-/// now exactly these three fixed fields — no variable-length key list to shift them.
+/// The Overview section's rows (ADR-0030): the `State`/`Group`/`Next run` at-a-glance
+/// scalars, plus the conditional `Queue` lane between the two bucket rows. The trigger block
+/// moved out to its own [`trigger_rows`] section, so Overview holds only these — no
+/// variable-length key list to shift them.
 fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<Row> {
-    vec![
+    let mut rows = vec![
         Row::Field(("State".to_string(), state_phrase(card, model, now))),
         Row::Field(("Group".to_string(), group_label(card))),
-        Row::Field(("Next run".to_string(), next_run_phrase(card, model, now))),
-    ]
+    ];
+    // The `queue NAME` lane, only when the service joined one — a lane-less service is the
+    // common case and a `none` row would be noise (the `Config`/`Recovery` shape below). The
+    // value is the daemon's **resolved** canonical name, rendered verbatim: two cards reading
+    // the same string are provably on the same lane. It sits under `Group` so the namespace
+    // bucket and the exclusion bucket read as a pair.
+    if !card.queue.is_empty() {
+        rows.push(Row::Field(("Queue".to_string(), card.queue.clone())));
+    }
+    rows.push(Row::Field((
+        "Next run".to_string(),
+        next_run_phrase(card, model, now),
+    )));
+    rows
 }
 
 /// The Trigger section's rows (ADR-0030): the trigger **kind** on a `Kind` row, then the
@@ -804,7 +818,9 @@ mod tests {
             labels,
             vec![
                 // Overview — no `Icon` row (the diamond rides the list row, not a
-                // detail line); the trigger block is its own section now.
+                // detail line); the trigger block is its own section now. No `Queue` row
+                // either: the `five()` fixture names no lane, and the row is conditional —
+                // do not "fix" this vector by adding one, the queued case is asserted below.
                 "State",
                 "Group",
                 "Next run",
@@ -831,6 +847,19 @@ mod tests {
         // one shared casing source that also guards `Badge::label` and `Column::label`, so the
         // Title-case label sets can never drift apart (see `docs/tui-style.md`). Headers and
         // row labels both go through the guard.
+        let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
+        names.extend(v.rows().map(|(l, _)| l.as_str()));
+        crate::legend::assert_title_case_labels(&names);
+
+        // The conditional `Queue` row is off the vector above (the fixture is lane-less), so
+        // it goes through the very same guard on a queued fixture — a new label set copies the
+        // nearest guard (`docs/tui-style.md`), it does not get an exemption.
+        let queued = model_on_lane("ops::heavy");
+        let v = info_view_stock(&queued, queued.started).unwrap();
+        assert_eq!(
+            section_labels(&v, "Overview"),
+            vec!["State", "Group", "Queue", "Next run"],
+        );
         let mut names: Vec<&str> = v.sections.iter().map(|s| s.header.as_str()).collect();
         names.extend(v.rows().map(|(l, _)| l.as_str()));
         crate::legend::assert_title_case_labels(&names);
@@ -1309,6 +1338,105 @@ mod tests {
         assert!(
             v.rows().all(|(l, _)| l != "Config"),
             "a healthy service has no Config row: {:?}",
+            v.sections
+        );
+    }
+
+    /// Fold a `queue` lane onto the `five()` fixture's selected card through the **real**
+    /// `Changed` reducer — the seam a lane edit actually travels — and open the info view.
+    /// Everything but `queue` is the card's stock metadata, so the lane is the only variable.
+    fn model_on_lane(lane: &str) -> DashboardModel {
+        let mut m = five();
+        m.apply(
+            ServiceEvent::Changed {
+                service: "deploy_stage".into(),
+                trigger_label: "interval 30s".into(),
+                trigger_detail: "interval · every 30s".into(),
+                trigger_fields: Vec::new(),
+                confined: false,
+                group: "ops".into(),
+                icon: "🔹".into(),
+                queue: lane.to_string(),
+                is_poller: false,
+            },
+            m.started,
+        );
+        open_info(&mut m);
+        m
+    }
+
+    /// The row labels of `v`'s section headed `header`, in display order.
+    fn section_labels<'a>(v: &'a InfoView, header: &str) -> Vec<&'a str> {
+        v.sections
+            .iter()
+            .find(|s| s.header == header)
+            .unwrap_or_else(|| panic!("no `{header}` section in {:?}", v.sections))
+            .rows
+            .iter()
+            .flat_map(Row::cells)
+            .map(|(l, _)| l.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn overview_names_the_queue_lane_between_group_and_next_run() {
+        // A service on a `queue` lane names it on the info view's Overview block, directly
+        // under `Group` — the namespace bucket and the exclusion bucket read as a pair. The
+        // lane crosses the *real* `Changed` fold, so this drives the reducer, not a poked field.
+        let m = model_on_lane("ops::heavy");
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert_eq!(row_value(&v, "Queue"), "ops::heavy");
+        assert_eq!(
+            section_labels(&v, "Overview"),
+            vec!["State", "Group", "Queue", "Next run"],
+            "the `Queue` row sits between `Group` and `Next run`"
+        );
+
+        // The value is the lane identity, rendered **verbatim** — it is not trimmed against the
+        // card's group, prettified, or case-folded. Driven with the names a real config
+        // produces: a deep namespace walk, a unicode/wide namespace, and a long
+        // hyphen/underscore lane, none of which the pure layer may touch.
+        for lane in [
+            "ops::heavy",
+            "infra::eu-west::batch::heavy_io",
+            "インフラ::重いキュー",
+            "platform::release::a-very-long-serialising-lane-name-for-one-runner",
+        ] {
+            let m = model_on_lane(lane);
+            let v = info_view_stock(&m, m.started).unwrap();
+            assert_eq!(row_value(&v, "Queue"), lane, "the lane renders verbatim");
+            assert_eq!(
+                section_labels(&v, "Overview"),
+                vec!["State", "Group", "Queue", "Next run"],
+            );
+        }
+    }
+
+    #[test]
+    fn an_unqueued_service_has_no_queue_row() {
+        // A service naming no lane gets **no** `Queue` row anywhere on the page — not a `none`
+        // placeholder (the `Config`/`Recovery` conditional shape, asserted the same way).
+        // Lane-less is the common case, so a placeholder would be noise on every service.
+        let mut m = five();
+        open_info(&mut m);
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert!(
+            v.rows().all(|(l, _)| l != "Queue"),
+            "a lane-less service has no Queue row: {:?}",
+            v.sections
+        );
+        assert_eq!(
+            section_labels(&v, "Overview"),
+            vec!["State", "Group", "Next run"],
+        );
+
+        // …and a lane the daemon cleared (the service left its queue across a reload) drops the
+        // row again rather than stranding the old name on the card.
+        let m = model_on_lane("");
+        let v = info_view_stock(&m, m.started).unwrap();
+        assert!(
+            v.rows().all(|(l, _)| l != "Queue"),
+            "clearing the lane drops the row: {:?}",
             v.sections
         );
     }

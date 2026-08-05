@@ -6705,6 +6705,98 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     detach_and_drain(tui, daemon);
 }
 
+/// The **`queue` lane** over the wire: the info view's Overview block names a
+/// joined service's mutual-exclusion lane on a `Queue` row, and the value is the *resolved*
+/// canonical name — so `ops::a`, which joins the lane with the bare in-namespace spelling
+/// `queue heavy`, and `b`, which joins it qualified as `queue ops::heavy`, both read
+/// `ops::heavy`. That equality is the whole point of the row: two cards showing one string are
+/// provably on one lane. A third, lane-less service shows no `Queue` row at all. Driving it
+/// over the real wire proves the whole daemon→snapshot→client plumbing (the field is brand new
+/// on `ServiceState`), not just the pure render.
+#[test]
+fn top_info_view_names_the_shared_queue_lane() {
+    let dir = dir_with_config(
+        r#"
+        queue ops::heavy
+
+        service ops::a {
+          queue heavy
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        service b {
+          queue ops::heavy
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        service loner {
+          trigger interval { every "1h" }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("ops::a") && s.contains("loner")),
+        "the three service rows never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The board boots flat in config order with the cursor on the first row (ADR-0066
+    // amendment): that is `ops::a`, the **bare** spelling.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd › ops::a") && s.contains("Queue") && s.contains("ops::heavy")
+        }),
+        "the bare-spelling service never named its resolved lane; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Back to the list, down one row to `b` — the **qualified** spelling — and in again.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › ops::a")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd › b") && s.contains("Queue") && s.contains("ops::heavy")
+        }),
+        "the qualified-spelling service never named the same lane; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and the lane-less third service has no `Queue` row at all — not a `none` placeholder.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd › loner") && !s.contains("Queue") && !s.contains("ops::heavy")
+        }),
+        "the lane-less service still showed a Queue row; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// The info view's execution rows over the wire: a service running its **first**
 /// fire has no completed run yet, so the `Last run` row must show the **current** run
 /// (`HH:MM:SS (running, <elapsed>)`) — never the bare `none` it read before — under a `State`

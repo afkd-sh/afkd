@@ -298,6 +298,10 @@ pub struct CardModel {
     /// in the service cell. Empty until stamped by `seed_from_snapshot` or a `Changed`;
     /// the layout falls back to 🔹 at the render point for an empty value.
     pub icon: String,
+    /// The service's `queue NAME` mutual-exclusion lane, resolved to its canonical name by
+    /// the daemon and seeded from the snapshot. Empty for a service naming no lane, which
+    /// is why the info view's `Queue` row is conditional rather than a `none` placeholder.
+    pub queue: String,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb (the step last entered / last failure reason).
@@ -545,6 +549,9 @@ impl CardModel {
             group: String::new(),
             // Seeded empty; the render fallback covers it (🔹) until stamped.
             icon: String::new(),
+            // Seeded empty; `seed_from_snapshot` / an `Added`/`Changed` fold stamps the real
+            // lane post-seed. Empty ⇒ the info view renders no `Queue` row.
+            queue: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),
             fires: 0,
@@ -3983,6 +3990,7 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                queue,
                 is_poller,
             } => {
                 // Inserted as Stopped (not auto-started): seed a fresh card and set its
@@ -3991,11 +3999,13 @@ impl DashboardModel {
                 let mut card = CardModel::seed(service, trigger_label, confined);
                 card.trigger_detail = trigger_detail;
                 card.trigger_fields = trigger_fields;
-                // Stamp the config-derived group/icon post-seed (the seed leaves them
+                // Stamp the config-derived group/icon/queue post-seed (the seed leaves them
                 // empty by design) so a reload-added card renders under its declared
-                // group without a client restart — parity with the `Changed` path.
+                // group — and names its lane — without a client restart; parity with the
+                // `Changed` path.
                 card.group = group;
                 card.icon = icon;
+                card.queue = queue;
                 card.is_poller = is_poller;
                 // Anchor the timing rows to the add instant (ADR-0034); `enter` stamps
                 // `state_entered_at` as the badge moves Starting → Stopped.
@@ -4014,6 +4024,7 @@ impl DashboardModel {
                 confined,
                 group,
                 icon,
+                queue,
                 is_poller,
             } => {
                 if let Some(card) = self.card_mut(&service) {
@@ -4029,6 +4040,7 @@ impl DashboardModel {
                     card.confined = confined;
                     card.group = group;
                     card.icon = icon;
+                    card.queue = queue;
                     card.is_poller = is_poller;
                 }
             }
@@ -6499,6 +6511,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                queue: String::new(),
                 is_poller: false,
             },
             t + Duration::from_secs(1),
@@ -6531,6 +6544,7 @@ mod tests {
                 confined: true,
                 group: "new".into(),
                 icon: "🚀".into(),
+                queue: String::new(),
                 is_poller: false,
             },
             m.started,
@@ -8494,6 +8508,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 is_poller: false,
             },
             Instant::now(),
@@ -8724,6 +8739,7 @@ mod tests {
                 confined: false,
                 group: "new.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 is_poller: false,
             },
             Instant::now(),
@@ -9125,6 +9141,7 @@ mod tests {
                     confined: true,
                     group: "lunchbox".into(),
                     icon: String::new(),
+                    queue: String::new(),
                     is_poller: false,
                 },
                 Instant::now(),
@@ -11157,6 +11174,7 @@ mod tests {
                 confined: true,
                 group: "grp".into(),
                 icon: "📁".into(),
+                queue: String::new(),
                 is_poller: false,
             },
             Instant::now(),

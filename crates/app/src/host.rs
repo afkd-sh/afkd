@@ -785,6 +785,7 @@ impl SocketHost {
                     entry.confined = svc.confined;
                     entry.group = svc.group;
                     entry.icon = svc.icon;
+                    entry.queue = svc.queue;
                     entry.is_poller = svc.is_poller;
                 }
                 None => inner.services.push(svc),
@@ -984,6 +985,9 @@ impl BroadcastReporter {
                     busy_ms: 0,
                     group: String::new(),
                     icon: String::new(),
+                    // A husk has no config metadata by construction — the name is one the
+                    // seed never saw — so it names no lane either.
+                    queue: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -2285,6 +2289,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2386,6 +2391,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -2641,6 +2647,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2698,6 +2705,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2897,6 +2905,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2978,6 +2987,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3000,6 +3010,7 @@ mod tests {
             busy_ms: 0,
             group: "worker.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3058,6 +3069,9 @@ mod tests {
             // overwrite: without the `entry.trigger_fields = svc.trigger_fields` fold a late
             // attach would read this `1h` block against the new `2h` flat line.
             web.trigger_fields = vec![("every".into(), "1h".into())];
+            // Likewise a stale boot-seed lane: a client attaching *after* the reload must read
+            // the lane the edit moved `web` to, not the one it booted on.
+            web.queue = "old::lane".into();
         }
 
         let changed = ServiceState {
@@ -3071,6 +3085,7 @@ mod tests {
             busy_ms: 0,
             group: "new".into(),
             icon: String::new(),
+            queue: "ops::heavy".into(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3123,6 +3138,11 @@ mod tests {
              the fresh block, not the stale boot seed"
         );
         assert!(web.confined, "the new sandbox flag merged in");
+        assert_eq!(
+            web.queue, "ops::heavy",
+            "the new queue lane merged onto the durable entry — a late attach names the lane \
+             the reload moved the service to, not the boot seed"
+        );
         assert_eq!(web.state, "busy", "the live coarse state is preserved");
         assert_eq!(web.busy_ms, 5_000, "the in-flight elapsed is preserved");
         drop(inner);
@@ -3149,6 +3169,7 @@ mod tests {
             busy_ms: 0,
             group: "lunchbox".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3220,6 +3241,7 @@ mod tests {
                 busy_ms: 0,
                 group: "ghost.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -3920,6 +3942,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4008,6 +4031,7 @@ mod tests {
             busy_ms: 0,
             group: "web.conf".into(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4194,6 +4218,7 @@ mod tests {
                 busy_ms: 0,
                 group: String::new(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -4992,6 +5017,7 @@ mod tests {
             busy_ms: 0,
             group: String::new(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             next_ms: None,

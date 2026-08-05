@@ -436,6 +436,7 @@ mod tests {
             busy_ms,
             group: String::new(),
             icon: String::new(),
+            queue: String::new(),
             orphan: false,
             stale: false,
             is_poller: false,

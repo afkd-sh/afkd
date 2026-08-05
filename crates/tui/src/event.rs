@@ -187,6 +187,9 @@ pub enum ServiceEvent {
         /// The service icon — paints the service cell (parity with `Changed`; without it the
         /// added card would fall back to the 🔹 default).
         icon: String,
+        /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
+        /// naming no lane, which renders no row at all.
+        queue: String,
         /// Whether the new service's trigger is a poller (ADR-0070 §4b) — carried onto the
         /// card (parity with `group`/`icon`) but **render-unused**: the `~` sigil it once drew
         /// on the `Next` cell was dropped, so a poller renders the bare countdown.
@@ -213,6 +216,9 @@ pub enum ServiceEvent {
         /// The fresh service icon — repaints the service cell in place (a recolour is a
         /// `Changed`, not an orphan+re-add, since the icon is cosmetic, not identity).
         icon: String,
+        /// The fresh `queue NAME` lane, resolved — re-stamps the info view's `Queue` row in
+        /// place, so a lane move reaches an already-attached client. Empty ⇒ the row goes.
+        queue: String,
         /// Whether the service's trigger is now a poller (ADR-0070 §4b) — a kind change
         /// re-stamps the card's bit in place. **Render-unused**: the `~` sigil it once tracked
         /// was dropped, so the reconfigure leaves the bare `Next` countdown unchanged.

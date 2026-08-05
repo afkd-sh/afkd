@@ -663,6 +663,14 @@ pub struct ServiceState {
     /// `PROTO_VERSION` bump (ADR-0060 §3).
     #[serde(default)]
     pub icon: String,
+    /// The service's `queue NAME` lane — the resolved, canonical name `validate` computed
+    /// (so a bare in-namespace reference and its qualified spelling cross as the same
+    /// string), or `""` when the service names none, in which case the info view renders no
+    /// `Queue` row. `#[serde(default)]` so an older daemon's snapshot (no field) still
+    /// decodes to `""` (§3 forward-compat); additive, so no `PROTO_VERSION` bump
+    /// (ADR-0060 §3).
+    #[serde(default)]
+    pub queue: String,
     /// Whether this service is a removed-but-still-running **orphan** (the 🪦 marker).
     /// A reconcile verdict made durable on the snapshot entry so a late attach or a
     /// reconnect lights the sigil the live `Meta::Reloaded { orphaned }` broadcast lit,
@@ -1468,6 +1476,7 @@ mod tests {
                     busy_ms: 0,
                     group: "web.conf".into(),
                     icon: String::new(),
+                    queue: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
@@ -1489,6 +1498,7 @@ mod tests {
                     busy_ms: 4200,
                     group: "workers.conf".into(),
                     icon: String::new(),
+                    queue: String::new(),
                     orphan: true,
                     stale: false,
                     next_ms: None,
@@ -1536,6 +1546,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1557,6 +1568,7 @@ mod tests {
                 busy_ms: 0,
                 group: "new".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1609,8 +1621,10 @@ mod tests {
     fn snapshot_wire_shape_is_pinned() {
         // The on-wire spelling of a full `ServiceState`-bearing snapshot is locked
         // exactly, so the seed field names (`trigger_label`/`trigger_detail`/`trigger_fields`/
-        // `confined`/`busy_ms`/`group`/`icon`/`orphan`/`stale`/`is_poller`/`tokens`/`cost`/
-        // `turns`/`poisoned`) — which a client seeds its dashboard from — cannot drift.
+        // `confined`/`busy_ms`/`group`/`icon`/`queue`/`orphan`/`stale`/`is_poller`/`tokens`/
+        // `cost`/`turns`/`poisoned`) — which a client seeds its dashboard from — cannot drift.
+        // A lane-less service still spells `"queue":""` (the `group`/`icon` posture: no
+        // `skip_serializing_if`), which is what the empty value below pins.
         let line = to_line(&Frame::Meta(Meta::Snapshot {
             services: vec![ServiceState {
                 name: "web".into(),
@@ -1622,6 +1636,7 @@ mod tests {
                 busy_ms: 4200,
                 group: "web.conf".into(),
                 icon: "🔹".into(),
+                queue: String::new(),
                 orphan: true,
                 stale: false,
                 next_ms: None,
@@ -1639,7 +1654,7 @@ mod tests {
         }));
         assert_eq!(
             line,
-            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
+            r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"busy","trigger_label":"Every 30s","trigger_detail":"interval · every 30s","trigger_fields":[["every","30s"]],"confined":true,"busy_ms":4200,"group":"web.conf","icon":"🔹","queue":"","orphan":true,"stale":false,"is_poller":false,"tokens":20078,"cost":0.05,"turns":3,"poisoned":false}],"uptime_ms":3600000}"#
         );
         // The daemon uptime crosses the wire as a **duration** (`uptime_ms`), never a
         // wall-clock start timestamp — so a client can never subtract a daemon wall-time from
@@ -1690,6 +1705,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: Some(3_600_000),
@@ -1729,6 +1745,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1774,6 +1791,7 @@ mod tests {
                 busy_ms: 0,
                 group: "web.conf".into(),
                 icon: String::new(),
+                queue: String::new(),
                 orphan: false,
                 stale: false,
                 next_ms: None,
@@ -1940,6 +1958,7 @@ mod tests {
                     busy_ms: 0,
                     group: String::new(),
                     icon: String::new(),
+                    queue: String::new(),
                     orphan: false,
                     stale: false,
                     next_ms: None,
