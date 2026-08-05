@@ -89,7 +89,7 @@ fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("unknown sandbox") && stderr.contains("lockd"),
+        stderr.contains("Unknown sandbox") && stderr.contains("lockd"),
         "diagnostic names the unresolved sandbox; stderr=\n{stderr}"
     );
 }
@@ -127,8 +127,8 @@ fn a_looser_sandbox_nested_in_a_stricter_one_warns_but_validates() {
     assert!(
         stderr.contains("loose")
             && stderr.contains("strict")
-            && stderr.contains("widens")
-            && stderr.contains("network"),
+            && stderr.contains("asks for `network host`")
+            && stderr.contains("the meet keeps `none`"),
         "the widening warning names both scopes and the axis; stderr=\n{stderr}"
     );
 }
@@ -158,8 +158,8 @@ fn a_purely_tightening_nest_prints_no_widening_warning() {
     assert_eq!(out.status.code(), Some(0), "a tightening nest validates");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stderr.contains("widens"),
-        "a tightening nest must print no widening warning; stderr=\n{stderr}"
+        !stderr.contains('⚠'),
+        "a tightening nest must print no warning at all; stderr=\n{stderr}"
     );
 }
 

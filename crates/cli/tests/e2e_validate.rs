@@ -43,11 +43,11 @@ fn exhaustive_multi_error_reports_every_finding_and_a_count_verdict() {
     // A parse-phase unknown step (the workflow recovers and keeps its other step) and a
     // semantic required-block gap both surface.
     assert!(
-        stderr.contains("unknown step `frobnicate` in workflow `w`"),
+        stderr.contains("Unknown step `frobnicate` in workflow `w`"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("service `s` has no `run` block"),
+        stderr.contains("`service` `s` has no `run` block"),
         "{stderr}"
     );
     assert!(
@@ -78,7 +78,7 @@ fn an_included_files_error_is_attributed_to_the_include_not_the_main_config() {
     // The card row is located at the included file + its per-file line, with the fault
     // wording flowing from the config core, and trails `(included by <…>/afkd.conf)`.
     assert!(stderr.contains("broken.conf:1"), "{stderr}");
-    assert!(stderr.contains("service `s` has no trigger"), "{stderr}");
+    assert!(stderr.contains("Service `s` has no trigger"), "{stderr}");
     assert!(
         stderr.contains("(included by ") && stderr.contains("afkd.conf)"),
         "the row trails the including root: {stderr}"
@@ -99,7 +99,7 @@ fn a_fatal_structural_fault_reports_one_finding_stopped_early() {
     let dir = dir_with_config("workflow w {\n  run_cmd \"true\"\n");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("unclosed block opened here"), "{stderr}");
+    assert!(stderr.contains("Unclosed block opened here"), "{stderr}");
     assert!(
         stdout.contains(": invalid — 1 error (stopped early; fix and re-run)"),
         "{stdout}"
@@ -126,9 +126,9 @@ fn errors_and_warnings_interleave_in_source_order() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
     // Interleaved by source line: sandbox a (1) < empty workflow (2) < sandbox b (3).
-    let a = at(&stderr, "sandbox `a` is empty");
-    let b = at(&stderr, "empty workflow `w`");
-    let c = at(&stderr, "sandbox `b` is empty");
+    let a = at(&stderr, "Sandbox `a` is empty");
+    let b = at(&stderr, "Workflow `w` has no steps");
+    let c = at(&stderr, "Sandbox `b` is empty");
     assert!(a < b && b < c, "not interleaved by source order:\n{stderr}");
     assert!(
         stdout.contains(": invalid — 2 errors, 1 warning"),
@@ -143,17 +143,17 @@ fn required_block_gaps_are_each_reported() {
     let svc = dir_with_config("service s { trigger interval { } }\n");
     assert!(validate(svc.path())
         .1
-        .contains("service `s` has no `run` block"));
+        .contains("`service` `s` has no `run` block"));
 
     let agent = dir_with_config("agent a { }\n");
     assert!(validate(agent.path())
         .1
-        .contains("agent `a` has no `worker` block"));
+        .contains("`agent` `a` has no `worker` block"));
 
     let sandbox = dir_with_config("sandbox x { }\n");
     let (_out, stderr, code) = validate(sandbox.path());
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("sandbox `x` is empty"), "{stderr}");
+    assert!(stderr.contains("Sandbox `x` is empty"), "{stderr}");
     assert!(
         stderr.contains("write `network none`"),
         "the fix names the deny form: {stderr}"
@@ -167,7 +167,13 @@ fn an_empty_workflow_is_a_warning_and_the_config_stays_valid() {
     let dir = dir_with_config("workflow w { }\n");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a warnings-only config is valid");
-    assert!(stderr.contains("empty workflow `w`"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Workflow `w` has no steps — invoking it does nothing  \
+                         → Add a step, or delete the workflow"
+        ),
+        "{stderr}"
+    );
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
@@ -184,8 +190,8 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
     assert_eq!(code, Some(0), "a warning never changes the exit code");
     assert!(
         stderr.contains(
-            "unrecognized model `fable` in agent `bot` — forwarded to the worker as-is  \
-             → did you mean `claude-fable-5`?"
+            "Unrecognized model `fable` in agent `bot` — forwarded to the worker as \
+             written  → Did you mean `claude-fable-5`?"
         ),
         "{stderr}"
     );
@@ -198,20 +204,32 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
 
 #[test]
 fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
-    // ADR-0060 §6 amendment: a `bind { password none }` is legal and validates (exit 0,
-    // `✓ … valid`) but is never silent — one aligned `⚠` line naming the sentinel and the
-    // plaintext caveat. The `listen` here is a routable LAN address; the warning is address-blind, so naming the non-loopback address is the
-    // daemon's startup line's job, not this one's.
+    // ADR-0060 §6 amendment + ADR-0074: a `bind { password none }` is legal and
+    // validates (exit 0, `✓ … valid`) but is never silent — EXACTLY ONE aligned `⚠` row
+    // whose body names the unauthenticated endpoint and the sentinel, and whose `→` names
+    // something the reader can do. What it must NOT carry is the product's plaintext
+    // position or "keep it on a trusted network" advice: that lives in ADR-0060 and
+    // `llms.txt`, not stapled to every run. The `listen` here is a routable LAN address;
+    // the warning is address-blind, so naming the
+    // non-loopback address is the daemon's startup line's job, not this one's.
     let dir = dir_with_config("bind {\n  listen \"198.51.100.4:7777\"\n  password none\n}\n");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "an opted-out bind is valid, not a fault");
+    assert_eq!(stderr.matches('⚠').count(), 1, "exactly one row: {stderr}");
     assert!(
         stderr.contains(
-            "TCP bind opts out of its password with `password none` — the endpoint is \
-             unauthenticated  → anyone who can reach `listen` can attach; keep it on a \
-             trusted network (afkd speaks plaintext)"
+            "Unauthenticated TCP endpoint — `password none` waives the shared secret  \
+             → Restrict `listen` to a trusted address, or set a `password`"
         ),
         "{stderr}"
+    );
+    assert!(
+        !stderr.contains("plaintext"),
+        "no product position: {stderr}"
+    );
+    assert!(
+        !stderr.contains("trusted network"),
+        "no network advice: {stderr}"
     );
     assert!(
         stderr.trim_start().starts_with('⚠'),
@@ -232,10 +250,7 @@ fn a_gated_bind_validates_silently() {
         let dir = dir_with_config(src);
         let (stdout, stderr, code) = validate(dir.path());
         assert_eq!(code, Some(0), "{src}: {stderr}");
-        assert!(
-            !stderr.contains("unauthenticated"),
-            "{src} must not warn: {stderr}"
-        );
+        assert!(!stderr.contains('⚠'), "{src} must not warn: {stderr}");
         assert!(stdout.contains(": valid"), "{stdout}");
     }
 }
@@ -253,8 +268,9 @@ fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     let out = run_subcommand(dir.path(), "doctor");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr
-            .contains("unrecognized model `fable` in agent `bot` — forwarded to the worker as-is"),
+        stderr.contains(
+            "Unrecognized model `fable` in agent `bot` — forwarded to the worker as written"
+        ),
         "{stderr}"
     );
     assert_ne!(
@@ -276,7 +292,7 @@ fn a_recognized_model_prints_no_unknown_model_warning() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("unrecognized model"),
+        !stderr.contains("Unrecognized model"),
         "a recognized model is silent: {stderr:?}"
     );
 }
@@ -297,8 +313,8 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "monthly day `31` in `month_end` overshoots short months  \
-             → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
+            "Monthly `day 31` in `month_end` never fires in Feb/Apr/Jun/Sep/Nov — those \
+             months are shorter  → Use `day last` to fire on the final day of every month"
         ),
         "{stderr}"
     );
@@ -325,8 +341,8 @@ fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "monthly day `fifth-mon` in `sweep` overshoots short months  \
-             → a fifth weekday does not occur in every month; those months are skipped"
+            "Monthly `day fifth-mon` in `sweep` never fires in a month with no fifth \
+             Monday  → Use `day last-mon` to fire in every month"
         ),
         "{stderr}"
     );
@@ -347,7 +363,7 @@ fn monthly_ordinal_weekdays_parse_and_stay_silent() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("overshoots"),
+        !stderr.contains("never fires"),
         "an ordinal monthly with no fifth is silent: {stderr:?}"
     );
 }
@@ -391,7 +407,7 @@ fn monthly_day_1_is_silent() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("overshoots"),
+        !stderr.contains("never fires"),
         "a non-overshoot monthly is silent: {stderr:?}"
     );
 }
@@ -430,31 +446,53 @@ fn a_clean_config_prints_exactly_the_valid_verdict() {
 
 #[test]
 fn a_config_with_includes_names_every_file_it_checked() {
-    // The verdict names the root, but the check covered the whole include closure. Both
-    // files are named, by full path, under a `checked N files:` header — so an edit to a
-    // fragment the root does not include can no longer hide behind a `✓ valid`. Exit 0.
-    let dir = dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
+    // The verdict names the root, but the check covered the whole include closure. Every
+    // file is named under a `Checked N files under <dir>:` header — the root config's own
+    // directory, said ONCE — so an edit to a fragment the root does not include can no
+    // longer hide behind a `✓ valid`, without 26 repetitions of the same prefix. The
+    // nested fragment keeps its directories, so two same-named copies stay distinct.
+    // Exit 0.
+    let dir = dir_with_config(
+        "include \"extra.conf\"\ninclude \"conf/nested.conf\"\nworkflow w { run_cmd \"true\" }\n",
+    );
     write_sibling(
         dir.path(),
         "extra.conf",
         "workflow x { run_cmd \"true\" }\n",
     );
+    std::fs::create_dir_all(dir.path().join(".afkd/conf")).expect("mkdir");
+    std::fs::write(
+        dir.path().join(".afkd/conf/nested.conf"),
+        "workflow y { run_cmd \"true\" }\n",
+    )
+    .expect("write nested fragment");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the listing is purely additive: {stdout}");
-    let root = dir.path().join(".afkd/afkd.conf");
-    let extra = dir.path().join(".afkd/extra.conf");
+    let afkd_dir = dir.path().join(".afkd");
+    let root = afkd_dir.join("afkd.conf");
     assert!(
         stdout.starts_with(&format!("✓ {}: valid\n", root.display())),
         "the verdict line is unchanged: {stdout}"
     );
-    assert!(stdout.contains("  checked 2 files:\n"), "{stdout}");
     assert!(
-        stdout.contains(&format!("    {}\n", root.display())),
-        "the root is part of the closure it lists: {stdout}"
+        stdout.contains(&format!(
+            "  Checked 3 files under {}:\n",
+            afkd_dir.display()
+        )),
+        "{stdout}"
     );
+    // Each entry is relative to that dir — the root, the sibling, and the nested
+    // fragment with its directory kept.
+    for entry in [
+        "    afkd.conf\n",
+        "    extra.conf\n",
+        "    conf/nested.conf\n",
+    ] {
+        assert!(stdout.contains(entry), "missing {entry:?} in: {stdout}");
+    }
     assert!(
-        stdout.contains(&format!("    {}\n", extra.display())),
-        "the included fragment is named, so its coverage is visible: {stdout}"
+        !stdout.contains(&format!("    {}\n", root.display())),
+        "the absolute prefix is said once, in the header: {stdout}"
     );
     assert!(
         stderr.is_empty(),
@@ -465,15 +503,24 @@ fn a_config_with_includes_names_every_file_it_checked() {
 #[test]
 fn an_unreadable_include_is_never_listed_as_checked() {
     // A missing include is a recoverable *error*, so the run renders the findings card
-    // (exit 1) — and no `checked` header, because nothing may claim coverage of a file
-    // that was never read.
-    let dir = dir_with_config("include \"gone.conf\"\nworkflow w { run_cmd \"true\" }\n");
+    // (exit 1) — and no `Checked` header, because nothing may claim coverage of a file
+    // that was never read. The closure carries a *readable* include as well, so it holds
+    // two files: the single-file guard cannot be what suppresses the listing here, and
+    // the assertion below discriminates on the `✗` path alone.
+    let dir = dir_with_config(
+        "include \"extra.conf\"\ninclude \"gone.conf\"\nworkflow w { run_cmd \"true\" }\n",
+    );
+    write_sibling(
+        dir.path(),
+        "extra.conf",
+        "workflow x { run_cmd \"true\" }\n",
+    );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "a missing include is still an error");
     assert!(stderr.contains("gone.conf"), "{stderr}");
     assert!(stdout.contains(": invalid"), "{stdout}");
     assert!(
-        !stdout.contains("checked") && !stderr.contains("checked"),
+        !stdout.contains("Checked ") && !stderr.contains("Checked "),
         "the ✗ path grew no file listing: {stdout}{stderr}"
     );
 }
@@ -483,7 +530,7 @@ fn doctor_reports_host_readiness_only_without_the_config_verdict() {
     // The card's split: `doctor` no longer shares `validate`'s config verdict/closure
     // listing — that block is `validate`'s alone. Even a multi-file config that
     // `validate` WOULD list drops straight to the host readiness section under `doctor`:
-    // no `✓ valid`, no `checked N files`. Exit 0: a probe-free config is vacuously ready.
+    // no `✓ valid`, no `Checked N files`. Exit 0: a probe-free config is vacuously ready.
     let dir = dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
     write_sibling(
         dir.path(),
@@ -502,23 +549,89 @@ fn doctor_reports_host_readiness_only_without_the_config_verdict() {
         "no config verdict under doctor: {stdout}"
     );
     assert!(
-        !stdout.contains("checked"),
+        !stdout.contains("Checked "),
         "no checked-files listing under doctor: {stdout}"
     );
 }
 
 #[test]
 fn a_warnings_only_config_keeps_the_warning_card_and_stays_valid() {
-    // AC D regression lock: a warnings-only config still verdicts `✓ valid` (exit 0)
-    // with the `⚠` warning card on stderr — the byte-for-byte `✓`-path. An empty
-    // workflow is a non-fatal nudge, so the load stays clean of errors.
+    // A warnings-only config still verdicts `✓ valid` (exit 0) with the `⚠` card on
+    // stderr. An empty workflow is a non-fatal nudge, so the load stays clean of errors.
     let dir = dir_with_config("workflow w { }\n");
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        stderr.contains("⚠") && stderr.contains("empty workflow `w`"),
+        stderr.contains("⚠") && stderr.contains("Workflow `w` has no steps"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_warnings_only_config_prints_one_aligned_source_sorted_card() {
+    // ADR-0074 AC: with zero errors the warnings render through the SAME aligned card the
+    // `✗` path renders — sorted by `file:line` and sharing one `→` column across the whole
+    // set — where they used to be grouped by enum variant and unaligned. Three different
+    // kinds, deliberately written out of "variant order": a `map env` shadow (line 1), an
+    // empty workflow (line 2) and an open bind (line 3), plus a sandbox that never names
+    // the run scratch dir, defined in an included file so its row trails
+    // `(included by <root>)` like any other card row.
+    let dir = dir_with_config(
+        "map env { a b }\n         workflow w { }\n         bind {\n  listen \"127.0.0.1:8787\"\n  password none\n}\n         include \"extra.conf\"\n",
+    );
+    write_sibling(
+        dir.path(),
+        "extra.conf",
+        "sandbox tight { network none; read_only \"/repo\" }\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "warnings never change the exit code: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+
+    let rows: Vec<&str> = stderr.lines().collect();
+    assert_eq!(rows.len(), 4, "one row per warning: {stderr}");
+    assert!(
+        rows.iter().all(|r| r.starts_with("  ⚠ ")),
+        "every row carries the glyph in a fixed column: {stderr}"
+    );
+
+    // Source order by `file:line`, NOT enum-variant order (which would have put the
+    // widening-family rows first and the bind last).
+    let order = [
+        "Map `env` shadows",
+        "Workflow `w` has no steps",
+        "Unauthenticated TCP endpoint",
+    ];
+    let positions: Vec<usize> = order.iter().map(|needle| at(&stderr, needle)).collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "rows are not in source order:\n{stderr}"
+    );
+
+    // One shared `→` column across the whole set, measured the way a terminal lays it
+    // out (the rows carry em dashes and non-ASCII glyphs, so bytes would disagree).
+    let arrow_columns: Vec<usize> = rows
+        .iter()
+        .map(|row| {
+            let (head, _) = row.split_once('→').expect("each row carries a fix");
+            head.chars().count()
+        })
+        .collect();
+    assert!(
+        arrow_columns.windows(2).all(|w| w[0] == w[1]),
+        "the `→` column is ragged across the warnings-only card:\n{stderr}"
+    );
+
+    // The sandbox nudge comes from the include, so its row trails the root — the same
+    // trail an error row from an include carries.
+    assert!(
+        stderr.contains("(included by ") && stderr.contains("afkd.conf)"),
+        "an included warning names its root: {stderr}"
     );
 }
 

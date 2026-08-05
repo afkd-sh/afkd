@@ -3732,19 +3732,32 @@ queue ops::heavy
         // the warnings its de-namespaced twin does. Before the fix the namespaced form
         // resolved nothing (a flat `name ==` compare against qualified definitions) and
         // silently lost every widening warning.
-        let render = |ns: &str| -> Vec<String> {
+        let warn = |ns: &str| -> Vec<ConfigWarning> {
             let (_, warnings) = load_with_warnings(&widening_fixture(ns)).expect("valid config");
+            warnings
+        };
+        // Namespacing shows up in the rendered names, so the parity compare de-qualifies.
+        let render = |warnings: &[ConfigWarning]| -> Vec<String> {
             warnings
                 .iter()
                 .map(|w| w.to_string().replace("ops::", ""))
                 .collect()
         };
-        let flat = render("");
+        let flat = warn("");
+        // Discriminate on the variant, not on a body needle. The widening bodies now open
+        // on ``Sandbox `…` ``, which `SandboxOmitsScratch` also opens on — and this very
+        // fixture raises three of those on the **validate** surface
+        // (`warn_unnamed_scratch_sandbox`), just not through this run-path helper. A prose
+        // needle would therefore stop biting the day the helper is repointed; the variant
+        // cannot be confused.
         assert!(
-            flat.iter().filter(|w| w.contains("widens")).count() >= 3,
+            flat.iter()
+                .filter(|w| matches!(w, ConfigWarning::SandboxWidening { .. }))
+                .count()
+                >= 3,
             "the fixture must exercise every widening shape: {flat:?}"
         );
-        assert_eq!(render("ops"), flat);
+        assert_eq!(render(&warn("ops")), render(&flat));
     }
 
     // --- break inside in_parallel (ADR-0009 §5/§11) ----------------------------

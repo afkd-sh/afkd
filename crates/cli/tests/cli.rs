@@ -140,7 +140,7 @@ fn help_word_is_treated_as_a_config_path() {
         .arg("help")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
@@ -448,7 +448,7 @@ fn run_word_loads_a_config_named_run_and_faults() {
         .arg("run")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stderr(predicate::str::contains("run"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
@@ -465,7 +465,7 @@ fn no_args_loads_and_faults_on_a_broken_default() {
         .code(1)
         .stderr(predicate::str::contains("✗"))
         .stderr(predicate::str::contains(
-            "only a definition or a top-level directive may appear here",
+            "Only a definition or a top-level directive may appear here",
         ))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
@@ -490,7 +490,7 @@ fn unknown_word_runs_as_a_config_path() {
         .arg("frobnicate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
@@ -614,7 +614,7 @@ fn validate_drives_wire_time_construction_not_just_load() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("✗"))
-        .stderr(predicate::str::contains("unknown trigger kind `bogus`"))
+        .stderr(predicate::str::contains("Unknown trigger kind `bogus`"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
@@ -626,7 +626,7 @@ fn validate_on_a_malformed_config_renders_the_card_and_fails() {
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("unclosed block"))
+        .stderr(predicate::str::contains("Unclosed block"))
         .stdout(predicate::str::contains(
             ": invalid — 1 error (stopped early; fix and re-run)",
         ));
@@ -640,7 +640,7 @@ fn validate_with_missing_config_reports_read_error_and_fails() {
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
@@ -709,7 +709,7 @@ fn validate_rejects_the_retired_service_key_aliases() {
     .code(1)
     .stdout(predicate::str::contains("invalid"))
     .stderr(predicate::str::contains(
-        "unknown property `root` in service block",
+        "Unknown property `root` in service block",
     ))
     // No rename-bridging hint: the unknown-key finding carries no `→` fix column.
     .stderr(predicate::str::contains("→").not());
@@ -779,7 +779,7 @@ fn doctor_short_circuits_an_invalid_config_through_the_card() {
         "the card finding is on stderr: {stderr}"
     );
     assert!(
-        stderr.contains("unknown trigger kind"),
+        stderr.contains("Unknown trigger kind"),
         "the finding names the fault: {stderr}"
     );
     assert!(
@@ -800,7 +800,7 @@ fn doctor_with_missing_config_reports_read_error_and_fails() {
         .arg("doctor")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
@@ -1166,7 +1166,7 @@ fn validate_warns_on_an_unbundled_skill_name() {
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains("⚠ "))
         .stderr(predicate::str::contains(
-            "skill `trello/commenting` in agent `bot` is not a bundled skill",
+            "Skill `trello/commenting` in agent `bot` is not bundled",
         ))
         .stderr(predicate::str::contains(
             "a namespaced name is a path under a skills root",
@@ -1224,7 +1224,7 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains(
-            "skill `team/helper` in agent `bot` is not a bundled skill",
+            "Skill `team/helper` in agent `bot` is not bundled",
         ));
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1268,7 +1268,7 @@ fn validate_and_doctor_catch_a_call_site_skills_override() {
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains(
-            "skill `trello/commenting` in a `run_agent bot` override is not a bundled skill",
+            "Skill `trello/commenting` in a `run_agent bot` override is not bundled",
         ));
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
@@ -1381,7 +1381,7 @@ fn doctor_invalid_config_exits_1_without_probing() {
     .arg("doctor")
     .assert()
     .code(1)
-    .stderr(predicate::str::contains("unknown trigger kind"))
+    .stderr(predicate::str::contains("Unknown trigger kind"))
     // Exit 1 (config) ≠ exit 3 (host) — no readiness block reaches stdout
     // (no check glyph, no `ready` verdict); exit 1 prints nothing to stdout.
     .stdout(predicate::str::contains("ready").not())
@@ -1857,7 +1857,7 @@ fn run_with_an_explicit_missing_path_reports_read_error() {
         .arg("nope.conf")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("main config not found"))
+        .stderr(predicate::str::contains("Main config not found"))
         .stderr(predicate::str::contains("nope.conf"))
         .stdout(predicate::str::contains(": invalid — 1 error"));
 }
@@ -2050,9 +2050,9 @@ fn run_with_a_typoed_property_suggests_a_correction() {
     .assert()
     .code(1)
     .stderr(predicate::str::contains(
-        "unknown property `work_dr` in service block",
+        "Unknown property `work_dr` in service block",
     ))
-    .stderr(predicate::str::contains("did you mean `work_dir`?"))
+    .stderr(predicate::str::contains("Did you mean `work_dir`?"))
     .stdout(predicate::str::contains(": invalid"));
 }
 
@@ -2061,7 +2061,7 @@ fn a_run_config_fault_has_no_blanket_fix_boilerplate() {
     cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("unclosed block"))
+        .stderr(predicate::str::contains("Unclosed block"))
         .stderr(predicate::str::contains("Check that the configuration file exists.").not())
         .stderr(predicate::str::contains("Verify the file is valid configuration.").not());
 }
@@ -2070,20 +2070,20 @@ fn a_run_config_fault_has_no_blanket_fix_boilerplate() {
 fn run_with_unclosed_block_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "workflow w {\n  run_cmd \"true\"\n")],
-        "unclosed block",
+        "Unclosed block",
     );
 }
 
 #[test]
 fn run_with_unexpected_brace_is_reported() {
-    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "unexpected }");
+    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "Unexpected }");
 }
 
 #[test]
 fn run_with_unknown_definition_kind_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "gadget thing { }\n")],
-        "unknown definition kind",
+        "Unknown definition kind",
     );
 }
 
@@ -2112,7 +2112,7 @@ fn run_with_unknown_trigger_kind_is_reported() {
         "the card finding is on stderr: {stderr}"
     );
     assert!(
-        stderr.contains("unknown trigger kind"),
+        stderr.contains("Unknown trigger kind"),
         "the finding names the fault: {stderr}"
     );
     assert!(
@@ -2136,7 +2136,7 @@ fn run_and_validate_render_the_identical_card_for_a_vendor_fault() {
     assert_eq!(r.stderr, v.stderr, "run and `validate` stderr must match");
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
-        stderr.contains("invalid trello setting"),
+        stderr.contains("Invalid trello setting"),
         "the vendor fault is on the card: {stderr}"
     );
 }
@@ -2182,7 +2182,7 @@ fn run_and_doctor_report_all_findings_source_ordered() {
 fn run_with_unknown_step_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "workflow w { flibbertigibbet }")],
-        "unknown step",
+        "Unknown step",
     );
 }
 
@@ -2198,7 +2198,7 @@ fn run_with_duplicate_top_level_name_is_reported() {
 fn run_with_missing_include_is_reported() {
     assert_run_fault(
         &[("afkd.conf", "include \"does-not-exist.conf\"")],
-        "included file not found",
+        "Included file not found",
     );
 }
 
@@ -2209,7 +2209,7 @@ fn run_with_include_cycle_is_reported() {
             ("afkd.conf", "include \"b.conf\""),
             ("b.conf", "include \"afkd.conf\""),
         ],
-        "include cycle",
+        "Include cycle",
     );
 }
 

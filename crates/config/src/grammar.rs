@@ -3393,8 +3393,8 @@ mod tests {
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
         // The bare-string case keeps its migration fix — the migration *is* the fix.
-        assert_eq!(err.card_message(), "if guard must start with a command");
-        assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
+        assert_eq!(err.card_message(), "`if` guard must start with a command");
+        assert_eq!(err.fix_note(), r#"Use: if run_cmd "…" { }"#);
     }
 
     /// A `not`-negated bareword guard: `if not frobnicate "…/.git"`. `not` is
@@ -3421,7 +3421,7 @@ mod tests {
         assert_eq!(err.card_message(), "`frobnicate` is not a guard command");
         assert_eq!(
             err.fix_note(),
-            "guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
+            "Guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
              create_dir"
         );
     }
@@ -3444,7 +3444,7 @@ mod tests {
         }
         assert_eq!(
             err.fix_note(),
-            "did you mean `is_file`? guard commands: run_cmd, path_exists, is_file, \
+            "Did you mean `is_file`? Guard commands: run_cmd, path_exists, is_file, \
              is_dir, delete_file, delete_dir, create_dir"
         );
     }
@@ -3474,7 +3474,7 @@ mod tests {
             }
             other => panic!("expected GuardNotCommand, got {other:?}"),
         }
-        assert_eq!(err.fix_note(), r#"use: if run_cmd "…" { }"#);
+        assert_eq!(err.fix_note(), r#"Use: if run_cmd "…" { }"#);
     }
 
     /// A guard command carrying its own prop bag,
@@ -4649,11 +4649,11 @@ mod tests {
             );
             assert_eq!(
                 err.card_message(),
-                "no prop bag on a guard inside `&&`/`||`/`not`/parens"
+                "No prop bag on a guard inside `&&`/`||`/`not`/parens"
             );
             assert_eq!(
                 err.fix_note(),
-                "give the command its bag as a single-command guard, or move it into the body"
+                "Give the command its bag as a single-command guard, or move it into the body"
             );
         }
     }
@@ -4724,8 +4724,8 @@ mod tests {
             matches!(err, ConfigError::UnclosedGuardParen { .. }),
             "got {err:?}"
         );
-        assert_eq!(err.card_message(), "unclosed `(` in if guard");
-        assert_eq!(err.fix_note(), "add the matching `)`");
+        assert_eq!(err.card_message(), "Unclosed `(` in `if` guard");
+        assert_eq!(err.fix_note(), "Add the matching `)`");
     }
 
     /// Every degenerate expression shape still lands on the one `GuardNotCommand`

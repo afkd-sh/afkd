@@ -67,7 +67,7 @@ fn in_sandbox_referencing_an_undefined_sandbox_is_rejected() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("unknown sandbox") && stderr.contains("missing"),
+        stderr.contains("Unknown sandbox") && stderr.contains("missing"),
         "diagnostic names the unresolved sandbox; stderr=\n{stderr}"
     );
 }

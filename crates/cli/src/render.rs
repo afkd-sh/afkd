@@ -276,15 +276,14 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
 }
 
 /// Render the full `validate` report, on the "notices to stderr, verdict to stdout"
-/// split. With **any error** it is the unified aligned card — errors (`✗`) and warnings
-/// (`⚠`) interleaved in source order with a shared `→ fix` column — to stderr (glyph
-/// coloured), each row from an included file trailing `(included by <root>)`, and the
-/// `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` verdict to
-/// stdout — `subject` is the file(s) the errors live in, never the clean root (see
-/// [`verdict_subject`]).
-/// With **no error** it is the `✓ path: valid` verdict, and any warnings render through
-/// the existing per-kind cards (widening lines, empty-workflow nudges) — keeping a
-/// warnings-only config byte-for-byte unchanged (AC D).
+/// split. **One card, both paths** (ADR-0074): the findings — errors (`✗`) and warnings
+/// (`⚠`) interleaved in source order with a shared `→ fix` column — always go to stderr
+/// (glyph coloured), each row from an included file trailing `(included by <root>)`.
+/// Only the verdict differs: with any error it is
+/// `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` to stdout —
+/// `subject` is the file(s) the errors live in, never the clean root (see
+/// [`verdict_subject`]) — and with none it is `✓ path: valid` plus the checked-files
+/// listing.
 ///
 /// The glyphs and column alignment live **here** (the presentation layer); the *wording*
 /// is composed from the config core's own accessors, never re-phrased.
@@ -309,17 +308,18 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
         return;
     }
 
-    // No errors ⇒ the `✓ valid` path. Warnings (if any) render **byte-for-byte** the
-    // existing warning cards — widening lines plus the empty-workflow nudges. Routing
-    // warnings-only through the old path, not the mixed renderer, is what preserves the
-    // regression lock (AC D).
-    let _ = write_warning_notices(&mut stderr_stream(), &report.warnings);
+    // No errors ⇒ the `✓ valid` path. Warnings (if any) render through the SAME card the
+    // `✗` path renders — aligned and source-sorted, minus the `✗` rows — so a reader
+    // learns one shape rather than two (ADR-0074).
+    let _ = write_findings_card(&mut stderr_stream(), &[], &report.warnings, path);
     let verdict = valid_verdict(path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
-    // The closure the verdict actually covered, under it: these lines carry no severity
-    // glyph, so they are written plainly rather than through `write_severity_line`.
-    for line in checked_files_lines(&report.files, report.stopped_early) {
+    // The closure the verdict actually covered, under it, relative to the root config's
+    // own directory: these lines carry no severity glyph, so they are written plainly
+    // rather than through `write_severity_line`.
+    let root_dir = Path::new(path).parent();
+    for line in checked_files_lines(&report.files, report.stopped_early, root_dir) {
         let _ = writeln!(out, "{line}");
     }
 }
@@ -485,6 +485,10 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
 /// Degrades exactly as the existing banner (the sink is opened `Never` off a terminal,
 /// `Auto` on one — see [`color_choice`]), so a piped capture is the plain aligned block
 /// [`findings_rows`] returns.
+///
+/// The **one** card the `validate` surface renders (ADR-0074 §4): the `✓` path calls it
+/// with an empty `errors` slice rather than through a second per-variant renderer, so a
+/// warnings-only config gets the same aligned, source-sorted block minus the `✗` rows.
 fn write_findings_card(
     out: &mut dyn WriteColor,
     errors: &[Finding],
@@ -495,48 +499,6 @@ fn write_findings_card(
     let (w1, w2) = card_widths(&rows);
     for row in &rows {
         let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
-        write_severity_line(out, &line)?;
-    }
-    Ok(())
-}
-
-/// Write the warnings-only `✓` path's notices to a color-aware sink, colouring each
-/// leading `⚠` yellow through [`write_severity_line`] and leaving the tail plain. Emits,
-/// in the established stderr order, the widening lines, empty-workflow nudges,
-/// unknown-model lines, monthly-overshoot lines, weak-webhook-id lines,
-/// reserved-namespace `map` shadows (`env`/`run`), key steals, open binds,
-/// unnamed-scratch sandboxes, and unbundled skills. On a piped/non-TTY sink this is
-/// the byte-for-byte plain block those helpers return (AC D), the same way
-/// [`write_findings_card`] degrades.
-fn write_warning_notices(out: &mut dyn WriteColor, warnings: &[ConfigWarning]) -> io::Result<()> {
-    for line in widening_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in empty_workflow_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in unknown_model_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in monthly_overshoot_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in weak_webhook_id_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in map_named_reserved_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in key_steal_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in open_bind_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in sandbox_omits_scratch_lines(warnings) {
-        write_severity_line(out, &line)?;
-    }
-    for line in unbundled_skill_lines(warnings) {
         write_severity_line(out, &line)?;
     }
     Ok(())
@@ -600,18 +562,6 @@ fn plural(n: usize) -> &'static str {
     }
 }
 
-/// Render each [`ConfigWarning::EmptyWorkflow`] as a standalone `  ⚠ <message>` line
-/// (its own [`Display`] owns the wording), for the warnings-only `✓` path. Empty for a
-/// config with no empty workflows, so a config that raises none is byte-for-byte
-/// unchanged (AC D). Mirrors [`widening_lines`].
-pub(crate) fn empty_workflow_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::EmptyWorkflow { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
 /// The `✓ <path>: valid` verdict line — the single confirmation that the named config
 /// parsed, resolved, and constructed cleanly (ADR-0010). Split out so its exact text
 /// is assertable without capturing process stdout.
@@ -619,12 +569,19 @@ pub(crate) fn valid_verdict(path: &str) -> String {
     format!("✓ {path}: valid")
 }
 
-/// The `checked N files:` header and one indented full path per file — the include
-/// closure the verdict above actually covered, in walk order. Returns the strings so a
-/// unit test pins them exactly (mirrors [`widening_lines`]).
+/// The `Checked N files under <dir>:` header and one indented path per file — the
+/// include closure the verdict above actually covered, in walk order. Returns the strings
+/// so a unit test pins them exactly.
 ///
-/// Empty — no header, no list — in two cases, which is the whole guard both the
-/// `validate` and `doctor` verdicts share:
+/// `root_dir` is the root config's own directory: it is named **once** in the header, and
+/// every file under it renders relative to it, so what varies between entries is what the
+/// reader sees. A file outside that directory keeps its absolute path — a `../..`-heavy
+/// relative path is worse than the full one — and a root with no nameable parent
+/// (`validate a.conf`) falls back to the bare `Checked N files:` header with full paths,
+/// since the under-a-dir form needs a directory to name.
+///
+/// Empty — no header, no list — in two cases, which is the listing's whole guard (it
+/// belongs to `validate`'s verdict alone; `doctor` prints no closure at all):
 ///
 /// - `stopped_early`: the walk never reached EOF and stopped following includes at the
 ///   bail, so `files` is a *partial* closure. Printing it as coverage would restate the
@@ -632,143 +589,28 @@ pub(crate) fn valid_verdict(path: &str) -> String {
 /// - Fewer than two files: a single-file config's list would only repeat the verdict's
 ///   own path, so it renders exactly as it did before this listing existed.
 ///
-/// Paths are full, never basenames: telling apart two same-named copies of a fragment is
-/// the point of naming the closure at all.
-pub(crate) fn checked_files_lines(files: &[PathBuf], stopped_early: bool) -> Vec<String> {
+/// Entries are never basenames: telling apart two same-named copies of a fragment is the
+/// point of naming the closure at all, which is why the relative form keeps its
+/// directories.
+pub(crate) fn checked_files_lines(
+    files: &[PathBuf],
+    stopped_early: bool,
+    root_dir: Option<&Path>,
+) -> Vec<String> {
     if stopped_early || files.len() < 2 {
         return Vec::new();
     }
-    let mut lines = vec![format!("  checked {} files:", files.len())];
-    lines.extend(files.iter().map(|f| format!("    {}", f.display())));
+    let n = files.len();
+    let dir = root_dir.filter(|d| !d.as_os_str().is_empty());
+    let mut lines = match dir {
+        Some(dir) => vec![format!("  Checked {n} files under {}:", dir.display())],
+        None => vec![format!("  Checked {n} files:")],
+    };
+    lines.extend(files.iter().map(|f| {
+        let shown = dir.and_then(|dir| f.strip_prefix(dir).ok()).unwrap_or(f);
+        format!("    {}", shown.display())
+    }));
     lines
-}
-
-/// Render each [`ConfigWarning::SandboxWidening`] as a standalone `  ⚠ <message>`
-/// line, the message wholly owned by the warning's own [`Display`] (which names both
-/// scopes and the widening axis). These need no column alignment — each is a full
-/// sentence — so this just prefixes the glyph. Empty when no widening warnings are
-/// present.
-pub(crate) fn widening_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::SandboxWidening { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each [`ConfigWarning::UnknownModel`] as a standalone `  ⚠ <message>` line
-/// (its own [`Display`] owns the wording, incl. the `→ did you mean …?` when a match
-/// exists), for the warnings-only `✓` path. Empty for a config with no unrecognized
-/// model, so a config that raises none is byte-for-byte unchanged. Mirrors
-/// [`widening_lines`].
-pub(crate) fn unknown_model_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::UnknownModel { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each monthly overshoot warning — numeric
-/// ([`ConfigWarning::MonthlyDayOvershoot`], ADR-0048) or ordinal
-/// ([`ConfigWarning::MonthlyOrdinalOvershoot`], ADR-0054) — as a standalone
-/// `  ⚠ <message>` line (each variant's own [`Display`] owns the wording, incl. the
-/// `→ … those months are skipped` tail), for the warnings-only `✓` path. Empty for a
-/// config with no overshoot, so a config that raises none is byte-for-byte unchanged.
-/// Mirrors [`unknown_model_lines`].
-pub(crate) fn monthly_overshoot_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| {
-            matches!(
-                w,
-                ConfigWarning::MonthlyDayOvershoot { .. }
-                    | ConfigWarning::MonthlyOrdinalOvershoot { .. }
-            )
-        })
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each weak-webhook-id warning ([`ConfigWarning::WeakWebhookId`], ADR-0055) as a
-/// standalone `  ⚠ <message>` line (its own [`Display`] owns the wording, incl. the
-/// `→ use a random id of at least 32 characters` tail), for the warnings-only `✓` path.
-/// Empty for a config with no weak webhook id, so a config that raises none is
-/// byte-for-byte unchanged. Mirrors [`monthly_overshoot_lines`].
-pub(crate) fn weak_webhook_id_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::WeakWebhookId { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each reserved-namespace `map` shadow warning
-/// ([`ConfigWarning::MapNamedReserved`], `map env` ADR-0061 §5 / `map run` ADR-0064)
-/// as a standalone `  ⚠ <message>` line (its own [`Display`] owns the wording, incl. the
-/// `→ … rename to avoid confusion` tail), for the warnings-only `✓` path. Empty for a
-/// config with no such `map`, so a config that raises none is byte-for-byte unchanged.
-/// Mirrors [`weak_webhook_id_lines`].
-pub(crate) fn map_named_reserved_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::MapNamedReserved { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each cross-block key-steal warning ([`ConfigWarning::KeySteal`],
-/// keybindings slice 1) as a standalone `  ⚠ <message>` line (its own [`Display`]
-/// owns the wording, incl. the `→ … the last block wins` tail), for the
-/// warnings-only `✓` path. Empty for a config with no steal, so a config that raises
-/// none is byte-for-byte unchanged. Mirrors [`map_named_reserved_lines`].
-pub(crate) fn key_steal_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::KeySteal { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each open-TCP-endpoint warning ([`ConfigWarning::UnauthenticatedBind`],
-/// ADR-0060 §6 amendment) as a standalone `  ⚠ <message>` line, for the warnings-only
-/// `✓` path — so a `bind { password none }` config validates *and* says out loud that
-/// its endpoint is unauthenticated. Mirrors [`key_steal_lines`].
-pub(crate) fn open_bind_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::UnauthenticatedBind { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each unnamed-scratch nudge ([`ConfigWarning::SandboxOmitsScratch`], ADR-0011
-/// §4.3) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
-/// sandbox that omits `read_write "@{run:scratch_dir}"` validates *and* says out
-/// loud that a step writing scratch under it will fail. Non-fatal by design: a tight
-/// sandbox around steps that never touch scratch is legitimate, and afkd cannot tell
-/// statically whether an opaque `run_cmd` body writes there. Mirrors
-/// [`open_bind_lines`].
-pub(crate) fn sandbox_omits_scratch_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::SandboxOmitsScratch { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
-}
-
-/// Render each unbundled-`skills` note ([`ConfigWarning::UnbundledSkill`], ADR-0017
-/// §5) as a standalone `  ⚠ <message>` line, for the warnings-only `✓` path — so a
-/// name that resolves nowhere is said out loud instead of being silently dropped at
-/// run time. Non-fatal by design: the static pass cannot prove a name is absent (a
-/// skills root on the target host may supply it), which is `doctor`'s call to make.
-/// Mirrors [`sandbox_omits_scratch_lines`].
-pub(crate) fn unbundled_skill_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings
-        .iter()
-        .filter(|w| matches!(w, ConfigWarning::UnbundledSkill { .. }))
-        .map(|w| format!("  ⚠ {w}"))
-        .collect()
 }
 
 /// The **wiring-seam** warnings — an unrecognized worker `model`
@@ -851,7 +693,7 @@ fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Resul
 
 /// The aligned readiness check rows — one `{glyph} {label}  [{target}  → ]{detail}`
 /// line per finding, returning strings so a unit test pins them exactly (mirrors
-/// [`widening_lines`]). Empty input renders no lines.
+/// [`findings_rows`]). Empty input renders no lines.
 ///
 /// The glyph is `✓` when the check passed the gate (`is_ready()`) and `✗` otherwise
 /// — the fixed-position left column a reader scans for faults. The `label` column is
@@ -1230,33 +1072,77 @@ mod tests {
         assert_eq!(text, "✓ ready — 0 of 0 checks passed\n");
     }
 
-    /// The checked-file listing over `paths`, spelled as the renderer receives them.
-    fn checked_lines(paths: &[&str], stopped_early: bool) -> Vec<String> {
+    /// The checked-file listing over `paths`, spelled as the renderer receives them,
+    /// under `root_dir` (the root config's own directory, or none).
+    fn checked_lines(paths: &[&str], stopped_early: bool, root_dir: Option<&str>) -> Vec<String> {
         let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        checked_files_lines(&files, stopped_early)
+        checked_files_lines(&files, stopped_early, root_dir.map(Path::new))
     }
 
     #[test]
-    fn checked_files_lines_names_the_closure_under_a_two_space_header() {
-        // The verdict names the root; the listing names every file the walk actually
-        // read, in walk order, indented one level under a `checked N files:` header.
+    fn checked_files_lines_names_the_closure_relative_to_the_root_dir() {
+        // The header names the root config's directory ONCE; every file under it renders
+        // relative to it, keeping its own directories (a bare basename could not tell two
+        // same-named fragments apart). Driven over the real shape — a nested `conf/afkd/`
+        // fragment and a unicode file name — not three flat siblings.
         assert_eq!(
-            checked_lines(&["a.conf", "b.conf", "c.conf"], false),
+            checked_lines(
+                &[
+                    "/home/u/.afkd/afkd.conf",
+                    "/home/u/.afkd/conf/afkd/selfdev.conf",
+                    "/home/u/.afkd/conf/媒体-ingest.conf",
+                ],
+                false,
+                Some("/home/u/.afkd"),
+            ),
             [
-                "  checked 3 files:",
-                "    a.conf",
-                "    b.conf",
-                "    c.conf",
+                "  Checked 3 files under /home/u/.afkd:",
+                "    afkd.conf",
+                "    conf/afkd/selfdev.conf",
+                "    conf/媒体-ingest.conf",
             ]
         );
+    }
+
+    #[test]
+    fn a_file_outside_the_root_dir_keeps_its_absolute_path() {
+        // An `include "/etc/afkd/shared.conf"` lies outside the root's directory, so a
+        // relative spelling would be a `../..`-heavy path worse than the full one. It
+        // stays absolute, in the same list, under the same header.
+        assert_eq!(
+            checked_lines(
+                &["/home/u/.afkd/afkd.conf", "/etc/afkd/shared.conf"],
+                false,
+                Some("/home/u/.afkd"),
+            ),
+            [
+                "  Checked 2 files under /home/u/.afkd:",
+                "    afkd.conf",
+                "    /etc/afkd/shared.conf",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_root_with_no_nameable_directory_falls_back_to_full_paths() {
+        // `afkd validate a.conf` resolves a relative root whose parent is `""` — there is
+        // no directory to name, and inventing `.` would be worse. The header drops the
+        // `under <dir>` clause and every entry keeps the path the walk used.
+        for root in [None, Some("")] {
+            assert_eq!(
+                checked_lines(&["a.conf", "conf/b.conf"], false, root),
+                ["  Checked 2 files:", "    a.conf", "    conf/b.conf"],
+                "root_dir {root:?}"
+            );
+        }
     }
 
     #[test]
     fn a_single_file_config_renders_no_file_list() {
         // A one-file closure's listing would only repeat the verdict's own path, so a
         // config with no includes renders exactly as it did before this listing existed.
-        assert!(checked_lines(&["afkd.conf"], false).is_empty());
-        assert!(checked_lines(&[], false).is_empty());
+        assert!(checked_lines(&["afkd.conf"], false, Some("/home/u/.afkd")).is_empty());
+        assert!(checked_lines(&[], false, Some("/home/u/.afkd")).is_empty());
     }
 
     #[test]
@@ -1264,7 +1150,7 @@ mod tests {
         // A fatal bail truncates the walk, so the files it managed to read are NOT the
         // closure. Presenting that partial list as coverage is the very false confidence
         // the listing exists to remove — suppress it, however many files are in hand.
-        assert!(checked_lines(&["main.conf", "a.conf"], true).is_empty());
+        assert!(checked_lines(&["main.conf", "a.conf"], true, Some("/home/u")).is_empty());
     }
 
     #[test]
@@ -1583,22 +1469,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn widening_lines_render_each_warning_wholesale() {
-        // A widening warning prints as a `  ⚠ <Display>` line — its own `Display`
-        // owns the wording (names both scopes and the axis), so the renderer only
-        // prefixes the glyph.
-        let lines = widening_lines(&[widen("afkd.conf", 5)]);
-        assert_eq!(
-            lines,
-            vec![
-                "  ⚠ afkd.conf:5  sandbox `loose` widens network to `host` inside `strict` \
-                 (`none`) — the meet keeps `none`"
-                    .to_string(),
-            ]
-        );
-    }
-
     /// An `UnknownModel` worker warning fixture (the sole worker-build warning kind).
     fn unknown_model(agent: &str, model: &str) -> ConfigWarning {
         ConfigWarning::UnknownModel {
@@ -1624,7 +1494,10 @@ mod tests {
             vec![warnings[0].to_string(), warnings[1].to_string()]
         );
         // The worker filter would drop the config-layer warning; the union keeps it.
-        assert!(lines[0].contains("sandbox"), "config-layer kept: {lines:?}");
+        assert!(
+            lines[0].contains("Sandbox `loose`"),
+            "config-layer kept: {lines:?}"
+        );
         assert!(lines[1].contains("fable"), "worker kept: {lines:?}");
     }
 
@@ -1692,16 +1565,15 @@ mod tests {
             rows[2].contains("afkd.conf:27") && rows[2].contains('⚠'),
             "{rows:?}"
         );
-        // The `→` column is shared across the whole mixed set (errors + the warning).
-        let arrows: Vec<usize> = rows
-            .iter()
-            .map(|r| r.find('→').expect("each row has a fix"))
-            .collect();
+        // The `→` column is shared across the whole mixed set (errors + the warning),
+        // measured in terminal columns — the bodies carry em dashes, so a byte offset
+        // would disagree with what the terminal lays out.
+        let arrows: Vec<usize> = rows.iter().map(|r| arrow_column(r)).collect();
         assert_eq!(arrows[0], arrows[1], "{rows:?}");
         assert_eq!(arrows[1], arrows[2], "{rows:?}");
         // The wording flows from the config core verbatim.
-        assert!(rows[0].contains("unknown step `frobnicate` in workflow `w`"));
-        assert!(rows[0].contains("→ did you mean `run_cmd`?"));
+        assert!(rows[0].contains("Unknown step `frobnicate` in workflow `w`"));
+        assert!(rows[0].contains("→ Did you mean `run_cmd`?"));
     }
 
     #[test]
@@ -1731,7 +1603,7 @@ mod tests {
             "afkd.conf",
         );
         assert!(!rows[0].contains('→'), "no fix ⇒ no arrow: {rows:?}");
-        assert!(rows[1].contains("→ add a `trigger` block"), "{rows:?}");
+        assert!(rows[1].contains("→ Add a `trigger` block"), "{rows:?}");
     }
 
     /// The shared adversarial token both halves of the column-parity test below measure:
@@ -1868,251 +1740,14 @@ mod tests {
         assert_eq!((subject.as_str(), k), ("child.conf", 1));
     }
 
-    #[test]
-    fn empty_workflow_lines_render_wholesale() {
-        let w = ConfigWarning::EmptyWorkflow {
-            name: "w".into(),
-            line: 4,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            empty_workflow_lines(&[w]),
-            vec!["  ⚠ afkd.conf:4  empty workflow `w`".to_string()]
-        );
-        // A non-empty-workflow warning contributes nothing here.
-        assert!(empty_workflow_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn monthly_overshoot_lines_renders_the_variant() {
-        // A `MonthlyDayOvershoot` renders as one self-contained `  ⚠ …` line whose text
-        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
-        // glyph — the no-error render path the `day 31` e2e exercises end-to-end.
-        let w = ConfigWarning::MonthlyDayOvershoot {
-            service: "month_end".into(),
-            days: vec![31],
-            line: 4,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            monthly_overshoot_lines(&[w]),
-            vec![
-                "  ⚠ afkd.conf:4  monthly day `31` in `month_end` overshoots short months  \
-                 → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
-                    .to_string()
-            ]
-        );
-        // A slice with no monthly overshoot contributes nothing.
-        assert!(monthly_overshoot_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn monthly_overshoot_lines_renders_the_ordinal_variant() {
-        // The ordinal sibling (ADR-0054) lands on the same `⚠` surface as the numeric
-        // one, with its month-independent fix tail; a widening still contributes none.
-        let w = ConfigWarning::MonthlyOrdinalOvershoot {
-            service: "sweep".into(),
-            tokens: vec!["fifth-mon".into()],
-            line: 4,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            monthly_overshoot_lines(std::slice::from_ref(&w)),
-            vec![
-                "  ⚠ afkd.conf:4  monthly day `fifth-mon` in `sweep` overshoots short months  \
-                 → a fifth weekday does not occur in every month; those months are skipped"
-                    .to_string()
-            ]
-        );
-        assert_eq!(monthly_overshoot_lines(&[w, widen("a.conf", 1)]).len(), 1);
-    }
-
-    #[test]
-    fn map_named_reserved_lines_renders_the_variant() {
-        use afkd_app::afkd_config::ReservedNamespace;
-        // A `MapNamedReserved` renders as one self-contained `  ⚠ …` line whose text is
-        // the variant's own `Display` (location, body, `→ fix`), prefixed with the glyph
-        // — the warnings-only `✓` path. `env` (ADR-0061 §5) and `run` (ADR-0064) share it.
-        let env = ConfigWarning::MapNamedReserved {
-            namespace: ReservedNamespace::Env,
-            line: 1,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            map_named_reserved_lines(&[env]),
-            vec![
-                "  ⚠ afkd.conf:1  map named `env` shadows the environment namespace  → \
-                 a @{env:…} key falls through to the real environment; rename to avoid confusion"
-                    .to_string()
-            ]
-        );
-        let run = ConfigWarning::MapNamedReserved {
-            namespace: ReservedNamespace::Run,
-            line: 4,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            map_named_reserved_lines(&[run]),
-            vec![
-                "  ⚠ afkd.conf:4  map named `run` shadows the run-facts namespace  → \
-                 @{run:…} is reserved for run facts; rename to avoid confusion"
-                    .to_string()
-            ]
-        );
-        // A slice with no reserved-map shadow contributes nothing.
-        assert!(map_named_reserved_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn key_steal_lines_renders_the_variant() {
-        // A `KeySteal` renders as one self-contained `  ⚠ …` line whose text is the
-        // variant's own `Display` (location, body, `→ fix`), prefixed with the glyph —
-        // the warnings-only `✓` path (keybindings slice 1).
-        let steal = ConfigWarning::KeySteal {
-            key: "x".to_string(),
-            loser: "service_stop".to_string(),
-            winner: "service_start".to_string(),
-            scope: "overview".to_string(),
-            line: 3,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            key_steal_lines(&[steal]),
-            vec![
-                "  ⚠ afkd.conf:3  key `x` rebound from `service_stop` to `service_start` in \
-                 `overview`  → both bind the key; the last block wins — drop or rebind one"
-                    .to_string()
-            ]
-        );
-        // A slice with no key steal contributes nothing (an unrelated warning is inert).
-        assert!(key_steal_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn open_bind_lines_renders_the_variant() {
-        // An `UnauthenticatedBind` renders as one self-contained `  ⚠ …` line whose text
-        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
-        // glyph — the warnings-only `✓` path (ADR-0060 §6 amendment).
-        let open = ConfigWarning::UnauthenticatedBind {
-            line: 12,
-            file: std::path::PathBuf::from("/home/u/.afkd/afkd.conf"),
-        };
-        assert_eq!(
-            open_bind_lines(&[open]),
-            vec![
-                "  ⚠ /home/u/.afkd/afkd.conf:12  TCP bind opts out of its password with \
-                 `password none` — the endpoint is unauthenticated  → anyone who can reach \
-                 `listen` can attach; keep it on a trusted network (afkd speaks plaintext)"
-                    .to_string()
-            ]
-        );
-        // A slice with no open bind contributes nothing (an unrelated warning is inert).
-        assert!(open_bind_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn sandbox_omits_scratch_lines_renders_the_variant() {
-        // A `SandboxOmitsScratch` renders as one self-contained `  ⚠ …` line whose text
-        // is the variant's own `Display` (location, body, `→ fix`), prefixed with the
-        // glyph — the warnings-only `✓` migration nudge (ADR-0011 §4.3).
-        let omit = ConfigWarning::SandboxOmitsScratch {
-            sandbox: "repo-only".to_string(),
-            line: 7,
-            file: std::path::PathBuf::from("/home/u/.afkd/afkd.conf"),
-        };
-        assert_eq!(
-            sandbox_omits_scratch_lines(&[omit]),
-            vec![
-                "  ⚠ /home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run \
-                 scratch dir — writes to it will fail  → add `read_write \
-                 \"@{run:scratch_dir}\"` to name it explicitly"
-                    .to_string()
-            ]
-        );
-        // A slice with no unnamed-scratch sandbox contributes nothing.
-        assert!(sandbox_omits_scratch_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn unbundled_skill_lines_renders_the_variant() {
-        // ADR-0017 §5: an unresolvable `skills` name renders as one self-contained
-        // `  ⚠ …` line whose text is the variant's own `Display` (location, body,
-        // `→ fix`), prefixed with the glyph. Driven over the live typo — a namespaced
-        // near-miss of the bundled `trello` — so the `→` tail's namespace explanation
-        // is on the rendered line, not just in a unit test of the wording.
-        let typo = ConfigWarning::UnbundledSkill {
-            agent: "afkd::discuss".to_string(),
-            skill: "trello/commenting".to_string(),
-            origin: afkd_app::afkd_config::SkillOrigin::Definition,
-            line: 31,
-            file: std::path::PathBuf::from("/home/u/.afkd/selfdev.conf"),
-        };
-        assert_eq!(
-            unbundled_skill_lines(&[typo]),
-            vec![
-                "  ⚠ /home/u/.afkd/selfdev.conf:31  skill `trello/commenting` in agent \
-                 `afkd::discuss` is not a bundled skill  → a namespaced name is a path under \
-                 a skills root — `<root>/trello/commenting/SKILL.md` must exist; it is not \
-                 part of the skill `trello`"
-                    .to_string()
-            ]
-        );
-        // A slice with no unbundled skill contributes nothing.
-        assert!(unbundled_skill_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn unknown_model_lines_renders_the_variant() {
-        // An `UnknownModel` renders as one self-contained `  ⚠ …` line — the render
-        // contract is the glyph prefix plus the warning's own `Display`, so the line is
-        // pinned as `format!("  ⚠ {w}")` (sourced from the variant, not a hand-copied
-        // string that a config-core rewording would falsely red), and the model name is
-        // its discriminator. The sibling of `warning_lines`, which had no dedicated test.
-        let w = unknown_model("coder", "fable");
-        assert_eq!(
-            unknown_model_lines(std::slice::from_ref(&w)),
-            vec![format!("  ⚠ {w}")]
-        );
-        assert!(
-            unknown_model_lines(std::slice::from_ref(&w))[0].contains("fable"),
-            "the unrecognized model is named on the line"
-        );
-        // Filter contract: an unrelated warning contributes nothing here.
-        assert!(unknown_model_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
-    #[test]
-    fn weak_webhook_id_lines_renders_the_variant() {
-        // A `WeakWebhookId` (ADR-0055) renders as one self-contained `  ⚠ …` line on the
-        // warnings-only `✓` path — the only `*_lines` renderer that lacked a dedicated
-        // test. As with its siblings the render contract is the glyph prefix plus the
-        // variant's own `Display`, so the line is pinned as `format!("  ⚠ {w}")` and the
-        // short-id length is its discriminator; an unrelated warning contributes nothing.
-        let w = ConfigWarning::WeakWebhookId {
-            service: "deploy".to_string(),
-            id_len: 6,
-            line: 8,
-            file: std::path::PathBuf::from("afkd.conf"),
-        };
-        assert_eq!(
-            weak_webhook_id_lines(std::slice::from_ref(&w)),
-            vec![format!("  ⚠ {w}")]
-        );
-        let rendered = weak_webhook_id_lines(std::slice::from_ref(&w));
-        let line = &rendered[0];
-        assert!(
-            line.starts_with("  ⚠ afkd.conf:8  ") && line.contains("(6 chars)"),
-            "the location and short-id length are on the line: {line}"
-        );
-        // Filter contract: an unrelated warning is inert here.
-        assert!(weak_webhook_id_lines(&[widen("a.conf", 1)]).is_empty());
-    }
-
     /// One fixture per [`ConfigWarning`] variant, in declaration order — the corpus the
-    /// `✓`-path drift guard folds. Adding a variant without an arm in
-    /// [`write_warning_notices`] makes `every_warning_variant_renders_on_the_valid_path`
-    /// red, which is the failure mode a per-kind test cannot see (each of those passes
-    /// while the union silently drops the new variant).
+    /// `✓`-path drift guard folds. A variant the card cannot render (or renders empty)
+    /// makes `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the
+    /// config is reported clean, so a swallowed nudge is silent.
+    ///
+    /// The data is the realistic shape, not `foo`/`bar`: a CJK service and skill (wide
+    /// cells the shared `→` column must measure in terminal columns), a namespaced skill
+    /// name, and one file per variant so the source sort has something to sort.
     fn one_warning_per_variant() -> Vec<ConfigWarning> {
         vec![
             widen("widen.conf", 1),
@@ -2129,7 +1764,7 @@ mod tests {
                 file: std::path::PathBuf::from("model.conf"),
             },
             ConfigWarning::MonthlyDayOvershoot {
-                service: "billing".to_string(),
+                service: "媒体-billing".to_string(),
                 days: vec![31],
                 line: 4,
                 file: std::path::PathBuf::from("monthly.conf"),
@@ -2169,7 +1804,7 @@ mod tests {
                 file: std::path::PathBuf::from("sandbox.conf"),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "bot".to_string(),
+                agent: "編集者".to_string(),
                 skill: "trello/commenting".to_string(),
                 origin: afkd_app::afkd_config::SkillOrigin::Definition,
                 line: 11,
@@ -2180,14 +1815,13 @@ mod tests {
 
     #[test]
     fn every_warning_variant_renders_on_the_valid_path() {
-        // The drift guard the per-kind tests cannot be: a warning variant with no arm in
-        // `write_warning_notices` renders NOWHERE on the `✓ valid` path — the config is
-        // reported clean and the nudge is silently swallowed. Feeding one fixture per
-        // variant through the real writer and counting the emitted lines catches that
-        // the moment a variant is added without wiring its renderer.
+        // The drift guard: a warning variant that renders NOWHERE on the `✓ valid` path
+        // is a silent swallow — the config is reported clean and the nudge is lost.
+        // Feeding one fixture per variant through the real writer and counting the
+        // emitted lines catches that the moment a variant stops being rendered.
         let warnings = one_warning_per_variant();
         let mut buf = NoColor::new(Vec::new());
-        write_warning_notices(&mut buf, &warnings).expect("write");
+        write_findings_card(&mut buf, &[], &warnings, "afkd.conf").expect("write");
         let text = String::from_utf8(buf.into_inner()).expect("utf-8");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
@@ -2201,14 +1835,73 @@ mod tests {
                 "each notice carries the glyph: {line}"
             );
         }
-        // Every fixture's own `Display` wording reaches the output verbatim (the
-        // renderer only prefixes the glyph — it never re-phrases).
+        // Every fixture's own wording reaches the output verbatim (the card only
+        // measures, pads and prefixes — it never re-phrases), body AND fix.
         for warning in &warnings {
+            let body = warning.card_body();
             assert!(
-                lines.iter().any(|l| *l == format!("  ⚠ {warning}")),
-                "variant rendered nowhere: {warning}"
+                lines.iter().any(|l| l.contains(&body)),
+                "variant body rendered nowhere: {body}"
+            );
+            let fix = warning.card_fix();
+            assert!(
+                fix.is_empty() || lines.iter().any(|l| l.contains(&format!("→ {fix}"))),
+                "variant fix rendered nowhere: {fix}"
             );
         }
+    }
+
+    #[test]
+    fn a_warnings_only_config_renders_the_same_aligned_card() {
+        // AC: with zero errors the warnings render through the SAME card the `✗` path
+        // renders — source-sorted by `file:line` and sharing one `→` column across the
+        // whole set — not grouped by enum variant and unaligned as the retired per-kind
+        // notices were. Driven over three different kinds, deliberately out of source
+        // order in the input, one of them carrying a wide CJK name so the shared column
+        // is measured in terminal columns rather than `char`s.
+        let warnings = vec![
+            ConfigWarning::MapNamedReserved {
+                namespace: afkd_app::afkd_config::ReservedNamespace::Env,
+                line: 7,
+                file: std::path::PathBuf::from("afkd.conf"),
+            },
+            ConfigWarning::UnauthenticatedBind {
+                line: 1,
+                file: std::path::PathBuf::from("afkd.conf"),
+            },
+            ConfigWarning::EmptyWorkflow {
+                name: WIDE.to_string(),
+                line: 6,
+                file: std::path::PathBuf::from("afkd.conf"),
+            },
+        ];
+        let mut buf = NoColor::new(Vec::new());
+        write_findings_card(&mut buf, &[], &warnings, "afkd.conf").expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let rows: Vec<&str> = text.lines().collect();
+
+        // Source order, not variant order: line 1 (bind), 6 (workflow), 7 (map).
+        assert_eq!(rows.len(), 3, "{text}");
+        assert!(rows[0].contains("afkd.conf:1"), "{text}");
+        assert!(
+            rows[1].contains("afkd.conf:6") && rows[1].contains(WIDE),
+            "{text}"
+        );
+        assert!(rows[2].contains("afkd.conf:7"), "{text}");
+
+        // One shared `→` column across the whole set, measured in display width.
+        let arrows: Vec<usize> = rows.iter().map(|r| arrow_column(r)).collect();
+        assert!(
+            arrows.windows(2).all(|w| w[0] == w[1]),
+            "one shared `→` column on the warnings-only path: {text}"
+        );
+
+        // And it is the *same* card: the plain sink's bytes are exactly what
+        // `findings_rows` composes for the same input with no errors.
+        assert_eq!(
+            text.trim_end(),
+            findings_rows(&[], &warnings, "afkd.conf").join("\n")
+        );
     }
 
     #[test]
@@ -2278,20 +1971,20 @@ mod tests {
 
     #[test]
     fn warning_notices_colour_the_glyph() {
-        // AC D: the warnings-only `✓` path colours each `⚠` yellow (33), and a `NoColor`
-        // sink emits the byte-for-byte plain block the per-kind helpers return — the
-        // regression lock the old per-kind `eprintln!` loops held.
+        // The warnings-only `✓` path colours each `⚠` yellow (33) and a `NoColor` sink
+        // emits the plain block — the same degradation the mixed card makes, since it IS
+        // the mixed card with an empty error slice.
         let warnings = vec![widen("afkd.conf", 7)];
 
         let mut ansi = Ansi::new(Vec::new());
-        write_warning_notices(&mut ansi, &warnings).expect("write");
+        write_findings_card(&mut ansi, &[], &warnings, "afkd.conf").expect("write");
         let coloured = String::from_utf8(ansi.into_inner()).expect("utf-8");
         assert!(coloured.contains("\u{1b}[33m"), "yellow ⚠: {coloured:?}");
 
         let mut plain = NoColor::new(Vec::new());
-        write_warning_notices(&mut plain, &warnings).expect("write");
+        write_findings_card(&mut plain, &[], &warnings, "afkd.conf").expect("write");
         let plain = String::from_utf8(plain.into_inner()).expect("utf-8");
-        let expected = widening_lines(&warnings);
+        let expected = findings_rows(&[], &warnings, "afkd.conf");
         assert_eq!(plain, format!("{}\n", expected.join("\n")));
     }
 

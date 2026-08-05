@@ -1265,50 +1265,50 @@ impl ConfigError {
     pub fn card_message(&self) -> String {
         match self {
             ConfigError::ReadMainConfig { path } => {
-                format!("main config not found: {}", path.display())
+                format!("Main config not found: {}", path.display())
             }
             ConfigError::ReadInclude { path, .. } => {
-                format!("included file not found: {}", path.display())
+                format!("Included file not found: {}", path.display())
             }
             ConfigError::UnclosedBlock { .. } => {
-                "unclosed block opened here — cannot check the rest of the file".to_string()
+                "Unclosed block opened here — cannot check the rest of the file".to_string()
             }
-            ConfigError::UnexpectedBrace { .. } => "unexpected } (closes nothing)".to_string(),
+            ConfigError::UnexpectedBrace { .. } => "Unexpected } (closes nothing)".to_string(),
             ConfigError::UnexpectedTopLevel { word, .. } => {
                 if word == "include" {
-                    "include target must be quoted".to_string()
+                    "`include` target must be quoted".to_string()
                 } else {
-                    "only a definition or a top-level directive may appear here".to_string()
+                    "Only a definition or a top-level directive may appear here".to_string()
                 }
             }
             ConfigError::RemovedDirective { word, .. } => {
                 format!("`{word}` was removed — delete this line")
             }
             ConfigError::UnknownDefinitionKind { word, .. } => {
-                format!("unknown definition kind `{word}`")
+                format!("Unknown definition kind `{word}`")
             }
             ConfigError::UnknownStep { word, owner, .. } => {
-                format!("unknown step `{word}` in {owner}")
+                format!("Unknown step `{word}` in {owner}")
             }
             ConfigError::UnknownProperty { key, context, .. } => {
-                format!("unknown property `{key}` in {context} block")
+                format!("Unknown property `{key}` in {context} block")
             }
-            ConfigError::StrayComma { .. } => "commas aren't used here".to_string(),
+            ConfigError::StrayComma { .. } => "Commas are not used here".to_string(),
             ConfigError::MissingSeparator { .. } => {
-                "two statements share a line with no separator".to_string()
+                "Two statements share a line with no separator".to_string()
             }
             ConfigError::NestingTooDeep { limit, .. } => {
-                format!("blocks nested past the max of {limit}")
+                format!("Blocks nested past the max of {limit}")
             }
             ConfigError::ServiceWithoutTrigger { name, .. } => {
-                format!("service `{name}` has no trigger")
+                format!("Service `{name}` has no trigger")
             }
             ConfigError::IncludeCycle { chain } => {
-                format!("include cycle: {}", render_cycle(chain))
+                format!("Include cycle: {}", render_cycle(chain))
             }
             ConfigError::IncludeTooDeep { path, limit } => {
                 format!(
-                    "includes nested past the max of {limit}: {}",
+                    "Includes nested past the max of {limit}: {}",
                     path.display()
                 )
             }
@@ -1319,7 +1319,7 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!(
-                "{owner} `{name}` has two {keyword} blocks (first line {first_line}, \
+                "`{owner}` `{name}` has two `{keyword}` blocks (first line {first_line}, \
                  repeat line {second_line})"
             ),
             ConfigError::DuplicateDefinition {
@@ -1328,116 +1328,116 @@ impl ConfigError {
                 second_line,
             } => format!("`{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UnknownKind { role, kind, .. } => {
-                format!("unknown {role} kind `{kind}`")
+                format!("Unknown {role} kind `{kind}`")
             }
             ConfigError::WorkerKindAtCallSite { .. } => {
-                "can't set a worker kind in a run_agent override".to_string()
+                "A worker kind cannot be set in a `run_agent` override".to_string()
             }
-            ConfigError::UnknownSandbox { name, .. } => format!("unknown sandbox `{name}`"),
+            ConfigError::UnknownSandbox { name, .. } => format!("Unknown sandbox `{name}`"),
             ConfigError::UnknownQueue { name, .. } => format!("Unknown queue `{name}`"),
             ConfigError::QueueWithBlock { name, .. } => {
                 format!("`queue {name}` takes no block")
             }
             ConfigError::RelativeSandboxPath {
                 sandbox, key, path, ..
-            } => format!("sandbox `{sandbox}`: {key} path `{path}` must be absolute"),
+            } => format!("Sandbox `{sandbox}`: {key} path `{path}` must be absolute"),
             ConfigError::RelativeServiceWorkDir { service, path, .. } => {
-                format!("service `{service}`: work_dir `{path}` must be absolute")
+                format!("Service `{service}`: work_dir `{path}` must be absolute")
             }
             ConfigError::BreakEscapesParallel { .. } => {
-                "break has no loop to target inside in_parallel".to_string()
+                "`break` has no loop to target inside `in_parallel`".to_string()
             }
             ConfigError::BadEnvName { name, .. } => {
                 if name.is_empty() {
-                    "invalid env var name (empty)".to_string()
+                    "Invalid env var name (empty)".to_string()
                 } else {
-                    format!("invalid env var name `{name}`")
+                    format!("Invalid env var name `{name}`")
                 }
             }
-            ConfigError::DuplicateEnvKey { name, .. } => format!("env var `{name}` bound twice"),
+            ConfigError::DuplicateEnvKey { name, .. } => format!("Env var `{name}` bound twice"),
             ConfigError::InvalidStepProp {
                 step,
                 prop,
                 value,
                 expected,
                 ..
-            } => format!("{step} {prop} `{value}` isn't a {expected}"),
+            } => format!("`{step}` {prop} `{value}` is not a {expected}"),
             ConfigError::InvalidServiceProp { prop, value, .. } => {
-                format!("{prop} `{value}` isn't a boolean")
+                format!("`{prop}` `{value}` is not a boolean")
             }
             ConfigError::InvalidInstances { value, .. } => {
                 format!(
-                    "instances `{value}` must be a whole number from 1 to {}",
+                    "Instances `{value}` must be a whole number from 1 to {}",
                     crate::validate::MAX_INSTANCES
                 )
             }
             ConfigError::InvalidIcon { value, fault, .. } => {
-                format!("icon `{value}` is {}", fault_word(*fault))
+                format!("Icon `{value}` is {}", fault_word(*fault))
             }
             ConfigError::MutuallyExclusiveProps { step, a, b, .. } => {
-                format!("{step}: `{a}` and `{b}` conflict")
+                format!("`{step}`: `{a}` and `{b}` conflict")
             }
             ConfigError::GuardNotCommand { lead, found, .. } => match lead {
                 // A bareword that looks like a command but isn't a guard command —
                 // name it, rather than the generic "must start with a command".
                 GuardLead::Word => format!("`{found}` is not a guard command"),
                 GuardLead::Str | GuardLead::Other => {
-                    "if guard must start with a command".to_string()
+                    "`if` guard must start with a command".to_string()
                 }
             },
             ConfigError::GuardBagInCompound { .. } => {
-                "no prop bag on a guard inside `&&`/`||`/`not`/parens".to_string()
+                "No prop bag on a guard inside `&&`/`||`/`not`/parens".to_string()
             }
-            ConfigError::UnclosedGuardParen { .. } => "unclosed `(` in if guard".to_string(),
+            ConfigError::UnclosedGuardParen { .. } => "Unclosed `(` in `if` guard".to_string(),
             ConfigError::DuplicateRunsDir {
                 first_line,
                 second_line,
-            } => format!("runs_dir set twice (lines {first_line} and {second_line})"),
+            } => format!("`runs_dir` set twice (lines {first_line} and {second_line})"),
             ConfigError::DuplicateBind {
                 first_line,
                 second_line,
-            } => format!("bind block set twice (lines {first_line} and {second_line})"),
+            } => format!("`bind` block set twice (lines {first_line} and {second_line})"),
             ConfigError::DuplicateTop {
                 first_line,
                 second_line,
-            } => format!("top block set twice (lines {first_line} and {second_line})"),
+            } => format!("`top` block set twice (lines {first_line} and {second_line})"),
             ConfigError::InvalidSetting {
                 kind, key, problem, ..
-            } => format!("invalid {kind} setting `{key}`: {problem}"),
+            } => format!("Invalid {kind} setting `{key}`: {problem}"),
             ConfigError::MissingRequiredBlock {
                 owner, name, block, ..
-            } => format!("{owner} `{name}` has no `{block}` block"),
-            ConfigError::EmptySandbox { name, .. } => format!("sandbox `{name}` is empty"),
+            } => format!("`{owner}` `{name}` has no `{block}` block"),
+            ConfigError::EmptySandbox { name, .. } => format!("Sandbox `{name}` is empty"),
             ConfigError::DuplicateConst {
                 name,
                 first_line,
                 second_line,
-            } => format!("const `{name}` defined twice (lines {first_line} and {second_line})"),
-            ConfigError::UndefinedConst { name, .. } => format!("undefined const `{name}`"),
+            } => format!("Const `{name}` defined twice (lines {first_line} and {second_line})"),
+            ConfigError::UndefinedConst { name, .. } => format!("Undefined const `{name}`"),
             ConfigError::UndefinedEnv { name, .. } => {
-                format!("environment variable `{name}` is not set")
+                format!("Environment variable `{name}` is not set")
             }
             ConfigError::IllegalRunRef { key, .. } => {
                 format!("`@{{run:{key}}}` is not a valid run reference here")
             }
             ConfigError::ConstCycle { names, .. } => {
-                format!("const cycle: {}", names.join(" -> "))
+                format!("Const cycle: {}", names.join(" -> "))
             }
             ConfigError::ConstNotScalar { name, .. } => {
-                format!("const `{name}` is a list, not a single value")
+                format!("Const `{name}` is a list, not a single value")
             }
             ConfigError::ConstReferencedBeforeDeclared { name, .. } => {
-                format!("const `{name}` used before it is declared")
+                format!("Const `{name}` used before it is declared")
             }
             ConfigError::ConstMissingValue { name, .. } => {
-                format!("const `{name}` has no value")
+                format!("Const `{name}` has no value")
             }
             ConfigError::MalformedName { name, .. } => {
-                format!("malformed name `{name}`: every `::`-separated segment must be non-empty")
+                format!("Malformed name `{name}`: every `::`-separated segment must be non-empty")
             }
-            ConfigError::MapEmpty { name, .. } => format!("map `{name}` has no entries"),
+            ConfigError::MapEmpty { name, .. } => format!("Map `{name}` has no entries"),
             ConfigError::MapEntryMissingValue { map, key, .. } => {
-                format!("map `{map}` entry `{key}` has no value")
+                format!("Map `{map}` entry `{key}` has no value")
             }
             ConfigError::DuplicateMapKey {
                 map,
@@ -1445,18 +1445,18 @@ impl ConfigError {
                 first_line,
                 second_line,
             } => format!(
-                "key `{key}` in map `{map}` defined twice (lines {first_line} and {second_line})"
+                "Key `{key}` in map `{map}` defined twice (lines {first_line} and {second_line})"
             ),
             ConfigError::DuplicateMap {
                 name,
                 first_line,
                 second_line,
-            } => format!("map `{name}` defined twice (lines {first_line} and {second_line})"),
+            } => format!("Map `{name}` defined twice (lines {first_line} and {second_line})"),
             ConfigError::UndefinedForeachMap { name, .. } => {
-                format!("undefined map `{name}` in foreach")
+                format!("Undefined map `{name}` in `foreach`")
             }
             ConfigError::UndefinedMapKey { map, key, .. } => {
-                format!("undefined key `{key}` in map `{map}`")
+                format!("Undefined key `{key}` in map `{map}`")
             }
             ConfigError::ForeachArityMismatch {
                 map,
@@ -1464,28 +1464,34 @@ impl ConfigError {
                 expected,
                 found,
                 ..
-            } => format!("map `{map}` entry `{key}` has {found} atom(s), foreach binds {expected}"),
+            } => {
+                format!("Map `{map}` entry `{key}` has {found} atom(s), `foreach` binds {expected}")
+            }
             ConfigError::LoopVarShadowsConst { var, .. } => {
-                format!("foreach loop variable `{var}` shadows a const")
+                format!("`foreach` loop variable `{var}` shadows a const")
             }
             ConfigError::MapUsedBeforeDeclared { name, .. } => {
-                format!("map `{name}` used before it is declared")
+                format!("Map `{name}` used before it is declared")
             }
             ConfigError::ForeachBodyNotDefinition { .. } => {
-                "foreach body may only contain definitions".to_string()
+                "`foreach` body may only contain definitions".to_string()
             }
-            ConfigError::ForEachMissingIn { .. } => "foreach is missing its `in <map>`".to_string(),
+            ConfigError::ForEachMissingIn { .. } => {
+                "`foreach` is missing its `in <map>`".to_string()
+            }
             ConfigError::BreakBindsForeach { .. } => {
-                "break has no loop to bind to in a foreach".to_string()
+                "`break` has no loop to bind to in a `foreach`".to_string()
             }
-            ConfigError::ForeachNested { .. } => "foreach may not nest another foreach".to_string(),
+            ConfigError::ForeachNested { .. } => {
+                "`foreach` may not nest another `foreach`".to_string()
+            }
             ConfigError::MissingLifecycleOperand { step, .. } => {
                 format!("`{step}` has no service operand")
             }
-            ConfigError::UnknownService { name, .. } => format!("unknown service `{name}`"),
+            ConfigError::UnknownService { name, .. } => format!("Unknown service `{name}`"),
             ConfigError::UnknownNamespace {
                 kind, namespace, ..
-            } => format!("unknown namespace `{namespace}` (no {kind} defines it)"),
+            } => format!("Unknown namespace `{namespace}` (no {kind} defines it)"),
             ConfigError::SelfStartNotAllowed { .. } => {
                 "`afkd_start self` is meaningless (it is already running)".to_string()
             }
@@ -1493,15 +1499,15 @@ impl ConfigError {
                 format!("`{step} self` cannot wait on itself")
             }
             ConfigError::TimeoutWithoutWait { step, .. } => {
-                format!("{step}: `timeout` has no wait to bound")
+                format!("`{step}`: `timeout` has no wait to bound")
             }
-            ConfigError::KeyUnknownScope { scope, .. } => format!("unknown keys scope `{scope}`"),
+            ConfigError::KeyUnknownScope { scope, .. } => format!("Unknown keys scope `{scope}`"),
             ConfigError::KeyUnknownAction { scope, action, .. } => {
-                format!("unknown keys action `{action}` in `{scope}`")
+                format!("Unknown keys action `{action}` in `{scope}`")
             }
-            ConfigError::KeyUnknownToken { token, .. } => format!("unknown key token `{token}`"),
+            ConfigError::KeyUnknownToken { token, .. } => format!("Unknown key token `{token}`"),
             ConfigError::KeySequenceUnsupported { atom, .. } => {
-                format!("key sequence `{atom}` is not yet supported")
+                format!("Key sequence `{atom}` is not yet supported")
             }
             ConfigError::KeyCollision {
                 key,
@@ -1509,7 +1515,7 @@ impl ConfigError {
                 second,
                 scope,
                 ..
-            } => format!("key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
+            } => format!("Key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
         }
     }
 
@@ -1522,37 +1528,37 @@ impl ConfigError {
         // A "did you mean `X`?" hint, or empty when no candidate is close enough.
         let did_you_mean = || {
             self.suggestion()
-                .map(|s| format!("did you mean `{s}`?"))
+                .map(|s| format!("Did you mean `{s}`?"))
                 .unwrap_or_default()
         };
         match self {
-            ConfigError::ReadMainConfig { .. } => "create it, or pass a path".to_string(),
+            ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),
             ConfigError::ReadInclude { .. } => {
-                "path resolves relative to the including file".to_string()
+                "Path resolves relative to the including file".to_string()
             }
-            ConfigError::UnclosedBlock { .. } => "add a matching }".to_string(),
+            ConfigError::UnclosedBlock { .. } => "Add a matching }".to_string(),
             ConfigError::UnexpectedBrace { .. } => {
-                "remove it, or open the block it should close".to_string()
+                "Remove it, or open the block it should close".to_string()
             }
             ConfigError::UnexpectedTopLevel { word, .. } => {
                 if word == "include" {
-                    "use `include \"selfdev.conf\"`".to_string()
+                    "Use `include \"selfdev.conf\"`".to_string()
                 } else {
                     // The definition half is derived from the grammar's table; the
                     // directive half is `vocab::TOP_LEVEL_DIRECTIVES`, in that table's
                     // order — diff the literal against it when the vocabulary grows.
                     format!(
-                        "definitions: {}; directives: include, const, runs_dir, map, foreach, bind, top, keys",
+                        "Definitions: {}; directives: include, const, runs_dir, map, foreach, bind, top, keys",
                         crate::grammar::DEFINITION_KINDS.join(", ")
                     )
                 }
             }
-            ConfigError::RemovedDirective { .. } => "remove the line".to_string(),
+            ConfigError::RemovedDirective { .. } => "Remove the line".to_string(),
             // A queue has no properties, so there is nothing to keep out of the block.
             ConfigError::QueueWithBlock { .. } => "Delete the block".to_string(),
             ConfigError::UnknownDefinitionKind { .. } => {
                 let hint = did_you_mean();
-                let valid = "valid: agent, service, workflow, sandbox, queue";
+                let valid = "Valid: agent, service, workflow, sandbox, queue";
                 if hint.is_empty() {
                     valid.to_string()
                 } else {
@@ -1565,41 +1571,41 @@ impl ConfigError {
             | ConfigError::UnknownSandbox { .. }
             | ConfigError::UnknownQueue { .. } => did_you_mean(),
             ConfigError::StrayComma { .. } => {
-                "lists are space-separated; statements end with a newline or ;".to_string()
+                "Lists are space-separated; statements end with a newline or ;".to_string()
             }
-            ConfigError::MissingSeparator { .. } => "add ; or a newline between them".to_string(),
-            ConfigError::NestingTooDeep { .. } => "flatten via a named workflow".to_string(),
-            ConfigError::ServiceWithoutTrigger { .. } => "add a `trigger` block".to_string(),
-            ConfigError::IncludeCycle { .. } => "break the loop".to_string(),
+            ConfigError::MissingSeparator { .. } => "Add ; or a newline between them".to_string(),
+            ConfigError::NestingTooDeep { .. } => "Flatten via a named workflow".to_string(),
+            ConfigError::ServiceWithoutTrigger { .. } => "Add a `trigger` block".to_string(),
+            ConfigError::IncludeCycle { .. } => "Break the loop".to_string(),
             ConfigError::IncludeTooDeep { .. } => String::new(),
             ConfigError::DuplicateBlock { .. } | ConfigError::DuplicateEnvKey { .. } => {
-                "keep one".to_string()
+                "Keep one".to_string()
             }
-            ConfigError::DuplicateDefinition { .. } => "rename or remove one".to_string(),
+            ConfigError::DuplicateDefinition { .. } => "Rename or remove one".to_string(),
             ConfigError::WorkerKindAtCallSite { .. } => {
-                "drop the kind; the override only tunes settings".to_string()
+                "Drop the kind; the override only tunes settings".to_string()
             }
             ConfigError::RelativeSandboxPath { .. }
-            | ConfigError::RelativeServiceWorkDir { .. } => "use an absolute path".to_string(),
+            | ConfigError::RelativeServiceWorkDir { .. } => "Use an absolute path".to_string(),
             ConfigError::BreakEscapesParallel { .. } => {
-                "wrap it in a times loop, or remove it".to_string()
+                "Wrap it in a `times` loop, or remove it".to_string()
             }
-            ConfigError::BadEnvName { .. } => "names match [A-Za-z_][A-Za-z0-9_]*".to_string(),
+            ConfigError::BadEnvName { .. } => "Names match [A-Za-z_][A-Za-z0-9_]*".to_string(),
             ConfigError::InvalidStepProp { expected, .. } => match expected.as_str() {
-                "duration" => "use e.g. 30s, 5m, 2h".to_string(),
-                "boolean" => "use yes/no/true/false".to_string(),
+                "duration" => "Use e.g. 30s, 5m, 2h".to_string(),
+                "boolean" => "Use yes/no/true/false".to_string(),
                 _ => String::new(),
             },
-            ConfigError::InvalidServiceProp { .. } => "use yes/no/true/false".to_string(),
+            ConfigError::InvalidServiceProp { .. } => "Use yes/no/true/false".to_string(),
             ConfigError::InvalidInstances { .. } => {
-                format!("set instances to 1–{}", crate::validate::MAX_INSTANCES)
+                format!("Set instances to 1–{}", crate::validate::MAX_INSTANCES)
             }
             ConfigError::InvalidIcon { .. } => format!(
-                "use a short icon: 1–{} display cells, no control characters",
+                "Use a short icon: 1–{} display cells, no control characters",
                 crate::validate::MAX_ICON_WIDTH
             ),
             ConfigError::MutuallyExclusiveProps { b, .. } => {
-                format!("a detached step never waits; drop `{b}`")
+                format!("A detached step never waits; drop `{b}`")
             }
             ConfigError::GuardNotCommand { lead, .. } => match lead {
                 // Bareword lead: list the guard commands (the single source of
@@ -1608,7 +1614,7 @@ impl ConfigError {
                 GuardLead::Word => {
                     let hint = did_you_mean();
                     let valid = format!(
-                        "guard commands: {}",
+                        "Guard commands: {}",
                         crate::grammar::COMMAND_KEYWORDS.join(", ")
                     );
                     if hint.is_empty() {
@@ -1617,26 +1623,26 @@ impl ConfigError {
                         format!("{hint} {valid}")
                     }
                 }
-                GuardLead::Str | GuardLead::Other => "use: if run_cmd \"…\" { }".to_string(),
+                GuardLead::Str | GuardLead::Other => "Use: if run_cmd \"…\" { }".to_string(),
             },
             ConfigError::GuardBagInCompound { .. } => {
-                "give the command its bag as a single-command guard, or move it into the body"
+                "Give the command its bag as a single-command guard, or move it into the body"
                     .to_string()
             }
-            ConfigError::UnclosedGuardParen { .. } => "add the matching `)`".to_string(),
-            ConfigError::DuplicateRunsDir { .. } => "keep one".to_string(),
-            ConfigError::DuplicateBind { .. } => "keep one".to_string(),
-            ConfigError::DuplicateTop { .. } => "keep one".to_string(),
+            ConfigError::UnclosedGuardParen { .. } => "Add the matching `)`".to_string(),
+            ConfigError::DuplicateRunsDir { .. } => "Keep one".to_string(),
+            ConfigError::DuplicateBind { .. } => "Keep one".to_string(),
+            ConfigError::DuplicateTop { .. } => "Keep one".to_string(),
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
             ConfigError::MissingRequiredBlock { block, .. } => match *block {
-                "worker" => "add a `worker <kind> { … }` block".to_string(),
-                _ => format!("add a `{block} {{ … }}` block"),
+                "worker" => "Add a `worker <kind> { … }` block".to_string(),
+                _ => format!("Add a `{block} {{ … }}` block"),
             },
-            ConfigError::EmptySandbox { .. } => "an empty sandbox confines nothing new; \
+            ConfigError::EmptySandbox { .. } => "An empty sandbox confines nothing new; \
                  write `network none` (+ any read_only/read_write) to state the policy"
                 .to_string(),
-            ConfigError::DuplicateConst { .. } => "rename or remove one".to_string(),
+            ConfigError::DuplicateConst { .. } => "Rename or remove one".to_string(),
             ConfigError::UndefinedConst { .. } => did_you_mean(),
             ConfigError::UndefinedEnv { name, .. } => {
                 // The three names afkd injects per run land in the child env at spawn,
@@ -1647,16 +1653,16 @@ impl ConfigError {
                 // with `@{run:scratch_dir}`; the instance vars have no config-value
                 // spelling and read from a body with `$AFKD_INSTANCE`.
                 if name == crate::env::ENV_SCRATCH_DIR {
-                    "afkd injects this per run; write `@{run:scratch_dir}` in a config \
-                     value, or `$AFKD_SCRATCH_DIR` in a run_cmd/prompt body"
+                    "Set by afkd per run; write `@{run:scratch_dir}` in a config value, \
+                     or `$AFKD_SCRATCH_DIR` in a run_cmd/prompt body"
                         .to_string()
                 } else if name == "AFKD_INSTANCE" || name == "AFKD_INSTANCE_COUNT" {
                     format!(
-                        "afkd injects this per run; use `${name}` in a run_cmd/prompt \
-                         body (it has no config-value spelling)"
+                        "Set by afkd per run; use `${name}` in a run_cmd/prompt body \
+                         (it has no config-value spelling)"
                     )
                 } else {
-                    format!("export `{name}`, or run afkd under e.g. `sops exec-env`")
+                    format!("Export `{name}`, or run afkd under e.g. `sops exec-env`")
                 }
             }
             ConfigError::IllegalRunRef { legal, .. } => {
@@ -1664,10 +1670,10 @@ impl ConfigError {
                 // mean …?" when the typo is close to one — mirroring `UnknownDefinitionKind`.
                 // An empty set is a position where no `@{run:…}` reference binds at all.
                 if legal.is_empty() {
-                    "no `@{run:…}` reference is legal here".to_string()
+                    "No `@{run:…}` reference is legal here".to_string()
                 } else {
                     let hint = did_you_mean();
-                    let valid = format!("valid: {}", legal.join(", "));
+                    let valid = format!("Valid: {}", legal.join(", "));
                     if hint.is_empty() {
                         valid
                     } else {
@@ -1675,47 +1681,47 @@ impl ConfigError {
                     }
                 }
             }
-            ConfigError::ConstCycle { .. } => "break the loop".to_string(),
+            ConfigError::ConstCycle { .. } => "Break the loop".to_string(),
             ConfigError::ConstNotScalar { .. } => {
-                "splice a list with a bare `@NAME` in a list position".to_string()
+                "Splice a list with a bare `@NAME` in a list position".to_string()
             }
             ConfigError::ConstReferencedBeforeDeclared { .. } => {
-                "move the `const` above its use".to_string()
+                "Move the `const` above its use".to_string()
             }
             ConfigError::ConstMissingValue { .. } => {
-                "give it a value: `const NAME value`".to_string()
+                "Give it a value: `const NAME value`".to_string()
             }
             ConfigError::MalformedName { .. } => {
-                "write `a::b::name` — no empty segment".to_string()
+                "Write `a::b::name` — no empty segment".to_string()
             }
-            ConfigError::MapEmpty { .. } => "add at least one `<key> <value>…` entry".to_string(),
+            ConfigError::MapEmpty { .. } => "Add at least one `<key> <value>…` entry".to_string(),
             ConfigError::MapEntryMissingValue { .. } => {
-                "give the key a value, or remove the entry".to_string()
+                "Give the key a value, or remove the entry".to_string()
             }
-            ConfigError::DuplicateMapKey { .. } => "rename or remove one".to_string(),
-            ConfigError::DuplicateMap { .. } => "rename or remove one".to_string(),
+            ConfigError::DuplicateMapKey { .. } => "Rename or remove one".to_string(),
+            ConfigError::DuplicateMap { .. } => "Rename or remove one".to_string(),
             ConfigError::UndefinedForeachMap { .. } => did_you_mean(),
             ConfigError::UndefinedMapKey { .. } => did_you_mean(),
             ConfigError::ForeachArityMismatch { expected, .. } => {
-                format!("give the entry exactly {expected} atom(s) (key + value)")
+                format!("Give the entry exactly {expected} atom(s) (key + value)")
             }
             ConfigError::LoopVarShadowsConst { .. } => {
-                "rename the loop variable, or the const".to_string()
+                "Rename the loop variable, or the const".to_string()
             }
             ConfigError::MapUsedBeforeDeclared { .. } => {
-                "move the `map` above the `foreach`".to_string()
+                "Move the `map` above the `foreach`".to_string()
             }
             ConfigError::ForeachBodyNotDefinition { .. } => {
-                "keep only `service`/`workflow`/`agent`/`sandbox` in the body".to_string()
+                "Keep only `service`/`workflow`/`agent`/`sandbox` in the body".to_string()
             }
             ConfigError::ForEachMissingIn { .. } => {
-                "write `foreach k v… in <map> { … }`".to_string()
+                "Write `foreach k v… in <map> { … }`".to_string()
             }
             ConfigError::BreakBindsForeach { .. } => {
-                "wrap the `break` in a `times`, or remove it".to_string()
+                "Wrap the `break` in a `times`, or remove it".to_string()
             }
             ConfigError::ForeachNested { .. } => {
-                "flatten the loops; nested foreach is unsupported".to_string()
+                "Flatten the loops; nested `foreach` is unsupported".to_string()
             }
             // A bare `afkd_restart` is far more likely an un-migrated daemon step
             // than a lifecycle verb missing its operand, so the migration pointer
@@ -1723,7 +1729,7 @@ impl ConfigError {
             ConfigError::MissingLifecycleOperand { step, .. } => {
                 let hint = did_you_mean();
                 if hint.is_empty() {
-                    format!("write `{step} self` or `{step} <service>`")
+                    format!("Write `{step} self` or `{step} <service>`")
                 } else {
                     hint
                 }
@@ -1733,7 +1739,7 @@ impl ConfigError {
                 kind, namespace, ..
             } => {
                 let hint = did_you_mean();
-                let base = format!("no {kind} is defined in namespace `{namespace}`");
+                let base = format!("No {kind} is defined in namespace `{namespace}`");
                 if hint.is_empty() {
                     base
                 } else {
@@ -1741,27 +1747,27 @@ impl ConfigError {
                 }
             }
             ConfigError::SelfStartNotAllowed { .. } => {
-                "drop the step, or name another service".to_string()
+                "Drop the step, or name another service".to_string()
             }
             ConfigError::SelfWaitNotAllowed { .. } => {
-                "drop `wait`; the wait could only ever observe its own body".to_string()
+                "Drop `wait`; the wait could only ever observe its own body".to_string()
             }
             ConfigError::TimeoutWithoutWait { .. } => {
-                "drop `timeout`, or wait on another service".to_string()
+                "Drop `timeout`, or wait on another service".to_string()
             }
             ConfigError::KeyUnknownScope { .. } => {
-                "valid scopes: global, overview, output, info, confirm".to_string()
+                "Valid scopes: global, overview, output, info, confirm".to_string()
             }
             ConfigError::KeyUnknownAction { .. } => {
-                "see examples/keys.conf for the actions each scope binds".to_string()
+                "See examples/keys.conf for the actions each scope binds".to_string()
             }
             ConfigError::KeyUnknownToken { .. } => {
-                "use a named key (up/enter/…), a printable char, or ctrl-<key>".to_string()
+                "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_string()
             }
             ConfigError::KeySequenceUnsupported { .. } => {
-                "bind a single key or one ctrl-<key> chord".to_string()
+                "Bind a single key or one ctrl-<key> chord".to_string()
             }
-            ConfigError::KeyCollision { .. } => "rebind one of the two actions".to_string(),
+            ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_string(),
         }
     }
 }
@@ -2219,17 +2225,17 @@ mod tests {
         // job) and above all must not name a *subset* as if it were the whole set.
         let body = fault("gibberish").card_message();
         assert_eq!(
-            body, "only a definition or a top-level directive may appear here",
+            body, "Only a definition or a top-level directive may appear here",
             "the body must not enumerate"
         );
         // The `include` arm still wins on both surfaces.
         assert_eq!(
             fault("include").card_message(),
-            "include target must be quoted"
+            "`include` target must be quoted"
         );
         assert_eq!(
             fault("include").fix_note(),
-            "use `include \"selfdev.conf\"`"
+            "Use `include \"selfdev.conf\"`"
         );
     }
 
@@ -2243,9 +2249,9 @@ mod tests {
         };
         assert_eq!(
             unknown_step.card_message(),
-            "unknown step `frobnicate` in workflow `w`"
+            "Unknown step `frobnicate` in workflow `w`"
         );
-        assert_eq!(unknown_step.fix_note(), "did you mean `run_cmd`?");
+        assert_eq!(unknown_step.fix_note(), "Did you mean `run_cmd`?");
 
         let unquoted_include = ConfigError::UnexpectedTopLevel {
             word: "include".into(),
@@ -2253,11 +2259,11 @@ mod tests {
         };
         assert_eq!(
             unquoted_include.card_message(),
-            "include target must be quoted"
+            "`include` target must be quoted"
         );
         assert_eq!(
             unquoted_include.fix_note(),
-            "use `include \"selfdev.conf\"`"
+            "Use `include \"selfdev.conf\"`"
         );
 
         let removed = ConfigError::RemovedDirective {
@@ -2268,15 +2274,15 @@ mod tests {
             removed.card_message(),
             "`sparkline_style` was removed — delete this line"
         );
-        assert_eq!(removed.fix_note(), "remove the line");
+        assert_eq!(removed.fix_note(), "Remove the line");
         assert_eq!(removed.line(), Some(7));
 
         let no_trigger = ConfigError::ServiceWithoutTrigger {
             name: "s".into(),
             line: 22,
         };
-        assert_eq!(no_trigger.card_message(), "service `s` has no trigger");
-        assert_eq!(no_trigger.fix_note(), "add a `trigger` block");
+        assert_eq!(no_trigger.card_message(), "Service `s` has no trigger");
+        assert_eq!(no_trigger.fix_note(), "Add a `trigger` block");
 
         let missing_run = ConfigError::MissingRequiredBlock {
             owner: "service".into(),
@@ -2284,8 +2290,11 @@ mod tests {
             block: "run",
             line: 3,
         };
-        assert_eq!(missing_run.card_message(), "service `s` has no `run` block");
-        assert_eq!(missing_run.fix_note(), "add a `run { … }` block");
+        assert_eq!(
+            missing_run.card_message(),
+            "`service` `s` has no `run` block"
+        );
+        assert_eq!(missing_run.fix_note(), "Add a `run { … }` block");
 
         let missing_worker = ConfigError::MissingRequiredBlock {
             owner: "agent".into(),
@@ -2295,21 +2304,21 @@ mod tests {
         };
         assert_eq!(
             missing_worker.card_message(),
-            "agent `a` has no `worker` block"
+            "`agent` `a` has no `worker` block"
         );
         assert_eq!(
             missing_worker.fix_note(),
-            "add a `worker <kind> { … }` block"
+            "Add a `worker <kind> { … }` block"
         );
 
         let empty_sandbox = ConfigError::EmptySandbox {
             name: "x".into(),
             line: 4,
         };
-        assert_eq!(empty_sandbox.card_message(), "sandbox `x` is empty");
+        assert_eq!(empty_sandbox.card_message(), "Sandbox `x` is empty");
         assert_eq!(
             empty_sandbox.fix_note(),
-            "an empty sandbox confines nothing new; write `network none` \
+            "An empty sandbox confines nothing new; write `network none` \
              (+ any read_only/read_write) to state the policy"
         );
 
@@ -2327,7 +2336,7 @@ mod tests {
         );
         assert_eq!(
             guard_word.fix_note(),
-            "guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
+            "Guard commands: run_cmd, path_exists, is_file, is_dir, delete_file, delete_dir, \
              create_dir"
         );
 
@@ -2340,9 +2349,9 @@ mod tests {
         };
         assert_eq!(
             guard_str.card_message(),
-            "if guard must start with a command"
+            "`if` guard must start with a command"
         );
-        assert_eq!(guard_str.fix_note(), "use: if run_cmd \"…\" { }");
+        assert_eq!(guard_str.fix_note(), "Use: if run_cmd \"…\" { }");
 
         // ADR-0053's two new guard faults: a bag on a compound leaf, and an
         // unclosed grouping paren.
@@ -2353,17 +2362,17 @@ mod tests {
         );
         assert_eq!(
             bag.card_message(),
-            "no prop bag on a guard inside `&&`/`||`/`not`/parens"
+            "No prop bag on a guard inside `&&`/`||`/`not`/parens"
         );
         assert_eq!(
             bag.fix_note(),
-            "give the command its bag as a single-command guard, or move it into the body"
+            "Give the command its bag as a single-command guard, or move it into the body"
         );
 
         let paren = ConfigError::UnclosedGuardParen { line: 9 };
         assert_eq!(paren.to_string(), "unclosed `(` in if guard (line 9)");
-        assert_eq!(paren.card_message(), "unclosed `(` in if guard");
-        assert_eq!(paren.fix_note(), "add the matching `)`");
+        assert_eq!(paren.card_message(), "Unclosed `(` in `if` guard");
+        assert_eq!(paren.fix_note(), "Add the matching `)`");
 
         // A suggestion-less unknown step leaves the fix column empty.
         let bare = ConfigError::UnknownStep {
@@ -2385,7 +2394,7 @@ mod tests {
             bare_restart.card_message(),
             "`afkd_restart` has no service operand"
         );
-        assert_eq!(bare_restart.fix_note(), "did you mean `afkd_quit`?");
+        assert_eq!(bare_restart.fix_note(), "Did you mean `afkd_quit`?");
 
         let bare_stop = ConfigError::MissingLifecycleOperand {
             step: "afkd_stop",
@@ -2394,7 +2403,7 @@ mod tests {
         };
         assert_eq!(
             bare_stop.fix_note(),
-            "write `afkd_stop self` or `afkd_stop <service>`"
+            "Write `afkd_stop self` or `afkd_stop <service>`"
         );
 
         let unknown_service = ConfigError::UnknownService {
@@ -2402,8 +2411,8 @@ mod tests {
             line: 9,
             suggestion: Some("nightly".into()),
         };
-        assert_eq!(unknown_service.card_message(), "unknown service `nightlyy`");
-        assert_eq!(unknown_service.fix_note(), "did you mean `nightly`?");
+        assert_eq!(unknown_service.card_message(), "Unknown service `nightlyy`");
+        assert_eq!(unknown_service.fix_note(), "Did you mean `nightly`?");
 
         let self_start = ConfigError::SelfStartNotAllowed { line: 3 };
         assert_eq!(
@@ -2412,7 +2421,7 @@ mod tests {
         );
         assert_eq!(
             self_start.fix_note(),
-            "drop the step, or name another service"
+            "Drop the step, or name another service"
         );
 
         let self_wait = ConfigError::SelfWaitNotAllowed {
@@ -2425,7 +2434,7 @@ mod tests {
         );
         assert_eq!(
             self_wait.fix_note(),
-            "drop `wait`; the wait could only ever observe its own body"
+            "Drop `wait`; the wait could only ever observe its own body"
         );
 
         let orphan_timeout = ConfigError::TimeoutWithoutWait {
@@ -2434,11 +2443,11 @@ mod tests {
         };
         assert_eq!(
             orphan_timeout.card_message(),
-            "afkd_restart: `timeout` has no wait to bound"
+            "`afkd_restart`: `timeout` has no wait to bound"
         );
         assert_eq!(
             orphan_timeout.fix_note(),
-            "drop `timeout`, or wait on another service"
+            "Drop `timeout`, or wait on another service"
         );
 
         let malformed = ConfigError::MalformedName {
@@ -2447,11 +2456,11 @@ mod tests {
         };
         assert_eq!(
             malformed.card_message(),
-            "malformed name `a::::c`: every `::`-separated segment must be non-empty"
+            "Malformed name `a::::c`: every `::`-separated segment must be non-empty"
         );
         assert_eq!(
             malformed.fix_note(),
-            "write `a::b::name` — no empty segment"
+            "Write `a::b::name` — no empty segment"
         );
         assert_eq!(malformed.line(), Some(4));
 
@@ -2464,11 +2473,11 @@ mod tests {
         };
         assert_eq!(
             bad_ns_service.card_message(),
-            "unknown namespace `bar` (no service defines it)"
+            "Unknown namespace `bar` (no service defines it)"
         );
         assert_eq!(
             bad_ns_service.fix_note(),
-            "no service is defined in namespace `bar`"
+            "No service is defined in namespace `bar`"
         );
         assert_eq!(bad_ns_service.line(), Some(6));
 
@@ -2484,7 +2493,7 @@ mod tests {
         };
         assert_eq!(
             bad_ns_sandbox.card_message(),
-            "unknown namespace `bar` (no sandbox defines it)"
+            "Unknown namespace `bar` (no sandbox defines it)"
         );
         assert_eq!(bad_ns_sandbox.line(), Some(0));
 
@@ -2500,7 +2509,7 @@ mod tests {
         };
         assert_eq!(
             bad_ns_hinted.fix_note(),
-            "did you mean `foo`? (no service is defined in namespace `far`)"
+            "Did you mean `foo`? (No service is defined in namespace `far`)"
         );
     }
 
@@ -2516,7 +2525,7 @@ mod tests {
             expected: "duration".into(),
             line: 7,
         };
-        assert_eq!(duration.fix_note(), "use e.g. 30s, 5m, 2h");
+        assert_eq!(duration.fix_note(), "Use e.g. 30s, 5m, 2h");
 
         let boolean = ConfigError::InvalidStepProp {
             step: "run_cmd",
@@ -2525,7 +2534,7 @@ mod tests {
             expected: "boolean".into(),
             line: 7,
         };
-        assert_eq!(boolean.fix_note(), "use yes/no/true/false");
+        assert_eq!(boolean.fix_note(), "Use yes/no/true/false");
     }
 
     /// The const faults (ADR-0051) render their card message, `→ fix`, suggestion, and
@@ -2539,9 +2548,9 @@ mod tests {
         };
         assert_eq!(
             dup.card_message(),
-            "const `POLL` defined twice (lines 3 and 7)"
+            "Const `POLL` defined twice (lines 3 and 7)"
         );
-        assert_eq!(dup.fix_note(), "rename or remove one");
+        assert_eq!(dup.fix_note(), "Rename or remove one");
         assert_eq!(dup.line(), Some(7)); // the repeat's line
 
         let undef = ConfigError::UndefinedConst {
@@ -2549,9 +2558,9 @@ mod tests {
             line: 5,
             suggestion: Some("POLL".into()),
         };
-        assert_eq!(undef.card_message(), "undefined const `POLI`");
+        assert_eq!(undef.card_message(), "Undefined const `POLI`");
         assert_eq!(undef.suggestion(), Some("POLL"));
-        assert_eq!(undef.fix_note(), "did you mean `POLL`?");
+        assert_eq!(undef.fix_note(), "Did you mean `POLL`?");
         assert_eq!(undef.line(), Some(5));
 
         // A suggestion-less undefined leaves the fix column empty.
@@ -2572,12 +2581,23 @@ mod tests {
         };
         assert_eq!(
             scratch.card_message(),
-            "environment variable `AFKD_SCRATCH_DIR` is not set"
+            "Environment variable `AFKD_SCRATCH_DIR` is not set"
         );
         assert!(
             scratch.fix_note().contains("@{run:scratch_dir}"),
             "{}",
             scratch.fix_note()
+        );
+        // The instance vars have no config-value spelling, so their fix redirects to the
+        // body form instead of `@{run:…}` — a third wording, not a copy of scratch's.
+        let instance = ConfigError::UndefinedEnv {
+            name: "AFKD_INSTANCE".into(),
+            line: 3,
+        };
+        assert_eq!(
+            instance.fix_note(),
+            "Set by afkd per run; use `$AFKD_INSTANCE` in a run_cmd/prompt body \
+             (it has no config-value spelling)"
         );
         let ordinary = ConfigError::UndefinedEnv {
             name: "GITEA_TOKEN".into(),
@@ -2585,7 +2605,7 @@ mod tests {
         };
         assert_eq!(
             ordinary.fix_note(),
-            "export `GITEA_TOKEN`, or run afkd under e.g. `sops exec-env`"
+            "Export `GITEA_TOKEN`, or run afkd under e.g. `sops exec-env`"
         );
 
         // An `IllegalRunRef` names the legal set with a did-you-mean; the empty-set
@@ -2602,7 +2622,7 @@ mod tests {
         );
         assert_eq!(
             illegal.fix_note(),
-            "did you mean `scratch_dir`? valid: scratch_dir, name"
+            "Did you mean `scratch_dir`? Valid: scratch_dir, name"
         );
         let none_legal = ConfigError::IllegalRunRef {
             key: "cost".into(),
@@ -2612,16 +2632,16 @@ mod tests {
         };
         assert_eq!(
             none_legal.fix_note(),
-            "no `@{run:…}` reference is legal here"
+            "No `@{run:…}` reference is legal here"
         );
 
         let cycle = ConfigError::ConstCycle {
             names: vec!["A".into(), "B".into()],
             line: 2,
         };
-        assert_eq!(cycle.card_message(), "const cycle: A -> B");
+        assert_eq!(cycle.card_message(), "Const cycle: A -> B");
         assert_eq!(cycle.to_string(), "const reference cycle through: A -> B");
-        assert_eq!(cycle.fix_note(), "break the loop");
+        assert_eq!(cycle.fix_note(), "Break the loop");
         assert_eq!(cycle.line(), Some(2));
 
         let not_scalar = ConfigError::ConstNotScalar {
@@ -2630,11 +2650,11 @@ mod tests {
         };
         assert_eq!(
             not_scalar.card_message(),
-            "const `LIST` is a list, not a single value"
+            "Const `LIST` is a list, not a single value"
         );
         assert_eq!(
             not_scalar.fix_note(),
-            "splice a list with a bare `@NAME` in a list position"
+            "Splice a list with a bare `@NAME` in a list position"
         );
         assert_eq!(not_scalar.line(), Some(9));
 
@@ -2642,8 +2662,8 @@ mod tests {
             name: "X".into(),
             line: 4,
         };
-        assert_eq!(missing.card_message(), "const `X` has no value");
-        assert_eq!(missing.fix_note(), "give it a value: `const NAME value`");
+        assert_eq!(missing.card_message(), "Const `X` has no value");
+        assert_eq!(missing.fix_note(), "Give it a value: `const NAME value`");
         assert_eq!(missing.line(), Some(4));
 
         let before = ConfigError::ConstReferencedBeforeDeclared {
@@ -2656,9 +2676,9 @@ mod tests {
         );
         assert_eq!(
             before.card_message(),
-            "const `FOO` used before it is declared"
+            "Const `FOO` used before it is declared"
         );
-        assert_eq!(before.fix_note(), "move the `const` above its use");
+        assert_eq!(before.fix_note(), "Move the `const` above its use");
         assert_eq!(before.line(), Some(6));
     }
 
@@ -2669,7 +2689,7 @@ mod tests {
         let err = ConfigError::StrayComma { line: 9 };
         assert!(err.to_string().contains("line 9"));
         assert!(!err.card_message().contains("line 9"));
-        assert_eq!(err.card_message(), "commas aren't used here");
+        assert_eq!(err.card_message(), "Commas are not used here");
     }
 
     // --- the whole catalogue, walked -------------------------------------------
@@ -3062,6 +3082,12 @@ mod tests {
                 name: "AFKD_SCRATCH_DIR".into(),
                 line: 32,
             },
+            // The instance-var branch: a third wording again, since those names have no
+            // config-value spelling at all.
+            ConfigError::UndefinedEnv {
+                name: "AFKD_INSTANCE".into(),
+                line: 32,
+            },
             // A late-bind position: a typo of a legal context key, with a candidate.
             ConfigError::IllegalRunRef {
                 key: "scratch_dirr".into(),
@@ -3281,7 +3307,7 @@ mod tests {
             if let Some(hint) = error.suggestion() {
                 let fix = error.fix_note();
                 assert!(
-                    fix.contains(&format!("did you mean `{hint}`?")),
+                    fix.contains(&format!("Did you mean `{hint}`?")),
                     "{tag}: fix note drops the suggestion `{hint}`: {fix}"
                 );
             }
@@ -3303,5 +3329,26 @@ mod tests {
             VARIANT_COUNT,
             "every ConfigError variant needs a specimen in `specimens()`; witnessed: {seen:?}"
         );
+    }
+
+    /// ADR-0074's prose convention, walked over **every** variant: each
+    /// `card_message`/`fix_note` opens on a capital or on a literal the reader wrote (a
+    /// backticked identifier, a path, an `@{…}` reference, a digit), ends without a
+    /// period, and carries no contraction. Errors and warnings render in the *same*
+    /// aligned card, so this is the error half of one convention — its warning twin is
+    /// `warning::tests::every_warning_variant_words_its_card_to_the_prose_convention`,
+    /// and both call the one predicate in [`crate::report`].
+    ///
+    /// A new variant with no wording cannot slip past: `card_message` and `fix_note` are
+    /// exhaustive matches on `self`, so an unworded variant fails to **compile** long
+    /// before it can fail this walk (the count assert in the catalogue test above only
+    /// catches a *removed* specimen, never a missing one).
+    #[test]
+    fn every_error_variant_words_its_card_to_the_prose_convention() {
+        for error in specimens() {
+            let tag = tag(&error);
+            crate::report::assert_card_prose(tag, "card_message", &error.card_message());
+            crate::report::assert_card_prose(tag, "fix_note", &error.fix_note());
+        }
     }
 }

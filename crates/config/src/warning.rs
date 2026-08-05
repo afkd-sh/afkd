@@ -5,12 +5,15 @@
 //! [`load`](crate::ConfigLoaderBuilder::load) or the accumulating
 //! [`load_collecting`](crate::ConfigLoaderBuilder::load_collecting) — a warning rides
 //! the `Ok` path, and the config still loads and validates. Each variant carries the
-//! structured data a note is about, and the `Display` impl owns the **canonical
-//! one-line message**, exactly as [`ConfigError`](crate::ConfigError) phrases a
-//! fault once: presentation layers only print the `Display`, they never re-phrase
-//! it. The variants are legal-but-a-footgun spellings — a policy that cannot mean
-//! what it says, a definition that does nothing, a name the runtime will not find —
-//! each documented on itself; see [`ConfigWarning`] for the current set.
+//! structured data a note is about, and words itself in two cells —
+//! [`ConfigWarning::card_body`] (what is wrong) and [`ConfigWarning::card_fix`] (what to
+//! type), the split ADR-0074 fixes for the whole `validate` surface — which the
+//! `Display` impl composes into the **canonical one-line message**, exactly as
+//! [`ConfigError`](crate::ConfigError) phrases a fault once: presentation layers only
+//! print those, they never re-phrase. The variants are legal-but-a-footgun spellings —
+//! a policy that cannot mean what it says, a definition that does nothing, a name the
+//! runtime will not find — each documented on itself; see [`ConfigWarning`] for the
+//! current set.
 
 use std::path::PathBuf;
 
@@ -104,11 +107,12 @@ pub enum ConfigWarning {
     /// only in the months where that fifth weekday exists (no clamp, no shift).
     ///
     /// A sibling of [`ConfigWarning::MonthlyDayOvershoot`] rather than a widening of it:
-    /// which months a `fifth-mon` skips depends on the year, so its fix text can name no
-    /// fixed month set the way `day 31`'s `Feb/Apr/Jun/Sep/Nov` does.
+    /// which months a `fifth-mon` skips depends on the year, so its body names the
+    /// *weekday* rather than the fixed `Feb/Apr/Jun/Sep/Nov` set `day 31` can name.
     /// `first`…`fourth-<wd>` always occur and `last-<wd>` always exists, so neither
-    /// produces this. Built by the app factory with an **empty** `file`, stamped at the
-    /// wiring seam (as [`ConfigWarning::MonthlyDayOvershoot`] is).
+    /// produces this — which is exactly what the fix names (`day last-mon`). Built by the
+    /// app factory with an **empty** `file`, stamped at the wiring seam (as
+    /// [`ConfigWarning::MonthlyDayOvershoot`] is).
     MonthlyOrdinalOvershoot {
         /// Name of the service whose `monthly` trigger overshoots.
         service: String,
@@ -187,8 +191,10 @@ pub enum ConfigWarning {
     /// and afkd binds a `listen` as-is rather than second-guessing the operator's
     /// network — but it must never be silent, so it warns on every load. Address-blind:
     /// config-core parses no address (§5), so a non-loopback `listen` is named by the
-    /// daemon's startup line, not here. Emitted statically off `raw.binds` by
-    /// [`crate::validate`], reported against the `bind` block line.
+    /// daemon's startup line, not here. That afkd v1 speaks plaintext is the ADR's to
+    /// say, not this row's (ADR-0074 — a finding states the fault and the fix, never the
+    /// product position). Emitted statically off `raw.binds` by [`crate::validate`],
+    /// reported against the `bind` block line.
     UnauthenticatedBind {
         /// Line of the `bind` keyword.
         line: usize,
@@ -397,17 +403,22 @@ impl ConfigWarning {
         self
     }
 
-    /// The **located-free** worded body for the unified findings card (the mixed
-    /// error+warning card the `validate` surface renders when errors are present).
-    /// Phrased once here, so the renderer only measures/pads/prefixes. An empty
-    /// workflow names itself; a widening carries its full sentence (it has no
-    /// `→ fix`, so it reads as one long body).
+    /// The **located-free** worded body for the unified findings card — the aligned
+    /// card the `validate` surface renders on **both** paths (with errors and without).
+    /// Phrased once here, so the renderer only measures/pads/prefixes.
+    ///
+    /// The body states the **fault**, its consequence included; what to type lives in
+    /// [`Self::card_fix`] (ADR-0074). Sentence case, unless the first token is something
+    /// the reader wrote or must type verbatim, which stands exactly as written.
     pub fn card_body(&self) -> String {
         match self {
-            ConfigWarning::EmptyWorkflow { name, .. } => format!("empty workflow `{name}`"),
+            ConfigWarning::EmptyWorkflow { name, .. } => {
+                format!("Workflow `{name}` has no steps — invoking it does nothing")
+            }
             ConfigWarning::SandboxWidening { .. } => self.widening_sentence(),
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
-                "unrecognized model `{model}` in agent `{agent}` — forwarded to the worker as-is"
+                "Unrecognized model `{model}` in agent `{agent}` — forwarded to the worker \
+                 as written"
             ),
             ConfigWarning::MonthlyDayOvershoot { service, days, .. } => {
                 let joined = days
@@ -415,23 +426,38 @@ impl ConfigWarning {
                     .map(|d| d.to_string())
                     .collect::<Vec<_>>()
                     .join(" ");
-                format!("monthly day `{joined}` in `{service}` overshoots short months")
+                let months = skipped_months(days).join("/");
+                format!(
+                    "Monthly `day {joined}` in `{service}` never fires in {months} — \
+                     those months are shorter"
+                )
             }
             ConfigWarning::MonthlyOrdinalOvershoot {
                 service, tokens, ..
             } => {
                 let joined = tokens.join(" ");
-                format!("monthly day `{joined}` in `{service}` overshoots short months")
+                let weekdays = fifth_weekday_names(tokens).join("/");
+                format!(
+                    "Monthly `day {joined}` in `{service}` never fires in a month with no \
+                     fifth {weekdays}"
+                )
             }
             ConfigWarning::WeakWebhookId {
                 service, id_len, ..
-            } => format!("webhook id in `{service}` is short ({id_len} chars) — a weak id is an unauthenticated trigger"),
+            } => format!(
+                "Webhook id in `{service}` is {id_len} characters — the id is the only \
+                 credential the trigger has"
+            ),
             ConfigWarning::MapNamedReserved { namespace, .. } => match namespace {
                 ReservedNamespace::Env => {
-                    "map named `env` shadows the environment namespace".to_string()
+                    "Map `env` shadows the `@{env:…}` namespace — a key defined here wins \
+                     over the real environment"
+                        .to_string()
                 }
                 ReservedNamespace::Run => {
-                    "map named `run` shadows the run-facts namespace".to_string()
+                    "Map `run` shadows the `@{run:…}` run-facts namespace — a key defined \
+                     here wins over the run fact"
+                        .to_string()
                 }
             },
             ConfigWarning::KeySteal {
@@ -440,95 +466,89 @@ impl ConfigWarning {
                 winner,
                 scope,
                 ..
-            } => format!("key `{key}` rebound from `{loser}` to `{winner}` in `{scope}`"),
+            } => format!(
+                "Key `{key}` moves from `{loser}` to `{winner}` in `{scope}` — \
+                 the last binding wins"
+            ),
             ConfigWarning::UnauthenticatedBind { .. } => {
-                "TCP bind opts out of its password with `password none` — the endpoint is \
-                 unauthenticated"
+                "Unauthenticated TCP endpoint — `password none` waives the shared secret"
                     .to_string()
             }
-            ConfigWarning::SandboxOmitsScratch { sandbox, .. } => {
-                format!("sandbox `{sandbox}` does not name the run scratch dir — writes to it will fail")
-            }
+            ConfigWarning::SandboxOmitsScratch { sandbox, .. } => format!(
+                "Sandbox `{sandbox}` does not name the run scratch dir — a step that writes \
+                 there will fail"
+            ),
+            // A namespaced name is the near-miss worth spelling out, and it belongs in the
+            // body: it reads like a child of the skill named by its first segment, and it
+            // is not one — it is a plain relative path a skills root must hold in full
+            // (ADR-0017 §5; the `/`→`-` flatten is staging-only, ADR-0021).
             ConfigWarning::UnbundledSkill {
                 agent,
                 skill,
                 origin,
                 ..
-            } => match origin {
-                SkillOrigin::Definition => {
-                    format!("skill `{skill}` in agent `{agent}` is not a bundled skill")
+            } => {
+                let prefix = match origin {
+                    SkillOrigin::Definition => {
+                        format!("Skill `{skill}` in agent `{agent}` is not bundled")
+                    }
+                    SkillOrigin::CallSite => {
+                        format!("Skill `{skill}` in a `run_agent {agent}` override is not bundled")
+                    }
+                };
+                match namespace_head(skill) {
+                    Some(head) => format!(
+                        "{prefix} — a namespaced name is a path under a skills root, not part \
+                         of the skill `{head}`"
+                    ),
+                    None => format!("{prefix} — nothing is staged and the agent improvises"),
                 }
-                SkillOrigin::CallSite => format!(
-                    "skill `{skill}` in a `run_agent {agent}` override is not a bundled skill"
-                ),
-            },
+            }
         }
     }
 
-    /// The `→ fix` hint for the unified findings card. An empty workflow and a
-    /// widening carry no one-line fix (the renderer then omits the `→` column for
-    /// them).
+    /// The `→ fix` hint for the unified findings card: **what to type**, in the
+    /// imperative (ADR-0074). Empty only for an [`ConfigWarning::UnknownModel`] with no
+    /// near match — an honest "no guess" — and the renderer then omits the `→` column.
     pub fn card_fix(&self) -> String {
         match self {
-            ConfigWarning::EmptyWorkflow { .. } | ConfigWarning::SandboxWidening { .. } => {
-                String::new()
-            }
+            ConfigWarning::EmptyWorkflow { .. } => "Add a step, or delete the workflow".to_string(),
+            ConfigWarning::SandboxWidening { .. } => self.widening_fix(),
             ConfigWarning::UnknownModel { suggestion, .. } => match suggestion {
-                Some(s) => format!("did you mean `{s}`?"),
+                Some(s) => format!("Did you mean `{s}`?"),
                 None => String::new(),
             },
-            ConfigWarning::MonthlyDayOvershoot { days, .. } => {
-                let max = days.iter().copied().max().unwrap_or(0);
-                let months = skipped_months(days).join("/");
-                format!("day {max} does not occur in {months}; those months are skipped")
+            // `last` is the one numeric spelling that never overshoots (ADR-0048), so the
+            // fix names what to write instead of only what the schedule loses.
+            ConfigWarning::MonthlyDayOvershoot { .. } => {
+                "Use `day last` to fire on the final day of every month".to_string()
             }
-            // Month-independent by necessity: which months hold a fifth Monday depends on
-            // the year, so — unlike the numeric variant — no fixed month set can be named.
-            ConfigWarning::MonthlyOrdinalOvershoot { .. } => {
-                "a fifth weekday does not occur in every month; those months are skipped"
-                    .to_string()
+            // `last-<wd>` is the ordinal sibling of `day last`: every month has one
+            // (ADR-0054), so each overshooting token maps to its own always-present twin.
+            ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
+                let joined = last_tokens(tokens).join(" ");
+                format!("Use `day {joined}` to fire in every month")
             }
             ConfigWarning::WeakWebhookId { .. } => {
-                "use a random id of at least 32 characters".to_string()
+                "Use a random id of at least 32 characters".to_string()
             }
-            ConfigWarning::MapNamedReserved { namespace, .. } => match namespace {
-                ReservedNamespace::Env => {
-                    "a @{env:…} key falls through to the real environment; rename to avoid confusion"
-                        .to_string()
-                }
-                ReservedNamespace::Run => {
-                    "@{run:…} is reserved for run facts; rename to avoid confusion".to_string()
-                }
-            },
-            ConfigWarning::KeySteal { .. } => {
-                "both bind the key; the last block wins — drop or rebind one".to_string()
-            }
+            ConfigWarning::MapNamedReserved { .. } => "Rename the map".to_string(),
+            ConfigWarning::KeySteal { .. } => "Drop one binding, or rebind one action".to_string(),
             ConfigWarning::UnauthenticatedBind { .. } => {
-                "anyone who can reach `listen` can attach; keep it on a trusted network \
-                 (afkd speaks plaintext)"
-                    .to_string()
+                "Restrict `listen` to a trusted address, or set a `password`".to_string()
             }
             ConfigWarning::SandboxOmitsScratch { .. } => {
-                "add `read_write \"@{run:scratch_dir}\"` to name it explicitly".to_string()
+                "Add `read_write \"@{run:scratch_dir}\"`".to_string()
             }
-            // A namespaced name is the near-miss worth spelling out: it reads like a
-            // child of the skill named by its first segment, and it is not one — it is
-            // a plain relative path a skills root must hold in full (ADR-0017 §5; the
-            // `/`→`-` flatten is staging-only, ADR-0021).
-            ConfigWarning::UnbundledSkill { skill, .. } => match namespace_head(skill) {
-                Some(head) => format!(
-                    "a namespaced name is a path under a skills root — \
-                     `<root>/{skill}/SKILL.md` must exist; it is not part of the skill `{head}`"
-                ),
-                None => format!("a skills root must provide `<root>/{skill}/SKILL.md`"),
-            },
+            ConfigWarning::UnbundledSkill { skill, .. } => {
+                format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
+            }
         }
     }
 
-    /// The location-free sentence a [`ConfigWarning::SandboxWidening`] renders (names
-    /// both scopes and the widening axis). Empty for other variants. Split out so
-    /// both [`Display`] (which prefixes the location) and [`Self::card_body`] (which
-    /// aligns it into the mixed card) share the one wording.
+    /// The location-free body a [`ConfigWarning::SandboxWidening`] renders: both scopes,
+    /// the widening axis, and what the meet keeps. Empty for other variants. Split out so
+    /// [`Self::card_body`] and [`Self::widening_fix`] read one wording.
     fn widening_sentence(&self) -> String {
         let ConfigWarning::SandboxWidening {
             inner, outer, axis, ..
@@ -541,7 +561,7 @@ impl ConfigWarning {
                 inner: im,
                 outer: om,
             } => format!(
-                "sandbox `{inner}` widens network to `{}` inside `{outer}` (`{}`) — \
+                "Sandbox `{inner}` asks for `network {}` inside `{outer}` (`{}`) — \
                  the meet keeps `{}`",
                 im.token(),
                 om.token(),
@@ -552,20 +572,41 @@ impl ConfigWarning {
                 inner: im,
                 outer: Some(om),
             } => format!(
-                "sandbox `{inner}` widens `{}` to `{}` inside `{outer}` (`{}`) — \
+                "Sandbox `{inner}` asks for `{}` on `{}` inside `{outer}` (`{}`) — \
                  the meet keeps `{}`",
-                path.display(),
                 im.token(),
+                path.display(),
                 om.token(),
                 om.token(),
             ),
             WideningAxis::Fs {
                 path, outer: None, ..
             } => format!(
-                "sandbox `{inner}` grants `{}` not covered by `{outer}` — \
-                 the meet drops it to none",
+                "Sandbox `{inner}` grants `{}`, which `{outer}` does not cover — \
+                 the meet drops it",
                 path.display(),
             ),
+        }
+    }
+
+    /// The imperative `→ fix` for a [`ConfigWarning::SandboxWidening`]: either end of the
+    /// pair can be the mistake, so both are named. The disjoint shape names the path —
+    /// adding it to the enclosing scope is what "relax" means when nothing covers it.
+    fn widening_fix(&self) -> String {
+        let ConfigWarning::SandboxWidening {
+            inner, outer, axis, ..
+        } = self
+        else {
+            return String::new();
+        };
+        match axis {
+            WideningAxis::Fs {
+                path, outer: None, ..
+            } => format!(
+                "Add `{}` to `{outer}`, or drop it from `{inner}`",
+                path.display()
+            ),
+            _ => format!("Relax `{outer}`, or drop the grant from `{inner}`"),
         }
     }
 }
@@ -607,111 +648,58 @@ fn skipped_months(days: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The long weekday names a `fifth-<wd>` token set overshoots on, in token order
+/// (`fifth-mon fifth-fri` ⇒ `Monday`, `Friday`). Which months hold a fifth Monday
+/// depends on the year (ADR-0054), so the body names the *weekday* rather than a fixed
+/// month set the way [`skipped_months`] does for `day 31`. A token whose suffix is not
+/// a known weekday keeps its own spelling — the wording never invents a name.
+fn fifth_weekday_names(tokens: &[String]) -> Vec<String> {
+    const WEEKDAY_NAMES: [(&str, &str); 7] = [
+        ("mon", "Monday"),
+        ("tue", "Tuesday"),
+        ("wed", "Wednesday"),
+        ("thu", "Thursday"),
+        ("fri", "Friday"),
+        ("sat", "Saturday"),
+        ("sun", "Sunday"),
+    ];
+    tokens
+        .iter()
+        .map(|token| {
+            let suffix = token.rsplit('-').next().unwrap_or(token);
+            WEEKDAY_NAMES
+                .iter()
+                .find(|(short, _)| *short == suffix)
+                .map(|(_, long)| (*long).to_string())
+                .unwrap_or_else(|| token.clone())
+        })
+        .collect()
+}
+
+/// The always-present twin of each overshooting ordinal token: `fifth-mon` ⇒
+/// `last-mon` (ADR-0054 — every month has a last Monday), so the fix can name the
+/// tokens to type in place of the ones that overshoot. A token with no `fifth-` prefix
+/// is passed through untouched.
+fn last_tokens(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|token| match token.strip_prefix("fifth-") {
+            Some(weekday) => format!("last-{weekday}"),
+            None => token.clone(),
+        })
+        .collect()
+}
+
 impl std::fmt::Display for ConfigWarning {
+    /// The `  → …` tail is elided when the fix is empty (an
+    /// [`ConfigWarning::UnknownModel`] with no near match). The `⚠` glyph is the
+    /// rendering layer's to prepend; the wording is here.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            // The widening message names both scopes (`inner`, `outer`) and the
-            // widening axis. The three shapes read, respectively:
-            //   … sandbox `inner` widens network to `host` inside `outer` (`none`) — the meet keeps `none`
-            //   … sandbox `inner` widens `/x` to `rw` inside `outer` (`ro`) — the meet keeps `ro`
-            //   … sandbox `inner` grants `/x` not covered by `outer` — the meet drops it to none
-            // The `⚠` glyph is the rendering layer's to prepend; the wording is here.
-            ConfigWarning::SandboxWidening { .. } => {
-                write!(f, "{}  {}", self.location(), self.widening_sentence())
-            }
-            // An empty workflow renders as `<file>:<line>  empty workflow `w``; it
-            // carries no `→ fix` (nothing to change but the intent).
-            ConfigWarning::EmptyWorkflow { .. } => {
-                write!(f, "{}  {}", self.location(), self.card_body())
-            }
-            // An unrecognized model reads `<file>:<line>  unrecognized model `m` in
-            // agent `a` — forwarded to the worker as-is  → did you mean `s`?`, dropping the
-            // `  → …` tail when there is no near match (the same compose-from-pieces
-            // wording the aligned card reuses via `card_body`/`card_fix`).
-            ConfigWarning::UnknownModel { .. } => {
-                let fix = self.card_fix();
-                if fix.is_empty() {
-                    write!(f, "{}  {}", self.location(), self.card_body())
-                } else {
-                    write!(f, "{}  {}  → {}", self.location(), self.card_body(), fix)
-                }
-            }
-            // A monthly overshoot reads `<file>:<line>  monthly day `31` in `svc`
-            // overshoots short months  → day 31 does not occur in Feb/Apr/Jun/Sep/Nov;
-            // those months are skipped` — the body→fix shape,
-            // composed from the same pieces the aligned card reuses via
-            // `card_body`/`card_fix`, so the two surfaces stay in lockstep. The ordinal
-            // sibling takes the same shape with a month-independent fix tail.
-            ConfigWarning::MonthlyDayOvershoot { .. }
-            | ConfigWarning::MonthlyOrdinalOvershoot { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // A weak webhook id reads `<file>:<line>  webhook id in `svc` is short (10
-            // chars) — a weak id is an unauthenticated trigger  → use a random id of at
-            // least 32 characters` — the same body→fix shape as the monthly overshoots.
-            ConfigWarning::WeakWebhookId { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // A `map env`/`map run` shadow reads `<file>:<line>  map named `<ns>`
-            // shadows the … namespace  → …; rename to avoid confusion` — the same
-            // body→fix shape, with the namespace-specific wording from `card_body`/`card_fix`.
-            ConfigWarning::MapNamedReserved { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // A key steal reads `<file>:<line>  key `x` rebound from `foo` to `bar` in
-            // `overview`  → both bind the key; the last block wins — drop or rebind one`
-            // — the same body→fix shape as the other single-line warnings.
-            ConfigWarning::KeySteal { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // An open bind reads `<file>:<line>  TCP bind opts out of its password with
-            // `password none` — the endpoint is unauthenticated  → anyone who can reach
-            // `listen` can attach; …` — the same body→fix shape as the other single-line
-            // warnings.
-            ConfigWarning::UnauthenticatedBind { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // An unnamed-scratch nudge reads `<file>:<line>  sandbox `s` does not name
-            // the run scratch dir — writes to it will fail  → add `read_write
-            // "@{run:scratch_dir}"` to name it explicitly` — the same body→fix shape
-            // as the other single-line warnings.
-            ConfigWarning::SandboxOmitsScratch { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
-            // An unbundled skill reads `<file>:<line>  skill `trello/commenting` in agent
-            // `bot` is not a bundled skill  → a namespaced name is a path under a skills
-            // root — …` — the same body→fix shape as the other single-line warnings.
-            ConfigWarning::UnbundledSkill { .. } => write!(
-                f,
-                "{}  {}  → {}",
-                self.location(),
-                self.card_body(),
-                self.card_fix(),
-            ),
+        let fix = self.card_fix();
+        if fix.is_empty() {
+            write!(f, "{}  {}", self.location(), self.card_body())
+        } else {
+            write!(f, "{}  {}  → {fix}", self.location(), self.card_body())
         }
     }
 }
@@ -720,9 +708,11 @@ impl std::fmt::Display for ConfigWarning {
 mod tests {
     use super::*;
 
-    /// The wording is an AC (the message names both scopes and the widening axis), so
-    /// each of the three shapes is pinned verbatim. `location()` is the shared
-    /// `<file>:<line>`.
+    use crate::report::assert_card_prose;
+
+    /// The wording is an AC (the body names both scopes and the widening axis; the fix
+    /// names both ways out), so each of the three shapes is pinned verbatim. `location()`
+    /// is the shared `<file>:<line>`.
     #[test]
     fn sandbox_widening_renders_each_shape() {
         // Network: an inner `host` under an outer `none`.
@@ -737,9 +727,18 @@ mod tests {
             file: PathBuf::from("afkd.conf"),
         };
         assert_eq!(
+            net.card_body(),
+            "Sandbox `loose` asks for `network host` inside `strict` (`none`) — \
+             the meet keeps `none`",
+        );
+        assert_eq!(
+            net.card_fix(),
+            "Relax `strict`, or drop the grant from `loose`"
+        );
+        assert_eq!(
             net.to_string(),
-            "afkd.conf:5  sandbox `loose` widens network to `host` inside `strict` \
-             (`none`) — the meet keeps `none`",
+            "afkd.conf:5  Sandbox `loose` asks for `network host` inside `strict` (`none`) — \
+             the meet keeps `none`  → Relax `strict`, or drop the grant from `loose`",
         );
         assert_eq!(net.location(), "afkd.conf:5");
 
@@ -756,12 +755,21 @@ mod tests {
             file: PathBuf::from("afkd.conf"),
         };
         assert_eq!(
+            fs_strict.card_body(),
+            "Sandbox `loose` asks for `rw` on `/x` inside `strict` (`ro`) — the meet keeps `ro`",
+        );
+        assert_eq!(
+            fs_strict.card_fix(),
+            "Relax `strict`, or drop the grant from `loose`"
+        );
+        assert_eq!(
             fs_strict.to_string(),
-            "afkd.conf:5  sandbox `loose` widens `/x` to `rw` inside `strict` \
-             (`ro`) — the meet keeps `ro`",
+            "afkd.conf:5  Sandbox `loose` asks for `rw` on `/x` inside `strict` (`ro`) — \
+             the meet keeps `ro`  → Relax `strict`, or drop the grant from `loose`",
         );
 
-        // Fs (disjoint): inner grants a path no enclosing scope covers.
+        // Fs (disjoint): inner grants a path no enclosing scope covers — the one shape
+        // whose fix names the path, since adding it to the outer scope IS the relaxation.
         let fs_disjoint = ConfigWarning::SandboxWidening {
             inner: "loose".to_string(),
             outer: "strict".to_string(),
@@ -774,16 +782,24 @@ mod tests {
             file: PathBuf::from("afkd.conf"),
         };
         assert_eq!(
+            fs_disjoint.card_body(),
+            "Sandbox `loose` grants `/b`, which `strict` does not cover — the meet drops it",
+        );
+        assert_eq!(
+            fs_disjoint.card_fix(),
+            "Add `/b` to `strict`, or drop it from `loose`"
+        );
+        assert_eq!(
             fs_disjoint.to_string(),
-            "afkd.conf:5  sandbox `loose` grants `/b` not covered by `strict` \
-             — the meet drops it to none",
+            "afkd.conf:5  Sandbox `loose` grants `/b`, which `strict` does not cover — \
+             the meet drops it  → Add `/b` to `strict`, or drop it from `loose`",
         );
     }
 
     /// The wording is an AC: the message names the model + agent, says the value is
-    /// **forwarded** (not dropped), and appends a `→ did you mean …?` only when a
-    /// suggestion exists. `location()` is the shared `<file>:<line>`; the
-    /// deprecation-only accessors stay empty for this variant.
+    /// **forwarded** (not dropped), and appends a `→ Did you mean …?` only when a
+    /// suggestion exists. `location()` is the shared `<file>:<line>`; a suggestion-less
+    /// nudge is the one warning that renders no `→` column at all.
     #[test]
     fn unknown_model_renders_with_and_without_a_suggestion() {
         let with_hint = ConfigWarning::UnknownModel {
@@ -796,13 +812,14 @@ mod tests {
         assert_eq!(with_hint.location(), "selfdev.conf:45");
         assert_eq!(
             with_hint.card_body(),
-            "unrecognized model `fable` in agent `selfdev_critic` — forwarded to the worker as-is"
+            "Unrecognized model `fable` in agent `selfdev_critic` — forwarded to the worker \
+             as written"
         );
-        assert_eq!(with_hint.card_fix(), "did you mean `claude-fable-5`?");
+        assert_eq!(with_hint.card_fix(), "Did you mean `claude-fable-5`?");
         assert_eq!(
             with_hint.to_string(),
-            "selfdev.conf:45  unrecognized model `fable` in agent `selfdev_critic` \
-             — forwarded to the worker as-is  → did you mean `claude-fable-5`?",
+            "selfdev.conf:45  Unrecognized model `fable` in agent `selfdev_critic` \
+             — forwarded to the worker as written  → Did you mean `claude-fable-5`?",
         );
         // No near match ⇒ no `→ fix` (and the `Display` drops the ` → …` tail).
         let no_hint = ConfigWarning::UnknownModel {
@@ -815,14 +832,15 @@ mod tests {
         assert_eq!(no_hint.card_fix(), "");
         assert_eq!(
             no_hint.to_string(),
-            "afkd.conf:7  unrecognized model `gpt-5` in agent `a` — forwarded to the worker as-is",
+            "afkd.conf:7  Unrecognized model `gpt-5` in agent `a` — forwarded to the worker \
+             as written",
         );
     }
 
-    /// The wording is an AC: the message names the overshooting day(s) + service, and
-    /// the fix names the largest day and the months it is skipped in. `day 31` skips
-    /// `Feb/Apr/Jun/Sep/Nov`; the shorter `day 30` skips only `Feb`. `location()` is the
-    /// shared `<file>:<line>`; the deprecation-only accessors stay empty.
+    /// The wording is an AC: the body names the overshooting day(s), the service, and the
+    /// months that are too short; the fix names `day last` — the one numeric spelling that
+    /// fires in every month (ADR-0048). `day 31` skips `Feb/Apr/Jun/Sep/Nov`; the shorter
+    /// `day 30` skips only `Feb`, and both take the same fix.
     #[test]
     fn monthly_day_overshoot_renders() {
         let w = ConfigWarning::MonthlyDayOvershoot {
@@ -834,19 +852,21 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:12");
         assert_eq!(
             w.card_body(),
-            "monthly day `29 31` in `month_end` overshoots short months"
+            "Monthly `day 29 31` in `month_end` never fires in Feb/Apr/Jun/Sep/Nov — \
+             those months are shorter"
         );
         assert_eq!(
             w.card_fix(),
-            "day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped"
+            "Use `day last` to fire on the final day of every month"
         );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:12  monthly day `29 31` in `month_end` overshoots short months  \
-             → day 31 does not occur in Feb/Apr/Jun/Sep/Nov; those months are skipped",
+            "afkd.conf:12  Monthly `day 29 31` in `month_end` never fires in \
+             Feb/Apr/Jun/Sep/Nov — those months are shorter  → Use `day last` to fire on \
+             the final day of every month",
         );
 
-        // A `day 30` overshoot is only skipped in February.
+        // A `day 30` overshoot is only short of February.
         let d30 = ConfigWarning::MonthlyDayOvershoot {
             service: "svc".to_string(),
             days: vec![30],
@@ -854,15 +874,20 @@ mod tests {
             file: PathBuf::from("afkd.conf"),
         };
         assert_eq!(
+            d30.card_body(),
+            "Monthly `day 30` in `svc` never fires in Feb — those months are shorter"
+        );
+        assert_eq!(
             d30.card_fix(),
-            "day 30 does not occur in Feb; those months are skipped"
+            "Use `day last` to fire on the final day of every month"
         );
     }
 
-    /// The wording is an AC: the ordinal sibling takes the numeric variant's body shape,
-    /// but its fix names **no** month set — which months hold a fifth Monday depends on
-    /// the year. `location()` is the shared `<file>:<line>`; the deprecation-only
-    /// accessors stay empty.
+    /// The wording is an AC: the ordinal sibling names **no** month set — which months
+    /// hold a fifth Monday depends on the year — so its body names the weekday(s)
+    /// instead, and its fix maps each `fifth-<wd>` to the `last-<wd>` every month has
+    /// (ADR-0054). Both the multi- and single-token shapes are pinned, since each
+    /// interpolates the whole token list.
     #[test]
     fn monthly_ordinal_overshoot_renders() {
         let w = ConfigWarning::MonthlyOrdinalOvershoot {
@@ -874,20 +899,21 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:12");
         assert_eq!(
             w.card_body(),
-            "monthly day `fifth-mon fifth-fri` in `sweep` overshoots short months"
+            "Monthly `day fifth-mon fifth-fri` in `sweep` never fires in a month with no \
+             fifth Monday/Friday"
         );
         assert_eq!(
             w.card_fix(),
-            "a fifth weekday does not occur in every month; those months are skipped"
+            "Use `day last-mon last-fri` to fire in every month"
         );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:12  monthly day `fifth-mon fifth-fri` in `sweep` overshoots short \
-             months  → a fifth weekday does not occur in every month; those months are skipped",
+            "afkd.conf:12  Monthly `day fifth-mon fifth-fri` in `sweep` never fires in a \
+             month with no fifth Monday/Friday  → Use `day last-mon last-fri` to fire in \
+             every month",
         );
 
-        // A single token reads the same way — the fix text is month-independent, so it
-        // does not vary with the token set the way `MonthlyDayOvershoot`'s does.
+        // A single token names its own weekday and its own `last-` twin.
         let one = ConfigWarning::MonthlyOrdinalOvershoot {
             service: "svc".to_string(),
             tokens: vec!["fifth-sun".to_string()],
@@ -896,12 +922,39 @@ mod tests {
         };
         assert_eq!(
             one.card_body(),
-            "monthly day `fifth-sun` in `svc` overshoots short months"
+            "Monthly `day fifth-sun` in `svc` never fires in a month with no fifth Sunday"
+        );
+        assert_eq!(one.card_fix(), "Use `day last-sun` to fire in every month");
+    }
+
+    /// The two ordinal-token helpers are total: every canonical weekday suffix maps to
+    /// its long name and its `last-` twin, and an unrecognized token (an edge the walk
+    /// can hand them) passes through verbatim rather than being invented or dropped.
+    #[test]
+    fn ordinal_token_helpers_map_every_weekday_and_pass_the_unknown_through() {
+        let tokens: Vec<String> = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            .iter()
+            .map(|wd| format!("fifth-{wd}"))
+            .collect();
+        assert_eq!(
+            fifth_weekday_names(&tokens),
+            [
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday"
+            ]
         );
         assert_eq!(
-            one.card_fix(),
-            "a fifth weekday does not occur in every month; those months are skipped"
+            last_tokens(&tokens),
+            ["last-mon", "last-tue", "last-wed", "last-thu", "last-fri", "last-sat", "last-sun",]
         );
+        let odd = vec!["fifth-xyz".to_string(), "last".to_string()];
+        assert_eq!(fifth_weekday_names(&odd), ["fifth-xyz", "last"]);
+        assert_eq!(last_tokens(&odd), ["last-xyz", "last"]);
     }
 
     /// The ordinal overshoot is produced by the app factory with an empty `file` too, and
@@ -934,9 +987,9 @@ mod tests {
         assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
-    /// The weak-webhook-id nudge (ADR-0055) names the service + the id length, and its
-    /// fix names the 32-char floor. `location()` is the shared `<file>:<line>`; the
-    /// deprecation-only accessors stay empty.
+    /// The weak-webhook-id nudge (ADR-0055) names the service + the id length and why
+    /// the length is what matters; its fix names the 32-char floor. `location()` is the
+    /// shared `<file>:<line>`.
     #[test]
     fn weak_webhook_id_renders() {
         let w = ConfigWarning::WeakWebhookId {
@@ -948,13 +1001,14 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:4");
         assert_eq!(
             w.card_body(),
-            "webhook id in `deploy` is short (10 chars) — a weak id is an unauthenticated trigger"
+            "Webhook id in `deploy` is 10 characters — the id is the only credential the \
+             trigger has"
         );
-        assert_eq!(w.card_fix(), "use a random id of at least 32 characters");
+        assert_eq!(w.card_fix(), "Use a random id of at least 32 characters");
         assert_eq!(
             w.to_string(),
-            "afkd.conf:4  webhook id in `deploy` is short (10 chars) — a weak id is an \
-             unauthenticated trigger  → use a random id of at least 32 characters",
+            "afkd.conf:4  Webhook id in `deploy` is 10 characters — the id is the only \
+             credential the trigger has  → Use a random id of at least 32 characters",
         );
     }
 
@@ -973,9 +1027,10 @@ mod tests {
         assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
-    /// The `map env` shadow warning (ADR-0061 §5) names the shadow and points at the
-    /// `@{env:…}` fall-through in its fix. `location()` is the shared `<file>:<line>`;
-    /// the deprecation-only accessors stay empty.
+    /// The `map env` shadow warning (ADR-0061 §5) states the shadow **and** its
+    /// consequence in the body — a key defined here wins over the real environment —
+    /// leaving the `→` column the one thing the reader can type. `location()` is the
+    /// shared `<file>:<line>`.
     #[test]
     fn map_named_env_renders() {
         let w = ConfigWarning::MapNamedReserved {
@@ -986,16 +1041,14 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:1");
         assert_eq!(
             w.card_body(),
-            "map named `env` shadows the environment namespace"
+            "Map `env` shadows the `@{env:…}` namespace — a key defined here wins over the \
+             real environment"
         );
-        assert_eq!(
-            w.card_fix(),
-            "a @{env:…} key falls through to the real environment; rename to avoid confusion"
-        );
+        assert_eq!(w.card_fix(), "Rename the map");
         assert_eq!(
             w.to_string(),
-            "afkd.conf:1  map named `env` shadows the environment namespace  → \
-             a @{env:…} key falls through to the real environment; rename to avoid confusion",
+            "afkd.conf:1  Map `env` shadows the `@{env:…}` namespace — a key defined here \
+             wins over the real environment  → Rename the map",
         );
     }
 
@@ -1011,23 +1064,21 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:4");
         assert_eq!(
             w.card_body(),
-            "map named `run` shadows the run-facts namespace"
+            "Map `run` shadows the `@{run:…}` run-facts namespace — a key defined here wins \
+             over the run fact"
         );
-        assert_eq!(
-            w.card_fix(),
-            "@{run:…} is reserved for run facts; rename to avoid confusion"
-        );
+        assert_eq!(w.card_fix(), "Rename the map");
         assert_eq!(
             w.to_string(),
-            "afkd.conf:4  map named `run` shadows the run-facts namespace  → \
-             @{run:…} is reserved for run facts; rename to avoid confusion",
+            "afkd.conf:4  Map `run` shadows the `@{run:…}` run-facts namespace — a key \
+             defined here wins over the run fact  → Rename the map",
         );
     }
 
-    /// The key-steal warning (keybindings slice 1) names the key + both actions in its
-    /// body, and its fix says the last block wins. Pins `card_body()`/`card_fix()` (the
-    /// mixed-findings-card surface) **and** the `Display` (`✓`-path) render, mirroring
-    /// the `MapNamedReserved` tests.
+    /// The key-steal warning (keybindings slice 1) names the key + both actions **and**
+    /// that the last binding wins in its body; the fix names the two edits that resolve
+    /// it. Pins `card_body()`/`card_fix()` (the aligned-card surface) **and** the
+    /// `Display` render.
     #[test]
     fn key_steal_renders() {
         let w = ConfigWarning::KeySteal {
@@ -1041,24 +1092,23 @@ mod tests {
         assert_eq!(w.location(), "afkd.conf:3");
         assert_eq!(
             w.card_body(),
-            "key `x` rebound from `service_stop` to `service_start` in `overview`"
+            "Key `x` moves from `service_stop` to `service_start` in `overview` — \
+             the last binding wins"
         );
-        assert_eq!(
-            w.card_fix(),
-            "both bind the key; the last block wins — drop or rebind one"
-        );
+        assert_eq!(w.card_fix(), "Drop one binding, or rebind one action");
         assert_eq!(
             w.to_string(),
-            "afkd.conf:3  key `x` rebound from `service_stop` to `service_start` in `overview`  \
-             → both bind the key; the last block wins — drop or rebind one",
+            "afkd.conf:3  Key `x` moves from `service_stop` to `service_start` in `overview` \
+             — the last binding wins  → Drop one binding, or rebind one action",
         );
     }
 
-    /// The open-endpoint warning (ADR-0060 §6 amendment) names the sentinel in its body
-    /// and the blast radius in its fix — including that afkd speaks plaintext, so the
-    /// reader is not left thinking the transport protects what the password no longer
-    /// does. Pins `card_body()`/`card_fix()` and the `Display` render, and re-stamps the
-    /// file, mirroring the `KeySteal` pair.
+    /// The open-endpoint warning (ADR-0060 §6 amendment) names the unauthenticated
+    /// endpoint and the sentinel that waived the secret in its body, and an action the
+    /// reader can take in its `→` — **not** a blast-radius sentence and not the product's
+    /// plaintext position, which belongs to ADR-0060 and `llms.txt` (ADR-0074). Pins both
+    /// cells and the `Display` render, re-stamps the file, and asserts the two banished
+    /// phrases are gone.
     #[test]
     fn unauthenticated_bind_renders() {
         let w = ConfigWarning::UnauthenticatedBind {
@@ -1068,27 +1118,28 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:12");
         assert_eq!(
             w.card_body(),
-            "TCP bind opts out of its password with `password none` — the endpoint is \
-             unauthenticated"
+            "Unauthenticated TCP endpoint — `password none` waives the shared secret"
         );
         assert_eq!(
             w.card_fix(),
-            "anyone who can reach `listen` can attach; keep it on a trusted network \
-             (afkd speaks plaintext)"
+            "Restrict `listen` to a trusted address, or set a `password`"
         );
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/afkd.conf:12  TCP bind opts out of its password with `password none` \
-             — the endpoint is unauthenticated  → anyone who can reach `listen` can attach; \
-             keep it on a trusted network (afkd speaks plaintext)",
+            "/home/u/.afkd/afkd.conf:12  Unauthenticated TCP endpoint — `password none` \
+             waives the shared secret  → Restrict `listen` to a trusted address, or set a \
+             `password`",
         );
+        let rendered = w.to_string();
+        assert!(!rendered.contains("plaintext"), "{rendered}");
+        assert!(!rendered.contains("trusted network"), "{rendered}");
         let restamped = w.with_source_file(PathBuf::from("other.conf"));
         assert_eq!(restamped.location(), "other.conf:12");
     }
 
-    /// The unnamed-scratch nudge (ADR-0011 §4.3) names the sandbox in its body and the
-    /// explicit-naming fix in its `→` tail. Pins `location()`/`card_body()`/`card_fix()`
-    /// and the `Display` render, and re-stamps the file, mirroring the
+    /// The unnamed-scratch nudge (ADR-0011 §4.3) names the sandbox and what breaks in its
+    /// body, and the line to add in its `→` tail. Pins `location()`/`card_body()`/
+    /// `card_fix()` and the `Display` render, and re-stamps the file, mirroring the
     /// `unauthenticated_bind` pair.
     #[test]
     fn sandbox_omits_scratch_renders() {
@@ -1100,17 +1151,15 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.afkd/afkd.conf:7");
         assert_eq!(
             w.card_body(),
-            "sandbox `repo-only` does not name the run scratch dir — writes to it will fail"
+            "Sandbox `repo-only` does not name the run scratch dir — a step that writes \
+             there will fail"
         );
-        assert_eq!(
-            w.card_fix(),
-            "add `read_write \"@{run:scratch_dir}\"` to name it explicitly"
-        );
+        assert_eq!(w.card_fix(), "Add `read_write \"@{run:scratch_dir}\"`");
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/afkd.conf:7  sandbox `repo-only` does not name the run scratch dir \
-             — writes to it will fail  → add `read_write \"@{run:scratch_dir}\"` to name \
-             it explicitly",
+            "/home/u/.afkd/afkd.conf:7  Sandbox `repo-only` does not name the run scratch \
+             dir — a step that writes there will fail  → Add `read_write \
+             \"@{run:scratch_dir}\"`",
         );
         let restamped = w.with_source_file(PathBuf::from("other.conf"));
         assert_eq!(restamped.location(), "other.conf:7");
@@ -1151,10 +1200,10 @@ mod tests {
     }
 
     /// The unbundled-skill nudge over the **live** typo (`trello/commenting`, a
-    /// namespaced near-miss of the bundled `trello`): the body names the skill and the
-    /// agent it was declared on, and the `→` tail records what a namespaced name
-    /// actually means — a path under a skills root, not a child of `trello`. Produced
-    /// with an empty `file` and stamped at the wiring seam, like `UnknownModel`.
+    /// namespaced near-miss of the bundled `trello`): the body names the skill, the agent
+    /// it was declared on, and what a namespaced name actually means — a path under a
+    /// skills root, not a child of `trello` — while the `→` names the file to provide.
+    /// Produced with an empty `file` and stamped at the wiring seam, like `UnknownModel`.
     #[test]
     fn unbundled_skill_renders_a_namespaced_definition() {
         let unstamped = ConfigWarning::UnbundledSkill {
@@ -1169,24 +1218,26 @@ mod tests {
         assert_eq!(w.location(), "/home/u/.afkd/selfdev.conf:31");
         assert_eq!(
             w.card_body(),
-            "skill `trello/commenting` in agent `afkd::discuss` is not a bundled skill"
+            "Skill `trello/commenting` in agent `afkd::discuss` is not bundled — a \
+             namespaced name is a path under a skills root, not part of the skill `trello`"
         );
         assert_eq!(
             w.card_fix(),
-            "a namespaced name is a path under a skills root — \
-             `<root>/trello/commenting/SKILL.md` must exist; it is not part of the skill `trello`"
+            "Provide `<root>/trello/commenting/SKILL.md`, or use a bundled name"
         );
         assert_eq!(
             w.to_string(),
-            "/home/u/.afkd/selfdev.conf:31  skill `trello/commenting` in agent `afkd::discuss` \
-             is not a bundled skill  → a namespaced name is a path under a skills root — \
-             `<root>/trello/commenting/SKILL.md` must exist; it is not part of the skill `trello`",
+            "/home/u/.afkd/selfdev.conf:31  Skill `trello/commenting` in agent \
+             `afkd::discuss` is not bundled — a namespaced name is a path under a skills \
+             root, not part of the skill `trello`  → Provide \
+             `<root>/trello/commenting/SKILL.md`, or use a bundled name",
         );
     }
 
-    /// A **single-segment** name has no namespace to explain, so the fix is the bare
-    /// `<root>/<name>/SKILL.md` shape. Driven over a unicode name, to pin that the
-    /// wording is byte-blind (the name is interpolated verbatim, never truncated).
+    /// A **single-segment** name has no namespace to explain, so the body says what the
+    /// run will do instead (nothing is staged) and the fix keeps the one `<root>/…`
+    /// shape. Driven over a unicode name, to pin that the wording is byte-blind (the name
+    /// is interpolated verbatim, never truncated).
     #[test]
     fn unbundled_skill_renders_a_single_segment_definition() {
         let w = ConfigWarning::UnbundledSkill {
@@ -1198,16 +1249,18 @@ mod tests {
         };
         assert_eq!(
             w.card_body(),
-            "skill `校閲` in agent `編集者` is not a bundled skill"
+            "Skill `校閲` in agent `編集者` is not bundled — nothing is staged and the agent \
+             improvises"
         );
         assert_eq!(
             w.card_fix(),
-            "a skills root must provide `<root>/校閲/SKILL.md`"
+            "Provide `<root>/校閲/SKILL.md`, or use a bundled name"
         );
         assert_eq!(
             w.to_string(),
-            "afkd.conf:4  skill `校閲` in agent `編集者` is not a bundled skill  → \
-             a skills root must provide `<root>/校閲/SKILL.md`",
+            "afkd.conf:4  Skill `校閲` in agent `編集者` is not bundled — nothing is staged \
+             and the agent improvises  → Provide `<root>/校閲/SKILL.md`, or use a bundled \
+             name",
         );
     }
 
@@ -1228,16 +1281,39 @@ mod tests {
         };
         assert_eq!(
             w.card_body(),
-            format!("skill `{skill}` in a `run_agent reviewer` override is not a bundled skill")
+            format!(
+                "Skill `{skill}` in a `run_agent reviewer` override is not bundled — a \
+                 namespaced name is a path under a skills root, not part of the skill \
+                 `engineering`"
+            )
         );
         assert_eq!(
             w.card_fix(),
-            format!(
-                "a namespaced name is a path under a skills root — `<root>/{skill}/SKILL.md` \
-                 must exist; it is not part of the skill `engineering`"
-            )
+            format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
         );
         assert!(w.to_string().starts_with("services/review.conf:118  "));
+    }
+
+    /// A single-segment **call site** completes the 2×2: the origin decides the prefix,
+    /// the namespace decides the tail, and neither shape borrows the other's wording.
+    #[test]
+    fn unbundled_skill_renders_a_single_segment_call_site() {
+        let w = ConfigWarning::UnbundledSkill {
+            agent: "reviewer".to_string(),
+            skill: "校閲".to_string(),
+            origin: SkillOrigin::CallSite,
+            line: 12,
+            file: PathBuf::from("services/review.conf"),
+        };
+        assert_eq!(
+            w.card_body(),
+            "Skill `校閲` in a `run_agent reviewer` override is not bundled — nothing is \
+             staged and the agent improvises"
+        );
+        assert_eq!(
+            w.card_fix(),
+            "Provide `<root>/校閲/SKILL.md`, or use a bundled name"
+        );
     }
 
     /// The namespace split is on the **first** separator of either spelling, and an
@@ -1251,5 +1327,223 @@ mod tests {
         assert_eq!(namespace_head(""), None);
         // A leading separator makes the head empty — still namespaced, still no panic.
         assert_eq!(namespace_head("/x"), Some(""));
+    }
+
+    // --- the whole catalogue, walked -------------------------------------------
+
+    /// The variant name of a warning, as the specimen-coverage check's identity.
+    ///
+    /// The match is **exhaustive on purpose**: a new [`ConfigWarning`] variant fails to
+    /// compile here, and its author then adds an arm **and** a specimen to
+    /// [`specimens`] below (the count assert alone cannot catch a missing specimen,
+    /// only a removed one). Mirrors `error::tests::tag`.
+    fn tag(warning: &ConfigWarning) -> &'static str {
+        match warning {
+            ConfigWarning::SandboxWidening { .. } => "SandboxWidening",
+            ConfigWarning::EmptyWorkflow { .. } => "EmptyWorkflow",
+            ConfigWarning::UnknownModel { .. } => "UnknownModel",
+            ConfigWarning::MonthlyDayOvershoot { .. } => "MonthlyDayOvershoot",
+            ConfigWarning::MonthlyOrdinalOvershoot { .. } => "MonthlyOrdinalOvershoot",
+            ConfigWarning::WeakWebhookId { .. } => "WeakWebhookId",
+            ConfigWarning::MapNamedReserved { .. } => "MapNamedReserved",
+            ConfigWarning::KeySteal { .. } => "KeySteal",
+            ConfigWarning::UnauthenticatedBind { .. } => "UnauthenticatedBind",
+            ConfigWarning::SandboxOmitsScratch { .. } => "SandboxOmitsScratch",
+            ConfigWarning::UnbundledSkill { .. } => "UnbundledSkill",
+        }
+    }
+
+    /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
+    const WARNING_VARIANT_COUNT: usize = 11;
+
+    /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
+    /// arm **branches internally** and words each branch differently: the three
+    /// [`WideningAxis`] shapes, both [`ReservedNamespace`]s, `UnknownModel` with and
+    /// without a suggestion, both `MonthlyOrdinalOvershoot` token arities, and
+    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 15 worded shapes behind the 11
+    /// variants.
+    ///
+    /// The data is realistic rather than `foo`/`bar` — a CJK skill/agent pair, a
+    /// backslash-namespaced long name, a real service name — so a wording that mangles
+    /// its operand shows up in the assertions below.
+    fn specimens() -> Vec<ConfigWarning> {
+        let conf = || PathBuf::from("conf.d/services/媒体-ingest.conf");
+        vec![
+            ConfigWarning::SandboxWidening {
+                inner: "loose".to_string(),
+                outer: "strict".to_string(),
+                axis: WideningAxis::Network {
+                    inner: WideningNetwork::Host,
+                    outer: WideningNetwork::None,
+                },
+                line: 1,
+                file: conf(),
+            },
+            ConfigWarning::SandboxWidening {
+                inner: "loose".to_string(),
+                outer: "strict".to_string(),
+                axis: WideningAxis::Fs {
+                    path: PathBuf::from("/srv/媒体"),
+                    inner: WideningFs::ReadWrite,
+                    outer: Some(WideningFs::ReadOnly),
+                },
+                line: 2,
+                file: conf(),
+            },
+            ConfigWarning::SandboxWidening {
+                inner: "loose".to_string(),
+                outer: "strict".to_string(),
+                axis: WideningAxis::Fs {
+                    path: PathBuf::from("/srv/媒体/incoming"),
+                    inner: WideningFs::ReadWrite,
+                    outer: None,
+                },
+                line: 3,
+                file: conf(),
+            },
+            ConfigWarning::EmptyWorkflow {
+                name: "媒体-ingest".to_string(),
+                line: 4,
+                file: conf(),
+            },
+            ConfigWarning::UnknownModel {
+                agent: "媒体-editor".to_string(),
+                model: "fable".to_string(),
+                line: 5,
+                suggestion: Some("claude-fable-5".to_string()),
+                file: conf(),
+            },
+            ConfigWarning::UnknownModel {
+                agent: "媒体-editor".to_string(),
+                model: "gpt-5".to_string(),
+                line: 6,
+                suggestion: None,
+                file: conf(),
+            },
+            ConfigWarning::MonthlyDayOvershoot {
+                service: "month_end".to_string(),
+                days: vec![29, 31],
+                line: 7,
+                file: conf(),
+            },
+            ConfigWarning::MonthlyOrdinalOvershoot {
+                service: "sweep".to_string(),
+                tokens: vec!["fifth-mon".to_string()],
+                line: 8,
+                file: conf(),
+            },
+            ConfigWarning::MonthlyOrdinalOvershoot {
+                service: "sweep".to_string(),
+                tokens: vec!["fifth-mon".to_string(), "fifth-fri".to_string()],
+                line: 9,
+                file: conf(),
+            },
+            ConfigWarning::WeakWebhookId {
+                service: "deploy".to_string(),
+                id_len: 10,
+                line: 10,
+                file: conf(),
+            },
+            ConfigWarning::MapNamedReserved {
+                namespace: ReservedNamespace::Env,
+                line: 11,
+                file: conf(),
+            },
+            ConfigWarning::MapNamedReserved {
+                namespace: ReservedNamespace::Run,
+                line: 12,
+                file: conf(),
+            },
+            ConfigWarning::KeySteal {
+                key: "ctrl-r".to_string(),
+                loser: "reload".to_string(),
+                winner: "service_restart".to_string(),
+                scope: "overview".to_string(),
+                line: 13,
+                file: conf(),
+            },
+            ConfigWarning::UnauthenticatedBind {
+                line: 14,
+                file: conf(),
+            },
+            ConfigWarning::SandboxOmitsScratch {
+                sandbox: "repo-only".to_string(),
+                line: 15,
+                file: conf(),
+            },
+            ConfigWarning::UnbundledSkill {
+                agent: "編集者".to_string(),
+                skill: "校閲".to_string(),
+                origin: SkillOrigin::Definition,
+                line: 16,
+                file: conf(),
+            },
+            ConfigWarning::UnbundledSkill {
+                agent: "afkd::discuss".to_string(),
+                skill: "trello/commenting".to_string(),
+                origin: SkillOrigin::Definition,
+                line: 17,
+                file: conf(),
+            },
+            ConfigWarning::UnbundledSkill {
+                agent: "reviewer".to_string(),
+                skill: "engineering\\review/deeply/nested/pull-request-commentary".to_string(),
+                origin: SkillOrigin::CallSite,
+                line: 18,
+                file: conf(),
+            },
+            ConfigWarning::UnbundledSkill {
+                agent: "reviewer".to_string(),
+                skill: "校閲".to_string(),
+                origin: SkillOrigin::CallSite,
+                line: 19,
+                file: conf(),
+            },
+        ]
+    }
+
+    /// ADR-0074's prose convention, walked over **every** variant rather than sampled:
+    /// each `card_body`/`card_fix` opens on a capital or a literal, ends without a
+    /// period, and carries no contraction — the guard that keeps the next variant from
+    /// drifting back. The exact wording of each variant stays the pinned tests' job.
+    ///
+    /// The fix may be empty (a suggestion-less `UnknownModel`), and is held to the same
+    /// line shape when it is not.
+    #[test]
+    fn every_warning_variant_words_its_card_to_the_prose_convention() {
+        let mut seen = std::collections::BTreeSet::new();
+        for warning in specimens() {
+            let tag = tag(&warning);
+            seen.insert(tag);
+
+            let body = warning.card_body();
+            assert!(!body.is_empty(), "{tag}: empty card body");
+            assert_eq!(body.trim(), body, "{tag}: card body is not trimmed");
+            assert!(!body.contains('\n'), "{tag}: multi-line card body: {body}");
+            assert_card_prose(tag, "card_body", &body);
+
+            let fix = warning.card_fix();
+            if !fix.is_empty() {
+                assert_eq!(fix.trim(), fix, "{tag}: card fix is not trimmed");
+                assert!(!fix.contains('\n'), "{tag}: multi-line card fix: {fix}");
+            }
+            assert_card_prose(tag, "card_fix", &fix);
+
+            // The `Display` one-liner composes exactly those two cells behind the
+            // location — never a third wording.
+            let rendered = warning.to_string();
+            assert!(rendered.contains(&body), "{tag}: body dropped: {rendered}");
+            assert_eq!(
+                rendered.contains("  → "),
+                !fix.is_empty(),
+                "{tag}: the `→` tail must appear iff there is a fix: {rendered}"
+            );
+        }
+
+        assert_eq!(
+            seen.len(),
+            WARNING_VARIANT_COUNT,
+            "every ConfigWarning variant needs a specimen in `specimens()`; witnessed: {seen:?}"
+        );
     }
 }

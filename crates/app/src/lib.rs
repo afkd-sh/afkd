@@ -3155,7 +3155,7 @@ mod tests {
             format!("{}:1", path.display()),
             "validate stamps the finding with path:line"
         );
-        assert_eq!(finding.fix_note(), "remove the line");
+        assert_eq!(finding.fix_note(), "Remove the line");
         let _ = std::fs::remove_file(&path);
     }
 

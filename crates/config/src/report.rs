@@ -60,6 +60,42 @@ impl Finding {
     }
 }
 
+/// Assert that one card cell obeys the `validate` prose convention (ADR-0074), naming
+/// the offending variant `tag` and `field` when it does not. The one predicate both the
+/// [`ConfigError`](crate::ConfigError) and [`ConfigWarning`] catalogue walks call, kept
+/// beside the card's own data seam the way the TUI colocates
+/// `legend::assert_title_case_labels` with the surface it guards.
+///
+/// The convention, in three rules:
+///
+/// - **Sentence case, with a literal exception.** The cell opens on a capital, unless
+///   its first character is something the reader wrote or must type verbatim — a
+///   backticked identifier, a `/`-rooted path, an `@{…}` reference, or a digit — which
+///   stands exactly as written.
+/// - **No trailing period.** These are card cells, not sentences.
+/// - **No contractions.** `isn't`/`aren't`/`can't` read as chat, not as a diagnostic.
+///
+/// An **empty** cell passes: an empty fix is legal by design (the renderer then omits
+/// the `→` column), and which variants rely on it is the catalogue tests' business.
+#[cfg(test)]
+pub(crate) fn assert_card_prose(tag: &str, field: &str, text: &str) {
+    let Some(first) = text.chars().next() else {
+        return;
+    };
+    assert!(
+        first.is_uppercase() || matches!(first, '`' | '/' | '@') || first.is_ascii_digit(),
+        "{tag}: {field} opens lowercase on a non-literal: {text}"
+    );
+    assert!(
+        !text.ends_with('.'),
+        "{tag}: {field} ends in a period: {text}"
+    );
+    assert!(
+        !text.contains("n't"),
+        "{tag}: {field} carries a contraction: {text}"
+    );
+}
+
 /// The result of a **collecting** load: the config (present iff the load produced
 /// zero errors and thus lowered cleanly), every accumulated [`Finding`], the non-fatal
 /// [`ConfigWarning`]s the load raised, and whether a fatal bail cut the scan short (so
@@ -149,6 +185,35 @@ mod tests {
             },
         };
         assert_eq!(finding.location(), file.display().to_string());
+    }
+
+    /// The prose guard **bites**: each of the three rules it enforces is driven over a
+    /// cell that breaks it and one that keeps it, so a guard that silently accepted
+    /// everything (the failure mode a walk of already-correct wording cannot see) is
+    /// red here. The accepted set is the literal exception in full — backtick, path,
+    /// `@{…}` reference, digit — plus the empty cell an omitted `→` column relies on.
+    #[test]
+    fn assert_card_prose_accepts_the_convention_and_rejects_each_break() {
+        for good in [
+            "",
+            "Unknown step `frobnicate` in workflow `w`",
+            "`sparkline_style` was removed — delete this line",
+            "/home/ops/.afkd/afkd.conf is not readable",
+            "@{run:scratch_dir} is not bound here",
+            "31 is not a day every month has",
+        ] {
+            assert_card_prose("Good", "card_message", good);
+        }
+        for (bad, why) in [
+            ("unknown step `frobnicate`", "lowercase lead"),
+            ("Unknown step `frobnicate`.", "trailing period"),
+            ("Commas aren't used here", "contraction"),
+        ] {
+            let caught = std::panic::catch_unwind(|| {
+                assert_card_prose("Bad", "card_message", bad);
+            });
+            assert!(caught.is_err(), "the guard slept through a {why}: {bad}");
+        }
     }
 
     /// A `Finding` is a locating wrapper, not a re-phrasing one: every accessor
