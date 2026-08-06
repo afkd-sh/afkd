@@ -854,16 +854,19 @@ pub(crate) fn service_row(
     // needs no `is_quitting()` remap — the model already carries the truthful drain state.
     let badge = card.badge;
     let next = next_cell(card, now);
-    // The elapsed rides four badges, each off its own clock — computed once here, where the
+    // The elapsed rides five badges, each off its own clock — computed once here, where the
     // card + `now` live: a live `▶ Busy` fire shows the running fire's age (`in_flight_since`),
-    // a transitional `Starting`/`Stopping` and a lane-blocked `Queued` show their dwell time in
-    // that state (`state_entered_at`), and no other badge (nor an idle card) carries one. That
-    // split is what re-anchors the run clock at acquire: the wait's minutes belong to `Queued`,
-    // and `Busy <elapsed>` keeps meaning "has been running for". Same `format_elapsed` and
+    // a transitional `Starting`/`Stopping` and a poller's pre-fire `Queued`/`Checking` show
+    // their dwell time in that state (`state_entered_at`), and no other badge (nor an idle
+    // card) carries one. That split is what re-anchors the run clock at the fire: the lane
+    // wait's minutes belong to `Queued` and the board check's to `Checking`, so
+    // `Busy <elapsed>` keeps meaning "has been running for". Same `format_elapsed` and
     // front-end clock throughout.
     let elapsed = match badge {
         Badge::Busy => card.in_flight_since,
-        Badge::Starting | Badge::Queued | Badge::Stopping => card.state_entered_at,
+        Badge::Starting | Badge::Queued | Badge::Checking | Badge::Stopping => {
+            card.state_entered_at
+        }
         _ => None,
     }
     .map(|since| format_elapsed(now.saturating_duration_since(since)));
@@ -5317,6 +5320,7 @@ mod tests {
         assert_eq!(Badge::Starting.label(), "Starting");
         assert_eq!(Badge::Idle.label(), "Idle");
         assert_eq!(Badge::Queued.label(), "Queued");
+        assert_eq!(Badge::Checking.label(), "Checking");
         assert_eq!(Badge::Busy.label(), "Busy");
         assert_eq!(Badge::Stopping.label(), "Stopping");
         assert_eq!(Badge::Stopped.label(), "Stopped");
@@ -5326,12 +5330,13 @@ mod tests {
             Badge::Starting,
             Badge::Idle,
             Badge::Queued,
+            Badge::Checking,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,
             Badge::Crashed,
         ] {
-            assert!(['●', '▷', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
+            assert!(['●', '▷', '◎', '▶', '✕', '■', '□', '◌'].contains(&b.glyph()));
         }
     }
 
@@ -5340,8 +5345,8 @@ mod tests {
         // Alignment is load-bearing (ADR-0025): this is a REGRESSION PIN — it ties each
         // state-cell glyph to a known codepoint so a careless swap is caught. This set is
         // the deliberate authored vocabulary and is NOT uniformly East Asian Width Narrow:
-        // `▶`(U+25B6), `▷`(U+25B7), `■`(U+25A0), `□`(U+25A1) and the pre-existing `●`(U+25CF) are
-        // EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
+        // `▶`(U+25B6), `▷`(U+25B7), `■`(U+25A0), `□`(U+25A1), `◎`(U+25CE) and the pre-existing
+        // `●`(U+25CF) are EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render them
         // double-width. The single-width guarantee is therefore best-effort (holds on
         // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
         // `◌`(U+25CC) are unambiguously Narrow. The old `►`(U+25BA) / `◓`(U+25D3) /
@@ -5354,6 +5359,8 @@ mod tests {
             (Badge::Busy, '▶', 0x25B6), // BLACK RIGHT-POINTING TRIANGLE (EAW=Ambiguous)
             // WHITE RIGHT-POINTING TRIANGLE (EAW=Ambiguous) — `Busy`'s hollow twin.
             (Badge::Queued, '▷', 0x25B7),
+            // BULLSEYE (EAW=Ambiguous) — a circle, so it arms; hollow-target, so it looks.
+            (Badge::Checking, '◎', 0x25CE),
             (Badge::Crashed, '✕', 0x2715),  // MULTIPLICATION X (EAW=N)
             (Badge::Stopping, '■', 0x25A0), // BLACK SQUARE (EAW=Ambiguous)
             (Badge::Stopped, '□', 0x25A1),  // WHITE SQUARE (EAW=Ambiguous)

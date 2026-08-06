@@ -261,7 +261,7 @@ pub enum Event {
     /// service's fire is parked at a `queue` lane's door and has not run a step. Its
     /// matching close is the [`FireStarted`](Event::FireStarted) that follows on acquire
     /// — or, for a claim-bearing beat that takes the lane before it polls,
-    /// [`ServiceQueueAcquired`](Event::ServiceQueueAcquired). Additive under the
+    /// [`ServiceChecking`](Event::ServiceChecking). Additive under the
     /// [`Unknown`](Event::Unknown) catch-all, so an older client decodes it to nothing
     /// and `PROTO_VERSION` is untouched (ADR-0060 §3).
     ServiceQueued {
@@ -270,13 +270,24 @@ pub enum Event {
         /// The resolved lane it is waiting on.
         queue: String,
     },
-    /// [`Reporter::queue_acquired`](afkd_engine::report::Reporter::queue_acquired): the
-    /// [`ServiceQueued`](Event::ServiceQueued) wait is over and no fire started — a
-    /// claim-bearing beat won its lane and is about to poll, which may claim nothing at
-    /// all. Carries no lane: the wait already named it. Additive under the
+    /// [`Reporter::check_started`](afkd_engine::report::Reporter::check_started): a poller's
+    /// beat holds its lane (or needed none) and is about to ask its vendor for work, which
+    /// may claim nothing at all. Also the close of any
+    /// [`ServiceQueued`](Event::ServiceQueued) that preceded it — carrying no lane, since
+    /// the wait already named it. Additive under the
     /// [`Unknown`](Event::Unknown) catch-all, so an older client decodes it to nothing
     /// and `PROTO_VERSION` is untouched (ADR-0060 §3).
-    ServiceQueueAcquired {
+    ServiceChecking {
+        /// The service the event is about.
+        service: String,
+    },
+    /// [`Reporter::check_finished`](afkd_engine::report::Reporter::check_finished): the
+    /// [`ServiceChecking`](Event::ServiceChecking) window is closed. It may land after the
+    /// fire that check started has already finished, so its fold is a compare-and-set on
+    /// the service still reading `checking`. Additive under the
+    /// [`Unknown`](Event::Unknown) catch-all, so an older client decodes it to nothing
+    /// and `PROTO_VERSION` is untouched (ADR-0060 §3).
+    ServiceCheckDone {
         /// The service the event is about.
         service: String,
     },
@@ -1143,13 +1154,17 @@ mod tests {
             Event::ServiceStopping {
                 service: "a".into(),
             },
-            // A queue wait, on the namespaced lane the resolver stamps, and the close a
-            // claim-bearing beat sends when it wins the lane without firing.
+            // A queue wait, on the namespaced lane the resolver stamps, then the check
+            // window a claim-bearing beat brackets its vendor call with — whose open is
+            // also that wait's close.
             Event::ServiceQueued {
                 service: "a".into(),
                 queue: "ops::heavy".into(),
             },
-            Event::ServiceQueueAcquired {
+            Event::ServiceChecking {
+                service: "a".into(),
+            },
+            Event::ServiceCheckDone {
                 service: "a".into(),
             },
             Event::FireStarted {
@@ -1203,7 +1218,7 @@ mod tests {
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
         // reuses `ServiceCrashed`, and `service_next_fire` now carries a live re-anchor);
         // the daemon-wide drain edge rides `Meta::Quitting`.
-        assert_eq!(events.len(), 15);
+        assert_eq!(events.len(), 16);
         for ev in events {
             round_trip_event(ev);
         }

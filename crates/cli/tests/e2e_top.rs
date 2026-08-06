@@ -91,6 +91,15 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
 const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 
+/// How long a loopback forge holds its issue-list route before answering, for the two tests
+/// that watch a poller's `◎ Checking` window on a real screen. It stands in for what a real
+/// board read costs (tens of seconds), and it
+/// is chosen against three bounds at once: ≥ 3 s so a `◎ Checking 2s` dwell is observable at
+/// all, ≤ the ten-second hold a lane-mate's `sleep 10` gives, and well inside [`BUDGET`] so
+/// the `● Idle` the close brings back is still reached inside one wait. It is also the margin
+/// a teardown taken *inside* the window has to land in.
+const CHECK_DELAY: Duration = Duration::from_secs(6);
+
 /// The daemon's per-home control socket under a pinned `HOME` (`<dir>/.afkd/afkd.sock`).
 fn socket_path(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(".afkd").join("afkd.sock")
@@ -1576,27 +1585,41 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
     );
 }
 
-/// The same `▷ Queued` state for a **claim-bearing** waiter — the leg the sibling above
-/// cannot reach, because every other lane test drives keyless triggers.
+/// A **claim-bearing** poller's whole pre-fire window on a real screen — the leg the sibling
+/// above cannot reach, because every other lane test drives keyless triggers.
 ///
 /// A forge/trello beat takes its lane *before* it polls (so a waiter never holds a claimed
 /// card it cannot start), which is a level above the `QueuedRunner` the keyless path parks in;
 /// that acquire used to announce nothing but a scrollback line, so a `trello`/gitea service
 /// waiting behind a lane-mate read `● Idle` with a blank `Next Run` on every surface — the
 /// dashboard, `afkd status`, and a `daemon.log` that had never once written a `queued` line.
+/// The window *after* the lane read the same way: identity resolve, stale-claim reap, poll and
+/// claim, tens of seconds of network under a badge saying the service was resting.
 ///
-/// Driven against a **loopback forge** answering an **empty board**: that is the leg with no
-/// closing `fire_started` at all, so a card left stranded in `Queued` forever is what a missing
-/// close looks like. The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run`
-/// behind a keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), and
-/// when the lane frees the row must return to a plain `● Idle` with a **live** `Next Run` — the
-/// reappearing countdown being the only announcement the close gets.
+/// Driven against a **loopback forge** answering an **empty board** through a deliberately
+/// slow `issues` route. The empty poll is the leg with no closing `fire_started` at all, so a
+/// card stranded in `Queued` — or now in `Checking` — forever is what a missing close looks
+/// like; the slow route is what makes the check's dwell observable rather than a sub-frame
+/// blink. The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a
+/// keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once
+/// the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a plain `●
+/// Idle` with a **live** `Next Run`, the reappearing countdown being the only announcement the
+/// close gets.
+///
+/// The tail then re-enters the window with a second `[t]` and takes the whole teardown
+/// **inside** it — the stop-during-the-window leg: `afkd status` is read daemon-side between
+/// the client's `q` and the `SIGINT`, so the stop demonstrably lands while the beat is still
+/// parked in the vendor call rather than merely near it, and the drain must still exit `0`
+/// having logged no fire that did not run.
 #[test]
-fn top_shows_a_forge_beats_lane_wait_as_queued_then_returns_to_a_live_countdown() {
-    // An empty board: the poll after the acquire claims nothing, so no fire ever starts.
+fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdown() {
+    // An empty board: the poll after the acquire claims nothing, so no fire ever starts. The
+    // list route answers only after `CHECK_DELAY` — what a real `discuss_with` poll costs on a
+    // busy board — which is long enough for the check to be watched, and comfortably inside
+    // both the holder's ten-second hold and the per-wait `BUDGET`.
     let forge = Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get("/api/v1/repos/acme/widgets/issues", "[]")
+        .get_slow("/api/v1/repos/acme/widgets/issues", "[]", CHECK_DELAY)
         .start();
 
     let dir = dir_with_config("placeholder");
@@ -1698,9 +1721,31 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_returns_to_a_live_countdown(
     assert!(line.contains("queued"), "{line:?}");
     assert!(line.contains("[queue heavy]"), "{line:?}");
 
-    // The holder finishes and the lane frees. The poll that follows claims nothing from the
-    // empty board — so nothing but the wait's own close can take this row out of `▷ Queued`,
-    // and the fresh countdown is the operator's only tell that the turn came and went.
+    // The holder finishes and the lane frees — and the row hands straight over to the window
+    // the beat spends *asking* its board, still with the small 🔹 and still with no countdown:
+    // nothing has been claimed, so nothing is running.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.lines().any(|l| l.contains("waiter")
+            && l.contains("🔹")
+            && l.contains("◎ Checking"))
+            && tui.column_cell("Next Run", "waiter").as_deref() == Some("")),
+        "the waiter row never rendered `◎ Checking` with a small 🔹 and a blanked countdown \
+         once the lane freed; last screen:\n{}",
+        tui.screen()
+    );
+    // …and it is not a sub-second flicker either: the dwell climbs while the beat is parked
+    // inside the slow `issues` call.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("◎ Checking 2s"))),
+        "the waiter row never dwelled a measurable `◎ Checking 2s`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The poll claims nothing from the empty board — so nothing but the check's own close can
+    // take this row out of `◎ Checking`, and the fresh countdown is the operator's only tell
+    // that the turn came and went.
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -1712,6 +1757,225 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_returns_to_a_live_countdown(
          screen:\n{}",
         tui.screen()
     );
+
+    // The stop-during-the-window leg. The cursor is still on `waiter`, so a bare `t` re-fires
+    // it; the lane is free now (`holder` is an `every 1h` interval whose one forced run never
+    // repeats), so this beat takes it silently and goes straight into the slow call.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("◎ Checking"))),
+        "the second force-fire never re-entered the check window; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    let client = tui.wait_exit(BUDGET);
+    assert_eq!(client.status.code(), Some(0), "the client detaches cleanly");
+
+    // Read daemon-side, immediately before the signal: the window is demonstrably still open
+    // when the stop lands, so the drain below is a stop *during* a check and not one that
+    // arrived after it quietly closed. (The post-quit `tui.screen()` is no witness — the
+    // client restores the terminal on its way out.)
+    let status = run_subcommand(dir.path(), "status");
+    let text = String::from_utf8_lossy(&status.stdout).to_string();
+    let line = text
+        .lines()
+        .find(|l| l.contains("waiter"))
+        .unwrap_or_else(|| panic!("no waiter line in `afkd status`:\n{text}"));
+    assert!(
+        line.contains("checking"),
+        "the check window closed before the stop could land in it: {line:?}"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains cleanly (exit 0); stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A cut check claimed nothing, so it may leave no run behind at all: `waiter` declares no
+    // `init`/`cleanup`, so emptiness — not a count — is the shape of "logged no fire that did
+    // not run".
+    assert!(
+        run_logs(dir.path(), "waiter").is_empty(),
+        "a stop during the check logged a fire that never ran: {:?}",
+        run_logs(dir.path(), "waiter")
+    );
+
+    // The third surface, read post-drain: one `queued` line for the one wait, naming the lane.
+    // `grep -c queued` over a daemon's live logs returned 0 on a host where six services share
+    // two lanes — this is that count. Exactly one: the second check window's lane was free, so
+    // it added none — and neither window may surface as a failure.
+    let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
+        .expect("the daemon log exists");
+    assert_eq!(
+        log.lines()
+            .filter(|l| l.contains("service waiter: queued (heavy)"))
+            .count(),
+        1,
+        "the transcript did not record the forge beat's one wait:\n{log}"
+    );
+    assert!(
+        !log.contains("service waiter: crashed") && !log.contains("service waiter: error"),
+        "a cut poll surfaced as a failure:\n{log}"
+    );
+}
+
+/// The **claiming** leg of the same window, on an **unqueued** poller: `● Idle → ◎ Checking
+/// → ▶ Busy`, with no lane anywhere in it.
+///
+/// Three things are proven here that the lane test above cannot. That the check reporting is
+/// **additive**: this service names no `queue`, so its beat takes no lane and announces none
+/// (`acquire_notifying` is silent on a free lane) — yet the window is bracketed exactly as it
+/// is behind a contended one, and `▷ Queued` must never appear on the row at any point. That
+/// `[t]` on an idle poller now **moves the row within one beat** rather than leaving the board
+/// byte-identical for the tens of seconds a board read takes: the daemon's own `Checking` is what
+/// moves it, on a state it actually observed, so the client still folds no optimistic edge.
+/// And that the badge is honest about what follows — the claim lands, and only then does the
+/// row take `▶ Busy` and its run clock, which starts at the fire and not at the check.
+///
+/// The loopback answers the full gitea claim set (`/user`, the deliberately slow issue list,
+/// the won re-read, the labels `GET`/`POST` and the claim `PATCH`) copied from
+/// `e2e_pipeline.rs`'s proven happy path, so the beat really claims a unit and really fires.
+#[test]
+fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
+    // One eligible open issue (source label, no claimed label, unassigned), and the re-read
+    // that shows it assigned to us with no rival — the claim is won, so the fire proceeds.
+    const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
+    const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get_slow("/api/v1/repos/acme/widgets/issues", ELIGIBLE, CHECK_DELAY)
+        .get("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
+        .get(
+            "/api/v1/repos/acme/widgets/labels",
+            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+        )
+        .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
+        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .start();
+
+    let dir = dir_with_config("placeholder");
+    std::fs::write(
+        dir.path().join(".afkd").join("afkd.conf"),
+        format!(
+            r#"
+            service board::triage {{
+              work_dir "{root}"
+              trigger gitea {{
+                base_url "{base}"
+                repo "acme/widgets"
+                token "PAT"
+                source_label "afkd/ready"
+                poll_interval 30s
+              }}
+              run {{ run_cmd "sleep 4" }}
+            }}
+            "#,
+            root = dir.path().display(),
+            base = forge.base_url(),
+        ),
+    )
+    .expect("write the unqueued-poller config");
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    // A lane is never mentioned on this row. Watched over **every** frame the waits below
+    // sample rather than only at their ends — a *sustained* `▷ Queued` is what a check
+    // mis-wired to announce a wait it never took would look like — and pinned durably at
+    // teardown against the transcript, which records every wait whatever its length.
+    let saw_queued = std::sync::atomic::AtomicBool::new(false);
+    let watch = |s: &str| {
+        if s.lines()
+            .any(|l| l.contains("triage") && l.contains("▷ Queued"))
+        {
+            saw_queued.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+
+    // At rest: `● Idle` with a live countdown to its next *check*.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            watch(s);
+            s.lines()
+                .any(|l| l.contains("triage") && l.contains("● Idle"))
+                && tui
+                    .column_cell("Next Run", "triage")
+                    .is_some_and(|c| c.ends_with('s'))
+        }),
+        "the poller row never settled idle with a poll countdown; last screen:\n{}",
+        tui.screen()
+    );
+
+    // `[t]`: one beat later the row is in the window, small 🔹 (nothing is executing yet) and
+    // the countdown blanked. This is the byte-identical repaint the force-fire used to give.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            watch(s);
+            s.lines()
+                .any(|l| l.contains("triage") && l.contains("🔹") && l.contains("◎ Checking"))
+                && tui.column_cell("Next Run", "triage").as_deref() == Some("")
+        }),
+        "the force-fired row never moved into `◎ Checking`; last screen:\n{}",
+        tui.screen()
+    );
+    // The dwell advances while the beat sits in the vendor call.
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            watch(s);
+            s.lines()
+                .any(|l| l.contains("triage") && l.contains("◎ Checking 2s"))
+        }),
+        "the row never dwelled a measurable `◎ Checking 2s`; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and the claim lands: the row takes `▶ Busy` and the large 🔷.
+    let first_busy = std::sync::Mutex::new(String::new());
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            watch(s);
+            match s
+                .lines()
+                .find(|l| l.contains("triage") && l.contains("🔷") && l.contains("▶ Busy"))
+            {
+                Some(line) => {
+                    *first_busy.lock().unwrap() = line.to_string();
+                    true
+                }
+                None => false,
+            }
+        }),
+        "the claimed unit never took the row to `▶ Busy`; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        !saw_queued.load(std::sync::atomic::Ordering::SeqCst),
+        "an unqueued poller announced a lane wait; last screen:\n{}",
+        tui.screen()
+    );
+    // `Busy`'s elapsed is body time. The check that preceded this fire took `CHECK_DELAY`, so
+    // a run clock anchored at the check would open at ~6s instead of at zero — pinned as the
+    // absence of any such composite on the very frame the fire first appeared.
+    let busy_line = first_busy.lock().unwrap().clone();
+    for leaked in ["▶ Busy 4", "▶ Busy 5", "▶ Busy 6", "▶ Busy 7", "▶ Busy 1m"] {
+        assert!(
+            !busy_line.contains(leaked),
+            "the check's seconds leaked into the run clock ({leaked:?}): {busy_line:?}"
+        );
+    }
 
     tui.send(b"q");
     let client = tui.wait_exit(BUDGET);
@@ -1726,17 +1990,13 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_returns_to_a_live_countdown(
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The third surface, read post-drain: one `queued` line for the one wait, naming the lane.
-    // `grep -c queued` over a daemon's live logs returned 0 on a host where six services share
-    // two lanes — this is that count.
+    // The durable half of the same claim: the transcript writes a line for every lane wait,
+    // however brief, and this service took no lane at all — so there is none to find.
     let log = std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log"))
         .expect("the daemon log exists");
-    assert_eq!(
-        log.lines()
-            .filter(|l| l.contains("service waiter: queued (heavy)"))
-            .count(),
-        1,
-        "the transcript did not record the forge beat's one wait:\n{log}"
+    assert!(
+        !log.contains("service board::triage: queued"),
+        "an unqueued poller recorded a lane wait:\n{log}"
     );
 }
 

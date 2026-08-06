@@ -647,6 +647,7 @@ mod tests {
             (Badge::Idle, [58, 95, 130]),
             (Badge::Busy, [58, 84, 119]),
             (Badge::Queued, [58, 84, 119]),
+            (Badge::Checking, [58, 84, 119]),
             (Badge::Stopped, [58, 84, 120]),
             (Badge::Crashed, [58, 84, 120]),
             (Badge::Stopping, [61, 87, 114]),

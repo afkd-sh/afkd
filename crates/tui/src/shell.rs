@@ -364,11 +364,14 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// ADR-0030 `Last Activity` last-output-age column, which is a fixed-width cell here).
 ///
 /// The `State` column width: the glyph + space + widest label — but the widest cell is no
-/// longer a bare label. Three badges append an elapsed as `{label} {elapsed}` (ADR-0030): a
-/// live `▶ Busy` fire (its run age) and a transitional `Starting`/`Stopping` (its dwell time).
-/// The widest composite at the 3-digit-day ceiling is `■ Stopping 365d 23h` —
-/// `■`(1), ` `(1), `Stopping`(8), ` `(1), `365d 23h`(8) = 19 (`Starting` is identical width) —
-/// which also clears the shorter `▶ Busy` composite and the bare labels. A `Constraint::Length`
+/// longer a bare label. Five badges append an elapsed as `{label} {elapsed}` (ADR-0030): a
+/// live `▶ Busy` fire (its run age), a transitional `Starting`/`Stopping` and a poller's
+/// pre-fire `Queued`/`Checking` (each its dwell time). The widest composite at the
+/// 3-digit-day ceiling is `■ Stopping 365d 23h` —
+/// `■`(1), ` `(1), `Stopping`(8), ` `(1), `365d 23h`(8) = 19 (`Starting` is identical width,
+/// and `◎ Checking 365d 23h` ties it, so the reserve is unchanged rather than merely still
+/// sufficient) — which also clears the shorter `▶ Busy`/`▷ Queued` composites and the bare
+/// labels. A `Constraint::Length`
 /// cell truncates without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
 const STATE_COL_WIDTH: u16 = 19;
 /// The `Trigger` column width. A **vocabulary-derived** reserve: it holds the widest described
@@ -925,9 +928,11 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
         // read even with color off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
-        // A voluntarily `stopped` service reads dimmed — and so does a `queued` one, which
-        // is what keeps its cyan from competing with the `busy` it sits beside.
-        Badge::Stopped | Badge::Queued => Style::default().add_modifier(Modifier::DIM),
+        // A voluntarily `stopped` service reads dimmed — and so do the two pre-fire states,
+        // which is what keeps their cyan from competing with the `busy` they sit beside.
+        Badge::Stopped | Badge::Queued | Badge::Checking => {
+            Style::default().add_modifier(Modifier::DIM)
+        }
         _ => Style::default(),
     };
     if !color {
@@ -938,9 +943,10 @@ fn badge_style(badge: Badge, color: bool) -> Style {
         // table (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
         Badge::Starting | Badge::Stopping => base.fg(Color::Yellow),
         // `busy` is the lone accent — cyan reads "in progress", not a health verdict. A
-        // `queued` fire is the same family (it is about to be that work), told apart by the
-        // DIM the baseline above already applied rather than by a second hue.
-        Badge::Busy | Badge::Queued => base.fg(Color::Cyan),
+        // `queued` fire and a `checking` beat are the same family (each is about to be that
+        // work, or looking for it), told apart by the DIM the baseline above already applied
+        // rather than by a second hue.
+        Badge::Busy | Badge::Queued | Badge::Checking => base.fg(Color::Cyan),
         Badge::Crashed => base.fg(Color::Red),
         // The two resting states recede in two named shades so they read below the
         // active/transitional badges yet stay distinct on vs off. Tuning point: if a theme
@@ -2430,6 +2436,7 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
         | Badge::Starting
         | Badge::Idle
         | Badge::Queued
+        | Badge::Checking
         | Badge::Busy
         | Badge::Stopping => base,
     }
@@ -4875,6 +4882,7 @@ mod tests {
             Badge::Stopped,
             Badge::Crashed,
             Badge::Queued,
+            Badge::Checking,
         ] {
             let mut m = idle_service_model();
             m.cards[0].badge = badge;
@@ -6599,10 +6607,11 @@ mod tests {
         // STATE_COL_WIDTH, or a long-running row's badge silently clips. The width is
         // format-**derived** (the 3-digit-day elapsed ceiling), so drive `badge_state_text` (the
         // exact string `badge_cell` paints) with the real formatter at every unit band up to that
-        // ceiling and pin the worst case, not a hand-typed string. The three composite-bearing
-        // badges are Busy (run age) and the transitional Starting/Stopping (dwell time); the
-        // widest is `■ Stopping 365d 23h`, which is what drives the 19-cell reserve (`▷ Queued
-        // 365d 23h` is 17). This pins
+        // ceiling and pin the worst case, not a hand-typed string. The composite-bearing badges
+        // are Busy (run age) and the dwell-bearing Queued/Checking/Starting/Stopping — the five
+        // the layout's elapsed arm walks; the widest is `■ Stopping 365d 23h`, which is what
+        // drives the 19-cell reserve (`◎ Checking 365d 23h` **ties** it, so the new state costs
+        // the reserve nothing, while `▷ Queued 365d 23h` is 17). This pins
         // the *const*; that the rendered column is actually that wide is the narrow shed's job
         // (`the_visible_set_and_the_service_column_always_fit_the_terminal`) — before it, a
         // 60-col terminal laid `State` out at 13 and cut the badge to `▶ Busy 1m 3`.
@@ -6616,7 +6625,13 @@ mod tests {
             86_400,
             365 * 86_400 + 23 * 3600,
         ];
-        for badge in [Badge::Busy, Badge::Starting, Badge::Queued, Badge::Stopping] {
+        for badge in [
+            Badge::Busy,
+            Badge::Starting,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Stopping,
+        ] {
             for &e in &bounds {
                 let elapsed = format_elapsed(Duration::from_secs(e));
                 let text = badge_state_text(badge, Some(&elapsed));
@@ -6626,11 +6641,13 @@ mod tests {
                 );
             }
         }
-        // Every bare badge label (no elapsed) fits too — the widest is `Starting`/`Stopping`.
+        // Every bare badge label (no elapsed) fits too — the widest is
+        // `Starting`/`Stopping`/`Checking`, all 8.
         for badge in [
             Badge::Starting,
             Badge::Idle,
             Badge::Queued,
+            Badge::Checking,
             Badge::Busy,
             Badge::Stopping,
             Badge::Stopped,

@@ -648,7 +648,11 @@ Three consequences worth knowing:
 
 While a fire waits, its `afkd top` row reads `▷ Queued <elapsed>` — its own state, not
 `▶ Busy` — with a blank `Next Run`; the run clock starts when the lane is taken, so the
-wait is never billed as run time. `afkd status` prints it as `queued [queue NAME]`.
+wait is never billed as run time. `afkd status` prints it as `queued [queue NAME]`. A
+claim-bearing (forge) service waits before its poll, so winning the lane moves it to
+`◎ Checking <elapsed>` (`checking` in `afkd status`) while it asks its board for work,
+and from there to `▶ Busy` on a claim or back to `● Idle` on an empty board. Neither
+pre-fire state is billed as run time.
 
 ### `workflow`
 

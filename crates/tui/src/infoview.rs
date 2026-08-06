@@ -382,7 +382,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
             let at = format_hm(time_of_day_secs(model, entered));
             format!("{word} since {at} ({elapsed} ago)")
         }
-        Badge::Starting | Badge::Idle | Badge::Queued | Badge::Stopping => {
+        Badge::Starting | Badge::Idle | Badge::Queued | Badge::Checking | Badge::Stopping => {
             format!("{word} for {elapsed}")
         }
     }
@@ -1135,6 +1135,9 @@ mod tests {
             (Badge::Starting, "Starting for 1h 53m"),
             (Badge::Idle, "Idle for 1h 53m"),
             (Badge::Queued, "Queued for 1h 53m"),
+            // A check names no lane — it is past the door — so it reads as the bare phrase
+            // whether or not the card carries a `queue`.
+            (Badge::Checking, "Checking for 1h 53m"),
             (Badge::Busy, "Busy 1h 53m (running)"),
             (Badge::Stopped, "Stopped since 22:27 (1h 53m ago)"),
             (Badge::Crashed, "Crashed since 22:27 (1h 53m ago)"),
@@ -1229,6 +1232,58 @@ mod tests {
             "both surfaces fold the one anchor through the one formatter"
         );
         assert_eq!(badge_elapsed, "1h 13m", "…and it is the real dwell");
+    }
+
+    #[test]
+    fn a_checking_cards_badge_elapsed_and_state_row_read_one_dwell() {
+        // The same parity claim for the board check, over one fixture driven through the
+        // **real** fold — `Queued → Checking`, the sequence a contended poller's beat
+        // actually takes, so the check's dwell is measured from the hand-over and not from
+        // the wait that preceded it.
+        let mut m = five();
+        let t = m.started;
+        m.cards
+            .iter_mut()
+            .find(|c| c.name == "deploy_stage")
+            .unwrap()
+            .queue = "ops::heavy".to_string();
+        m.apply(
+            ServiceEvent::Queued {
+                service: "deploy_stage".into(),
+                queue: "ops::heavy".into(),
+            },
+            t,
+        );
+        let won = t + Duration::from_secs(4_412);
+        m.apply(
+            ServiceEvent::Checking {
+                service: "deploy_stage".into(),
+            },
+            won,
+        );
+        let now = won + Duration::from_secs(95); // 1m 35s into the check
+
+        let list = crate::layout::list_view(&m, now, stock());
+        let badge_elapsed = list
+            .rows
+            .iter()
+            .find(|r| r.name == "deploy_stage")
+            .and_then(|r| match &r.kind {
+                crate::layout::RowKind::Service { elapsed, .. } => elapsed.clone(),
+                _ => None,
+            })
+            .expect("a Checking row carries a badge elapsed");
+        open_info(&mut m);
+        let state = row_value(&info_view_stock(&m, now).unwrap(), "State");
+        assert_eq!(
+            state,
+            format!("Checking for {badge_elapsed}"),
+            "both surfaces fold the one anchor through the one formatter"
+        );
+        assert_eq!(
+            badge_elapsed, "1m 35s",
+            "…and it is the check's own dwell, not the wait's"
+        );
     }
 
     #[test]

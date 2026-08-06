@@ -607,6 +607,35 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 }
 
+/// Brackets one beat's **vendor window** — the identity resolve, the stale-claim reap,
+/// the poll+claim and the fire any claim starts: [`ReportHandle::check_started`] on open,
+/// [`ReportHandle::check_finished`] on drop.
+///
+/// A guard rather than a call at each exit because the beat has four of them below the
+/// lane — the identity did not resolve, the poll found nothing, a unit ran, or a panic was
+/// caught inside `run_unit` — and a fifth would otherwise go uncovered. The close lands
+/// *after* the run by construction, which is why its consumer's fold is a compare-and-set
+/// on "still checking" (see [`Reporter::check_finished`]).
+///
+/// [`Reporter::check_finished`]: afkd_engine::report::Reporter::check_finished
+struct CheckWindow<'a> {
+    report: &'a ReportHandle,
+}
+
+impl<'a> CheckWindow<'a> {
+    /// Announce the open and take the guard that will announce the close.
+    fn open(report: &'a ReportHandle) -> Self {
+        report.check_started();
+        Self { report }
+    }
+}
+
+impl Drop for CheckWindow<'_> {
+    fn drop(&mut self) {
+        self.report.check_finished();
+    }
+}
+
 impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
     fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
         // The claim identity, resolved lazily once (so the factory stays network-free
@@ -638,38 +667,32 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 //
                 // A beat that parks announces it as a state, not only as a line: the
                 // `QueuedRunner` beneath cannot, because its acquire on this thread is
-                // the re-entrant no-op. `waited` records whether this beat actually
-                // parked — `acquire_notifying` takes the notice by value, so the
-                // closure's `&mut` borrow ends when the call returns.
-                let mut waited = false;
+                // the re-entrant no-op.
                 let _lane = match &self.queue {
                     None => None,
                     Some(slot) => match slot.acquire_notifying(stop, || {
-                        waited = true;
                         self.diag.report().queue_waiting(slot.name());
                         self.diag
                             .narrate(&format!("afkd: waiting for queue {}", slot.name()));
                     }) {
-                        Some(guard) => {
-                            // The lane is ours and no fire has started, so close the wait
-                            // here rather than leaving it to a `fire_started` that a beat
-                            // claiming nothing never emits — and close it *before* the
-                            // poll, which can itself take tens of seconds against a
-                            // vendor. Silent by design: the re-reported next-fire
-                            // countdown is the operator's tell that the turn came.
-                            if waited {
-                                self.diag.report().queue_acquired();
-                            }
-                            Some(guard)
-                        }
+                        Some(guard) => Some(guard),
                         // The stop won the wait: end the beat having polled nothing and
                         // claimed nothing. The next `wait_or_fire` sees the flipped token
                         // and returns `Interrupted`, so the loop exits without a poll. No
-                        // close — the drain's own `stopping`/`stopped` edges settle the
-                        // card.
+                        // check window is opened — the drain's own `stopping`/`stopped`
+                        // edges settle the card, and a window opened here could not be
+                        // honestly closed.
                         None => return false,
                     },
                 };
+                // Everything from here on is remote — the identity resolve, the
+                // stale-claim reap, the poll and the claim — so the beat is *checking*
+                // from this instant. Opening it here is also what closes any lane wait
+                // above: the wait ends exactly where the check begins, so the row reads
+                // `Queued → Checking → Busy` rather than one blurred state. Declared
+                // *after* `_lane`, so it drops first: the close lands while the lane is
+                // still held and the lane frees last.
+                let _check = CheckWindow::open(self.diag.report());
                 if me.is_none() {
                     me = match self.units.resolve_me() {
                         Ok(identity) => Some(identity),
@@ -1738,8 +1761,9 @@ mod tests {
         assert_eq!(lock(&script.queue).len(), 1, "the unit was claimed");
         assert_eq!(inner.runs(), 0, "a fire reached the inner runner");
         // The wait was announced, and the stop-cut wait gets NO close: the drain's own
-        // `stopping`/`stopped` edges settle the card, and a `queue_acquired` here would
-        // claim a lane the beat never took.
+        // `stopping`/`stopped` edges settle the card. In particular the beat never opens
+        // its check window — it took no lane and will touch no vendor, so a `checking:svc`
+        // here would be a window nothing could honestly close.
         assert_eq!(
             h.recorder.snapshot(),
             vec!["queued:svc:heavy".to_string()],
@@ -1883,13 +1907,15 @@ mod tests {
             "the whole capture was {:?}",
             h.capture.stream_texts()
         );
-        // The reported half of the same wait: one `queued`, one close, in that order —
-        // the line and the state are two views of one park, not two parks.
+        // The reported half of the same wait: one `queued`, then the check window whose
+        // open is that wait's close — the line and the state are two views of one park,
+        // not two parks.
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
                 "queued:svc:ops::heavy".to_string(),
-                "queue_acquired:svc".to_string()
+                "checking:svc".to_string(),
+                "check_done:svc".to_string(),
             ],
             "the narrated wait was reported as something else"
         );
@@ -1914,8 +1940,18 @@ mod tests {
             hf.recorder
                 .snapshot()
                 .iter()
-                .all(|e| !e.starts_with("queued:") && !e.starts_with("queue_acquired:")),
+                .all(|e| !e.starts_with("queued:")),
             "an uncontended beat reported a lane edge: {:?}",
+            hf.recorder.snapshot()
+        );
+        // …but it does report its check: the lane reporting is purely additive, so a free
+        // lane announces nothing while the vendor window is bracketed exactly as it is
+        // behind a contended one. That is what keeps an unqueued poller's row moving
+        // `Idle → Checking → Busy` with no `Queued` anywhere.
+        assert_eq!(
+            lane_edges(hf.recorder.snapshot()),
+            vec!["checking:svc".to_string(), "check_done:svc".to_string()],
+            "an uncontended beat did not bracket its vendor window: {:?}",
             hf.recorder.snapshot()
         );
     }
@@ -1926,7 +1962,8 @@ mod tests {
         // instant the beat blocks — before it has asked the vendor whether it has any work
         // at all. And an EMPTY board is the leg that has to close itself: the poll that
         // follows the acquire claims nothing, so no `fire_started` ever arrives and only
-        // the beat's own `queue_acquired` can take the card out of `Queued`.
+        // the beat's own check window can take the card out of `Queued` and then out of
+        // `Checking`.
         let slot = QueueSlot::new("heavy");
         let polls = poll_log();
         let script = Script::tagged("waiter", &polls);
@@ -1948,7 +1985,8 @@ mod tests {
             wait_until("the beat parks on the held lane before polling", || {
                 slot.waiting() == 1
             });
-            // Mid-wait: the state is already out, and the vendor is untouched.
+            // Mid-wait: the state is already out, and the vendor is untouched. Exactly the
+            // wait — no `checking:svc` yet, so the check does not leak into the park.
             assert_eq!(
                 h.recorder.snapshot(),
                 vec!["queued:svc:heavy".to_string()],
@@ -1972,15 +2010,18 @@ mod tests {
             "an empty board finished a unit: {:?}",
             script.finished()
         );
-        // Exactly the wait and its close — no `fire_started`, so nothing but
-        // `queue_acquired` could have taken this card out of `Queued`.
+        // Exactly the wait and the check window that follows it — no `fire_started`, so
+        // nothing but this pair could have taken the card out of `Queued` and then out of
+        // `Checking`. A missing `check_done:svc` here is a row stranded on `◎ Checking`
+        // until the next claim, which is the whole reason the close event exists.
         assert_eq!(
             h.recorder.snapshot(),
             vec![
                 "queued:svc:heavy".to_string(),
-                "queue_acquired:svc".to_string()
+                "checking:svc".to_string(),
+                "check_done:svc".to_string(),
             ],
-            "a beat that waited and claimed nothing is stranded in Queued"
+            "a beat that waited and claimed nothing is stranded in Queued or Checking"
         );
     }
 
@@ -1988,8 +2029,11 @@ mod tests {
     fn a_waiting_beat_closes_its_wait_before_the_fire_starts() {
         // The claiming leg, over the real wired stack (`QueuedRunner { ReportingRunner }`)
         // and the harness's own recorder, so the beat's edges and the fire's land in one
-        // vector. Ordering is the whole point: the close precedes `fire_started`, so the
-        // run clock anchors at the fire and not at the wait.
+        // vector. Ordering is the whole point, twice over: the check that closes the wait
+        // precedes `fire_started` (so the run clock anchors at the fire and not at the
+        // wait), and the check's own close lands *after* `fire_ok` — the guard spans the
+        // run — which is exactly the ordering the host's compare-and-set has to absorb
+        // without re-emitting `armed`.
         let slot = QueueSlot::new("heavy");
         let script = Script::shared();
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
@@ -2023,9 +2067,10 @@ mod tests {
             lane_edges(h.recorder.snapshot()),
             vec![
                 "queued:svc:heavy".to_string(),
-                "queue_acquired:svc".to_string(),
+                "checking:svc".to_string(),
                 "fire_started:svc".to_string(),
                 "fire_ok:svc".to_string(),
+                "check_done:svc".to_string(),
             ],
             "the wait's close did not land before the fire began"
         );

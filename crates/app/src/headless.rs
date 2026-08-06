@@ -1212,12 +1212,21 @@ impl Reporter for HeadlessReporter {
         self.daemon.service(service, "queued", Some(queue));
     }
 
-    fn queue_acquired(&self, service: &str) {
+    fn check_started(&self, service: &str) {
         if let Some(status) = self.status() {
-            status.queue_acquired(service);
+            status.checking(service);
         }
-        // No transcript line, deliberately: the `queued` line above already names the
-        // lane and the wait, and a matching line every time a lane frees is noise.
+        // No transcript line, deliberately — and unlike `queued`, which earns one because
+        // only a genuinely contended lane ever emits it. A check fires on **every** beat of
+        // **every** poller, forever, so a line here would bury the transcript. The state's
+        // surfaces are the badge, `status.json` and the wire.
+    }
+
+    fn check_finished(&self, service: &str) {
+        if let Some(status) = self.status() {
+            status.check_done(service);
+        }
+        // No transcript line, for the same reason as the open above.
     }
 
     fn fire_started(&self, service: &str) {

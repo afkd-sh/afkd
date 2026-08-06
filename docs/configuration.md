@@ -1402,9 +1402,11 @@ is one fact, and which side of the poll it falls on is not something you have to
 about. A claim-bearing service's wait additionally writes one line into its stream —
 `afkd: waiting for queue heavy` — visible in the scrollback, under `run -i`, and in
 every attached `afkd top`. Because that wait happens before the poll, the service may
-take the lane and then find nothing to claim: it returns to a plain idle row either way,
-silently, and the `Next Run` countdown reappearing is the tell that its turn came and
-went.
+take the lane and then find nothing to claim: winning the lane moves the row to
+`◎ Checking <elapsed>` (`checking` in `afkd status`) for as long as the poll and the
+claim take — tens of seconds against a busy board — and from there to `▶ Busy` if it
+claimed something, or back to a plain `● Idle` with a fresh `Next Run` countdown if it
+did not.
 
 Which lane a service is on is on the page too: `afkd top`'s info view (`i`) names it on a
 `Queue` row in the **Overview** block, right under `Group`. The value is the *resolved*

@@ -968,7 +968,8 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::ServicePaused { .. }
         | Event::ServiceStopping { .. }
         | Event::ServiceQueued { .. }
-        | Event::ServiceQueueAcquired { .. }
+        | Event::ServiceChecking { .. }
+        | Event::ServiceCheckDone { .. }
         | Event::FireStarted { .. }
         | Event::FireOk { .. }
         | Event::FireFailed { .. }
@@ -1430,8 +1431,9 @@ fn command_service(command: &proto::Command) -> Option<&str> {
 /// something else on screen already says the key landed.
 ///
 /// `s`/`x` acknowledge themselves: their optimistic edge flips the row's badge in the frame
-/// that handled the keypress. `t` mints no edge on purpose (a fire on a poller may claim
-/// nothing and start no run at all, so there is no honest badge to fold), and neither does
+/// that handled the keypress. `t` mints no edge on purpose (the client cannot know whether
+/// the beat will claim anything, so there is no honest badge for it to fold — the daemon's
+/// own `checking` lands within a beat and moves the row then), and neither does
 /// `r` on a `Stopped`/`Crashed` card — so those two say it in the footer instead:
 ///
 /// - `FireSelected` — always, it never folds an edge.
@@ -1880,6 +1882,7 @@ fn badge_from_state(state: &str) -> Badge {
         "armed" => Badge::Idle,
         "busy" => Badge::Busy,
         "queued" => Badge::Queued,
+        "checking" => Badge::Checking,
         "stopping" => Badge::Stopping,
         "stopped" => Badge::Stopped,
         "crashed" => Badge::Crashed,
@@ -1897,7 +1900,8 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServicePaused { service, paused } => ServiceEvent::Paused { service, paused },
         Event::ServiceStopping { service } => ServiceEvent::Draining { service },
         Event::ServiceQueued { service, queue } => ServiceEvent::Queued { service, queue },
-        Event::ServiceQueueAcquired { service } => ServiceEvent::QueueAcquired { service },
+        Event::ServiceChecking { service } => ServiceEvent::Checking { service },
+        Event::ServiceCheckDone { service } => ServiceEvent::CheckDone { service },
         Event::FireStarted { service } => ServiceEvent::FireStarted { service },
         Event::StepEntered {
             service,
@@ -2228,10 +2232,18 @@ mod tests {
             })
         );
         assert_eq!(
-            event_to_service_event(Event::ServiceQueueAcquired {
+            event_to_service_event(Event::ServiceChecking {
                 service: "a".into()
             }),
-            Some(ServiceEvent::QueueAcquired {
+            Some(ServiceEvent::Checking {
+                service: "a".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceCheckDone {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::CheckDone {
                 service: "a".into()
             })
         );
@@ -2642,7 +2654,8 @@ mod tests {
             ServiceEvent::Armed { .. }
             | ServiceEvent::Paused { .. }
             | ServiceEvent::Queued { .. }
-            | ServiceEvent::QueueAcquired { .. }
+            | ServiceEvent::Checking { .. }
+            | ServiceEvent::CheckDone { .. }
             | ServiceEvent::FireStarted { .. }
             | ServiceEvent::StepEntered { .. }
             | ServiceEvent::FireOk { .. }
@@ -4138,6 +4151,55 @@ mod tests {
     }
 
     #[test]
+    fn seed_from_snapshot_seeds_a_mid_check_attach_with_its_true_dwell() {
+        // The mid-wait pin's twin, for the window after the lane: attaching while a poller
+        // is looking at its board comes up `Checking` with the **true** dwell (from the
+        // wire's `state_ms`, not the attach instant), so a reconnect during a slow
+        // `discuss_with` poll does not reset the number the operator is watching. It seeds
+        // **no** fire clock either: `busy_ms` is 0 through a check, so the info view's
+        // `Total run time` cannot pick the check up on a reconnect. The lane the beat waited
+        // on still rides the snapshot — the card keeps it — but the badge is past it.
+        let services = vec![ServiceState {
+            name: "reindexer".into(),
+            state: "checking".into(),
+            queue: "ops::heavy".into(),
+            state_ms: Some(120_000),
+            busy_ms: 0,
+            ..uptime_seed_service()
+        }];
+        let before = Instant::now();
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/s".into()),
+            None,
+            0,
+            None,
+        );
+        let after = Instant::now();
+
+        let card = &model.cards[0];
+        assert_eq!(card.badge, Badge::Checking);
+        assert_eq!(
+            card.in_flight_since, None,
+            "a check seeds no fire clock, so the run time cannot pick it up"
+        );
+        let entered = card
+            .state_entered_at
+            .expect("a seeded card carries the anchor");
+        let ceiling = after
+            .checked_sub(Duration::from_millis(120_000))
+            .expect("a monotonic clock at least 2m past boot");
+        let floor = before
+            .checked_sub(Duration::from_millis(125_000))
+            .expect("a monotonic clock at least 2m past boot");
+        assert!(
+            entered >= floor && entered <= ceiling,
+            "the dwell anchors ~2m back, not at the attach instant"
+        );
+    }
+
+    #[test]
     fn seed_from_snapshot_names_a_remote_endpoint_but_hides_the_local_socket() {
         // The endpoint labels the header only when it is worth naming: a `Tcp` attach carries
         // the `ip:port` onto `model.target` (so the header names which daemon it watches),
@@ -5318,10 +5380,14 @@ mod tests {
 
     #[test]
     fn firing_a_row_acks_in_the_footer_on_the_keystroke() {
-        // `[t]` folds no optimistic edge on purpose — a poller fire may claim nothing and
-        // start no run, so there is no honest badge to invent — which is why the board used to
-        // repaint byte-identically. The acknowledgement is the footer line, raised in the
-        // *same* dispatch that wrote the `Fire`, with the row itself untouched.
+        // `[t]` folds no **optimistic** edge on purpose — the client cannot know
+        // whether the beat it just woke will claim anything, so there is no honest badge for
+        // it to invent locally. The acknowledgement is therefore the footer line, raised in
+        // the *same* dispatch that wrote the `Fire`, with the row itself untouched. That is
+        // no longer the whole story on screen: the daemon answers with its own `Checking`
+        // within a beat and the row moves then, on a state the daemon actually observed. The
+        // flash stays regardless — it is instant, and a `Fire` the gate refuses still needs a
+        // word.
         let mut model = selected_row(Badge::Idle);
         model.stamp_next_fire("lunchbox::デプロイ", Some(Instant::now()));
         let before = model.cards[0].clone();

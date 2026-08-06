@@ -37,8 +37,9 @@ struct LastFire {
 /// One service's folded runtime state.
 #[derive(Debug, Clone, Default)]
 struct ServiceState {
-    /// The lifecycle state: `starting` / `idle` / `busy` / `stopping` / `stopped` /
-    /// `crashed`. Folded from the arm/fire/pause/crash events.
+    /// The lifecycle state: `starting` / `idle` / `queued` / `checking` / `busy` /
+    /// `stopping` / `stopped` / `crashed`. Folded from the arm/lane/check/fire/pause/crash
+    /// events.
     state: String,
     /// Completed (successful) fires.
     fires: u64,
@@ -228,7 +229,7 @@ impl StatusHandle {
     /// breadcrumb. Neither `busy_ms` nor `fire_started_ms` is touched — the fire has not
     /// begun, so the `run` figure must not grow while it waits; the `fire_started` that
     /// follows on acquire clears both this state and this breadcrumb — or, for a
-    /// claim-bearing beat that may claim nothing, [`queue_acquired`](Self::queue_acquired).
+    /// claim-bearing beat that may claim nothing, [`checking`](Self::checking).
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
@@ -237,16 +238,28 @@ impl StatusHandle {
         });
     }
 
-    /// The lane was won and no fire started: back to idle, lane breadcrumb cleared.
-    /// Guarded on the entry still reading `queued` so a `stopping`/`busy` that landed in
-    /// the same instant is never stomped back to idle. `busy_ms`/`fire_started_ms` are
-    /// untouched — the wait was never billed.
-    pub(crate) fn queue_acquired(&self, service: &str) {
+    /// A poller's beat is asking its vendor for work: its own state, and the lane
+    /// breadcrumb goes — the wait is over, so a `[queue heavy]` must not trail a `checking`
+    /// line. The check folds no breadcrumb of its own. `busy_ms`/`fire_started_ms` are
+    /// untouched, exactly as for [`queued`](Self::queued): the check may claim nothing, and
+    /// the `fire_started` that follows a claim is what starts the run clock.
+    pub(crate) fn checking(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            if s.state == "queued" {
+            s.state = "checking".to_string();
+            s.breadcrumb = None;
+        });
+    }
+
+    /// The check is over and no fire is left running: back to idle. Guarded on the entry
+    /// still reading `checking`, because this close lands *after* whatever the check
+    /// started — a `busy`/`armed` fire or a `stopping` drain must never be stomped back to
+    /// idle by it. `busy_ms`/`fire_started_ms` are untouched — the check was never billed.
+    pub(crate) fn check_done(&self, service: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            if s.state == "checking" {
                 s.state = "idle".to_string();
-                s.breadcrumb = None;
             }
         });
     }
@@ -709,13 +722,14 @@ mod tests {
     }
 
     #[test]
-    fn winning_a_lane_clears_the_wait_but_never_stomps_a_later_state() {
+    fn a_checking_beat_clears_the_wait_but_never_stomps_a_later_state() {
         // The other close: a claim-bearing beat takes the lane *before* it polls, so it
         // may hold the lane and claim nothing — no `fire_started` ever arrives, and
-        // without this fold `afkd status` would print `queued [queue …]` forever. It
-        // clears the state and the lane breadcrumb, bills nothing, and is guarded on the
-        // entry still reading `queued` so a `stopping`/`busy` that landed in the same
-        // instant survives it.
+        // without this pair `afkd status` would print `queued [queue …]` forever. Winning
+        // the lane is the check's open: it moves the line to `checking`, drops the lane
+        // breadcrumb (the wait is over), and bills nothing; the close then returns it to
+        // `idle`, guarded on the entry still reading `checking` so neither a finished fire
+        // nor a `stopping` drain is stomped by it.
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("status.json");
         let handle = StatusHandle::new(
@@ -725,20 +739,20 @@ mod tests {
         );
         handle.armed("reindexer");
         handle.queued("reindexer", "ops::heavy");
-        handle.queue_acquired("reindexer");
+        handle.checking("reindexer");
 
-        let settled = read_service(&path, "reindexer").expect("reindexer present");
-        assert_eq!(settled["state"], "idle", "the wait never closed");
+        let looking = read_service(&path, "reindexer").expect("reindexer present");
+        assert_eq!(looking["state"], "checking", "the wait never handed over");
         assert!(
-            settled["breadcrumb"].is_null(),
-            "the lane breadcrumb outlived the wait: {settled:?}"
+            looking["breadcrumb"].is_null(),
+            "the lane breadcrumb outlived the wait: {looking:?}"
         );
-        assert_eq!(settled["busy_ms"], 0, "a wait bills no run time");
+        assert_eq!(looking["busy_ms"], 0, "a check bills no run time");
         assert!(
-            settled["fire_started_ms"].is_null(),
-            "the close started a fire clock: {settled:?}"
+            looking["fire_started_ms"].is_null(),
+            "the check started a fire clock: {looking:?}"
         );
-        // …and the renderer is back to a plain idle line, with no lane trailer.
+        // The rendered line names the state and trails no lane.
         let snapshot = std::fs::read_to_string(&path).unwrap();
         let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000);
         let line = report
@@ -746,13 +760,38 @@ mod tests {
             .iter()
             .find(|l| l.contains("reindexer"))
             .expect("the service line");
-        assert!(line.contains("idle"), "{line:?}");
+        assert!(line.contains("checking"), "{line:?}");
         assert!(!line.contains("[queue ops::heavy]"), "{line:?}");
+        assert!(
+            !line.contains("run "),
+            "the check was billed as run time: {line:?}"
+        );
 
-        // The stop-cut race: a drain's `stopping` between the acquire and this close.
-        handle.queued("reindexer", "ops::heavy");
+        handle.check_done("reindexer");
+        let settled = read_service(&path, "reindexer").expect("present");
+        assert_eq!(settled["state"], "idle", "the empty poll never closed");
+        assert_eq!(settled["busy_ms"], 0, "a check bills no run time");
+        assert!(
+            settled["fire_started_ms"].is_null(),
+            "the close started a fire clock: {settled:?}"
+        );
+
+        // The claiming beat: the close lands after the fire the check started already
+        // finished, and must leave that settled entry — its billed `busy_ms` included —
+        // exactly as it found it.
+        handle.checking("reindexer");
+        handle.fire_started("reindexer");
+        handle.fire_ok("reindexer", 1_200);
+        handle.check_done("reindexer");
+        let ran = read_service(&path, "reindexer").expect("present");
+        assert_eq!(ran["state"], "idle");
+        assert_eq!(ran["busy_ms"], 1_200, "only the body is billed");
+        assert!(ran["last_fire"].is_object(), "the fire's record survives");
+
+        // The stop-cut race: a drain's `stopping` between the open and this close.
+        handle.checking("reindexer");
         handle.stopping("reindexer");
-        handle.queue_acquired("reindexer");
+        handle.check_done("reindexer");
         let stopping = read_service(&path, "reindexer").expect("present");
         assert_eq!(
             stopping["state"], "stopping",

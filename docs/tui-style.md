@@ -127,13 +127,17 @@ earned — red = broken, one accent, a grayscale ladder); a signal is not dyed t
 ways. Every coherence claim must hold under `NO_COLOR` too (bold / dim / glyph
 carry it).
 
-The **state vocabulary** is seven words, each with one glyph and one accent —
+The **state vocabulary** is eight words, each with one glyph and one accent —
 `◌ Starting` and `■ Stopping` yellow (transitional), `● Idle` gray, `▷ Queued`
-dim cyan, `▶ Busy` bold cyan (the one accent), `□ Stopped` dark gray, `✕ Crashed`
-red+bold. Shape carries meaning inside it: circles arm, squares tear down, and
-hollow-vs-filled is that axis one step further — `▷` is `▶`'s hollow twin, so a
+and `◎ Checking` dim cyan, `▶ Busy` bold cyan (the one accent), `□ Stopped` dark
+gray, `✕ Crashed`
+red+bold. Shape carries meaning inside it: circles arm, squares tear down — a
+poller's beat looking at its board is still arming, so `Checking` takes the
+hollow-target circle — and hollow-vs-filled is that axis one step further: `▷` is
+`▶`'s hollow twin, so a
 fire waiting at its `queue` lane's door reads as work that exists but is not
-running, and `Busy` stays the only thing that shouts.
+running. The two pre-fire states share `Busy`'s hue at DIM rather than earning a
+new one, so `Busy` stays the only thing that shouts.
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.

@@ -903,6 +903,26 @@ impl BroadcastReporter {
     /// `try_send`. The line is built **before** the lock; only the non-blocking
     /// state-insert + `try_send` fan-out happen while it is held.
     fn emit(&self, service: &str, state: Option<&str>, event: Event) {
+        self.emit_guarded(service, None, state, event);
+    }
+
+    /// [`emit`](Self::emit) under a **compare-and-set** precondition: with `only_if` set,
+    /// the fold *and* the broadcast happen only while the stored coarse state still reads
+    /// it — otherwise nothing at all happens, not the fold and not the frame.
+    ///
+    /// For a signal that closes a window the service may already have left: a poller's
+    /// `check_finished` arrives after the fire its check started has finished (`armed`) or
+    /// after a drain cut it (`stopping`), and in neither case may it emit a duplicate frame
+    /// or drag the service back. The compare is read under the **one** lock `emit` already
+    /// takes, so no window exists between it and the set. A service with no registry entry
+    /// fails the compare — there is nothing to close.
+    fn emit_guarded(
+        &self,
+        service: &str,
+        only_if: Option<&str>,
+        state: Option<&str>,
+        event: Event,
+    ) {
         // Extract the cumulative-usage delta before `event` moves into the frame, so it can
         // be folded under the *same* lock that broadcasts (below). `emit`'s lock also guards
         // the attach handler's snapshot build, so a concurrent attach is serialized against
@@ -934,6 +954,17 @@ impl BroadcastReporter {
         let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
         let line: Arc<str> = format!("{}\n", proto::to_line(&Frame::Event(event))).into();
         let mut inner = lock(&self.shared);
+        if let Some(only_if) = only_if {
+            // The compare, first thing under the lock the set below runs in: a service that
+            // has moved on (or was never registered) closes nothing.
+            if !inner
+                .services
+                .iter()
+                .any(|s| s.name == service && s.state == only_if)
+            {
+                return;
+            }
+        }
         if let Some((turns, tokens, cost)) = usage {
             // Accumulate onto the seed entry (the preceding `busy` state event created it via
             // the append path below), leaving the coarse `state` untouched — usage folds
@@ -1005,10 +1036,11 @@ impl BroadcastReporter {
             }
             // Track the in-flight fire's start so the snapshot can stamp its elapsed. A
             // fire begins at `busy` and settles at `armed`/`stopped`/`crashed`; `stopping`
-            // (a drain) leaves the marker, since the fire may still be running. `queued`
-            // touches it deliberately in **neither** direction: the fire has not begun, so
-            // there is nothing to stamp, and the `busy` that follows on acquire is what
-            // starts the clock — which is what keeps the wait out of `busy_ms`.
+            // (a drain) leaves the marker, since the fire may still be running. The two
+            // pre-fire states, `queued` and `checking`, touch it deliberately in **neither**
+            // direction: the fire has not begun, so there is nothing to stamp, and the
+            // `busy` that follows a claim is what starts the clock — which is what keeps
+            // the lane wait and the board check out of `busy_ms`.
             match state {
                 "busy" => {
                     inner
@@ -1022,13 +1054,14 @@ impl BroadcastReporter {
                 _ => {}
             }
             // Manage the next-fire deadline in lock-step (ADR-0070 §5 "exactly one timing
-            // cell live"): a fire in flight (`busy`) or waiting at a lane's door
-            // (`queued`) has no next fire, and a stopped or crashed service is not armed —
-            // clear all four. `armed` leaves it alone: the drive loop re-reports the fresh
-            // deadline via `service_next_fire` on its next beat, and `stopping` (a drain,
-            // the daemon exiting) is a harmless transient.
+            // cell live"): a fire in flight (`busy`), a beat waiting at a lane's door
+            // (`queued`) and one looking at its board (`checking`) all have no next fire,
+            // and a stopped or crashed service is not armed — clear all five. `armed`
+            // leaves it alone: the drive loop re-reports the fresh deadline via
+            // `service_next_fire` on its next beat, and `stopping` (a drain, the daemon
+            // exiting) is a harmless transient.
             match state {
-                "busy" | "queued" | "stopped" | "crashed" => {
+                "busy" | "queued" | "checking" | "stopped" | "crashed" => {
                     inner.next_fire_at.remove(service);
                 }
                 _ => {}
@@ -1145,18 +1178,39 @@ impl Reporter for BroadcastReporter {
         );
     }
 
-    fn queue_acquired(&self, service: &str) {
-        self.inner.queue_acquired(service);
-        // Back to the coarse `armed` the wait interrupted — deliberately **not** through
-        // `service_armed`, whose re-arm hook clears the durable `stale` sigil: winning a
-        // lane says nothing about which recipe the instance runs, so erasing that warning
-        // here would be silent. The `"armed"` fold in `emit` is right on its own terms: it
-        // clears `fire_started_at` (no fire began) and leaves `next_fire_at` for the drive
-        // loop's next beat to re-report.
+    fn check_started(&self, service: &str) {
+        self.inner.check_started(service);
+        // A check is not a fire either: its own coarse state, folded exactly as `queued` is
+        // — `fire_started_at` untouched in both directions, so the tens of seconds a board
+        // read costs never enter `busy_ms`, the info view's `Total run time` or `afkd
+        // status`'s `run`. The badge's elapsed rides the `state_ms` `emit` stamps on the
+        // change, and the fold clears the countdown the drive loop already blanked.
         self.emit(
             service,
+            Some("checking"),
+            Event::ServiceChecking {
+                service: service.to_string(),
+            },
+        );
+    }
+
+    fn check_finished(&self, service: &str) {
+        self.inner.check_finished(service);
+        // Back to the coarse `armed` the check interrupted — but only if the check is still
+        // what the service is doing. The guard that raises this spans the beat, so it lands
+        // *after* whatever the check started: a beat that claimed a unit is already `armed`
+        // from its `fire_ok` (so the close must be silent, not a duplicate frame), and one a
+        // stop cut is `stopping`/`stopped` from the drain (so the close must not resurrect
+        // it). Deliberately **not** through `service_armed`, whose re-arm hook clears the
+        // durable `stale` sigil: looking at a board says nothing about which recipe the
+        // instance runs, so erasing that warning here would be silent. The `"armed"` fold in
+        // `emit` is right on its own terms: it clears `fire_started_at` (no fire began) and
+        // leaves `next_fire_at` for the drive loop's next beat to re-report.
+        self.emit_guarded(
+            service,
+            Some("checking"),
             Some("armed"),
-            Event::ServiceQueueAcquired {
+            Event::ServiceCheckDone {
                 service: service.to_string(),
             },
         );
@@ -3886,14 +3940,16 @@ mod tests {
     }
 
     #[test]
-    fn winning_a_lane_folds_back_to_armed_without_clearing_the_stale_sigil() {
-        // The close's wire half — the edge a claim-bearing beat sends when it takes the
-        // lane and has not fired, because the poll that follows may claim nothing. It
-        // folds to the coarse `armed` (no fire began, so the countdown is the drive
-        // loop's to re-report) but must NOT go through `service_armed`: that hook clears
-        // the durable `stale` sigil, and winning a lane says nothing about which recipe
-        // the instance runs. A regression here silently erases "this instance runs an old
-        // recipe", so it is asserted directly rather than read off the fold.
+    fn a_check_takes_the_wait_over_and_closes_without_clearing_the_stale_sigil() {
+        // The check window's wire half — the pair a claim-bearing beat brackets its vendor
+        // call with, because the poll that follows the lane may claim nothing. Its open is
+        // the lane wait's close (`queued → checking`, never a blink through `armed`), it
+        // bills no run time, and its own close folds to the coarse `armed` (no fire began,
+        // so the countdown is the drive loop's to re-report) — but must NOT go through
+        // `service_armed`: that hook clears the durable `stale` sigil, and looking at a
+        // board says nothing about which recipe the instance runs. A regression there
+        // silently erases "this instance runs an old recipe", so it is asserted directly
+        // rather than read off the fold.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         // Stale, exactly as a `Meta::Staled` reload verdict leaves the entry.
@@ -3915,20 +3971,41 @@ mod tests {
                 queue: "ops::heavy".into(),
             })
         );
-        observer.queue_acquired("web");
+        observer.check_started("web");
         assert_eq!(
             client.read::<Frame>(),
-            Frame::Event(Event::ServiceQueueAcquired {
+            Frame::Event(Event::ServiceChecking {
+                service: "web".into()
+            }),
+            "the check broadcasts its own additive event"
+        );
+
+        let looking = snapshot_service(&path, "web");
+        assert_eq!(looking.state, "checking", "the wait never handed over");
+        assert_eq!(looking.next_ms, None, "a beat mid-check has no next fire");
+        assert_eq!(
+            looking.busy_ms, 0,
+            "a beat that has claimed nothing must bill no run time"
+        );
+        assert!(
+            looking.state_ms.is_some(),
+            "the dwell is stamped, so a mid-check attach reads the true age"
+        );
+
+        observer.check_finished("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceCheckDone {
                 service: "web".into()
             }),
             "the close broadcasts its own additive event"
         );
 
         let settled = snapshot_service(&path, "web");
-        assert_eq!(settled.state, "armed", "the wait was not closed");
+        assert_eq!(settled.state, "armed", "the check was not closed");
         assert_eq!(
             settled.busy_ms, 0,
-            "a lane won and nothing fired must bill no run time"
+            "a board looked at and nothing fired must bill no run time"
         );
         assert!(
             lock(&host.shared)
@@ -3937,8 +4014,125 @@ mod tests {
                 .find(|s| s.name == "web")
                 .expect("the web entry")
                 .stale,
-            "winning a lane cleared the stale sigil — the close was wired through \
+            "the check cleared the stale sigil — the close was wired through \
              `service_armed`"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_checks_close_never_re_emits_armed_nor_resurrects_a_stopped_service() {
+        // The compare-and-set, driven over the three orderings the `CheckWindow` guard
+        // actually produces. The guard drops *after* whatever the check started, so the
+        // close routinely lands on a service that has already moved on:
+        //
+        //   * it claimed a unit and finished it   ⇒ already `armed`   ⇒ silent
+        //   * a stop cut it mid-check             ⇒ now `stopping`    ⇒ silent
+        //   * it found nothing                    ⇒ still `checking`  ⇒ the close owns it
+        //
+        // Unguarded, the first would emit a duplicate `armed` frame (resetting the dwell an
+        // operator is reading) and the second would drag a draining service back to
+        // `armed`. Absence of a frame is asserted the only way a stream allows: send a
+        // distinguishable event next and require *that* to be what arrives.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        // Leg 1 — the claiming beat.
+        observer.check_started("web");
+        assert_eq!(
+            snapshot_service(&path, "web").busy_ms,
+            0,
+            "the check stamped a fire clock — its seconds would ride `Busy`'s elapsed"
+        );
+        observer.fire_started("web");
+        observer.fire_ok("web", Duration::from_millis(1_200));
+        observer.check_finished("web");
+        // …and the sentinel that proves nothing sat between them.
+        observer.service_stopping("web");
+        let frames: Vec<Frame> = (0..4).map(|_| client.read::<Frame>()).collect();
+        assert_eq!(
+            frames,
+            vec![
+                Frame::Event(Event::ServiceChecking {
+                    service: "web".into()
+                }),
+                Frame::Event(Event::FireStarted {
+                    service: "web".into()
+                }),
+                Frame::Event(Event::FireOk {
+                    service: "web".into(),
+                    elapsed_ms: 1_200,
+                }),
+                Frame::Event(Event::ServiceStopping {
+                    service: "web".into()
+                }),
+            ],
+            "a beat that ran a unit emitted a duplicate `armed` frame from its close"
+        );
+
+        // Leg 2 — the stop-cut beat. The entry is `stopping` from the sentinel above, which
+        // is exactly the drain state the close must not lift.
+        observer.check_started("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceChecking {
+                service: "web".into()
+            })
+        );
+        observer.service_stopping("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceStopping {
+                service: "web".into()
+            })
+        );
+        observer.check_finished("web");
+        observer.step_entered("web", "in_worktree");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::StepEntered {
+                service: "web".into(),
+                breadcrumb: "in_worktree".into(),
+            }),
+            "the close resurrected a draining service to `armed`"
+        );
+        assert_eq!(
+            snapshot_service(&path, "web").state,
+            "stopping",
+            "a late close dragged the drain back to armed"
+        );
+
+        // Leg 3 — the empty poll, the case the close exists for: the compare holds, so it
+        // is the fold that frees the row.
+        observer.service_armed("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceArmed {
+                service: "web".into()
+            })
+        );
+        observer.check_started("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceChecking {
+                service: "web".into()
+            })
+        );
+        observer.check_finished("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceCheckDone {
+                service: "web".into()
+            }),
+            "an empty poll's close was swallowed — the row is stranded on `Checking`"
+        );
+        let settled = snapshot_service(&path, "web");
+        assert_eq!(settled.state, "armed");
+        assert_eq!(
+            settled.busy_ms, 0,
+            "the closed check left a fire clock running"
         );
         drop(host);
     }

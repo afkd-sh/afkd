@@ -168,24 +168,43 @@ pub trait Reporter: Send + Sync {
     /// [`fire_started`](Reporter::fire_started) is the matching close on the runner path
     /// (the lane is taken and the fire begins in the same breath); a claim-bearing beat
     /// takes the lane *before* it polls, so it may hold it and claim nothing, and closes
-    /// its own wait with [`queue_acquired`](Reporter::queue_acquired) instead. A wait the
-    /// stop cuts short is closed by neither — the drain's own
-    /// [`service_stopping`](Reporter::service_stopping) lands microseconds later.
-    /// Fires only — a service's `init`/`cleanup` never take the lane at all. Defaulted to
-    /// a no-op so every existing `Reporter` (and test-double) keeps compiling untouched —
-    /// only the observing front-end reporters override it.
+    /// its own wait with [`check_started`](Reporter::check_started) — the window it opens
+    /// the instant the lane is won. A wait the stop cuts short is closed by neither — the
+    /// drain's own [`service_stopping`](Reporter::service_stopping) lands microseconds
+    /// later. Fires only — a service's `init`/`cleanup` never take the lane at all.
+    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
+    /// untouched — only the observing front-end reporters override it.
     fn queue_waiting(&self, service: &str, queue: &str) {
         let _ = (service, queue);
     }
 
-    /// The lane wait announced by [`queue_waiting`](Reporter::queue_waiting) is over: the
-    /// caller holds the lane and has started no fire. Emitted only by a beat that actually
-    /// waited — the runner path closes its own wait with
-    /// [`fire_started`](Reporter::fire_started). Carries no lane name: the wait's own
-    /// event already named it, and every consumer's fold is "undo what `queue_waiting`
-    /// did". Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
-    /// compiling untouched — only the observing front-end reporters override it.
-    fn queue_acquired(&self, service: &str) {
+    /// A poller's beat is about to touch its vendor: it holds its lane (or needed none),
+    /// and the identity resolve, the stale-claim reap and the poll+claim that follow are
+    /// all network. Tens of seconds for a board that reads a comment per card, and the
+    /// beat may claim nothing at all — so this is a *check*, not a fire. Also the close of
+    /// any [`queue_waiting`](Reporter::queue_waiting) that preceded it: the wait ends
+    /// exactly where the check begins.
+    ///
+    /// Paired with [`check_finished`](Reporter::check_finished), which follows **every**
+    /// `check_started`. Defaulted to a no-op so every existing `Reporter` (and test-double)
+    /// keeps compiling untouched — only the observing front-end reporters override it.
+    fn check_started(&self, service: &str) {
+        let _ = service;
+    }
+
+    /// The window [`check_started`](Reporter::check_started) opened is closed: the beat is
+    /// done touching its vendor, whatever the outcome (an unresolved identity, an empty
+    /// poll, a claimed unit run to completion, a caught panic).
+    ///
+    /// **Contract**: it follows every `check_started`, and it may arrive *after* the fire
+    /// that check started has already finished — the guard that raises it spans the run.
+    /// So every consumer's fold must be a **compare-and-set** on "still checking": a beat
+    /// that ran a unit is already back to its armed state when this lands, and a beat a
+    /// stop cut is draining. Carries no outcome: what the check found is already told by
+    /// the [`fire_started`](Reporter::fire_started) that did or did not follow it.
+    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
+    /// untouched — only the observing front-end reporters override it.
+    fn check_finished(&self, service: &str) {
         let _ = service;
     }
 }
@@ -218,7 +237,8 @@ impl Reporter for NoopReporter {
     fn draining(&self) {}
     fn service_next_fire(&self, _service: &str, _remaining: Option<Duration>) {}
     fn queue_waiting(&self, _service: &str, _queue: &str) {}
-    fn queue_acquired(&self, _service: &str) {}
+    fn check_started(&self, _service: &str) {}
+    fn check_finished(&self, _service: &str) {}
 }
 
 /// The value carried in the [`RunContext`](crate::context::RunContext): a shared
@@ -287,9 +307,14 @@ impl ReportHandle {
         self.reporter.queue_waiting(&self.service, queue);
     }
 
-    /// Forward [`Reporter::queue_acquired`] for the bound service.
-    pub fn queue_acquired(&self) {
-        self.reporter.queue_acquired(&self.service);
+    /// Forward [`Reporter::check_started`] for the bound service.
+    pub fn check_started(&self) {
+        self.reporter.check_started(&self.service);
+    }
+
+    /// Forward [`Reporter::check_finished`] for the bound service.
+    pub fn check_finished(&self) {
+        self.reporter.check_finished(&self.service);
     }
 
     /// Forward [`Reporter::fire_started`] for the bound service.
@@ -447,11 +472,11 @@ mod tests {
                 .unwrap()
                 .push(format!("queued:{service}:{queue}"));
         }
-        fn queue_acquired(&self, service: &str) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("queue_acquired:{service}"));
+        fn check_started(&self, service: &str) {
+            self.0.lock().unwrap().push(format!("checking:{service}"));
+        }
+        fn check_finished(&self, service: &str) {
+            self.0.lock().unwrap().push(format!("check_done:{service}"));
         }
     }
 
@@ -471,7 +496,8 @@ mod tests {
         handle.next_fire(Some(Duration::from_millis(1800)));
         handle.next_fire(None);
         handle.queue_waiting("ops::heavy");
-        handle.queue_acquired();
+        handle.check_started();
+        handle.check_finished();
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![
@@ -491,8 +517,9 @@ mod tests {
                 "next_fire:svc:None",
                 // The lane forwards verbatim, with the bound service stamped onto it.
                 "queued:svc:ops::heavy",
-                // The close carries no lane — only the bound service.
-                "queue_acquired:svc",
+                // The check pair carries no lane — only the bound service, on both edges.
+                "checking:svc",
+                "check_done:svc",
             ],
         );
     }
@@ -521,7 +548,8 @@ mod tests {
         reporter.service_next_fire("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_fire("svc", None);
         reporter.queue_waiting("svc", "ops::heavy");
-        reporter.queue_acquired("svc");
+        reporter.check_started("svc");
+        reporter.check_finished("svc");
     }
 
     /// Silence by omission: a `Reporter` that overrides **nothing** optional still
@@ -568,7 +596,8 @@ mod tests {
         reporter.service_next_fire("lunchbox::develop", Some(Duration::from_secs(16_260)));
         reporter.service_next_fire("lunchbox::develop", None);
         reporter.queue_waiting("lunchbox::develop", "lunchbox::heavy");
-        reporter.queue_acquired("lunchbox::develop");
+        reporter.check_started("lunchbox::develop");
+        reporter.check_finished("lunchbox::develop");
         assert!(
             unaware.0.lock().unwrap().is_empty(),
             "a defaulted arm is inert: it reaches nothing the reporter did override",

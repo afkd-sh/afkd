@@ -47,13 +47,15 @@ impl Captured {
     }
 }
 
-/// One routing rule: an exact `(method, path)` match answered with `status`+`body`.
+/// One routing rule: an exact `(method, path)` match answered with `status`+`body`,
+/// after `delay` (`ZERO` for every route but a deliberately slow one).
 /// Rules are tried in registration order; the first match wins.
 struct Route {
     method: String,
     path: String,
     status: u16,
     body: String,
+    delay: Duration,
 }
 
 /// The ordered routing table plus the default answer for an unmatched request.
@@ -64,13 +66,13 @@ struct Router {
 }
 
 impl Router {
-    fn respond(&self, method: &str, path: &str) -> (u16, String) {
+    fn respond(&self, method: &str, path: &str) -> (u16, String, Duration) {
         for r in &self.routes {
             if r.method == method && r.path == path {
-                return (r.status, r.body.clone());
+                return (r.status, r.body.clone(), r.delay);
             }
         }
-        (200, self.default_body.clone())
+        (200, self.default_body.clone(), Duration::ZERO)
     }
 }
 
@@ -115,6 +117,20 @@ impl LoopbackBuilder {
         self.route("DELETE", path, 200, body)
     }
 
+    /// Answer `GET path` with `200` and `body`, but only after `delay` — a vendor call
+    /// that visibly takes time, so a state covering the wait for it can be observed on a
+    /// real screen rather than inferred.
+    pub(crate) fn get_slow(mut self, path: &str, body: &str, delay: Duration) -> Self {
+        self.router.routes.push(Route {
+            method: "GET".to_string(),
+            path: path.to_string(),
+            status: 200,
+            body: body.to_string(),
+            delay,
+        });
+        self
+    }
+
     /// Answer `method path` with an explicit `status` and `body` (for error paths).
     pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
@@ -122,6 +138,7 @@ impl LoopbackBuilder {
             path: path.to_string(),
             status,
             body: body.to_string(),
+            delay: Duration::ZERO,
         });
         self
     }
@@ -214,7 +231,12 @@ fn handle_conn(
         return;
     }
     let path = target.split('?').next().unwrap_or("");
-    let (status, reply_body) = router.respond(&method, path);
+    let (status, reply_body, delay) = router.respond(&method, path);
+    // A deliberately slow route: hold the connection open before answering, so the client
+    // is genuinely blocked on the vendor rather than the test sleeping beside it.
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
     // Let a stub hand back a URL that points at this very loopback: the port is
     // only known post-bind, so the routed body carries a `{{BASE}}` placeholder we
     // resolve here.

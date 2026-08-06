@@ -57,10 +57,18 @@ pub enum ServiceEvent {
         /// The resolved lane it is waiting on.
         queue: String,
     },
-    /// [`Reporter::queue_acquired`] — the [`Queued`](ServiceEvent::Queued) wait is over
-    /// and no fire started, so the card goes back to idle on its own.
-    QueueAcquired {
-        /// The service that won its lane.
+    /// [`Reporter::check_started`] — the beat holds its lane (or needed none) and is about
+    /// to ask its vendor for work. Also the close of any [`Queued`](ServiceEvent::Queued)
+    /// wait that preceded it.
+    Checking {
+        /// The service whose beat is looking at its board.
+        service: String,
+    },
+    /// [`Reporter::check_finished`] — the beat is done touching its vendor. It may land
+    /// after the fire the check started already finished, so the fold is a compare-and-set
+    /// on the card still reading [`Checking`](crate::model::Badge::Checking).
+    CheckDone {
+        /// The service whose check is over.
         service: String,
     },
     /// [`Reporter::fire_started`].
@@ -317,8 +325,14 @@ impl Reporter for ChannelReporter {
         });
     }
 
-    fn queue_acquired(&self, service: &str) {
-        self.emit(ServiceEvent::QueueAcquired {
+    fn check_started(&self, service: &str) {
+        self.emit(ServiceEvent::Checking {
+            service: service.to_string(),
+        });
+    }
+
+    fn check_finished(&self, service: &str) {
+        self.emit(ServiceEvent::CheckDone {
             service: service.to_string(),
         });
     }
@@ -416,7 +430,8 @@ mod tests {
         reporter.service_paused("svc", true);
         reporter.service_stopping("svc");
         reporter.queue_waiting("svc", "ops::heavy");
-        reporter.queue_acquired("svc");
+        reporter.check_started("svc");
+        reporter.check_finished("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
         reporter.service_abandoned("svc", "force-stopped; thread abandoned");
@@ -458,12 +473,16 @@ mod tests {
                 ServiceEvent::Draining {
                     service: "svc".into()
                 },
-                // The lane pair: the wait names its lane, the close names only the service.
+                // The wait names its lane; the check pair that closes it and brackets the
+                // vendor window names only the service, on both edges.
                 ServiceEvent::Queued {
                     service: "svc".into(),
                     queue: "ops::heavy".into()
                 },
-                ServiceEvent::QueueAcquired {
+                ServiceEvent::Checking {
+                    service: "svc".into()
+                },
+                ServiceEvent::CheckDone {
                     service: "svc".into()
                 },
                 ServiceEvent::Errored {

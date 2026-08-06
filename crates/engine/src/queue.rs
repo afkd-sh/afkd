@@ -323,9 +323,11 @@ impl QueueRegistry {
 ///
 /// A claim-bearing (forge) trigger holds the lane from before its poll, so by the time
 /// its fire reaches here the acquire is a re-entrant no-op that neither waits nor can be
-/// cut short — it announces nothing, and the beat's own pre-poll wait carries the
-/// `queue_waiting` and the `queue_acquired` that closes it (plus its narration). The
-/// decorator stays the unconditional backstop for every trigger kind.
+/// cut short. It announces nothing **because the beat above already announced both
+/// edges**: its pre-poll wait raises the `queue_waiting` (plus its narration), and the
+/// `Reporter::check_started` it raises the instant it wins the lane is that wait's close
+/// as well as the open of the vendor window that follows. The decorator stays the
+/// unconditional backstop for every trigger kind.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     slot: Arc<QueueSlot>,

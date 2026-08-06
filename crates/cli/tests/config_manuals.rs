@@ -485,9 +485,10 @@ const NON_KEY_TOKENS: &[&str] = &[
     "body",
     "in",
     // Service state words `afkd top` / `afkd status` print.
-    "stopped", // `:597`
-    "stop",    // `:1348` — the operator verb, spelled as the daemon narrates it
-    "queued",  // `:1355`
+    "stopped",  // `:597`
+    "stop",     // `:1348` — the operator verb, spelled as the daemon narrates it
+    "queued",   // `:1355`
+    "checking", // `:1406` — the poller's pre-fire board check
     // More deliberately-named **non**-keys, same device as `recursive` above.
     "group",      // `:872` — "there is no `group`/org key" (retired by ADR-0072)
     "worktree",   // `:1037` — there is no bare `worktree` step, only `in_worktree`
