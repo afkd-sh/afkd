@@ -635,16 +635,38 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 // attempt and the terminal `on_done`/`on_fail`, and the lane is free
                 // again between beats. The `QueuedRunner` beneath the trigger re-acquires
                 // this same slot on this same thread and takes the re-entrant no-op guard.
+                //
+                // A beat that parks announces it as a state, not only as a line: the
+                // `QueuedRunner` beneath cannot, because its acquire on this thread is
+                // the re-entrant no-op. `waited` records whether this beat actually
+                // parked — `acquire_notifying` takes the notice by value, so the
+                // closure's `&mut` borrow ends when the call returns.
+                let mut waited = false;
                 let _lane = match &self.queue {
                     None => None,
                     Some(slot) => match slot.acquire_notifying(stop, || {
+                        waited = true;
+                        self.diag.report().queue_waiting(slot.name());
                         self.diag
                             .narrate(&format!("afkd: waiting for queue {}", slot.name()));
                     }) {
-                        Some(guard) => Some(guard),
+                        Some(guard) => {
+                            // The lane is ours and no fire has started, so close the wait
+                            // here rather than leaving it to a `fire_started` that a beat
+                            // claiming nothing never emits — and close it *before* the
+                            // poll, which can itself take tens of seconds against a
+                            // vendor. Silent by design: the re-reported next-fire
+                            // countdown is the operator's tell that the turn came.
+                            if waited {
+                                self.diag.report().queue_acquired();
+                            }
+                            Some(guard)
+                        }
                         // The stop won the wait: end the beat having polled nothing and
                         // claimed nothing. The next `wait_or_fire` sees the flipped token
-                        // and returns `Interrupted`, so the loop exits without a poll.
+                        // and returns `Interrupted`, so the loop exits without a poll. No
+                        // close — the drain's own `stopping`/`stopped` edges settle the
+                        // card.
                         None => return false,
                     },
                 };
@@ -1243,7 +1265,11 @@ mod tests {
             .events()
             .iter()
             .any(|e| e.starts_with("service_error:svc:")));
-        assert!(!h.events().iter().any(|e| e.starts_with("fire_failed")));
+        assert!(!h
+            .recorder
+            .snapshot()
+            .iter()
+            .any(|e| e.starts_with("fire_failed")));
     }
 
     #[test]
@@ -1526,6 +1552,16 @@ mod tests {
         Arc::new(Mutex::new(Vec::new()))
     }
 
+    /// Recorded events with the [`ScriptUnits`] double's own claim narration dropped: it
+    /// goes out through `diagnose` (so it lands as `service_error:…`) between the poll and
+    /// the fire, and a lane-ordering assertion is about the beat's edges and the fire's.
+    fn lane_edges(events: Vec<String>) -> Vec<String> {
+        events
+            .into_iter()
+            .filter(|e| !e.starts_with("service_error:"))
+            .collect()
+    }
+
     /// Spin (in small sips) until `cond` holds, up to a generous deadline; `true` if it
     /// held, `false` once the deadline passed.
     ///
@@ -1563,7 +1599,17 @@ mod tests {
         inner: Arc<dyn StepsRunner + Send + Sync>,
         slot: &Arc<QueueSlot>,
     ) -> QueuedRunner {
-        let report = RecordingReporter::shared().handle("svc");
+        production_stack_with(inner, slot, RecordingReporter::shared().handle("svc"))
+    }
+
+    /// [`production_stack`] over a caller-supplied handle, for a test whose subject is
+    /// the **order** of the beat's own edges against the fire's: the default builds a
+    /// throwaway recorder, so a `Harness`'s `events()` would not see the fire at all.
+    fn production_stack_with(
+        inner: Arc<dyn StepsRunner + Send + Sync>,
+        slot: &Arc<QueueSlot>,
+        report: ReportHandle,
+    ) -> QueuedRunner {
         QueuedRunner::new(
             Arc::new(ReportingRunner::new(
                 inner,
@@ -1691,6 +1737,14 @@ mod tests {
         );
         assert_eq!(lock(&script.queue).len(), 1, "the unit was claimed");
         assert_eq!(inner.runs(), 0, "a fire reached the inner runner");
+        // The wait was announced, and the stop-cut wait gets NO close: the drain's own
+        // `stopping`/`stopped` edges settle the card, and a `queue_acquired` here would
+        // claim a lane the beat never took.
+        assert_eq!(
+            h.recorder.snapshot(),
+            vec!["queued:svc:heavy".to_string()],
+            "a stop-cut wait announced something other than the wait itself"
+        );
     }
 
     #[test]
@@ -1829,6 +1883,16 @@ mod tests {
             "the whole capture was {:?}",
             h.capture.stream_texts()
         );
+        // The reported half of the same wait: one `queued`, one close, in that order —
+        // the line and the state are two views of one park, not two parks.
+        assert_eq!(
+            lane_edges(h.recorder.snapshot()),
+            vec![
+                "queued:svc:ops::heavy".to_string(),
+                "queue_acquired:svc".to_string()
+            ],
+            "the narrated wait was reported as something else"
+        );
 
         // …and a beat that never waits says nothing, over a fresh capture.
         let free = Script::shared();
@@ -1845,6 +1909,125 @@ mod tests {
             !hf.capture.saw("waiting for queue"),
             "an uncontended beat announced a wait: {:?}",
             hf.capture.texts()
+        );
+        assert!(
+            hf.recorder
+                .snapshot()
+                .iter()
+                .all(|e| !e.starts_with("queued:") && !e.starts_with("queue_acquired:")),
+            "an uncontended beat reported a lane edge: {:?}",
+            hf.recorder.snapshot()
+        );
+    }
+
+    #[test]
+    fn a_waiting_beat_reports_queued_before_it_polls_its_vendor() {
+        // The reported state, not just the scrollback line: the wait is `Queued` from the
+        // instant the beat blocks — before it has asked the vendor whether it has any work
+        // at all. And an EMPTY board is the leg that has to close itself: the poll that
+        // follows the acquire claims nothing, so no `fire_started` ever arrives and only
+        // the beat's own `queue_acquired` can take the card out of `Queued`.
+        let slot = QueueSlot::new("heavy");
+        let polls = poll_log();
+        let script = Script::tagged("waiter", &polls);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let runner = ScriptRunner::new([Signal::Proceed]);
+
+        thread::scope(|scope| {
+            // Closure-local guard: unwinding releases the lane before the join (see
+            // `wait_until`).
+            let held = slot.hold();
+            scope.spawn(|| {
+                trigger.drive(
+                    &runner,
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("the beat parks on the held lane before polling", || {
+                slot.waiting() == 1
+            });
+            // Mid-wait: the state is already out, and the vendor is untouched.
+            assert_eq!(
+                h.recorder.snapshot(),
+                vec!["queued:svc:heavy".to_string()],
+                "the wait was not reported before the poll"
+            );
+            assert!(
+                lock(&polls).is_empty(),
+                "the waiter polled its vendor before it had the lane: {:?}",
+                lock(&polls)
+            );
+            drop(held);
+        });
+
+        assert_eq!(
+            lock(&polls).clone(),
+            vec!["waiter".to_string()],
+            "the beat polled once, after it took the lane"
+        );
+        assert!(
+            script.finished().is_empty(),
+            "an empty board finished a unit: {:?}",
+            script.finished()
+        );
+        // Exactly the wait and its close — no `fire_started`, so nothing but
+        // `queue_acquired` could have taken this card out of `Queued`.
+        assert_eq!(
+            h.recorder.snapshot(),
+            vec![
+                "queued:svc:heavy".to_string(),
+                "queue_acquired:svc".to_string()
+            ],
+            "a beat that waited and claimed nothing is stranded in Queued"
+        );
+    }
+
+    #[test]
+    fn a_waiting_beat_closes_its_wait_before_the_fire_starts() {
+        // The claiming leg, over the real wired stack (`QueuedRunner { ReportingRunner }`)
+        // and the harness's own recorder, so the beat's edges and the fire's land in one
+        // vector. Ordering is the whole point: the close precedes `fire_started`, so the
+        // run clock anchors at the fire and not at the wait.
+        let slot = QueueSlot::new("heavy");
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 7)]);
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_queue(Some(Arc::clone(&slot)));
+        let runner = production_stack_with(
+            Arc::new(ScriptRunner::proceeding()) as Arc<_>,
+            &slot,
+            h.recorder.handle("svc"),
+        );
+
+        thread::scope(|scope| {
+            // Closure-local guard: unwinding releases the lane before the join (see
+            // `wait_until`).
+            let held = slot.hold();
+            scope.spawn(|| {
+                trigger.drive(
+                    &runner,
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("the beat parks on the held lane before polling", || {
+                slot.waiting() == 1
+            });
+            drop(held);
+        });
+
+        assert_eq!(script.finished().len(), 1, "the claimed unit never ran");
+        assert_eq!(
+            lane_edges(h.recorder.snapshot()),
+            vec![
+                "queued:svc:heavy".to_string(),
+                "queue_acquired:svc".to_string(),
+                "fire_started:svc".to_string(),
+                "fire_ok:svc".to_string(),
+            ],
+            "the wait's close did not land before the fire began"
         );
     }
 }

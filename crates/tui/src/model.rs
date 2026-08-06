@@ -3862,6 +3862,22 @@ impl DashboardModel {
                     card.enter(Badge::Queued, at);
                 }
             }
+            ServiceEvent::QueueAcquired { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // The wait is over and no fire began, so the card simply returns to
+                    // idle — the reappearing `Next Run` countdown (re-reported by the
+                    // drive loop's next beat) is the operator's only tell. Deliberately
+                    // **not** the `Armed` arm above: winning a lane says nothing about
+                    // which recipe the instance runs, so `stale`, `faulted_since_arm` and
+                    // `crash_counted` all survive it, and `in_flight_since` stays `None`.
+                    // Guarded on the card still reading `Queued` so the optimistic
+                    // `Stopping` badge `x` mints — which can land between the acquire and
+                    // this close — is never bounced back to `Idle`.
+                    if card.badge == Badge::Queued {
+                        card.enter(Badge::Idle, at);
+                    }
+                }
+            }
             ServiceEvent::FireStarted { service } => {
                 if let Some(card) = self.card_mut(&service) {
                     card.enter(Badge::Busy, at);
@@ -6709,6 +6725,93 @@ mod tests {
         // And it counts as up: the operator's `up N/total` must not read a lane-blocked
         // service as down.
         assert!(Badge::Queued.is_alive(), "a queued service is up");
+    }
+
+    #[test]
+    fn winning_a_lane_returns_to_idle_and_preserves_every_warning() {
+        // The close a claim-bearing beat sends when it takes the lane without firing —
+        // the only thing that can free a card whose poll then claims nothing. It settles
+        // the card `Idle` and touches NOTHING else: routed through the `Armed` arm it
+        // would clear the `stale` sigil ("this instance runs an old recipe"), the per-arm
+        // warning diamond and the crash count, all of which are warnings the operator
+        // would never see disappear. Asserted directly rather than by reading the fold.
+        let mut m = model();
+        let t0 = m.started;
+        {
+            let card = &mut m.cards[0];
+            card.stale = true;
+            card.faulted_since_arm = true;
+            card.crash_counted = true;
+        }
+        m.apply(
+            ServiceEvent::Queued {
+                service: "svc".into(),
+                queue: "ops::heavy".into(),
+            },
+            t0,
+        );
+        assert_eq!(card(&m, "svc").badge, Badge::Queued);
+
+        let won = t0 + Duration::from_secs(4 * 60 + 12);
+        m.apply(
+            ServiceEvent::QueueAcquired {
+                service: "svc".into(),
+            },
+            won,
+        );
+        let c = card(&m, "svc");
+        assert_eq!(c.badge, Badge::Idle, "the wait never closed");
+        assert_eq!(
+            c.state_entered_at,
+            Some(won),
+            "the idle dwell anchors at the acquire"
+        );
+        assert_eq!(
+            c.in_flight_since, None,
+            "no fire began: the row must not go 🔷"
+        );
+        assert!(!c.is_executing(), "winning a lane is not executing");
+        assert_eq!(m.in_flight_count(), 0, "the header must not count it busy");
+        assert!(c.stale, "the close cleared the stale sigil");
+        assert!(
+            c.faulted_since_arm,
+            "the close cleared the per-arm warning diamond"
+        );
+        assert!(c.crash_counted, "the close re-opened the crash count");
+    }
+
+    #[test]
+    fn winning_a_lane_never_bounces_an_optimistic_stopping_card() {
+        // The close-vs-`x` race, which is a client-only hazard: `x` mints an optimistic
+        // `Stopping` badge locally, and the daemon's close for the wait `x` just
+        // abandoned can arrive after it. Guarded on the card still reading `Queued`, so
+        // the row stays `Stopping` until the real terminal edge lands.
+        let mut m = model();
+        let t0 = m.started;
+        m.apply(
+            ServiceEvent::Queued {
+                service: "svc".into(),
+                queue: "ops::heavy".into(),
+            },
+            t0,
+        );
+        m.apply(
+            ServiceEvent::Stopping {
+                service: "svc".into(),
+            },
+            t0 + Duration::from_secs(1),
+        );
+        m.apply(
+            ServiceEvent::QueueAcquired {
+                service: "svc".into(),
+            },
+            t0 + Duration::from_secs(2),
+        );
+        assert_eq!(
+            card(&m, "svc").badge,
+            Badge::Stopping,
+            "a late close bounced the optimistic stop back to Idle"
+        );
     }
 
     #[test]

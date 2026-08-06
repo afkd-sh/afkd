@@ -1554,23 +1554,29 @@ mod tests {
         // The plumb is one line per claim-bearing factory and a forgotten one degrades
         // silently (back to claiming a unit it then waits minutes to start), so it gets a
         // wired test rather than a reading. With the lane held, the built trigger's beat
-        // must park BEFORE it resolves its identity — the narrated wait line is the proof
-        // the slot really reached it. Without `.with_queue` the beat would instead reach
-        // for `base_url` and log a connection error; either way nothing leaves the
-        // loopback interface (port 1 refuses).
+        // must park BEFORE it resolves its identity — the narrated wait line and the
+        // reported `queued` state are the proof the slot really reached it. Without
+        // `.with_queue` the beat would instead reach for `base_url` and log a connection
+        // error; either way nothing leaves the loopback interface (port 1 refuses).
         use afkd_config::{SettingsEntry, SettingsValue};
         use afkd_engine::queue::QueueSlot;
         use afkd_engine::sync::StopToken;
-        use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
+        use afkd_engine::testutil::{
+            FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick,
+        };
 
         let slot = QueueSlot::new("ops::heavy");
         let capture = RecordingSink::shared();
+        // A recording handle rather than the noop: the slot alone proves half the plumb,
+        // and a factory that wired the lane but dropped `ctx.report` would leave the wait
+        // as unannounced as the bug this whole edge exists to fix.
+        let recorder = RecordingReporter::shared();
         let ctx = ServiceCtx {
             root: PathBuf::from("/work"),
             scratch_root: PathBuf::from("/scratch"),
             service_name: "triage".to_string(),
             sink: Arc::clone(&capture) as Arc<dyn afkd_engine::log::LogSink>,
-            report: afkd_engine::report::ReportHandle::noop(),
+            report: recorder.handle("triage"),
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
             trace_sink: None,
@@ -1625,10 +1631,22 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
-        // Cut the wait rather than granting it: the beat ends having polled nothing.
+        // The state half of the same park, on the lane the resolver stamped.
+        assert_eq!(
+            recorder.snapshot(),
+            vec!["queued:triage:ops::heavy".to_string()],
+            "the reporter did not reach the built trigger"
+        );
+        // Cut the wait rather than granting it: the beat ends having polled nothing — and
+        // a stop-cut wait gets no close, so the vector above is also the final one.
         stop.stop();
         driver.join().unwrap();
         drop(held);
+        assert_eq!(
+            recorder.snapshot(),
+            vec!["queued:triage:ops::heavy".to_string()],
+            "a stop-cut wait announced a close"
+        );
     }
 
     #[test]

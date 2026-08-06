@@ -214,10 +214,12 @@ impl DaemonLog {
 
     /// A daemon-level service lifecycle transition: `verb` is
     /// armed/stopped/crashed/error/queued, with an optional `detail` (the crash/error
-    /// reason, or the lane a `queued` fire is parked on). `queued` is the one per-**fire**
-    /// verb here — outside ADR-0065's daemon-level capture set, and deliberately: "why did
-    /// this service do nothing for ten minutes" is exactly what the transcript is read to
-    /// answer, and only a genuinely contended lane ever emits it.
+    /// reason, or the lane a `queued` service is parked on). `queued` is the one
+    /// per-**beat** verb here — outside ADR-0065's daemon-level capture set, and
+    /// deliberately: "why did this service do nothing for ten minutes" is exactly what the
+    /// transcript is read to answer, and only a genuinely contended lane ever emits it.
+    /// Its close is silent: a line every time a lane frees would be noise, and the one
+    /// above already named the wait.
     pub(crate) fn service(&self, name: &str, verb: &str, detail: Option<&str>) {
         match detail {
             Some(detail) => self.event(&format!("service {name}: {verb} ({detail})")),

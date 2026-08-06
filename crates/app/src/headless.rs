@@ -1212,6 +1212,14 @@ impl Reporter for HeadlessReporter {
         self.daemon.service(service, "queued", Some(queue));
     }
 
+    fn queue_acquired(&self, service: &str) {
+        if let Some(status) = self.status() {
+            status.queue_acquired(service);
+        }
+        // No transcript line, deliberately: the `queued` line above already names the
+        // lane and the wait, and a matching line every time a lane frees is noise.
+    }
+
     fn fire_started(&self, service: &str) {
         if let Some(status) = self.status() {
             status.fire_started(service);

@@ -227,12 +227,27 @@ impl StatusHandle {
     /// A fire is parked at a `queue` lane's door: its own state, with the lane as the
     /// breadcrumb. Neither `busy_ms` nor `fire_started_ms` is touched — the fire has not
     /// begun, so the `run` figure must not grow while it waits; the `fire_started` that
-    /// follows on acquire clears both this state and this breadcrumb.
+    /// follows on acquire clears both this state and this breadcrumb — or, for a
+    /// claim-bearing beat that may claim nothing, [`queue_acquired`](Self::queue_acquired).
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
             s.state = "queued".to_string();
             s.breadcrumb = Some(format!("queue {queue}"));
+        });
+    }
+
+    /// The lane was won and no fire started: back to idle, lane breadcrumb cleared.
+    /// Guarded on the entry still reading `queued` so a `stopping`/`busy` that landed in
+    /// the same instant is never stomped back to idle. `busy_ms`/`fire_started_ms` are
+    /// untouched — the wait was never billed.
+    pub(crate) fn queue_acquired(&self, service: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            if s.state == "queued" {
+                s.state = "idle".to_string();
+                s.breadcrumb = None;
+            }
         });
     }
 
@@ -691,6 +706,58 @@ mod tests {
         let done = read_service(&path, "reindexer").expect("present");
         assert_eq!(done["state"], "idle");
         assert_eq!(done["busy_ms"], 1_200, "only the body is billed");
+    }
+
+    #[test]
+    fn winning_a_lane_clears_the_wait_but_never_stomps_a_later_state() {
+        // The other close: a claim-bearing beat takes the lane *before* it polls, so it
+        // may hold the lane and claim nothing — no `fire_started` ever arrives, and
+        // without this fold `afkd status` would print `queued [queue …]` forever. It
+        // clears the state and the lane breadcrumb, bills nothing, and is guarded on the
+        // entry still reading `queued` so a `stopping`/`busy` that landed in the same
+        // instant survives it.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.afkd/afkd.conf"),
+            &["reindexer".to_string()],
+        );
+        handle.armed("reindexer");
+        handle.queued("reindexer", "ops::heavy");
+        handle.queue_acquired("reindexer");
+
+        let settled = read_service(&path, "reindexer").expect("reindexer present");
+        assert_eq!(settled["state"], "idle", "the wait never closed");
+        assert!(
+            settled["breadcrumb"].is_null(),
+            "the lane breadcrumb outlived the wait: {settled:?}"
+        );
+        assert_eq!(settled["busy_ms"], 0, "a wait bills no run time");
+        assert!(
+            settled["fire_started_ms"].is_null(),
+            "the close started a fire clock: {settled:?}"
+        );
+        // …and the renderer is back to a plain idle line, with no lane trailer.
+        let snapshot = std::fs::read_to_string(&path).unwrap();
+        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("reindexer"))
+            .expect("the service line");
+        assert!(line.contains("idle"), "{line:?}");
+        assert!(!line.contains("[queue ops::heavy]"), "{line:?}");
+
+        // The stop-cut race: a drain's `stopping` between the acquire and this close.
+        handle.queued("reindexer", "ops::heavy");
+        handle.stopping("reindexer");
+        handle.queue_acquired("reindexer");
+        let stopping = read_service(&path, "reindexer").expect("present");
+        assert_eq!(
+            stopping["state"], "stopping",
+            "a late close stomped the drain: {stopping:?}"
+        );
     }
 
     #[test]

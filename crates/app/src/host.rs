@@ -1145,6 +1145,23 @@ impl Reporter for BroadcastReporter {
         );
     }
 
+    fn queue_acquired(&self, service: &str) {
+        self.inner.queue_acquired(service);
+        // Back to the coarse `armed` the wait interrupted — deliberately **not** through
+        // `service_armed`, whose re-arm hook clears the durable `stale` sigil: winning a
+        // lane says nothing about which recipe the instance runs, so erasing that warning
+        // here would be silent. The `"armed"` fold in `emit` is right on its own terms: it
+        // clears `fire_started_at` (no fire began) and leaves `next_fire_at` for the drive
+        // loop's next beat to re-report.
+        self.emit(
+            service,
+            Some("armed"),
+            Event::ServiceQueueAcquired {
+                service: service.to_string(),
+            },
+        );
+    }
+
     fn fire_started(&self, service: &str) {
         self.inner.fire_started(service);
         self.emit(
@@ -3865,6 +3882,64 @@ mod tests {
         let running = snapshot_service(&path, "web");
         assert_eq!(running.state, "busy");
         assert_eq!(running.next_ms, None);
+        drop(host);
+    }
+
+    #[test]
+    fn winning_a_lane_folds_back_to_armed_without_clearing_the_stale_sigil() {
+        // The close's wire half — the edge a claim-bearing beat sends when it takes the
+        // lane and has not fired, because the poll that follows may claim nothing. It
+        // folds to the coarse `armed` (no fire began, so the countdown is the drive
+        // loop's to re-report) but must NOT go through `service_armed`: that hook clears
+        // the durable `stale` sigil, and winning a lane says nothing about which recipe
+        // the instance runs. A regression here silently erases "this instance runs an old
+        // recipe", so it is asserted directly rather than read off the fold.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        // Stale, exactly as a `Meta::Staled` reload verdict leaves the entry.
+        if let Some(entry) = lock(&host.shared)
+            .services
+            .iter_mut()
+            .find(|s| s.name == "web")
+        {
+            entry.stale = true;
+        }
+        let mut client = TestClient::connect(&path);
+        client.attach();
+
+        observer.queue_waiting("web", "ops::heavy");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceQueued {
+                service: "web".into(),
+                queue: "ops::heavy".into(),
+            })
+        );
+        observer.queue_acquired("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::ServiceQueueAcquired {
+                service: "web".into()
+            }),
+            "the close broadcasts its own additive event"
+        );
+
+        let settled = snapshot_service(&path, "web");
+        assert_eq!(settled.state, "armed", "the wait was not closed");
+        assert_eq!(
+            settled.busy_ms, 0,
+            "a lane won and nothing fired must bill no run time"
+        );
+        assert!(
+            lock(&host.shared)
+                .services
+                .iter()
+                .find(|s| s.name == "web")
+                .expect("the web entry")
+                .stale,
+            "winning a lane cleared the stale sigil — the close was wired through \
+             `service_armed`"
+        );
         drop(host);
     }
 

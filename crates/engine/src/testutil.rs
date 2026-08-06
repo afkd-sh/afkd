@@ -1719,6 +1719,11 @@ impl Reporter for RecordingReporter {
         // an exact-match vector no lane test owns.
         self.push(format!("queued:{service}:{queue}"));
     }
+    fn queue_acquired(&self, service: &str) {
+        // Recorded unconditionally for the same reason as `queue_waiting`: it can only
+        // follow a wait that genuinely parked.
+        self.push(format!("queue_acquired:{service}"));
+    }
     fn fire_started(&self, service: &str) {
         self.push(format!("fire_started:{service}"));
     }

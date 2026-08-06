@@ -57,6 +57,12 @@ pub enum ServiceEvent {
         /// The resolved lane it is waiting on.
         queue: String,
     },
+    /// [`Reporter::queue_acquired`] — the [`Queued`](ServiceEvent::Queued) wait is over
+    /// and no fire started, so the card goes back to idle on its own.
+    QueueAcquired {
+        /// The service that won its lane.
+        service: String,
+    },
     /// [`Reporter::fire_started`].
     FireStarted {
         /// The service whose fire began.
@@ -311,6 +317,12 @@ impl Reporter for ChannelReporter {
         });
     }
 
+    fn queue_acquired(&self, service: &str) {
+        self.emit(ServiceEvent::QueueAcquired {
+            service: service.to_string(),
+        });
+    }
+
     fn fire_started(&self, service: &str) {
         self.emit(ServiceEvent::FireStarted {
             service: service.to_string(),
@@ -403,6 +415,8 @@ mod tests {
         reporter.agent_finished("svc", Some(3), Some(20_078), Some(0.05));
         reporter.service_paused("svc", true);
         reporter.service_stopping("svc");
+        reporter.queue_waiting("svc", "ops::heavy");
+        reporter.queue_acquired("svc");
         reporter.service_error("svc", "board unreachable");
         reporter.service_crashed("svc", "init failed: boom");
         reporter.service_abandoned("svc", "force-stopped; thread abandoned");
@@ -442,6 +456,14 @@ mod tests {
                     paused: true
                 },
                 ServiceEvent::Draining {
+                    service: "svc".into()
+                },
+                // The lane pair: the wait names its lane, the close names only the service.
+                ServiceEvent::Queued {
+                    service: "svc".into(),
+                    queue: "ops::heavy".into()
+                },
+                ServiceEvent::QueueAcquired {
                     service: "svc".into()
                 },
                 ServiceEvent::Errored {

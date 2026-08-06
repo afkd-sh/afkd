@@ -968,6 +968,7 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::ServicePaused { .. }
         | Event::ServiceStopping { .. }
         | Event::ServiceQueued { .. }
+        | Event::ServiceQueueAcquired { .. }
         | Event::FireStarted { .. }
         | Event::FireOk { .. }
         | Event::FireFailed { .. }
@@ -1896,6 +1897,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
         Event::ServicePaused { service, paused } => ServiceEvent::Paused { service, paused },
         Event::ServiceStopping { service } => ServiceEvent::Draining { service },
         Event::ServiceQueued { service, queue } => ServiceEvent::Queued { service, queue },
+        Event::ServiceQueueAcquired { service } => ServiceEvent::QueueAcquired { service },
         Event::FireStarted { service } => ServiceEvent::FireStarted { service },
         Event::StepEntered {
             service,
@@ -2223,6 +2225,14 @@ mod tests {
             Some(ServiceEvent::Queued {
                 service: "a".into(),
                 queue: "ops::heavy".into()
+            })
+        );
+        assert_eq!(
+            event_to_service_event(Event::ServiceQueueAcquired {
+                service: "a".into()
+            }),
+            Some(ServiceEvent::QueueAcquired {
+                service: "a".into()
             })
         );
         assert_eq!(
@@ -2632,6 +2642,7 @@ mod tests {
             ServiceEvent::Armed { .. }
             | ServiceEvent::Paused { .. }
             | ServiceEvent::Queued { .. }
+            | ServiceEvent::QueueAcquired { .. }
             | ServiceEvent::FireStarted { .. }
             | ServiceEvent::StepEntered { .. }
             | ServiceEvent::FireOk { .. }
