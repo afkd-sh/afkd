@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 use crate::keys::{act, Keys};
-use crate::legend::Hint;
+use crate::legend::{Hint, HELP_LABEL};
 use crate::model::{Badge, CardModel, DashboardModel, Filter, RunState, VisibleRow, PEEK_EMPTY};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
@@ -1611,7 +1611,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::HELP, HELP_LABEL),
                     keys.hint(act::QUIT, "quit"),
                 ]
                 .into_iter()
@@ -1737,7 +1737,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::HELP, HELP_LABEL),
                     keys.hint(act::QUIT, "quit"),
                 ]
                 .into_iter()
@@ -1776,7 +1776,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint(act::RELOAD, "reload"),
-                    keys.hint(act::HELP, "help"),
+                    keys.hint(act::HELP, HELP_LABEL),
                     keys.hint(act::QUIT, "quit"),
                 ]
                 .into_iter()

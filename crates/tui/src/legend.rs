@@ -17,9 +17,12 @@
 //!
 //! So does the **column grid** ([`grid_rows`]): a footer whose builder marked its category
 //! seams with [`Hint::Break`] lays each category down a short column instead of wrapping
-//! greedily, so the seams stop moving with the terminal width. The flat wrap stays the
-//! narrow and short-terminal fallback, and strips the markers first — the flat projection
-//! of a marked-up footer is byte-for-byte the unmarked one.
+//! greedily. The grid is a *ladder* — the widest (shortest) shape that fits the terminal, so
+//! the seams hold still **within a width band** and step to a shorter, wider shape at each
+//! band edge. [`GRID_ROWS`] is the ceiling: a terminal too narrow for even that rung hides
+//! the hotkeys ([`hidden_rows`]) rather than reflowing to a fourth row. The flat wrap stays
+//! the fallback for a footer that carries no seam, and strips the markers first — the flat
+//! projection of a marked-up footer is byte-for-byte the unmarked one.
 
 use unicode_width::UnicodeWidthStr;
 
@@ -274,39 +277,49 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
     rows
 }
 
-/// The tallest one category's column runs before it spills into a sibling column beside it.
+/// The **tallest** rung of the grid ladder: the most rows of hotkeys a footer ever paints,
+/// and so the tallest one category's column runs before it spills into a sibling column
+/// beside it. It is also a hard limit — a terminal too narrow for this rung does not reflow
+/// to a fourth row, it hides the hotkeys ([`hidden_rows`]).
 const GRID_ROWS: usize = 3;
 
 /// The gutter carrying a category seam — wide enough to read as a break without a rule or a
 /// label, against the ordinary [`COLUMN_GAP`] inside a category that spilled.
 const CATEGORY_GUTTER: usize = 4;
 
-/// Lay a footer whose builder marked its category seams ([`Hint::Break`]) out as a **column
-/// grid**: each category runs *down* a column of at most [`GRID_ROWS`], the columns sit side
-/// by side. The grouping is spatial, so it costs no label — and the seams are identical at
-/// every width the grid fits, rather than re-ragging on every resize.
-///
-/// `None` — the caller falls back to [`wrap_hints`] — when the footer carries no seam (the
-/// info footer, a flash, the filter prompt), when the state gating left no category alive,
-/// or when the grid does not fit `width`. There is no narrower shape to fall back to: the
-/// minimum *is* one column per category.
-///
-/// Not grid cells: a leading `Bare` prefix and a trailing `Bare` affordance compose the
-/// **header row** above the grid (the prefix's trailing ` · ` trimmed), and each
-/// [`Hint::Note`] takes its own full-width row under it. Only the grid block is measured
-/// against `width`, so a long service name can never flip the footer's shape.
-///
-/// Padding is baked in as whitespace `Bare`s — glued, so the shell's `hint_line` paints a
-/// grid row like any other row and injects nothing. No trailing spacer is emitted.
-pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> {
+/// The label of the help hint, shared by the four categorised footer builders
+/// (`layout::footer`'s three arms and `treeview::split_footer`) and by [`hidden_rows`], which
+/// matches a cell against it to find the one key it keeps. One constant so the match cannot
+/// drift from what the builders emit.
+pub(crate) const HELP_LABEL: &str = "help";
+
+/// A categorised footer split into the parts that are never grid cells and the cells that
+/// are — the single decomposition [`grid_rows`] and [`hidden_rows`] share, so the hide branch
+/// cannot compose a different header or lose a note.
+struct FooterParts {
+    /// The composed header row: the leading `Bare` prefix (its trailing ` · ` trimmed) plus
+    /// any trailing `Bare` affordance.
+    header: Option<String>,
+    /// The [`Hint::Note`] rows, in source order.
+    notes: Vec<Hint>,
+    /// The remaining hints — notes, the leading prefix and the trailing affordance removed,
+    /// the [`Hint::Break`] seams retained.
+    cells: Vec<Hint>,
+}
+
+/// Split a footer into its non-cell parts and its cells. `None` for an uncategorised footer
+/// (no [`Hint::Break`]: the info footer, a flash, the filter prompt) — the single gate both
+/// entry points share.
+fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     if !hints.iter().any(|h| matches!(h, Hint::Break)) {
         return None;
     }
     // Lift the rows that are never cells. The notes go first, so a mid-list note (the poison
     // ✕ line) cannot hide the trailing affordance behind it.
-    let notes: Vec<&Hint> = hints
+    let notes: Vec<Hint> = hints
         .iter()
         .filter(|h| matches!(h, Hint::Note { .. }))
+        .cloned()
         .collect();
     let mut cells: Vec<Hint> = hints
         .iter()
@@ -345,13 +358,27 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
         ),
         (None, None) => None,
     };
+    Some(FooterParts {
+        header,
+        notes,
+        cells,
+    })
+}
 
-    // A category with no live keys is simply a column that is not there.
-    let categories: Vec<&[Hint]> = cells
+/// The live categories of a decomposed footer: the cells split on their seams, a category
+/// with no live keys simply a column that is not there. Free rather than an inherent fn so
+/// the caller can move the other [`FooterParts`] fields out while this still borrows `cells`.
+fn categories_of(cells: &[Hint]) -> Vec<&[Hint]> {
+    cells
         .split(|h| matches!(h, Hint::Break))
         .filter(|c| !c.is_empty())
-        .collect();
-    let rows = categories.iter().map(|c| c.len()).max()?.min(GRID_ROWS);
+        .collect()
+}
+
+/// One rung of the ladder: the grid block laid out at an explicit `rows` count — the painted
+/// rows (padding baked in as whitespace `Bare`s, no trailing spacer) and the block's total
+/// rendered width. Measured against nothing; the caller decides whether that width fits.
+fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
     // (gutter before this column, its cells) — a category past `rows` continues in a sibling
     // column at the ordinary gap rather than at the category gutter.
     let columns: Vec<(usize, &[Hint])> = categories
@@ -372,11 +399,8 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
         .map(|(_, cells)| cells.iter().map(hint_width).max().unwrap_or(0))
         .collect();
     let total: usize = widths.iter().chain(columns.iter().map(|(g, _)| g)).sum();
-    if total > width {
-        return None;
-    }
 
-    let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
+    let mut out: Vec<Vec<Hint>> = Vec::with_capacity(rows);
     for r in 0..rows {
         let mut row: Vec<Hint> = Vec::new();
         // The pad owed to the row so far — flushed as one spacer before the next cell, and
@@ -397,7 +421,82 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
         }
         out.push(row);
     }
-    out.extend(notes.into_iter().map(|n| vec![n.clone()]));
+    (out, total)
+}
+
+/// Lay a footer whose builder marked its category seams ([`Hint::Break`]) out as a **column
+/// grid**: each category runs *down* a column, the columns sit side by side. The grouping is
+/// spatial, so it costs no label.
+///
+/// The shape is a **ladder**: the fewest rows in `1..=natural` whose measured block fits
+/// `width`, where `natural` is the tallest category capped at [`GRID_ROWS`]. So a wide
+/// terminal collapses the legend onto fewer, wider rows and gives the body back the rest,
+/// while within a width band nothing moves at all — the gutters are constants, only the rung
+/// changes, and it changes only at a band edge.
+///
+/// `None` — the caller falls back to [`hidden_rows`], then to [`wrap_hints`] — when the
+/// footer carries no seam (the info footer, a flash, the filter prompt), when the state
+/// gating left no category alive, or when even the `natural` rung overflows `width`. There is
+/// no taller shape to fall back to: [`GRID_ROWS`] is the ceiling.
+///
+/// Not grid cells: a leading `Bare` prefix and a trailing `Bare` affordance compose the
+/// **header row** above the grid (the prefix's trailing ` · ` trimmed), and each
+/// [`Hint::Note`] takes its own full-width row under it. Only the grid block is measured
+/// against `width`, so a long service name can never flip the footer's shape.
+///
+/// Padding is baked in as whitespace `Bare`s — glued, so the shell's `hint_line` paints a
+/// grid row like any other row and injects nothing. No trailing spacer is emitted.
+pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> {
+    let FooterParts {
+        header,
+        notes,
+        cells,
+    } = decompose(hints)?;
+    let categories = categories_of(&cells);
+    let natural = categories.iter().map(|c| c.len()).max()?.min(GRID_ROWS);
+    // Walk up from the shortest rung and take the first that fits. The measure is monotone on
+    // every footer that ships (a taller rung is never wider), so this is also the *fewest*
+    // rows that fit — but taking the first fit rather than trusting monotonicity means a
+    // future chunking edge case cannot pick a wrong rung.
+    for rows in 1..=natural {
+        let (block, total) = grid_shape(&categories, rows);
+        if total <= width {
+            let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
+            out.extend(block);
+            out.extend(notes.into_iter().map(|n| vec![n]));
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// The categorised footer with its hotkeys **hidden**: the shape a terminal too narrow for
+/// even the [`GRID_ROWS`] rung — or too short for any rung — paints instead of reflowing to a
+/// fourth row or truncating a flat wrap mid-legend. Three things survive, in painted order:
+/// the header row (so a narrow list still names what is selected and a zoomed run view still
+/// says `maximized`), then one row per [`Hint::Note`] in source order (the poisoned card's ✕
+/// recovery line), then one row holding the help hint alone — so the way *into* the hotkeys
+/// is never lost, at the effective keymap's own glyph.
+///
+/// `None` for an uncategorised footer, the same gate [`grid_rows`] uses. Takes no `width`:
+/// nothing here is measured, the terminal clips. May be empty, when a footer has no header,
+/// no note and no help hint (only reachable with the help action unbound).
+pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
+    let FooterParts {
+        header,
+        notes,
+        cells,
+    } = decompose(hints)?;
+    let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
+    out.extend(notes.into_iter().map(|n| vec![n]));
+    // Searched among the cells, so a `Bare` affordance carrying the word can never masquerade
+    // as the key.
+    out.extend(
+        cells
+            .into_iter()
+            .find(|h| matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
+            .map(|help| vec![help]),
+    );
     Some(out)
 }
 
@@ -492,6 +591,97 @@ mod tests {
                 m.apply_intent(UiIntent::FilterPush(c));
             }
             m.apply_intent(UiIntent::FilterConfirm);
+        })
+    }
+
+    /// The production **filtered-service** footer: a needle that matches, so the selection
+    /// survives and the ` · /needle (esc)` affordance rides the header row.
+    fn filtered_footer() -> Vec<Hint> {
+        list_footer(|m| {
+            m.apply_intent(UiIntent::FilterBegin);
+            for c in "stäub".chars() {
+                m.apply_intent(UiIntent::FilterPush(c));
+            }
+            m.apply_intent(UiIntent::FilterConfirm);
+        })
+    }
+
+    /// The production **poisoned-`Crashed`** footer: neither `s` nor `r` is live, and the ✕
+    /// recovery note rides its own full-width row.
+    fn poisoned_footer() -> Vec<Hint> {
+        list_footer(|m| {
+            m.cards[0].badge = Badge::Crashed;
+            m.cards[0].poisoned = true;
+        })
+    }
+
+    /// Every arm that reaches a categorised footer, with its measured **band edges**: the
+    /// widths at which the 3-, 2- and 1-row rung first fits. One table, so a label change
+    /// re-baselines every rung test in one edit — and so a drifting label fails loudly rather
+    /// than silently re-shaping a footer.
+    fn bands() -> Vec<(String, Vec<Hint>, [usize; 3])> {
+        let mut arms = vec![
+            (
+                "service idle".to_string(),
+                list_footer(|_| {}),
+                [58, 95, 130],
+            ),
+            (
+                "service filtered".to_string(),
+                filtered_footer(),
+                [58, 95, 130],
+            ),
+            (
+                "service poisoned".to_string(),
+                poisoned_footer(),
+                [45, 71, 98],
+            ),
+            ("group header".to_string(), group_footer(), [62, 89, 127]),
+            (
+                "no selection".to_string(),
+                no_selection_footer(),
+                [43, 51, 75],
+            ),
+        ];
+        for (badge, edges) in [
+            (Badge::Idle, [58, 95, 130]),
+            (Badge::Busy, [58, 84, 119]),
+            (Badge::Queued, [58, 84, 119]),
+            (Badge::Stopped, [58, 84, 120]),
+            (Badge::Crashed, [58, 84, 120]),
+            (Badge::Stopping, [61, 87, 114]),
+            (Badge::Starting, [45, 71, 98]),
+        ] {
+            arms.push((
+                format!("service {badge:?}"),
+                list_footer(move |m| m.cards[0].badge = badge),
+                edges,
+            ));
+        }
+        for focus in [Pane::Tree, Pane::Log] {
+            for maximized in [false, true] {
+                let w3 = if focus == Pane::Tree { 65 } else { 57 };
+                let w2 = if focus == Pane::Tree { 90 } else { 89 };
+                // The zoomed pane's ` · maximized` tag is a header `Bare`, not a cell — but
+                // its `split`/`zoom` label swap costs the one-row rung a column.
+                let w1 = if maximized { 135 } else { 134 };
+                arms.push((
+                    format!("run {focus:?} maximized={maximized}"),
+                    crate::treeview::split_footer(focus, false, maximized, stock()),
+                    [w3, w2, w1],
+                ));
+            }
+        }
+        arms
+    }
+
+    /// The rows of `footer` at `width` that carry a hotkey — the ladder's rung, read past the
+    /// header and note rows so neither can be mistaken for one.
+    fn rung(footer: &[Hint], width: usize) -> Option<usize> {
+        grid_rows(footer, width).map(|rows| {
+            rows.iter()
+                .filter(|row| row.iter().any(|h| matches!(h, Hint::Key { .. })))
+                .count()
         })
     }
 
@@ -699,46 +889,121 @@ mod tests {
                 "r restart    Enter peek    / find            q quit",
             ]
         );
-        // No row pays for a trailing spacer.
-        for row in grid_text(&list_footer(|_| {}), 80) {
-            assert_eq!(row, row.trim_end(), "no trailing whitespace: {row:?}");
+        // A middling terminal takes the two-row rung: the same categories, still read *down*
+        // then right, now spilling into a sibling column apiece.
+        assert_eq!(
+            grid_text(&list_footer(|_| {}), 100),
+            [
+                "🔹 lunchbox::stäubchen-north",
+                "x stop     r restart    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
+                "t trigger               i info                  v grouped                 ? help",
+            ]
+        );
+        // A wide one collapses the whole legend onto one line, header included: two rows of
+        // chrome where today's fixed shape spends four.
+        assert_eq!(
+            grid_text(&list_footer(|_| {}), 140),
+            [
+                "🔹 lunchbox::stäubchen-north",
+                "x stop  t trigger  r restart    o output  i info  Enter peek    g/G first/last  v grouped  / find    Ctrl+R reload  ? help  q quit",
+            ]
+        );
+        // No row pays for a trailing spacer, on any rung.
+        for width in [80, 100, 140] {
+            for row in grid_text(&list_footer(|_| {}), width) {
+                assert_eq!(row, row.trim_end(), "no trailing whitespace: {row:?}");
+            }
         }
     }
 
     #[test]
-    fn the_grid_is_byte_identical_at_every_width_it_fits() {
-        // Resizing moves nothing: the gutters are constants, so the same grid renders at its
-        // minimum width and at 160. One column narrower than the minimum there is no grid at
-        // all — the caller falls back to the flat wrap.
+    fn the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges() {
+        // Resizing moves nothing *within a band*: the gutters are constants, so the same grid
+        // renders at 58 and at 94. It steps at the band edge — 95 is a different, shorter and
+        // wider shape — and holds still again until the next one. One column narrower than the
+        // narrowest band there is no grid at all; the caller hides the hotkeys instead.
         let footer = list_footer(|_| {});
-        let at_58 = grid_rows(&footer, 58).expect("the service grid measures 58 columns");
-        for width in [80, 100, 120, 160] {
-            assert_eq!(
-                grid_rows(&footer, width).as_ref(),
-                Some(&at_58),
-                "the grid is width-stable at {width}"
+        for band in [[58, 80, 94], [95, 100, 129], [130, 160, 240]] {
+            let at_edge = grid_rows(&footer, band[0])
+                .unwrap_or_else(|| panic!("the service grid fits {}", band[0]));
+            for width in band {
+                assert_eq!(
+                    grid_rows(&footer, width).as_ref(),
+                    Some(&at_edge),
+                    "the grid is width-stable across the band {band:?}, at {width}"
+                );
+            }
+        }
+        // Each edge is a genuine step: strictly fewer hotkey rows, and a shape that differs.
+        for (below, at) in [(94, 95), (129, 130)] {
+            assert!(
+                rung(&footer, at) < rung(&footer, below),
+                "the grid steps down a rung at {at}"
+            );
+            assert_ne!(
+                grid_rows(&footer, at),
+                grid_rows(&footer, below),
+                "the shape at {at} differs from the one at {below}"
             );
         }
         assert_eq!(
             grid_rows(&footer, 57),
             None,
-            "below its minimum there is no grid"
+            "below its narrowest band there is no grid"
         );
+    }
+
+    #[test]
+    fn the_grid_steps_down_a_rung_at_each_band_edge() {
+        // Every arm has all three rungs, and each one first fits at the measured width in
+        // `bands()`: three hotkey rows from the arm's 3-row width up to one column below its
+        // 2-row width, two from there, one from the 1-row width up to a very wide terminal —
+        // and no grid at all one column below the narrowest band.
+        for (name, footer, [w3, w2, w1]) in bands() {
+            assert_eq!(
+                rung(&footer, w3 - 1),
+                None,
+                "{name} does not grid at {w3}-1"
+            );
+            for (width, want) in [
+                (w3, 3),
+                (w2 - 1, 3),
+                (w2, 2),
+                (w1 - 1, 2),
+                (w1, 1),
+                (240, 1),
+            ] {
+                assert_eq!(
+                    rung(&footer, width),
+                    Some(want),
+                    "{name} paints {want} hotkey row(s) at {width}"
+                );
+            }
+        }
     }
 
     #[test]
     fn an_all_gated_category_contributes_no_column() {
         // A `Starting` card has no `s`/`x`/`t`/`r` at all, so the actions category is empty —
         // and an empty category is a column that is not there, not a blank one: the inspect
-        // column opens the row at offset 0.
+        // column opens the row at offset 0. Its short legend already takes the two-row rung at
+        // 80, so the three-row rung is pinned inside its own band (45–70) as well.
         let starting = list_footer(|m| m.cards[0].badge = Badge::Starting);
         assert_eq!(
-            grid_text(&starting, 80),
+            grid_text(&starting, 60),
             [
                 "🔷 lunchbox::stäubchen-north",
                 "o output      g/G first/last    Ctrl+R reload",
                 "i info        v grouped         ? help",
                 "Enter peek    / find            q quit",
+            ]
+        );
+        assert_eq!(
+            grid_text(&starting, 80),
+            [
+                "🔷 lunchbox::stäubchen-north",
+                "o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
+                "i info                  v grouped                 ? help",
             ]
         );
         // The group arm has no inspect category and the no-selection arm no actions category;
@@ -752,13 +1017,22 @@ mod tests {
                 "r restart    v flat                              q quit",
             ]
         );
+        // The no-selection arm's legend is the shortest of the lot — it is already on the
+        // one-row rung at 80, so its three-row shape is pinned inside its 43–50 band.
         assert_eq!(
-            grid_text(&no_selection_footer(), 80),
+            grid_text(&no_selection_footer(), 45),
             [
                 "/zzz (esc)",
                 "o output    g/G first/last    Ctrl+R reload",
                 "i info      / find            ? help",
                 "                              q quit",
+            ]
+        );
+        assert_eq!(
+            grid_text(&no_selection_footer(), 80),
+            [
+                "/zzz (esc)",
+                "o output  i info    g/G first/last  / find    Ctrl+R reload  ? help  q quit",
             ]
         );
     }
@@ -797,6 +1071,19 @@ mod tests {
             rails[0][1..],
             "the short row keeps the remaining rails: {rails:?}"
         );
+        // The rails hold on a shorter rung too: at the `Stopped` arm's two-row width every
+        // column keeps one, and the second row's rails are a subset of the first's — columns
+        // fill top-down, so a short one can only leave the bottom cell blank.
+        let two_row = grid_rows(&stopped, 84).expect("the stopped grid takes two rows at 84");
+        let rails: Vec<Vec<usize>> = two_row[1..]
+            .iter()
+            .map(|r| cell_offsets(r).into_iter().map(|(_, at)| at).collect())
+            .collect();
+        assert_eq!(rails.len(), 2, "the two-row rung: {two_row:?}");
+        assert!(
+            rails[1].iter().all(|at| rails[0].contains(at)),
+            "the second row's rails are the first's: {rails:?}"
+        );
     }
 
     #[test]
@@ -805,54 +1092,61 @@ mod tests {
         // so it is never a cell: it takes its own full-width row under the grid, and the grid
         // above it is the one the same footer draws with the note removed (parity, not a
         // hand-written expectation).
-        let poisoned = list_footer(|m| {
-            m.cards[0].badge = Badge::Crashed;
-            m.cards[0].poisoned = true;
-        });
-        let rows = grid_rows(&poisoned, 80).expect("the poisoned grid fits 80");
+        let poisoned = poisoned_footer();
         let note: Vec<Hint> = poisoned
             .iter()
             .filter(|h| matches!(h, Hint::Note { .. }))
             .cloned()
             .collect();
         assert_eq!(note.len(), 1, "the fixture is poisoned: {poisoned:?}");
-        assert_eq!(rows.last(), Some(&note), "the note owns the last row");
         let without: Vec<Hint> = poisoned
             .iter()
             .filter(|h| !matches!(h, Hint::Note { .. }))
             .cloned()
             .collect();
-        assert_eq!(
-            &rows[..rows.len() - 1],
-            &grid_rows(&without, 80).expect("the note-free grid fits 80")[..],
-            "the note disturbs no grid row"
-        );
+        // On every rung of this arm's ladder — three rows at 60, two at 80, one at 98.
+        for (width, want_rung) in [(60, 3), (80, 2), (98, 1)] {
+            let rows = grid_rows(&poisoned, width).expect("the poisoned grid fits this width");
+            assert_eq!(
+                rung(&poisoned, width),
+                Some(want_rung),
+                "the rung at {width}"
+            );
+            assert_eq!(
+                rows.last(),
+                Some(&note),
+                "the note owns the last row at {width}"
+            );
+            assert_eq!(
+                &rows[..rows.len() - 1],
+                &grid_rows(&without, width).expect("the note-free grid fits this width")[..],
+                "the note disturbs no grid row at {width}"
+            );
+        }
     }
 
     #[test]
     fn the_filter_affordance_rides_the_header_row() {
         // An active filter's ` · /needle (esc)` is a `Bare`, so it joins the prefix on the
-        // header row — and nothing below it moves.
-        let filtered = list_footer(|m| {
-            m.apply_intent(UiIntent::FilterBegin);
-            // A needle that *matches* — an unmatched one leaves nothing selected, which is the
-            // no-selection arm rather than this one.
-            for c in "stäub".chars() {
-                m.apply_intent(UiIntent::FilterPush(c));
-            }
-            m.apply_intent(UiIntent::FilterConfirm);
-        });
-        let rows = grid_rows(&filtered, 80).expect("the filtered grid fits 80");
-        assert_eq!(
-            render_text(&rows[0]),
-            "🔹 lunchbox::stäubchen-north · /stäub (esc)"
-        );
-        let plain = grid_rows(&list_footer(|_| {}), 80).expect("the plain grid fits 80");
-        assert_eq!(
-            rows[1..],
-            plain[1..],
-            "only the header row carries the filter"
-        );
+        // header row — and nothing below it moves. The header is never measured, so a long
+        // affordance cannot flip the rung either: at 80 (three rows) and at 130 (one) the
+        // filtered arm's grid is the plain arm's, verbatim.
+        let filtered = filtered_footer();
+        for width in [80, 130] {
+            let rows = grid_rows(&filtered, width).expect("the filtered grid fits this width");
+            assert_eq!(
+                render_text(&rows[0]),
+                "🔹 lunchbox::stäubchen-north · /stäub (esc)",
+                "the filter rides the header row at {width}"
+            );
+            let plain =
+                grid_rows(&list_footer(|_| {}), width).expect("the plain grid fits this width");
+            assert_eq!(
+                rows[1..],
+                plain[1..],
+                "only the header row carries the filter at {width}"
+            );
+        }
     }
 
     #[test]
@@ -920,6 +1214,23 @@ mod tests {
         let offsets = cell_offsets(&rows[0]);
         assert_eq!(offsets[1].1 - (offsets[0].1 + 16), COLUMN_GAP);
         assert_eq!(offsets[2].1 - (offsets[1].1 + 11), CATEGORY_GUTTER);
+        // On the two-row rung the same category spills *twice* — three columns of two — and
+        // both spill seams stay the ordinary gap, with the category gutter still reserved for
+        // the seam to `Tab switch`.
+        assert_eq!(
+            grid_text(&split, 89),
+            [
+                "k/j or ↑↓ scroll  PgUp/PgDn page  f follow ○    Tab switch  s scope    o/Esc back  q quit",
+                "Ctrl+U/D ½page    g/G top/bot                   z zoom                 ? help",
+            ]
+        );
+        let two_row = grid_rows(&split, 89).expect("the log-focus grid takes two rows at 89");
+        let offsets = cell_offsets(&two_row[0]);
+        // `k/j or ↑↓ scroll` (16), `PgUp/PgDn page` (14) and `f follow ○` (10) are their
+        // columns' widest cells, so each gap reads straight off the offsets.
+        assert_eq!(offsets[1].1 - (offsets[0].1 + 16), COLUMN_GAP);
+        assert_eq!(offsets[2].1 - (offsets[1].1 + 14), COLUMN_GAP);
+        assert_eq!(offsets[3].1 - (offsets[2].1 + 10), CATEGORY_GUTTER);
         // The tree pane's nav category spills the same way, and a zoomed pane's `maximized`
         // tag is the header row (no prefix precedes it, so its ` · ` connector goes).
         assert_eq!(
@@ -938,52 +1249,106 @@ mod tests {
 
     #[test]
     fn the_grid_drops_no_hint_on_any_arm() {
-        // Grid ↔ flat parity, over every arm and every state that reaches a footer: the cells
-        // the grid paints are exactly the hints the flat wrap paints, same multiset, no cell
-        // invented and none lost to a gated-off category or a spilled column.
-        let mut footers = vec![
-            group_footer(),
-            no_selection_footer(),
-            list_footer(|m| {
-                m.cards[0].badge = Badge::Crashed;
-                m.cards[0].poisoned = true;
-            }),
-        ];
-        for badge in [
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Starting,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-            Badge::Queued,
-        ] {
-            footers.push(list_footer(move |m| m.cards[0].badge = badge));
-        }
-        for focus in [Pane::Tree, Pane::Log] {
-            for maximized in [false, true] {
-                footers.push(crate::treeview::split_footer(
-                    focus,
-                    false,
-                    maximized,
-                    stock(),
-                ));
-            }
-        }
-        for footer in footers {
-            let rows = grid_rows(&footer, 200).expect("every arm grids at 200 columns");
-            let mut painted: Vec<&Hint> = rows
-                .iter()
-                .flatten()
-                .filter(|h| !matches!(h, Hint::Bare(_)))
-                .collect();
+        // Grid ↔ flat parity, over every arm and every state that reaches a footer, and on
+        // **every rung** of each arm's ladder: the cells the grid paints are exactly the hints
+        // the flat wrap paints, same multiset, no cell invented and none lost to a gated-off
+        // category or a spilled column.
+        for (name, footer, [w3, w2, w1]) in bands() {
             let mut flat: Vec<&Hint> = footer
                 .iter()
                 .filter(|h| !matches!(h, Hint::Bare(_) | Hint::Break))
                 .collect();
-            painted.sort_by_key(|h| render_text(std::slice::from_ref(h)));
             flat.sort_by_key(|h| render_text(std::slice::from_ref(h)));
-            assert_eq!(painted, flat, "the grid drops no hint: {footer:?}");
+            for width in [w3, w2, w1, 240] {
+                let rows = grid_rows(&footer, width)
+                    .unwrap_or_else(|| panic!("{name} grids at {width} columns"));
+                let mut painted: Vec<&Hint> = rows
+                    .iter()
+                    .flatten()
+                    .filter(|h| !matches!(h, Hint::Bare(_)))
+                    .collect();
+                painted.sort_by_key(|h| render_text(std::slice::from_ref(h)));
+                assert_eq!(painted, flat, "{name} drops no hint at {width}");
+            }
         }
+    }
+
+    #[test]
+    fn hidden_rows_keeps_the_header_its_notes_and_the_help_key() {
+        // The ceiling's shape, on every arm: the header row (so a narrow list still names what
+        // is selected, and a zoomed run view still says `maximized`), then the notes in source
+        // order, then one row carrying the help hint alone — the way *into* the hotkeys — and
+        // no other key at all. The header is the grid's own, so the two cannot compose a
+        // different one.
+        for (name, footer, _) in bands() {
+            let rows = hidden_rows(&footer).unwrap_or_else(|| panic!("{name} is categorised"));
+            let grid = grid_rows(&footer, 240).unwrap_or_else(|| panic!("{name} grids at 240"));
+            let mut want: Vec<Vec<Hint>> = grid
+                .first()
+                .filter(|row| matches!(row.first(), Some(Hint::Bare(_))))
+                .cloned()
+                .into_iter()
+                .collect();
+            want.extend(
+                footer
+                    .iter()
+                    .filter(|h| matches!(h, Hint::Note { .. }))
+                    .map(|n| vec![n.clone()]),
+            );
+            want.push(vec![Hint::key("?", HELP_LABEL)]);
+            assert_eq!(rows, want, "{name} hides down to header + notes + help");
+        }
+        // An uncategorised footer never reaches the hide shape — it keeps the flat wrap.
+        for footer in [
+            vec![Hint::bare("Config reloaded - no changes")],
+            list_footer(|m| {
+                m.apply_intent(UiIntent::FilterBegin);
+                for c in "dép".chars() {
+                    m.apply_intent(UiIntent::FilterPush(c));
+                }
+            }),
+        ] {
+            assert_eq!(
+                hidden_rows(&footer),
+                None,
+                "an uncategorised footer never hides: {footer:?}"
+            );
+        }
+        // The help row carries the *effective* keymap's glyph, so a rebound help key shows here
+        // too: the label is what is matched, never the key.
+        let keymap = crate::keys::testkit::total_rebind();
+        let rebound = {
+            let mut m = DashboardModel::seed(
+                "lunchbox.conf",
+                Instant::now(),
+                vec![CardModel::seed(
+                    "lunchbox::stäubchen-north",
+                    "Every 5m",
+                    false,
+                )],
+            );
+            m.cards[0].badge = Badge::Idle;
+            m.select_initial();
+            crate::layout::list_view(&m, m.started, crate::keys::Keys::from(&keymap)).footer
+        };
+        let rows = hidden_rows(&rebound).expect("the rebound footer is categorised");
+        match rows.last().expect("the help row").as_slice() {
+            [Hint::Key { keys, label }] => {
+                assert_eq!(label, HELP_LABEL);
+                assert_ne!(keys, "?", "the rebound glyph, not the default: {rows:?}");
+            }
+            other => panic!("the last row is the help key alone, got {other:?}"),
+        }
+        // A footer whose help action is unbound has nothing to keep beyond its header — the
+        // hide shape is simply shorter, never a blank filler row.
+        let helpless: Vec<Hint> = list_footer(|_| {})
+            .into_iter()
+            .filter(|h| !matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
+            .collect();
+        assert_eq!(
+            hidden_rows(&helpless),
+            Some(vec![vec![Hint::bare("🔹 lunchbox::stäubchen-north")]]),
+            "no help hint, no help row"
+        );
     }
 }

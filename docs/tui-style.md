@@ -198,10 +198,20 @@ column has exactly one rail and no interior padding. A category with no live key
 `Starting` card's operator keys) contributes **no column**, not a blank one. The selection
 prefix — its trailing ` · ` trimmed — and any affordance are the **header row** above the
 grid; a `Hint::Note` (the poison `✕` line) takes a full-width row **under** it. The gutters
-are constants, so the grid is byte-identical at 80 and at 200 columns: the seams stop moving
-on resize. The flat greedy `wrap_hints` is the fallback for a terminal too **narrow** for the
-grid's minimum (which is one column per category — there is nothing narrower to fall back
-to) or too **short** for its rows; a wide terminal never collapses the grid back to a line.
+are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
+that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
+band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
+rows at 58–94 columns, 2 at 95–129, 1 from 130). An operator resizing inside a band sees
+nothing move; a wide terminal *does* collapse the legend to a line, and the body gets the
+rows back.
+
+**Three rows of hotkeys is the ceiling.** A footer too **narrow** for its 3-row rung — or too
+**short** to paint even one row of it — does not reflow to a fourth row and does not truncate
+a flat wrap mid-legend: it **hides the hotkeys**, keeping its selection line, any `✕` note,
+and one row holding `? help` so the way *into* the keys is never lost. When the body floor
+squeezes even that, the note sheds first and the header row is last standing. The flat greedy
+`wrap_hints` remains the fallback only for a footer that carries **no seam** — the info view's
+globals, a flash, the filter prompt.
 
 The list footer is the **control line for the selection**, so its prefix names what is
 selected and nothing more: `<icon> <qualified name>` on a service,

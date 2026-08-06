@@ -34,7 +34,7 @@ use crate::layout::{
     PEEK_INDENT_W, TREE_BODY_BAR, TREE_CHEVRON_COLLAPSED, TREE_CHEVRON_EXPANDED,
     TREE_CONNECTOR_LAST, TREE_CONNECTOR_MID, TREE_GUIDE_BAR_GLYPH, TREE_GUIDE_W,
 };
-use crate::legend::Hint;
+use crate::legend::{Hint, HELP_LABEL};
 use crate::logring::LogRing;
 use crate::model::{DashboardModel, Pane};
 use crate::scrollbar::{scrollbar, Scrollbar};
@@ -999,7 +999,7 @@ pub(crate) fn split_footer(
     hints.extend(
         [
             keys.hint_all(act::RUN_BACK, "back"),
-            keys.hint(act::HELP, "help"),
+            keys.hint(act::HELP, HELP_LABEL),
             keys.hint(act::QUIT, "quit"),
         ]
         .into_iter()

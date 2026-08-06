@@ -2597,20 +2597,55 @@ const TITLE_ROWS: u16 = 2;
 /// The footer rows the shell renders — the single source of truth for footer
 /// geometry, shared by all four render fns and by [`draw_split`](Shell::draw_split)'s viewport stamp so the
 /// stamped body height and the drawn footer height cannot disagree. A footer that marks its
-/// category seams takes [`legend::grid_rows`]' column grid whenever it fits the width *and*
-/// the cap; otherwise [`legend::wrap_hints`] to the terminal width (the wrap math lives in
-/// the pure `legend` module), capped to `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows
-/// (min 1) so a footer can never eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the
-/// pinned [`TITLE_ROWS`] title band. **Pure**.
+/// category seams takes [`legend::grid_rows`]' column-grid ladder — the shortest rung that
+/// fits the width, so a wide terminal spends fewer rows on chrome and a wide-but-short one
+/// can duck under the cap by taking a shorter rung. Below the grid's narrowest rung, or when
+/// even one row busts the cap, the hotkeys are **hidden** ([`legend::hidden_rows`], shed to
+/// the cap by [`shed_hidden`]) rather than reflowed past the [`legend::grid_rows`] ceiling or
+/// truncated mid-legend. A footer that carries no seam (the info view's globals, a flash, the
+/// filter prompt) still takes [`legend::wrap_hints`] to the terminal width (the wrap math
+/// lives in the pure `legend` module), truncated to the cap.
+///
+/// The cap is `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1), so a footer can never
+/// eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the pinned [`TITLE_ROWS`] title
+/// band. **Pure**.
 fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
     let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
-    // The grid is unconditional wherever it fits — a narrow or short terminal is what falls
-    // back to the flat greedy wrap, never a wide one.
+    // The grid is unconditional wherever a rung fits — a narrow or short terminal is what
+    // hides the hotkeys, never a wide one.
     if let Some(grid) = legend::grid_rows(footer, width as usize).filter(|rows| rows.len() <= cap) {
         return grid;
     }
+    if let Some(rows) = legend::hidden_rows(footer) {
+        return shed_hidden(rows, cap);
+    }
     let mut rows = legend::wrap_hints(footer, width as usize);
     rows.truncate(cap);
+    rows
+}
+
+/// Shed the hidden-hotkey footer ([`legend::hidden_rows`]) down to `cap` rows. The paint
+/// order is header · notes · help, but the *ranking* under a squeeze is different: the note
+/// rows go first (bottom-up), then the help row, leaving the header row last standing. The
+/// way **in** to the hotkeys outranks the explanation of why a key is missing. Classifying by
+/// the row's single hint is total here — the hide shape is built from exactly those three
+/// kinds.
+fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
+    while rows.len() > cap {
+        let note = rows
+            .iter()
+            .rposition(|row| matches!(row.first(), Some(Hint::Note { .. })));
+        let help = rows
+            .iter()
+            .rposition(|row| matches!(row.first(), Some(Hint::Key { .. })));
+        match note.or(help) {
+            Some(at) => {
+                rows.remove(at);
+            }
+            // Only header rows left; the cap is 0-or-1 territory, so truncate and stop.
+            None => rows.truncate(cap),
+        }
+    }
     rows
 }
 
@@ -4646,44 +4681,88 @@ mod tests {
         );
     }
 
-    #[test]
-    fn footer_rows_caps_at_the_body_floor() {
-        // The pathological guard: on a short terminal the footer is capped so at least
-        // `FOOTER_BODY_FLOOR` rows are left for the body, even when the legend would wrap to
-        // more. At h = 8 the cap is `8 - TITLE_ROWS - 3 = 3`.
-        let footer = contextual_footer();
-        assert!(
-            legend::wrap_hints(&footer, 20).len() > 3,
-            "the legend wraps past the cap at 20 cols",
-        );
-        assert_eq!(
-            footer_rows(&footer, 20, 8).len(),
-            3,
-            "the footer is capped to term_h - TITLE_ROWS - FOOTER_BODY_FLOOR rows",
-        );
-        // The cap never falls below one row, even on a 1-cell-tall terminal.
-        assert_eq!(footer_rows(&footer, 20, 1).len(), 1);
+    /// The **uncategorised** info-view footer (`i/Esc back`, `? help`, `q quit`) — the one
+    /// shape that still reaches [`legend::wrap_hints`] and its truncation.
+    fn info_footer() -> Vec<Hint> {
+        let mut m = idle_service_model();
+        m.apply_intent(crate::model::UiIntent::InfoToggle);
+        crate::infoview::info_view(&m, m.started, stock())
+            .expect("the info view opens")
+            .footer
     }
 
     #[test]
-    fn list_footer_wraps_and_keeps_all_keys() {
-        // AC "applies to list": at a narrow width the list footer spans >1 row and the
-        // buffer carries `quit` — a key a single-row footer would have truncated away.
+    fn footer_rows_caps_at_the_body_floor() {
+        // The pathological guard: on a short terminal the footer is capped so at least
+        // `FOOTER_BODY_FLOOR` rows are left for the body. A categorised footer this narrow is
+        // under the ceiling, so it hides its hotkeys — two rows at 20×8, comfortably inside the
+        // cap of `8 - TITLE_ROWS - 3 = 3`.
+        let footer = contextual_footer();
+        assert_eq!(
+            footer_rows(&footer, 20, 8)
+                .iter()
+                .map(|r| legend::render_text(r))
+                .collect::<Vec<_>>(),
+            ["🔹 svc", "? help"],
+            "the hide shape fits under the cap",
+        );
+        // The cap never falls below one row, even on a 1-cell-tall terminal — and the row it
+        // keeps is the header (`shed_hidden`'s ranking).
+        assert_eq!(
+            footer_rows(&footer, 20, 1)
+                .iter()
+                .map(|r| legend::render_text(r))
+                .collect::<Vec<_>>(),
+            ["🔹 svc"],
+        );
+        // The truncation itself now only ever runs on an *uncategorised* footer. Two measured
+        // geometries where the cap genuinely bites — the over-wide `i/Esc back` atom takes its
+        // own row at 8 — each guarded by a precondition so neither can go vacuous.
+        let info = info_footer();
+        for (w, h, want) in [(8u16, 7u16, 2usize), (16, 6, 1)] {
+            let cap = (h - TITLE_ROWS - FOOTER_BODY_FLOOR).max(1) as usize;
+            assert!(
+                legend::wrap_hints(&info, w as usize).len() > cap,
+                "the info legend wraps past the cap of {cap} at {w}×{h}",
+            );
+            let mut flat = legend::wrap_hints(&info, w as usize);
+            flat.truncate(cap);
+            assert_eq!(footer_rows(&info, w, h), flat, "truncated at {w}×{h}");
+            assert_eq!(footer_rows(&info, w, h).len(), want);
+        }
+    }
+
+    #[test]
+    fn the_ceiling_hides_the_hotkeys_below_the_grids_width() {
+        // Three rows of hotkeys is the ceiling: at 40 columns — under the service arm's 58-col
+        // narrowest rung — the footer is the selection line plus `? help` and nothing else, no
+        // four-row reflow and no truncated flat wrap. The body gets back exactly the rows the
+        // wrap used to eat.
         let (w, h) = (40u16, 24u16);
         let footer = contextual_footer();
-        assert!(
-            footer_rows(&footer, w, h).len() > 1,
-            "the list footer wraps at 40 cols",
+        let rows = footer_rows(&footer, w, h);
+        assert_eq!(
+            rows.iter()
+                .map(|r| legend::render_text(r))
+                .collect::<Vec<_>>(),
+            ["🔹 svc", "? help"],
+        );
+        assert_eq!(
+            legend::wrap_hints(&footer, w as usize).len() - rows.len(),
+            2,
+            "the body gains the two rows the flat wrap used to take",
         );
         let terminal = render_list_buf(&idle_service_model(), w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
+        for gone in ["trigger", "quit", "reload"] {
+            assert!(
+                !whole.contains(gone),
+                "the hidden hotkey {gone:?} is not painted: {whole:?}",
+            );
+        }
         assert!(
-            whole.contains("quit"),
-            "the wrapped footer keeps the last key visible: {whole:?}",
-        );
-        assert!(
-            whole.contains("trigger"),
-            "a mid-legend key stays visible too: {whole:?}",
+            whole.contains("? help"),
+            "the way into the hotkeys survives: {whole:?}",
         );
     }
 
@@ -4711,50 +4790,165 @@ mod tests {
         m
     }
 
+    /// The rows of a rendered footer that carry a hotkey — the ladder's rung, read past the
+    /// header and note rows.
+    fn hotkey_rows(rows: &[Vec<Hint>]) -> usize {
+        rows.iter()
+            .filter(|row| row.iter().any(|h| matches!(h, Hint::Key { .. })))
+            .count()
+    }
+
     #[test]
-    fn footer_rows_prefers_the_grid_and_falls_back_when_narrow() {
-        // The categorised footer takes the grid wherever it fits, and today's flat wrap
-        // wherever it does not — one column narrower than the grid's minimum, and all the way
-        // down to 40.
+    fn footer_rows_walks_the_ladder_then_hides() {
+        // Column by column from 240 down to 20 on the service arm: every width is either a rung
+        // of the grid ladder or the hide shape — never a flat wrap, never a fourth hotkey row —
+        // and the rung count only ever *falls* as the terminal narrows. Above the arm's 58-col
+        // narrowest rung every hint the flat wrap paints is still on screen; below it exactly
+        // one key is, and it is `? help`.
         let footer = contextual_footer();
         let h = 24u16;
-        assert_eq!(
-            footer_rows(&footer, 80, h),
-            legend::grid_rows(&footer, 80).expect("the service footer grids at 80"),
-            "a fitting width takes the grid",
-        );
-        for w in [57u16, 40] {
-            assert_eq!(
-                footer_rows(&footer, w, h),
-                legend::wrap_hints(&footer, w as usize),
-                "below the grid's minimum the footer is today's flat wrap at {w}",
-            );
-        }
-        // Narrowing one column at a time: every width is either the (identical) grid or the
-        // flat wrap, and no key is ever lost on the way down.
-        let grid = legend::grid_rows(&footer, 200).expect("the grid fits at 200");
-        for w in (40u16..=120).rev() {
+        let mut rung = 0usize;
+        for w in (20u16..=240).rev() {
             let rows = footer_rows(&footer, w, h);
+            let grid = legend::grid_rows(&footer, w as usize);
             assert!(
-                rows == grid || rows == legend::wrap_hints(&footer, w as usize),
-                "at {w} the footer is the grid or the flat wrap: {rows:?}",
+                Some(&rows) == grid.as_ref()
+                    || Some(&rows) == legend::hidden_rows(&footer).as_ref(),
+                "at {w} the footer is a rung or the hide shape: {rows:?}",
             );
+            let painted = hotkey_rows(&rows);
+            assert!(painted <= 3, "the ceiling holds at {w}: {rows:?}");
+            if grid.is_some() {
+                assert!(
+                    painted >= rung,
+                    "the rung never grows as the terminal widens: {painted} at {w}",
+                );
+                rung = painted;
+            }
             let text = rows
                 .iter()
                 .map(|r| crate::legend::render_text(r))
                 .collect::<Vec<_>>()
                 .join("\n");
-            for key in [
+            let keys = [
                 "x stop",
                 "t trigger",
+                "r restart",
                 "o output",
+                "i info",
                 "Enter peek",
+                "g/G first/last",
+                "v grouped",
+                "/ find",
                 "Ctrl+R reload",
+                "? help",
                 "q quit",
-            ] {
-                assert!(text.contains(key), "{key:?} survives at {w}: {text:?}");
+            ];
+            if w >= 58 {
+                for key in keys {
+                    assert!(text.contains(key), "{key:?} survives at {w}: {text:?}");
+                }
+            } else {
+                assert_eq!(
+                    keys.iter()
+                        .copied()
+                        .filter(|key| text.contains(key))
+                        .collect::<Vec<_>>(),
+                    ["? help"],
+                    "below the grid only the help key is painted at {w}: {text:?}",
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_footer_never_paints_more_than_three_hotkey_rows() {
+        // The ceiling and the body floor together, over every arm that reaches a categorised
+        // footer × the widths and heights an operator can actually produce: at most three rows
+        // of hotkeys, and never more rows than the cap leaves.
+        let mut footers: Vec<Vec<Hint>> = vec![contextual_footer()];
+        for badge in [
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Starting,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+            Badge::Queued,
+        ] {
+            let mut m = idle_service_model();
+            m.cards[0].badge = badge;
+            footers.push(crate::layout::list_view(&m, m.started, stock()).footer);
+        }
+        let mut poisoned = idle_service_model();
+        poisoned.cards[0].badge = Badge::Crashed;
+        poisoned.cards[0].poisoned = true;
+        footers.push(crate::layout::list_view(&poisoned, poisoned.started, stock()).footer);
+        let mut grouped = multi_service_model();
+        for card in &mut grouped.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle;
+        }
+        grouped.apply_intent(crate::model::UiIntent::ViewToggle);
+        grouped.select_initial(); // the group header row
+        footers.push(crate::layout::list_view(&grouped, grouped.started, stock()).footer);
+        let mut unmatched = idle_service_model();
+        unmatched.apply_intent(crate::model::UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            unmatched.apply_intent(crate::model::UiIntent::FilterPush(c));
+        }
+        unmatched.apply_intent(crate::model::UiIntent::FilterConfirm);
+        footers.push(crate::layout::list_view(&unmatched, unmatched.started, stock()).footer);
+        for focus in [Pane::Tree, Pane::Log] {
+            for maximized in [false, true] {
+                footers.push(treeview::split_footer(focus, true, maximized, stock()));
+            }
+        }
+        for footer in &footers {
+            for h in [6u16, 7, 8, 24, 40] {
+                let cap = h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
+                for w in 10u16..=240 {
+                    let rows = footer_rows(footer, w, h);
+                    assert!(
+                        hotkey_rows(&rows) <= 3,
+                        "the ceiling holds at {w}×{h}: {rows:?}",
+                    );
+                    assert!(
+                        rows.len() <= cap,
+                        "the body floor holds at {w}×{h}: {rows:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_poisoned_note_survives_the_hide_then_sheds_first() {
+        // A poisoned `Crashed` card keeps its ✕ recovery line when the hotkeys go, above
+        // `? help` — at 44 columns, one under that arm's 45-col narrowest rung. When the
+        // body-floor cap forces a cut the ranking inverts the paint order: the note goes first,
+        // then the help row, and the header is the last one standing.
+        let mut m = idle_service_model();
+        m.cards[0].badge = Badge::Crashed;
+        m.cards[0].poisoned = true;
+        let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+        assert_eq!(legend::grid_rows(&footer, 44), None, "44 is under the rung");
+        let text = |h: u16| {
+            footer_rows(&footer, 44, h)
+                .iter()
+                .map(|r| legend::render_text(r))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(24),
+            [
+                "🔸 svc",
+                "✕ force-abandoned; its thread has not finished yet",
+                "? help",
+            ],
+        );
+        assert_eq!(text(7), ["🔸 svc", "? help"], "the note sheds first");
+        assert_eq!(text(6), ["🔸 svc"], "the header is last standing");
     }
 
     #[test]
@@ -4813,19 +5007,68 @@ mod tests {
     }
 
     #[test]
-    fn footer_rows_falls_back_to_the_flat_wrap_on_a_short_terminal() {
-        // A terminal too short for the grid's rows keeps today's behaviour exactly: the flat
-        // wrap, capped at the body floor. (h = 9 → a cap of 4, one row under the grid's 4… so
-        // the grid fits; h = 8 → 3, and it does not.)
+    fn a_short_terminal_hides_the_hotkeys() {
+        // A terminal too short for the width's rung hides the hotkeys rather than truncating a
+        // flat wrap mid-legend. (h = 9 → a cap of 4, exactly the 80-col rung's header + 3; h =
+        // 8 → 3, and it does not fit.)
         let footer = contextual_footer();
         let (w, h) = (80u16, 8u16);
         assert!(
             legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > 3),
-            "the grid would want more rows than this terminal's cap",
+            "the 80-col rung wants more rows than this terminal's cap",
         );
-        let mut flat = legend::wrap_hints(&footer, w as usize);
-        flat.truncate((h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize);
-        assert_eq!(footer_rows(&footer, w, h), flat);
+        assert_eq!(
+            footer_rows(&footer, w, h),
+            legend::hidden_rows(&footer).expect("the list footer is categorised"),
+        );
+        // The ladder helps the short terminal for free: widen the same 8-row terminal past the
+        // arm's one-row band and it takes that rung instead of hiding.
+        let wide = footer_rows(&footer, 140, h);
+        assert_eq!(
+            wide,
+            legend::grid_rows(&footer, 140).expect("the service footer grids at 140"),
+        );
+        assert_eq!(wide.len(), 2, "header + one hotkey row: {wide:?}");
+    }
+
+    #[test]
+    fn a_wide_terminal_gives_the_list_back_the_rows_the_footer_drops() {
+        // The rows the footer gives up go to the body, observed on a real backend rather than
+        // asserted about `footer_rows`: sixteen services (more than the tallest-footer case can
+        // paint) at h = 20, across the service arm's three bands. The footer steps 4 → 3 → 2
+        // rows and the list paints one more service at each step.
+        use crate::event::ServiceEvent;
+        use crate::model::{CardModel, DashboardModel};
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            (0..16)
+                .map(|i| CardModel::seed(format!("svc{i:02}"), "manual", false))
+                .collect(),
+        );
+        m.select_initial();
+        m.apply(
+            ServiceEvent::Armed {
+                service: "svc00".into(),
+            },
+            m.started,
+        );
+        let h = 20u16;
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        for w in [80u16, 95, 130] {
+            let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+            let terminal = render_list_buf(&m, w, h, false);
+            let whole = whole_buf(terminal.backend().buffer(), w, h);
+            let painted = (0..16)
+                .filter(|i| whole.contains(&format!("svc{i:02}")))
+                .count();
+            seen.push((footer_rows(&footer, w, h).len(), painted));
+        }
+        assert_eq!(
+            seen,
+            [(4, 13), (3, 14), (2, 15)],
+            "each row the footer sheds becomes a service row",
+        );
     }
 
     #[test]
@@ -5946,7 +6189,7 @@ mod tests {
 
     #[test]
     fn footer_never_swallows_the_list() {
-        // AC "guard the pathological case": on a tiny terminal the footer is capped and the
+        // AC "guard the pathological case": on a tiny terminal the hotkeys are hidden and the
         // table keeps its floor — the list does not vanish.
         use crate::layout::list_view;
         let (w, h) = (20u16, 8u16);
@@ -5958,9 +6201,13 @@ mod tests {
             "the legend would wrap past the cap here",
         );
         assert_eq!(
-            footer_rows(&view.footer, w, h).len(),
-            (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
-            "the footer is capped at the body floor",
+            footer_rows(&view.footer, w, h),
+            legend::hidden_rows(&view.footer).expect("the list footer is categorised"),
+            "the footer hides its hotkeys rather than eating the body",
+        );
+        assert!(
+            footer_rows(&view.footer, w, h).len() <= (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
+            "and stays inside the body floor",
         );
         let terminal = render_list_buf(&m, w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -10284,10 +10531,10 @@ mod tests {
         // A short viewport: charlie (1) + its peek (workflow ancestor + 3 leaves = 4) is 5 rows,
         // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
         // offset must advance to reveal the tail.
-        // Tall enough that the categorised footer's grid leaves the 6 body rows this test is
-        // about: the grid is width-stable, so widening cannot buy them back — the fixture grows
-        // in `h` rather than the footer being trimmed.
-        let (w, h) = (150u16, 12u16);
+        // Tall enough that the categorised footer leaves the 6 body rows this test is about —
+        // at 150 columns that footer is the ladder's one-row rung plus its header, so `h` is
+        // sized against *that* shape rather than the footer being trimmed to fit.
+        let (w, h) = (150u16, 10u16);
         m.set_list_content_width(list_content_width(w));
         // Read through the body band, never the whole buffer: the footer's header row spells
         // the *selected* service, which would satisfy the `charlie` needle for free.
