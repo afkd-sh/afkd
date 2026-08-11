@@ -1713,6 +1713,63 @@ mod tests {
     }
 
     #[test]
+    fn a_working_beats_immediate_repoll_queues_behind_a_waiting_lane_mate() {
+        // A beat that ran a unit re-polls IMMEDIATELY (`drive_poll_loop` collapses the
+        // next wait to ZERO), so a service draining a backlog beats through the loop with
+        // no interval between. That re-poll must go to the BACK of the lane, or one busy
+        // board holds `queue` for the whole length of its backlog and every lane-mate
+        // starves. `a` has two units, so its first beat works and re-polls while `b` is
+        // already ticketed; the shared witness then reads b's poll BETWEEN a's two.
+        let slot = QueueSlot::new("heavy");
+        let polls = poll_log();
+        let a = Script::tagged("a", &polls);
+        a.queue([
+            ScriptUnit::new("acme/widgets", 7),
+            ScriptUnit::new("acme/widgets", 8),
+        ]);
+        let b = Script::tagged("b", &polls);
+        b.queue([ScriptUnit::new("acme/gadgets", 9)]);
+        let ha = Harness::new(Arc::clone(&a));
+        let hb = Harness::new(Arc::clone(&b));
+        let ta = ha.trigger.with_queue(Some(Arc::clone(&slot)));
+        let tb = hb.trigger.with_queue(Some(Arc::clone(&slot)));
+        let runner_a = ScriptRunner::proceeding();
+        let runner_b = ScriptRunner::proceeding();
+
+        thread::scope(|scope| {
+            // Closure-local guard, as above: unwinding releases the lane before the join.
+            let held = slot.hold();
+            // Two `Elapsed`: the first beat, then the beat the ZERO re-poll asks for. The
+            // third wait finds the script dry and `interrupting` ends the drive.
+            scope.spawn(|| {
+                ta.drive(
+                    &runner_a,
+                    &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("a parks on the held lane", || slot.waiting() == 1);
+            scope.spawn(|| {
+                tb.drive(
+                    &runner_b,
+                    &FakeClock::interrupting([Tick::Elapsed]),
+                    &StopToken::new(),
+                )
+            });
+            wait_until("b joins the line behind a", || slot.waiting() == 2);
+            drop(held);
+        });
+
+        assert_eq!(
+            lock(&polls).clone(),
+            vec!["a".to_string(), "b".to_string(), "a".to_string()],
+            "the re-poll jumped the line instead of re-queueing behind the waiter"
+        );
+        assert_eq!(a.finished().len(), 2, "a drained both its units");
+        assert_eq!(b.finished().len(), 1, "b ran its unit once");
+    }
+
+    #[test]
     fn a_stop_during_the_lane_wait_claims_nothing_and_finishes_nothing() {
         // A `stop` that lands while a queued forge service waits for the lane must end
         // the beat with NOTHING claimed and no terminal lifecycle dispatched. Without the
