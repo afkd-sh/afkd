@@ -199,10 +199,11 @@ the columns side by side. The grouping is spatial, so it costs no words: no labe
 rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ordinary 2
 inside a category that spills into a sibling column; each cell is left-aligned, so every
 column has exactly one rail and no interior padding. A category with no live keys (a
-`Starting` card's operator keys) contributes **no column**, not a blank one. The selection
-prefix — its trailing ` · ` trimmed — and any affordance are the **header row** above the
-grid; a `Hint::Note` (the poison `✕` line) takes a full-width row **under** it. The gutters
-are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
+`Starting` card's operator keys) contributes **no column**, not a blank one. The affordance —
+a confirmed filter's needle, the run view's `· maximized` tag, its leading ` · ` shed — is the
+**header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
+**under** it. No categorised footer opens with a `Bare`, so nothing else rides that row. The
+gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
 that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
 band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
 rows at 58–94 columns, 2 at 95–129, 1 from 130). An operator resizing inside a band sees
@@ -211,24 +212,23 @@ rows back.
 
 **Three rows of hotkeys is the ceiling.** A footer too **narrow** for its 3-row rung — or too
 **short** to paint even one row of it — does not reflow to a fourth row and does not truncate
-a flat wrap mid-legend: it **hides the hotkeys**, keeping its selection line, any `✕` note,
+a flat wrap mid-legend: it **hides the hotkeys**, keeping any header row, any `✕` note,
 and one row holding `? help` so the way *into* the keys is never lost. When the body floor
-squeezes even that, the note sheds first and the header row is last standing. The flat greedy
-`wrap_hints` remains the fallback only for a footer that carries **no seam** — the info view's
-globals, a flash, the filter prompt.
+squeezes even that, the note sheds first, then the help row; only a header the run view still
+carries outranks them. The flat greedy `wrap_hints` remains the fallback only for a footer
+that carries **no seam** — the info view's globals, a flash, the filter prompt.
 
-The list footer is the **control line for the selection**, so its prefix names what is
-selected and nothing more: `<icon> <qualified name>` on a service,
-`<group icon> <full path> · N services` on a group header — the header row of the grid, and
-in the flat fallback the same prefix with its ` · ` join running straight into the first
-live key. The selection's *state* is not restated here — the
-row's own `State` cell carries it a line or two above and survives every shed rung (§6),
-so a second printing would only cost the line that wraps first. Every footer hint is a
-glued `Bare` or a `Hint::Key`, and none is hued: whitening a key is the footer's only
-style axis.
+The list footer is **hotkeys only**, on either selection arm — a service row and a group
+header alike. It names neither the selection nor its state: the row's own cells carry its
+identity and its `State` a line or two above and survive every shed rung (§6), under a
+background bar that says which row it is, so a second printing would only cost the line that
+wraps first. That is why nothing else follows the name out of the footer either — the
+`(orphan)`/`(stale)` words live in the help legend and the info view's `Config` row, and a
+group op's blast radius is stated in the confirm modal's title. Every footer hint is a glued
+`Bare` or a `Hint::Key`, and none is hued: whitening a key is the footer's only style axis.
 
-**No footer wears a cursor or a tree glyph.** Both arms lead with their icon, flush at
-column 0 (matching the title row and the `Service` header). Selection is carried by the
+**No footer wears a cursor or a tree glyph.** Both arms open on a key, flush at column 0
+(matching the title row and the `Service` header). Selection is carried by the
 row's background bar — the list dropped its `> ` marker and the gutter that held it in
 `8e5d375` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
 `▶`, the running-state glyph, sitting two cells from the real badge: the triangle family is
@@ -240,11 +240,12 @@ row that has a subtree to toggle; the group footer arm words that state in the
 `grid_rows`) and the `assert_canonical_key_glyphs` call on every footer + the help legend
 (dimension 2); the grid rule by `legend::tests::grid_rows_lays_the_categories_down_columns`,
 `the_grid_is_byte_identical_at_every_width_it_fits` and
-`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; and the two glyph guards —
-`layout::tests::contextual_footer_leads_with_the_rows_icon_and_carries_no_state`
-(the service arm leads with the icon, carries no `▸` and no state readout) and
-`layout::tests::a_nested_group_footer_names_the_full_path_without_tree_connectors` (the
-group arm rejects `⊞`/`⊟` alongside the tree connectors).
+`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; the hotkeys-only rule by
+`layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (the service arm, over
+every badge and config state) and
+`layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (the group arm, which
+also rejects `⊞`/`⊟`, `▸` and the tree connectors); and the no-leading-`Bare` invariant behind
+it by `legend::tests::no_categorised_footer_opens_with_a_bare`, which walks every arm.
 
 ## 8. Dialogs (popups & panels)
 

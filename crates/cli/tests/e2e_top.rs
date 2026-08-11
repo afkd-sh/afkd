@@ -137,52 +137,37 @@ fn wait_for_log_count(dir: &std::path::Path, needle: &str, count: usize) -> bool
 /// path); one that needs a *collapsed* chevron sends `v` then `H`.
 ///
 /// The wait is two signals, not one: the `Service` column header proves the list painted, and a
-/// card icon at **column 0** — see [`footer_names_a_service`] — proves the contextual footer is
-/// on a selected **service** row, so a row exists *and* is selected. That is the guarantee the
-/// retired chevron wait gave for free, so a caller's prologue keys can never race an unpainted
-/// model. The prefix is the *leading* glued hint, so it survives footer truncation on the pinned
-/// grid.
+/// row carrying the **selection bar** proves a row exists *and* is selected. That is the
+/// guarantee the retired chevron wait gave for free, so a caller's prologue keys can never race
+/// an unpainted model. Selection is style-only (the list has carried no cursor glyph since
+/// `8e5d375`, and the footer names nothing), so the second signal is read off the vt100 cell
+/// attributes via `CapturedTui::selection_bar_rows`, never off the screen text.
 fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service")
-            && footer_names_a_service(s)),
-        "the board never painted a selected service row on attach; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Service")),
+        "the board never painted its column header on attach; last screen:\n{}",
         tui.screen()
     );
+    tui.wait_for_selection(BUDGET, |rows| !rows.is_empty())
+        .unwrap_or_else(|rows| {
+            panic!(
+                "no row carried the selection bar on attach (bar rows {rows:?}); last screen:\n{}",
+                tui.screen()
+            )
+        });
     tui
 }
 
-/// The stock card-icon family (`layout::DEFAULT_ICON` and its twins) — `pub(crate)` in
-/// `afkd-tui`, so spelled here. Matched on the base char: `▪️` carries a VS16 the vt100 grid may
-/// or may not hand back (cf. `CapturedTui::glyph_columns`).
-const CARD_ICONS: [&str; 5] = ["🔹", "🔸", "🔷", "🔶", "▪"];
-
-/// True when the contextual footer names `qualified` as the selected service.
-///
-/// The footer is the only line on the list board that **starts** at column 0 with a card icon:
-/// every service row spends `layout::TREE_TOP_LEVEL_INDENT` or a tree connector first (in flat
-/// view too), every group header row starts with `⊞`/`⊟` and its footer arm with a folder icon,
-/// and the no-selection arm starts with a key glyph. `CapturedTui::screen()` trims trailing
-/// blanks only, so a leading-column match is sound.
-///
-/// The name ends the footer's header row (the grid below it carries the keys), so this is a
-/// **bare prefix** match: a qualified name that prefixes another's would false-positive. The
-/// live call sites (`grp::svc`, `grp::alpha`, `grp::beta`) are pairwise non-prefixing, which is
-/// what keeps it sound.
-fn footer_names(screen: &str, icon: &str, qualified: &str) -> bool {
+/// True when the row for `name` carries `marker` — the compact reconcile glyph the list paints
+/// beside a service's status diamond (🪦 orphan, 🕸️ stale). Read **per line**, which is stronger
+/// than the screen-wide `contains` it replaced: the marker has to land on that service's own
+/// row, not merely somewhere on the frame. Matched on the base char, since `🕸️` carries a VS16
+/// the vt100 grid may or may not hand back (cf. `CapturedTui::glyph_columns`).
+fn row_marked(screen: &str, name: &str, marker: char) -> bool {
     screen
         .lines()
-        .any(|l| l.starts_with(&format!("{icon} {qualified}")))
-}
-
-/// True when *some* service row is selected — name-agnostic, for the attach wait. List-board
-/// only: the combined run view's pinned list-row header renders with an empty connector
-/// (`layout::service_row`), so its icon does sit at column 0.
-fn footer_names_a_service(screen: &str) -> bool {
-    screen
-        .lines()
-        .any(|l| CARD_ICONS.iter().any(|i| l.starts_with(i)))
+        .any(|l| l.contains(name) && l.contains(marker))
 }
 
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
@@ -1298,11 +1283,15 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     // The flat boot cursor is already on the first service (ADR-0066 amendment), so `x` is a
     // *service* stop — no header to step off, and none to fan out over — and the sibling stays
     // armed.
-    assert!(
-        tui.wait_until(BUDGET, |s| footer_names(s, "🔹", "grp::svc")),
-        "the cursor never landed on the svc row; last screen:\n{}",
-        tui.screen()
-    );
+    // Selection is style-only, so it is read off the bar's vt100 attributes. The sibling is
+    // `grp::stäubchen`, so the needle cannot false-positive onto the wrong row.
+    tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("grp::svc")))
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the cursor never landed on the svc row (bar rows {rows:?}); last screen:\n{}",
+                tui.screen()
+            )
+        });
 
     // `x` stops the selected `svc` over the wire; its row repaints to ▪️ …
     tui.send(b"x");
@@ -2829,11 +2818,18 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
     let client_home = tcp_client_home();
     let remote = spawn_captured(client_home.path(), &["top", &format!("127.0.0.1:{port}")]);
     assert!(
-        remote.wait_until(BUDGET, |s| s.contains("Service")
-            && footer_names_a_service(s)),
+        remote.wait_until(BUDGET, |s| s.contains("Service")),
         "the remote client never attached over TCP; last screen:\n{}",
         remote.screen()
     );
+    remote
+        .wait_for_selection(BUDGET, |rows| !rows.is_empty())
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the remote board never selected a row (bar rows {rows:?}); last screen:\n{}",
+                remote.screen()
+            )
+        });
 
     // Release the wedge first, so the fire drains and the first daemon can exit cleanly (a
     // wedged `cat` would park the graceful drain) — the run stays on the *daemon's* disk.
@@ -3661,10 +3657,8 @@ fn top_ctrl_r_reloads_the_daemon_config() {
 }
 
 /// `victim` keeps running (an orphan — afkd will not re-arm it), so its row **survives**
-/// and the reconcile outcome crossing the split lights the 🪦 orphan marker, which the
-/// contextual footer spells out as `(orphan)` for the selected service (`victim` is first,
-/// so it is the selection). This is the state the 🪦 marker was made for, previously
-/// invisible to the client.
+/// and the reconcile outcome crossing the split lights the 🪦 orphan marker on that row.
+/// This is the state the 🪦 marker was made for, previously invisible to the client.
 #[test]
 fn top_ctrl_r_orphans_a_removed_running_service() {
     let dir = dir_with_config(
@@ -3692,9 +3686,6 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
         "the client never rendered both services; last screen:\n{}",
         tui.screen()
     );
-    // The flat boot cursor already sits on `victim` (the first row, ADR-0066 amendment), so the
-    // footer names it after the reload orphans it — the selection persists across the reload fold.
-
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped — and its row survives on the client.
     std::fs::write(
@@ -3709,13 +3700,11 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     .expect("rewrite config without service victim");
 
     tui.send(b"\x12");
-    // The orphaned service's row survives, lights the 🪦 marker beside its status diamond, and
-    // the footer names it `(orphan)` (the marker spelled out for the selected service — `victim`
-    // is the first, selected row). The 🪦 on-screen is the render this change added.
+    // The orphaned service's row survives and lights the 🪦 marker beside its status diamond —
+    // asserted on `victim`'s own line, so a glyph anywhere else on the frame cannot satisfy it.
+    // The 🪦 on-screen is the render this change added.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim")
-            && s.contains('🪦')
-            && s.contains("(orphan)")),
+        tui.wait_until(BUDGET, |s| row_marked(s, "victim", '🪦')),
         "Ctrl-R never surfaced the removed-but-running service as an orphan; last screen:\n{}",
         tui.screen()
     );
@@ -3739,8 +3728,9 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
 /// standing, and this one presses `x` on it. A tombstoned service that is no longer running is
 /// neither configured nor alive, so there is nothing left to show — the daemon broadcasts the
 /// out-of-band drop on the stop edge and the row goes, taking one off its group's member set,
-/// while the configured sibling merely keeps its own row. Previously the row sat there until the
-/// next reload, which may never come.
+/// while the configured siblings merely keep their own rows. Previously the row sat there until
+/// the next reload, which may never come. Two siblings, not one, so the group keeps a fan-out
+/// (>1 member) after the drop and its confirm modal can name the re-derived member set.
 #[test]
 fn top_stopping_an_orphan_drops_its_row() {
     let dir = dir_with_config(
@@ -3750,6 +3740,10 @@ fn top_stopping_an_orphan_drops_its_row() {
           run { run_cmd "true" }
         }
         service grp::keep {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
+        service grp::spare {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
@@ -3763,12 +3757,13 @@ fn top_stopping_an_orphan_drops_its_row() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // Both services Idle on the flat board it boots on, with the cursor already on `victim` — the
-    // row about to be orphaned (ADR-0066 amendment).
+    // All three services Idle on the flat board it boots on, with the cursor already on
+    // `victim` — the row about to be orphaned (ADR-0066 amendment).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("grp::victim")
-            && s.contains("grp::keep")),
-        "the client never rendered both services; last screen:\n{}",
+            && s.contains("grp::keep")
+            && s.contains("grp::spare")),
+        "the client never rendered all three services; last screen:\n{}",
         tui.screen()
     );
 
@@ -3781,39 +3776,53 @@ fn top_stopping_an_orphan_drops_its_row() {
           trigger interval { every 1h }
           run { run_cmd "true" }
         }
+        service grp::spare {
+          trigger interval { every 1h }
+          run { run_cmd "true" }
+        }
         "#,
     )
     .expect("rewrite config without service victim");
     tui.send(b"\x12");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim")
-            && s.contains('🪦')
-            && s.contains("(orphan)")),
+        tui.wait_until(BUDGET, |s| row_marked(s, "victim", '🪦')),
         "the reload never orphaned the removed running service; last screen:\n{}",
         tui.screen()
     );
 
     // `x` on the orphan sends a wire `Stop`. The daemon settles it and, on that same stop edge,
-    // drops it: the row disappears — no reload, no reattach — leaving only `keep`.
+    // drops it: the row disappears — no reload, no reattach — leaving `keep` and `spare`.
     tui.send(b"x");
     assert!(
         tui.wait_until(BUDGET, |s| !s.contains("victim")
             && !s.contains('🪦')
-            && s.contains("grp::keep")),
+            && s.contains("grp::keep")
+            && s.contains("grp::spare")),
         "stopping the orphan never dropped its row; last screen:\n{}",
         tui.screen()
     );
-    // …and the grouped tree agrees: the `grp` header now covers one member. `v` reads the same
-    // card set through the other view, so the drop is in the model, not in one render. Every card
-    // here is namespaced, so row 0 of that tree is the `grp` header: `g` (first) lands the cursor
-    // on it, and its footer words the count `selected_targets()` re-derives — the group's member
-    // set, live. The row itself spells no count any more, so the footer is where it reads.
+    // …and the group agrees: its member set lost one. `v` reads the same card set through the
+    // other view, so the drop is in the model, not in one render. Every card here is namespaced,
+    // so row 0 of that tree is the `grp` header: `g` (first) lands the cursor on it, and `x`
+    // there raises the fan-out confirm — the surface that states a group op's blast radius, off
+    // the same live `selected_targets()` set the keys fan over. It names `keep` and `spare` and
+    // counts two, with the dropped `victim` in neither: that is the re-derivation. `n` dismisses
+    // it, so nothing reaches the wire.
     tui.send(b"v");
     tui.send(b"g");
+    tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains(" · 1 service")
+        tui.wait_until(BUDGET, |s| s.contains("Stop 2 services?")
+            && s.contains("keep")
+            && s.contains("spare")
             && !s.contains("victim")),
         "the grouped header never re-derived its member set after the drop; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"n");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("Stop 2 services?")),
+        "the fan-out confirm never dismissed; last screen:\n{}",
         tui.screen()
     );
 
@@ -3837,7 +3846,7 @@ fn top_stopping_an_orphan_drops_its_row() {
 /// durable `orphan` bit or a client attaching *after* the reload draws the running orphan as
 /// an ordinary healthy row. The load-bearing assertion is the second attach to the *same*
 /// daemon by a client that **never received the live `Meta::Reloaded { orphaned }` broadcast**:
-/// its `(orphan)` footer can come only from the snapshot. A warm client A is the sentinel that
+/// its 🪦 row marker can come only from the snapshot. A warm client A is the sentinel that
 /// deterministically confirms the reload landed (via the live path) before A detaches, leaving
 /// zero clients attached; then a fresh client B proves the durable bit.
 #[test]
@@ -3861,7 +3870,7 @@ fn top_late_attach_snapshots_an_orphan() {
         "the daemon never bound its control socket"
     );
 
-    // Warm client A: the sentinel. It attaches at the reload instant, so its `(orphan)` comes
+    // Warm client A: the sentinel. It attaches at the reload instant, so its 🪦 comes
     // from the live broadcast and confirms the reconcile actually orphaned `victim`.
     let warm = attach_and_wait_for_board(dir.path());
     assert!(
@@ -3869,9 +3878,6 @@ fn top_late_attach_snapshots_an_orphan() {
         "the warm client never rendered both services; last screen:\n{}",
         warm.screen()
     );
-    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once
-    // orphaned.
-
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped.
     std::fs::write(
@@ -3887,7 +3893,7 @@ fn top_late_attach_snapshots_an_orphan() {
 
     warm.send(b"\x12");
     assert!(
-        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        warm.wait_until(BUDGET, |s| row_marked(s, "victim", '🪦')),
         "the warm client never saw the live orphan verdict; last screen:\n{}",
         warm.screen()
     );
@@ -3902,16 +3908,14 @@ fn top_late_attach_snapshots_an_orphan() {
     );
 
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received
-    // the orphan broadcast, so its 🪦/`(orphan)` can only come from the snapshot's durable
+    // the orphan broadcast, so its 🪦 can only come from the snapshot's durable
     // bit. Without the fix `victim` snapshots unmarked and this fails (the exact regression).
     let late = attach_and_wait_for_board(dir.path());
-    // Select `victim` so the footer names it from the snapshot's marker. It is the **second**
-    // member now: the reload re-sorted the registry into config order (ADR-0066) and an orphan
-    // — a name the config no longer holds, so with no config position — sorts after the
-    // configured `keep`.
-    late.send(b"jj");
+    // Read on `victim`'s own row, wherever it sorted: the reload re-sorted the registry into
+    // config order (ADR-0066) and an orphan — a name the config no longer holds, so with no
+    // config position — sorts after the configured `keep`.
     assert!(
-        late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(orphan)")),
+        late.wait_until(BUDGET, |s| row_marked(s, "victim", '🪦')),
         "a late attach never lit the orphan marker from the snapshot; last screen:\n{}",
         late.screen()
     );
@@ -3923,7 +3927,7 @@ fn top_late_attach_snapshots_an_orphan() {
 /// cold reload, restored): a running service whose `run` body drifts keeps running on its old
 /// recipe, the reload stages the new recipe, and the row lights the 🕸️ stale marker ("restart
 /// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the marker.
-/// The body edit touches no wire metadata, so `(stale)` is the ONLY signal the reload changed
+/// The body edit touches no wire metadata, so the 🕸️ marker is the ONLY signal the reload changed
 /// anything about the running row — proving the marker, not an incidental metadata push.
 #[test]
 fn top_ctrl_r_marks_a_changed_running_service_stale() {
@@ -3952,8 +3956,6 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
         "the client never rendered both services; last screen:\n{}",
         tui.screen()
     );
-    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once
-    // the reload marks it stale.
 
     // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
     // reload. `victim` is still running, so it is staged + marked stale, never restarted.
@@ -3973,13 +3975,11 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     .expect("rewrite victim's run body");
 
     tui.send(b"\x12");
-    // The changed service keeps running (its row survives), lights the 🕸️ marker beside its
-    // status diamond, and the footer names it `(stale)` (the marker spelled out for the selected,
-    // first row). The 🕸️ on-screen is the render this change added.
+    // The changed service keeps running (its row survives) and lights the 🕸️ marker beside its
+    // status diamond — asserted on `victim`'s own line. The 🕸️ on-screen is the render this change
+    // added.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim")
-            && s.contains('🕸')
-            && s.contains("(stale)")),
+        tui.wait_until(BUDGET, |s| row_marked(s, "victim", '🕸')),
         "Ctrl-R never surfaced the changed running service as stale; last screen:\n{}",
         tui.screen()
     );
@@ -4002,7 +4002,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     // Adopt: `r` restarts `victim` onto the staged recipe, which re-arms and clears the marker.
     tui.send(b"r");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("victim") && !s.contains("(stale)")),
+        tui.wait_until(BUDGET, |s| s.contains("victim") && !s.contains('🕸')),
         "the restart never adopted the staged recipe / cleared the stale marker; last screen:\n{}",
         tui.screen()
     );
@@ -4027,7 +4027,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 /// be folded into the snapshot entry's durable `stale` bit or a client attaching *after* the
 /// reload draws it as an ordinary healthy row. The load-bearing assertion is the second attach
 /// by a client that **never received the live `Meta::Reloaded { stale }` broadcast**: its
-/// `(stale)` footer can come only from the snapshot. Warm client A is the sentinel.
+/// 🕸️ row marker can come only from the snapshot. Warm client A is the sentinel.
 #[test]
 fn top_late_attach_snapshots_a_stale_service() {
     let dir = dir_with_config(
@@ -4049,7 +4049,7 @@ fn top_late_attach_snapshots_a_stale_service() {
         "the daemon never bound its control socket"
     );
 
-    // Warm client A: the sentinel. Its `(stale)` comes from the live broadcast and confirms the
+    // Warm client A: the sentinel. Its 🕸️ comes from the live broadcast and confirms the
     // reconcile actually marked `victim` stale before A detaches.
     let warm = attach_and_wait_for_board(dir.path());
     assert!(
@@ -4057,8 +4057,6 @@ fn top_late_attach_snapshots_a_stale_service() {
         "the warm client never rendered both services; last screen:\n{}",
         warm.screen()
     );
-    // The flat boot cursor already sits on `victim` (the first row), so the footer names it once it
-    // goes stale.
 
     // Rewrite `victim`'s run body only (a stale-only drift), then reload.
     std::fs::write(
@@ -4078,7 +4076,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 
     warm.send(b"\x12");
     assert!(
-        warm.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        warm.wait_until(BUDGET, |s| row_marked(s, "victim", '🕸')),
         "the warm client never saw the live stale verdict; last screen:\n{}",
         warm.screen()
     );
@@ -4092,12 +4090,10 @@ fn top_late_attach_snapshots_a_stale_service() {
     );
 
     // The load-bearing half: a fresh client B attaches to the SAME daemon. It never received the
-    // stale broadcast, so its 🕸️/`(stale)` can only come from the snapshot's durable bit.
+    // stale broadcast, so its 🕸️ can only come from the snapshot's durable bit.
     let late = attach_and_wait_for_board(dir.path());
-    // The flat boot cursor already sits on `victim` (the first row), so the footer names it from
-    // the snapshot's marker.
     assert!(
-        late.wait_until(BUDGET, |s| s.contains("victim") && s.contains("(stale)")),
+        late.wait_until(BUDGET, |s| row_marked(s, "victim", '🕸')),
         "a late attach never lit the stale marker from the snapshot; last screen:\n{}",
         late.screen()
     );
@@ -4249,9 +4245,9 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     // The leaf-only member spelling lives in the grouped tree, so flip out of the flat board
     // (ADR-0066 amendment); the boot seed opens the `alpha` header for free.
     tui.send(b"v");
-    // `g` parks the cursor on the header row: the contextual footer legitimately spells the
-    // *selected service*'s qualified name, so the whole-screen negatives below only mean "no row
-    // spells it" while the cursor is on a header.
+    // `g` parks the cursor on the header row. No surface spells a selection's qualified name
+    // any more, so the whole-screen negatives below are unconditional — the keypress stays
+    // because it is also what parks the cursor for the reload that follows.
     tui.send(b"g");
     // `alpha::svc` settles Idle beneath its `alpha` namespace header — as a connector-indented
     // `svc` leaf row spelling only its leaf, the header alone carrying the namespace. Both halves
@@ -6851,9 +6847,8 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
 ///
 /// The fixture is the adversarial one: the service is wedged in `Stopping`, which off-drain is
 /// the single state that advertises the *most* refused keys (`x force-stop` fills its
-/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside), and it carries a non-ASCII name so
-/// the footer's prefix is measured in cells rather than bytes. Being bare (un-namespaced) puts
-/// it on the grid — and under the cursor — the moment the client attaches.
+/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside). Being bare (un-namespaced) puts it
+/// on the grid — and under the cursor — the moment the client attaches.
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let dir = dir_with_config(
@@ -6891,14 +6886,9 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     );
     let screen = top.screen();
 
-    // Every still-live affordance is still on the line: the row it describes, the two
-    // inspection views, the peek, nav, filter, help and quit.
+    // Every still-live affordance is still on the line: the two inspection views, the peek,
+    // nav, filter, help and quit.
     for live in [
-        // The prefix is dressed like the row it controls: the card's icon (🔷 — draining
-        // service code still executes) leading at column 0, then the name — the footer's header
-        // row, with the surviving keys in the grid under it. Footer-unique: a table row spends
-        // an indent or a connector before its icon. Proved here on a real grid.
-        "🔷 stäubchen-north",
         "o output",
         "i info",
         "Enter peek",
@@ -7852,8 +7842,8 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
 /// `grp::beta` sits inert on `interval 1h`. `pulse` takes a **branch on alternate runs** (a
 /// counter file drives an `if`), so the peek block genuinely changes height run to run rather
 /// than only during the sub-frame a run is in flight. The cursor is parked on **beta**, below
-/// alpha's open peek, and every sampled frame must still name `grp::beta` in the footer and
-/// paint the selection bar on beta's row. Kept honest against a frozen screen by also
+/// alpha's open peek, and every sampled frame must still paint the selection bar on beta's row
+/// — and on no other. Kept honest against a frozen screen by also
 /// collecting alpha's peek-block height per sample and requiring **at least two distinct
 /// heights** over the window — never a change between adjacent samples, which would flake
 /// whenever two samples straddle the same 200 ms tick.
@@ -7899,14 +7889,16 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         tui.screen()
     );
     tui.send(b"j");
-    // The footer's *selection prefix* must name beta — not merely "beta is somewhere on screen",
+    // The *selection bar* must be on beta's row — not merely "beta is somewhere on screen",
     // which the alpha-selected frame satisfies too and would let the sampling loop start before
     // the `j` landed.
-    assert!(
-        tui.wait_until(BUDGET, |s| footer_names(s, "🔹", "grp::beta")),
-        "the footer never named the newly-selected beta; last screen:\n{}",
-        tui.screen()
-    );
+    tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("beta")))
+        .unwrap_or_else(|rows| {
+            panic!(
+                "the selection never reached beta (bar rows {rows:?}); last screen:\n{}",
+                tui.screen()
+            )
+        });
 
     // The rows between alpha's row and beta's row *are* alpha's peek block; its height is
     // what moves beta's row under the resting cursor.
@@ -7922,24 +7914,20 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
     let mut samples = 0;
     while std::time::Instant::now() < deadline {
         let screen = tui.screen();
-        // The footer's selected-service *prefix* must name beta on EVERY frame — the whole
-        // point of the card is that no operator key was pressed between them. Scoped to the
-        // prefix (`footer_names`, which anchors at column 0), not to the bare name: the flat
-        // board spells both services' qualified names on their own rows and leads each with the
-        // same icon (ADR-0066 amendment), so `grp::alpha` on screen means nothing by itself.
-        assert!(
-            footer_names(&screen, "🔹", "grp::beta"),
-            "the footer stopped naming grp::beta after {samples} samples; screen:\n{screen}"
-        );
-        assert!(
-            !footer_names(&screen, "🔹", "grp::alpha"),
-            "the cursor wandered onto alpha after {samples} samples; screen:\n{screen}"
-        );
-        // …and the selection bar must sit on beta's row, not on a peek line or on alpha.
+        // The selection bar must sit on beta's row — and on no other — on EVERY frame; the whole
+        // point of the card is that no operator key was pressed between them. Read off the
+        // vt100 attributes, not the text: the flat board spells both services' qualified names
+        // on their own rows (ADR-0066 amendment), so `grp::alpha` on screen means nothing by
+        // itself, and the negative is what fails when the cursor wanders onto it or onto a peek
+        // line under it.
         let bar = tui.selection_bar_rows();
         assert!(
             bar.iter().any(|r| r.contains("beta")),
             "the selection bar left beta's row after {samples} samples: {bar:?}; screen:\n{screen}"
+        );
+        assert!(
+            !bar.iter().any(|r| r.contains("alpha")),
+            "the cursor wandered onto alpha after {samples} samples: {bar:?}; screen:\n{screen}"
         );
         if let Some(h) = peek_height(&screen) {
             heights.insert(h);

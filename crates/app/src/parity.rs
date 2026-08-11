@@ -1204,7 +1204,7 @@ fn orphan_group_model() -> DashboardModel {
 
 /// How many services the tree rolls up under `group`'s header — read out of the *rendered*
 /// row sequence, so the number is the one the header's rollup cells fold and a group key fans
-/// over (and the one the footer words when the header is selected), not a recount.
+/// over (and the one the confirm modal titles as its blast radius), not a recount.
 fn group_members(model: &DashboardModel, group: &str) -> Option<usize> {
     model.visible_rows().into_iter().find_map(|row| match row {
         afkd_tui::model::VisibleRow::Group { name, members, .. } if name == group => Some(members),

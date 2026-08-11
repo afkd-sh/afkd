@@ -10,10 +10,11 @@
 //!
 //! Wrapping lives here too ([`wrap_hints`]) — the single footer-wrap source of truth,
 //! shared by the shell's height math and its render. A [`Hint::Bare`] (dynamic prose: the
-//! drain/filter/flash message, or the list footer's prefix/affordance) is **glued** to its
+//! drain/filter/flash message, or the list footer's affordance) is **glued** to its
 //! neighbour: it carries its own connector spacing inside the string and is never split
 //! from the hint beside it, so the wrap points match the old flat-string tokenisation —
-//! the list footer's whole `icon name · ` prefix stays one wrap atom with the first key.
+//! the list footer's whole ` · /needle (esc)` affordance stays one wrap atom with the last
+//! key.
 //!
 //! So does the **column grid** ([`grid_rows`]): a footer whose builder marked its category
 //! seams with [`Hint::Break`] lays each category down a short column instead of wrapping
@@ -49,7 +50,7 @@ pub enum Hint {
         label: String,
     },
     /// Free prose: the drain/filter/flash message, or the list footer's dynamic
-    /// prefix/affordance. Never whitened, and **glued** to its neighbour (no wrap break;
+    /// affordance. Never whitened, and **glued** to its neighbour (no wrap break;
     /// its own connector spacing lives inside the string).
     Bare(String),
     /// A zero-width category seam, emitted by a footer builder *between* two categories.
@@ -75,7 +76,7 @@ impl Hint {
         }
     }
 
-    /// A free-prose, glued hint (dynamic drain/filter/flash text or a list prefix/affordance).
+    /// A free-prose, glued hint (dynamic drain/filter/flash text or a list affordance).
     pub(crate) fn bare(s: impl Into<String>) -> Self {
         Hint::Bare(s.into())
     }
@@ -240,7 +241,8 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
         return vec![hints.to_vec()];
     }
     // Group hints into atoms: a maximal run joined by 0-gap glue never breaks internally,
-    // so a `Bare` prefix stays welded to the first key and a `Bare` affordance to the last.
+    // so a `Bare` affordance stays welded to the last key. Gluing is two-sided — a leading
+    // `Bare` would weld to the first key — but no footer supplies that side any more.
     let mut atoms: Vec<Vec<Hint>> = Vec::new();
     for (i, h) in hints.iter().enumerate() {
         match atoms.last_mut() {
@@ -297,13 +299,13 @@ pub(crate) const HELP_LABEL: &str = "help";
 /// are — the single decomposition [`grid_rows`] and [`hidden_rows`] share, so the hide branch
 /// cannot compose a different header or lose a note.
 struct FooterParts {
-    /// The composed header row: the leading `Bare` prefix (its trailing ` · ` trimmed) plus
-    /// any trailing `Bare` affordance.
+    /// The header row: the trailing `Bare` affordance alone, its leading ` · ` connector
+    /// shed. No categorised footer opens with a `Bare`, so nothing precedes it.
     header: Option<String>,
     /// The [`Hint::Note`] rows, in source order.
     notes: Vec<Hint>,
-    /// The remaining hints — notes, the leading prefix and the trailing affordance removed,
-    /// the [`Hint::Break`] seams retained.
+    /// The remaining hints — notes and the trailing affordance removed, the
+    /// [`Hint::Break`] seams retained.
     cells: Vec<Hint>,
 }
 
@@ -326,37 +328,16 @@ fn decompose(hints: &[Hint]) -> Option<FooterParts> {
         .filter(|h| !matches!(h, Hint::Note { .. }))
         .cloned()
         .collect();
-    let prefix = match cells.first() {
+    // The affordance *is* the header row — nothing precedes it (no categorised footer opens
+    // with a `Bare`, pinned by `no_categorised_footer_opens_with_a_bare`) — so it sheds the
+    // leading ` · ` connector it carries for the wrap.
+    let header = match cells.last() {
         Some(Hint::Bare(s)) => {
-            let s = s.clone();
-            cells.remove(0);
-            Some(s)
-        }
-        _ => None,
-    };
-    let affordance = match cells.last() {
-        Some(Hint::Bare(s)) => {
-            let s = s.clone();
+            let header = s.strip_prefix(" · ").unwrap_or(s).to_string();
             cells.pop();
-            Some(s)
+            Some(header)
         }
         _ => None,
-    };
-    // With a prefix the affordance rides beside it verbatim (it carries its own ` · `);
-    // alone, the affordance *is* the header row and sheds that leading connector.
-    let header = match (prefix, affordance) {
-        (Some(prefix), affordance) => Some(format!(
-            "{}{}",
-            prefix.strip_suffix(" · ").unwrap_or(&prefix),
-            affordance.unwrap_or_default()
-        )),
-        (None, Some(affordance)) => Some(
-            affordance
-                .strip_prefix(" · ")
-                .unwrap_or(&affordance)
-                .to_string(),
-        ),
-        (None, None) => None,
     };
     Some(FooterParts {
         header,
@@ -439,10 +420,10 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
 /// gating left no category alive, or when even the `natural` rung overflows `width`. There is
 /// no taller shape to fall back to: [`GRID_ROWS`] is the ceiling.
 ///
-/// Not grid cells: a leading `Bare` prefix and a trailing `Bare` affordance compose the
-/// **header row** above the grid (the prefix's trailing ` · ` trimmed), and each
-/// [`Hint::Note`] takes its own full-width row under it. Only the grid block is measured
-/// against `width`, so a long service name can never flip the footer's shape.
+/// Not grid cells: a trailing `Bare` affordance is the **header row** above the grid (its
+/// leading ` · ` shed), and each [`Hint::Note`] takes its own full-width row under it. Only
+/// the grid block is measured against `width`, so a long filter needle riding that
+/// affordance can never flip the footer's shape.
 ///
 /// Padding is baked in as whitespace `Bare`s — glued, so the shell's `hint_line` paints a
 /// grid row like any other row and injects nothing. No trailing spacer is emitted.
@@ -473,8 +454,8 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
 /// The categorised footer with its hotkeys **hidden**: the shape a terminal too narrow for
 /// even the [`GRID_ROWS`] rung — or too short for any rung — paints instead of reflowing to a
 /// fourth row or truncating a flat wrap mid-legend. Three things survive, in painted order:
-/// the header row (so a narrow list still names what is selected and a zoomed run view still
-/// says `maximized`), then one row per [`Hint::Note`] in source order (the poisoned card's ✕
+/// the header row (a confirmed filter still shows its needle, a zoomed run view still says
+/// `maximized`), then one row per [`Hint::Note`] in source order (the poisoned card's ✕
 /// recovery line), then one row holding the help hint alone — so the way *into* the hotkeys
 /// is never lost, at the effective keymap's own glyph.
 ///
@@ -767,8 +748,8 @@ mod tests {
         assert_eq!(gap(&key, &note), 2);
         assert_eq!(gap(&bare, &key), 0);
         assert_eq!(gap(&key, &bare), 0);
-        // A `Bare` glues on **both** sides — the list footer's prefix carries its own ` · `
-        // connector, so no two-space separator may be injected around it.
+        // A `Bare` glues on **both** sides — the list footer's affordance carries its own
+        // ` · ` connector, so no two-space separator may be injected around it.
         assert_eq!(gap(&bare, &Hint::bare(" · ")), 0);
         assert_eq!(gap(&note, &bare), 0);
     }
@@ -800,14 +781,16 @@ mod tests {
     }
 
     #[test]
-    fn a_glued_bare_prefix_hugs_the_first_key() {
-        // The two-`Bare` shape every footer shares — the list arm's real prefix (a wide-glyph
-        // icon and a non-ASCII, namespace-qualified name), keys, and the `(esc)` affordance:
-        // the prefix must stay one atom on the same row as the first key, in order and with no
-        // injected separator, and the affordance welded to the last key.
-        let prefix = Hint::bare("🔷 lunchbox::stäubchen-north · ");
+    fn a_glued_bare_hugs_the_key_beside_it() {
+        // Gluing is a `Hint::Bare` contract, not a footer one — `wrap_hints` is shared with the
+        // run/help/info footers — so it is asserted on both sides over an adversarial atom: a
+        // leading `Bare` carrying a wide-glyph icon and a non-ASCII, namespace-qualified name
+        // stays one atom on the same row as the key after it, in order and with no injected
+        // separator, and a trailing one (the `(esc)` affordance, the only side any footer
+        // still supplies) stays welded to the key before it.
+        let leading = Hint::bare("🔷 lunchbox::stäubchen-north · ");
         let hints = vec![
-            prefix.clone(),
+            leading.clone(),
             Hint::key("x", "stop"),
             Hint::key("r", "restart"),
             Hint::key("q", "quit"),
@@ -815,12 +798,12 @@ mod tests {
         ];
         let rows = wrap_hints(&hints, 20);
         assert!(rows.len() > 1, "wraps: {rows:?}");
-        assert_eq!(rows[0][..2], [prefix, Hint::key("x", "stop")]);
-        // Rendered, the prefix run reads back as one unbroken string — no two-space gap crept
-        // in between the name's ` · ` connector and the key it hugs.
+        assert_eq!(rows[0][..2], [leading, Hint::key("x", "stop")]);
+        // Rendered, the leading run reads back as one unbroken string — no two-space gap crept
+        // in between the atom's ` · ` connector and the key it hugs.
         assert!(
             render_text(&rows[0]).starts_with("🔷 lunchbox::stäubchen-north · x stop"),
-            "the prefix run is one atom: {:?}",
+            "the leading run is one atom: {:?}",
             render_text(&rows[0])
         );
         // The affordance Bare is glued to the last key on the last row.
@@ -879,12 +862,11 @@ mod tests {
 
     #[test]
     fn grid_rows_lays_the_categories_down_columns() {
-        // The card's target shape, byte for byte: the selection prefix alone on the header row
-        // (its trailing ` · ` trimmed), then act · inspect · move · daemon down four columns.
+        // The card's target shape, byte for byte: no header row at all — act · inspect ·
+        // move · daemon down four columns, and nothing else.
         assert_eq!(
             grid_text(&list_footer(|_| {}), 80),
             [
-                "🔹 lunchbox::stäubchen-north",
                 "x stop       o output      g/G first/last    Ctrl+R reload",
                 "t trigger    i info        v grouped         ? help",
                 "r restart    Enter peek    / find            q quit",
@@ -895,17 +877,15 @@ mod tests {
         assert_eq!(
             grid_text(&list_footer(|_| {}), 100),
             [
-                "🔹 lunchbox::stäubchen-north",
                 "x stop     r restart    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
                 "t trigger               i info                  v grouped                 ? help",
             ]
         );
-        // A wide one collapses the whole legend onto one line, header included: two rows of
-        // chrome where today's fixed shape spends four.
+        // A wide one collapses the whole legend onto a single line: one row of chrome where
+        // today's fixed shape spends four.
         assert_eq!(
             grid_text(&list_footer(|_| {}), 140),
             [
-                "🔹 lunchbox::stäubchen-north",
                 "x stop  t trigger  r restart    o output  i info  Enter peek    g/G first/last  v grouped  / find    Ctrl+R reload  ? help  q quit",
             ]
         );
@@ -993,7 +973,6 @@ mod tests {
         assert_eq!(
             grid_text(&starting, 60),
             [
-                "🔷 lunchbox::stäubchen-north",
                 "o output      g/G first/last    Ctrl+R reload",
                 "i info        v grouped         ? help",
                 "Enter peek    / find            q quit",
@@ -1002,7 +981,6 @@ mod tests {
         assert_eq!(
             grid_text(&starting, 80),
             [
-                "🔷 lunchbox::stäubchen-north",
                 "o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
                 "i info                  v grouped                 ? help",
             ]
@@ -1012,7 +990,6 @@ mod tests {
         assert_eq!(
             grid_text(&group_footer(), 80),
             [
-                "📜 lunchbox.conf · 2 services",
                 "x stop       Enter/h collapse  g/G first/last    Ctrl+R reload",
                 "t trigger    H/L fold all      / find            ? help",
                 "r restart    v flat                              q quit",
@@ -1045,7 +1022,7 @@ mod tests {
         // exactly where rows 1–2 put it.
         let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
         let rows = grid_rows(&stopped, 80).expect("the stopped grid fits 80");
-        let grid = &rows[1..]; // past the header row
+        let grid = &rows[..]; // the whole footer: a list arm carries no header row
         assert_eq!(
             grid.iter().map(|r| render_text(r)).collect::<Vec<_>>(),
             [
@@ -1076,7 +1053,7 @@ mod tests {
         // column keeps one, and the second row's rails are a subset of the first's — columns
         // fill top-down, so a short one can only leave the bottom cell blank.
         let two_row = grid_rows(&stopped, 84).expect("the stopped grid takes two rows at 84");
-        let rails: Vec<Vec<usize>> = two_row[1..]
+        let rails: Vec<Vec<usize>> = two_row[..]
             .iter()
             .map(|r| cell_offsets(r).into_iter().map(|(_, at)| at).collect())
             .collect();
@@ -1128,24 +1105,24 @@ mod tests {
 
     #[test]
     fn the_filter_affordance_rides_the_header_row() {
-        // An active filter's ` · /needle (esc)` is a `Bare`, so it joins the prefix on the
-        // header row — and nothing below it moves. The header is never measured, so a long
-        // affordance cannot flip the rung either: at 80 (three rows) and at 130 (one) the
-        // filtered arm's grid is the plain arm's, verbatim.
+        // An active filter's ` · /needle (esc)` is the trailing `Bare`, so it *is* the header
+        // row (nothing precedes it, so its leading ` · ` connector goes) — and nothing below it
+        // moves. The header is never measured, so a long needle cannot flip the rung either: at
+        // 80 (three rows) and at 130 (one) the filtered arm's grid is the plain arm's, verbatim.
         let filtered = filtered_footer();
         for width in [80, 130] {
             let rows = grid_rows(&filtered, width).expect("the filtered grid fits this width");
             assert_eq!(
                 render_text(&rows[0]),
-                "🔹 lunchbox::stäubchen-north · /stäub (esc)",
-                "the filter rides the header row at {width}"
+                "/stäub (esc)",
+                "the filter is the header row at {width}"
             );
             let plain =
                 grid_rows(&list_footer(|_| {}), width).expect("the plain grid fits this width");
             assert_eq!(
                 rows[1..],
-                plain[1..],
-                "only the header row carries the filter at {width}"
+                plain[..],
+                "the filter costs the plain grid nothing but its header row at {width}"
             );
         }
     }
@@ -1233,7 +1210,7 @@ mod tests {
         assert_eq!(offsets[2].1 - (offsets[1].1 + 14), COLUMN_GAP);
         assert_eq!(offsets[3].1 - (offsets[2].1 + 10), CATEGORY_GUTTER);
         // The tree pane's nav category spills the same way, and a zoomed pane's `maximized`
-        // tag is the header row (no prefix precedes it, so its ` · ` connector goes).
+        // tag is the header row, its leading ` · ` connector shed.
         assert_eq!(
             grid_text(
                 &crate::treeview::split_footer(Pane::Tree, false, true, stock()),
@@ -1275,11 +1252,36 @@ mod tests {
     }
 
     #[test]
+    fn no_categorised_footer_opens_with_a_bare() {
+        // The invariant `decompose` rests on: a categorised footer's first painted hint is a
+        // key, never a `Bare`. Only the *trailing* `Bare` is lifted now, so a prefix that ever
+        // came back would be read as an affordance and silently paint at the wrong end of the
+        // header row — or, with an affordance already there, land in the actions column as a
+        // grid cell. `bands()` is every arm that reaches a categorised footer, so walking it
+        // is the whole guard.
+        //
+        // `Break` is skipped: a fully state-gated category (a `Starting` card's actions) is a
+        // genuine leading seam marker. `Note` too — the poison ✕ line is lifted to its own row
+        // wherever it sits.
+        for (name, footer, _) in bands() {
+            let first = footer
+                .iter()
+                .find(|h| !matches!(h, Hint::Break | Hint::Note { .. }))
+                .unwrap_or_else(|| panic!("{name} paints nothing"));
+            assert!(
+                !matches!(first, Hint::Bare(_)),
+                "{name} opens with a Bare — `decompose` would lift it as the trailing \
+                 affordance: {first:?}"
+            );
+        }
+    }
+
+    #[test]
     fn hidden_rows_keeps_the_header_its_notes_and_the_help_key() {
-        // The ceiling's shape, on every arm: the header row (so a narrow list still names what
-        // is selected, and a zoomed run view still says `maximized`), then the notes in source
-        // order, then one row carrying the help hint alone — the way *into* the hotkeys — and
-        // no other key at all. The header is the grid's own, so the two cannot compose a
+        // The ceiling's shape, on every arm: the header row when there is one (a confirmed
+        // filter's needle, a zoomed run view's `maximized`), then the notes in source order,
+        // then one row carrying the help hint alone — the way *into* the hotkeys — and no
+        // other key at all. The header is the grid's own, so the two cannot compose a
         // different one.
         for (name, footer, _) in bands() {
             let rows = hidden_rows(&footer).unwrap_or_else(|| panic!("{name} is categorised"));
@@ -1340,16 +1342,17 @@ mod tests {
             }
             other => panic!("the last row is the help key alone, got {other:?}"),
         }
-        // A footer whose help action is unbound has nothing to keep beyond its header — the
-        // hide shape is simply shorter, never a blank filler row.
+        // A list arm whose help action is unbound has nothing left to keep — no header, no
+        // note, no help key — so the hide shape is empty rather than a blank filler row.
+        // Documented as legal above; `shell::shed_hidden` ranks an empty vec to nothing.
         let helpless: Vec<Hint> = list_footer(|_| {})
             .into_iter()
             .filter(|h| !matches!(h, Hint::Key { label, .. } if label == HELP_LABEL))
             .collect();
         assert_eq!(
             hidden_rows(&helpless),
-            Some(vec![vec![Hint::bare("🔹 lunchbox::stäubchen-north")]]),
-            "no help hint, no help row"
+            Some(vec![]),
+            "no header, no note, no help hint, no rows"
         );
     }
 }

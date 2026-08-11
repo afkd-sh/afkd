@@ -145,7 +145,7 @@ impl Column {
     /// (see [`Badge::label`](crate::model::Badge::label)) and
     /// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
     /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
-    /// `afkd`, and the spelled `orphan` config-state word (footer/help/info) stay
+    /// `afkd`, and the spelled `orphan` config-state word (help/info) stay
     /// lowercase.
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -184,13 +184,13 @@ pub struct Row {
     /// is the **leaf** — the header already spells the namespace out ([`NameStyle`]).
     pub service: String,
     /// The **fully qualified** service name (`namespace::leaf`), carried alongside
-    /// [`service`](Self::service) so the footer can name the service without splitting the
-    /// connector + variable-width icon back off the cell — and so selection, control
-    /// dispatch and every `name ==` match read the identity, never the displayed leaf.
+    /// [`service`](Self::service) so selection, control dispatch, run-dir paths and every
+    /// `name ==` match read the identity, never the displayed leaf — and so none of them has
+    /// to split the connector + variable-width icon back off the composed cell.
     /// For a **group header** it is the group's full path (`a::b`), which is likewise its
     /// identity and likewise not what the cell displays (the cell shows the leaf under its
-    /// tree indent): the footer names the group from here, so it never has to strip
-    /// connectors back off a rendered cell. Empty for a peek sub-row.
+    /// tree indent): `selected_targets` and every operator key read the group from here, so
+    /// none has to strip connectors back off a rendered cell. Empty for a peek sub-row.
     pub name: String,
     /// The byte range, inside [`service`](Self::service), that the **displayed** name occupies
     /// — `lunchbox::digest` on a qualified row, `digest` on a leaf one, a group header's own
@@ -199,7 +199,8 @@ pub struct Row {
     /// always lands on a char boundary and can never mistake a `::` inside a user-supplied icon
     /// for structure. It exists so the shell can style the `::` **separators** inside the name
     /// ([`shell::dim_separator_spans`](crate::shell)) without re-deriving that structure from
-    /// the rendered text — the same objection [`name`](Self::name) records for the footer. The
+    /// the rendered text — the same objection [`name`](Self::name) records against re-deriving
+    /// an identity from a composed cell. The
     /// cell stays one measurable `String`: the spans the shell paints are a byte partition of
     /// it, so the measured width is unchanged.
     pub name_range: Range<usize>,
@@ -494,8 +495,8 @@ pub struct ListView {
     /// ratatui's `TableState` selection from this — the model stays the source of
     /// truth. `None` only when `rows` is empty.
     pub selected: Option<usize>,
-    /// The selection-aware footer legend (ADR-0025 §footer): the selected service's icon and
-    /// name and the keybinding hints. While filtering it shows the filter prompt.
+    /// The selection-aware footer legend (ADR-0025 §footer): the keybinding hints for the
+    /// selected row. While filtering it shows the filter prompt.
     /// Each key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run),
     /// so dynamic text (a filter needle, a service name, a flash) — carried as
     /// [`Hint::Bare`] — is never dressed up as a pressable key.
@@ -618,9 +619,10 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     // The tree connector leads the label, so the name's range shifts with it.
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
                     service: format!("{prefix}{label}"),
-                    // The group's **full path** — the identity the footer names (a one-line
-                    // footer has no indent to disambiguate two `selfdev`s), never the
-                    // displayed leaf. The worded count beside it is recomputed there.
+                    // The group's **full path** — the row's identity, what
+                    // `selected_targets` and every operator key dispatch off, never the
+                    // displayed leaf (two `selfdev` headers under different parents read
+                    // alike in the tree but are two distinct targets).
                     name: name.to_string(),
                     // A group belongs to no single member, so it has no trigger — empty, like
                     // `next` two lines down.
@@ -1262,32 +1264,22 @@ pub(crate) fn leaf_segment(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, leaf)| leaf)
 }
 
-/// The label a group is spelled with on **both** surfaces that name one (ADR-0073): the
-/// [`group_icon`] and a display name — `📦 selfdev`. No count rides the name. Since ADR-0073 the
-/// tree is n-level and a header's count is *transitive*, so a parenthesized number would spend a
-/// pair per level restating what the rows directly beneath already show — and it would cost that
-/// width on every header at every depth, the Service column being content-fit.
+/// The label a group header is spelled with (ADR-0073): the [`group_icon`] and the header's
+/// display name — `📦 selfdev`. No count rides the name. Since ADR-0073 the tree is n-level and a
+/// header's count is *transitive*, so a parenthesized number would spend a pair per level
+/// restating what the rows directly beneath already show — and it would cost that width on every
+/// header at every depth, the Service column being content-fit. Nothing else draws one either:
+/// an expanded group shows its members as rows, and a group operator's blast radius is stated
+/// where it matters, in the confirm modal's title.
 ///
-/// The **footer's worded** count is the one that survives, and the only one anything draws: it is
-/// recomputed there from [`DashboardModel::selected_targets`], so it describes the `/`-filtered,
-/// subtree-folded set an operator key would actually fan over, and a word carries
-/// singular/plural on a prose line where a parenthesis would only restate the rows.
-///
-/// The two callers differ **only** in the display name they hand it: the list row passes the
-/// **leaf** segment (its ancestors are the tree indent, which it prefixes with a connector,
-/// through [`group_row_label`]), and the footer passes the **full path** (a one-line footer has
-/// no indent, so two `selfdev` headers under different parents must still read apart) with no
-/// prefix at all — a tree glyph in a footer would be a lie about a line that is not a tree row.
-/// One composition, two display names, so everything around the name cannot drift between them.
-///
-/// The icon is keyed off `display`, not the path: [`group_icon`] tests a `.conf` **suffix**,
-/// which can only ever fall inside the last segment, so a leaf and its full path always select
-/// the same icon (pinned by `group_icon_reads_the_same_for_a_leaf_and_its_full_path`).
+/// The one caller is [`group_row_label`], which always hands it the **leaf** segment — a
+/// header's ancestors are the tree indent it hangs off, which that wrapper prefixes with a
+/// connector.
 ///
 /// Returns the label **and** the byte range `display` occupies inside it — the group's
 /// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
-/// a search), so the shell can dim the `::` separators of a path the footer spells without
-/// touching the icon. With nothing trailing the name, that range runs to the label's end.
+/// a search), so the shell can dim a name's `::` separators without touching the icon. With
+/// nothing trailing the name, that range runs to the label's end.
 fn group_label(display: &str) -> (String, Range<usize>) {
     let prefix = format!("{} ", group_icon(display));
     let label = format!("{prefix}{display}");
@@ -1295,10 +1287,9 @@ fn group_label(display: &str) -> (String, Range<usize>) {
     (label, range)
 }
 
-/// The **row's** spelling of a group: the collapse chevron leads the shared [`group_label`],
-/// because a row is a tree node with a subtree to toggle and the key that toggles it. The
-/// footer calls `group_label` directly — it is a one-line "what is selected" identity, not a
-/// tree row, and its arm words the collapse state in the `Enter/h collapse` hint beside it.
+/// The **row's** spelling of a group — the only one the list draws, the footer naming no
+/// selection: the collapse chevron leads [`group_label`], because a row is a tree node with a
+/// subtree to toggle and the key that toggles it.
 ///
 /// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
 /// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
@@ -1467,10 +1458,9 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///    contextual level — it replaces the contextual footer but loses to the live
 ///    filter-typing prompt. A flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
-/// 3. **normal contextual** (`Filter::Active`/`Off`): the contextual footer for the
-///    selected service (`icon name · glyph state elapsed · ` plus the keybinding hints,
-///    the whole prefix dressed like the row it controls, but flush at column 0 and with
-///    no cursor glyph — the list has no cursor). An `Active`
+/// 3. **normal contextual** (`Filter::Active`/`Off`): the keybinding hints for the selected
+///    row and nothing else — it names neither the selection nor its state, both of which the
+///    row's own cells carry a line or two above under the selection bar. An `Active`
 ///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
 ///    or a filter matching nothing) yields just the hints + that affordance.
@@ -1498,7 +1488,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///
 /// Returns the footer as a flat `Vec<Hint>`. The filter-typing prompt and a live flash
 /// (precedences 1–2) are each a single [`Hint::Bare`] — dynamic prose that never whitens;
-/// the contextual / no-selection branches (precedence 3) mix a `Bare` prefix/affordance
+/// the contextual / no-selection branches (precedence 3) mix the trailing `Bare` affordance
 /// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
 /// is never dressed up as a key.
 ///
@@ -1549,26 +1539,14 @@ fn footer(
     };
     match selected.and_then(|i| rows.get(i)) {
         // A group header is selected: no operator/log/info keys apply (they are inert on a
-        // group), so its footer names the group, its member count, and only the keys that
-        // do work there — the collapse toggle (verb reflecting the current state) plus the
-        // globals. The label is recomposed through the shared `group_label`
-        // (icon+name, without the row's chevron) from the row's **identity** rather than
-        // reusing its rendered `service` cell: since ADR-0073 that cell carries tree connectors
-        // and only the leaf segment, neither of which belongs on a one-line "what is selected"
-        // footer — nor does the chevron, whose state this arm words in its collapse hint.
-        // The worded member
-        // count is recomputed here from the selected group's members (the Trigger cell no
-        // longer carries it); a ` · ` connector before the hints matches the service-row footer.
-        // Keys
-        // whiten structurally as `Hint::Key`, so the dot inside the `Bare` prefix stays dim
-        // regardless — the old worry about a scanner mis-whitening punctuation no longer
-        // applies (ADR-0066).
-        Some(
-            row @ Row {
-                kind: RowKind::Group { collapsed, .. },
-                ..
-            },
-        ) => {
+        // group), so its footer carries only the keys that do work there — the collapse
+        // toggle (verb reflecting the current state) plus the globals. It names nothing:
+        // which row is selected is carried by the row's own background bar, a line or two
+        // above, and a second printing costs the line that wraps first.
+        Some(Row {
+            kind: RowKind::Group { collapsed, .. },
+            ..
+        }) => {
             // The collapse hint names both `Enter` and the directional key for the current
             // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
             // verb flips with state exactly as `s`/`x` do. Arrows stay in the help overlay.
@@ -1577,23 +1555,12 @@ fn footer(
             } else {
                 keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
             };
-            // The prefix names the group — by its **full path**, unindented — plus its worded
-            // member count, ending in a ` · ` connector (matching the service row) baked into a
-            // glued `Bare`. That word is the **only**
-            // count anything draws (the row spells none): it is recomputed from the selected
-            // group's members — the same `/`-filtered, subtree-folded set the header's rollup
-            // covers and an operator key fans over, one `selected_targets` call feeding both the
-            // number and the hints below, so they cannot disagree. Operator hints lead (mirroring
-            // the service row's order), each advertised only when ≥1 member can take it
-            // (ADR-0064); then the collapse toggle and the globals.
+            // Operator hints lead (mirroring the service row's order), each advertised only
+            // when ≥1 member can take it (ADR-0064) over the selected group's members — the
+            // same `/`-filtered, subtree-folded set the header's rollup covers and an operator
+            // key fans over; then the collapse toggle and the globals.
             let targets = model.selected_targets();
-            let n = targets.len();
-            let svc_word = if n == 1 { "service" } else { "services" };
-            let mut hints = vec![Hint::bare(format!(
-                "{} · {n} {svc_word} · ",
-                group_label(&row.name).0,
-            ))];
-            hints.extend(group_control_hints(&targets, keys));
+            let mut hints = group_control_hints(&targets, keys);
             // Category seams (`Hint::Break`) cut the same way as the service arm, minus the
             // inspect category — no log/info/peek key applies to a group.
             hints.push(Hint::Break);
@@ -1623,52 +1590,21 @@ fn footer(
             hints.extend(affordance);
             hints
         }
-        Some(
-            row @ Row {
-                kind:
-                    RowKind::Service {
-                        badge,
-                        orphan,
-                        stale,
-                        ..
-                    },
-                ..
-            },
-        ) => {
-            let (badge, orphan, stale) = (*badge, *orphan, *stale);
+        Some(Row {
+            kind: RowKind::Service { badge, .. },
+            ..
+        }) => {
+            let badge = *badge;
             // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read
             // the flag off the selected card so both `control_hints` (suppress `s`) and the
             // dispatch gate (`command_for_card`) read the same source of truth.
             let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
-            // The footer names the QUALIFIED service, carried on the row alongside the
-            // connector + icon + name cell (splitting a variable-width icon back off the
-            // cell would be fragile) — it is the *control* line for the selection and
-            // control takes the qualified name, far from the group header that lets the
-            // cell itself show only the leaf. Spell the config-state out (the row's compact 🪦
-            // marker has no room for a word). Lowercase tag. The prefix is a glued `Bare`.
-            let name = if orphan {
-                format!("{} (orphan)", row.name)
-            } else if stale {
-                // Stale and orphan are mutually exclusive (removed vs present), so a row
-                // spells at most one config-state word out (the compact 🕸️ marker has no room).
-                format!("{} (stale)", row.name)
-            } else {
-                row.name.clone()
-            };
-            // The control line looks like the thing it controls: the card's icon leads the
-            // name (read off the card directly — no splitting it back off the composed cell),
-            // and the keys follow the ` · ` connector straight away. The state is **not**
-            // restated here — the row's own `State` cell is a line or two above and survives
-            // every shed rung, so a second printing costs the line that wraps first. The icon
-            // sits flush at column 0 with **no** cursor glyph before it: the list dropped its
-            // `> ` marker in `8e5d375` (selection is the row bar), and the triangle family — a
-            // `▸` is a scaled `▶` — is reserved for state, which is the badge over in the row's
-            // cell. Selecting a service row is what got us here, so the `DEFAULT_ICON` fallback
-            // is unreachable; it mirrors the `selected_card()` read above. The prefix is one
-            // glued `Bare`, so it shares a wrap atom with the first key.
-            let icon = model.selected_card().map_or(DEFAULT_ICON, card_icon);
-            let mut hints = vec![Hint::bare(format!("{icon} {name} · "))];
-            hints.extend(control_hints(badge, poisoned, keys));
+            // The footer names nothing and restates no state: the row it controls carries
+            // both — its identity in the `service` cell, its state in the `State` cell — a
+            // line or two above, under a selection bar that survives every shed rung, so a
+            // second printing costs the line that wraps first. The arm opens flush at column
+            // 0 on its first live key, in the `s x t r` order the operator reaches for.
+            let mut hints = control_hints(badge, poisoned, keys);
             // A poisoned `Crashed` card has neither `[s]` (control_hints suppressed it) nor
             // `[r]` (suppressed below); rather than leave the operator guessing at the two
             // empty slots, an inert note states why it can't be started and what lifts the
@@ -2493,8 +2429,10 @@ mod tests {
 
     #[test]
     fn a_grouped_members_row_shows_only_its_leaf_name() {
-        // Driven through the real `list_view`, so the `top_level` → `NameStyle` wiring is
-        // covered, not `service_row` in isolation.
+        // Driven through the real `list_view`, so the `top_level` → `NameStyle` wiring is covered,
+        // not `service_row` in isolation. The qualified name on a *rendered* surface is
+        // `the_run_view_header_keeps_the_qualified_name`'s subject — no footer names a selection
+        // any more.
         let m = namespaced();
         let v = view(&m, m.started);
 
@@ -2522,18 +2460,6 @@ mod tests {
             // The identity the rest of the app matches on is untouched.
             assert_eq!(row.name, format!("afkd::{leaf}"));
         }
-
-        // With the member selected, the footer —
-        // the control line for the selection — names the qualified service, not the leaf.
-        let mut m = m;
-        m.apply_intent(crate::model::UiIntent::SelectDown); // onto the first member
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text()
-                .starts_with(&format!("{DEFAULT_ICON} afkd::self_develop · ")),
-            "the footer names the qualified service: {:?}",
-            v.footer_text()
-        );
     }
 
     #[test]
@@ -3563,7 +3489,8 @@ mod tests {
             .map(|r| r.service.as_str())
             .collect();
         // Both are **collapsed**, and neither spells a count: the drop is unconditional, so a
-        // collapsed header says what it hides through its rollup cells and the footer's word.
+        // collapsed header says what it hides through its rollup cells — and, on expand, its
+        // member rows.
         assert_eq!(group_cells, ["⊞ 📜 web.conf", "⊞ 📦 selfdev"]);
     }
 
@@ -3854,78 +3781,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn group_icon_reads_the_same_for_a_leaf_and_its_full_path() {
-        // `group_label` keys the icon off the display name, which differs between the row (leaf)
-        // and the footer (full path). That is only safe because `group_icon` tests a `.conf`
-        // **suffix**, which can only ever fall inside the last segment — pinned here, including
-        // the case the parser does allow (a `.conf` segment nested under a namespace).
-        for path in [
-            "web.conf",
-            "a::web.conf",
-            "afkd::selfdev",
-            "conf",
-            "a::b::c.conf",
-        ] {
-            assert_eq!(
-                group_icon(path),
-                group_icon(leaf_segment(path)),
-                "the leaf and the full path select one icon for {path}"
-            );
-        }
-        assert_eq!(group_icon("a::web.conf"), "📜");
-        assert_eq!(group_icon("afkd::selfdev"), "📦");
-    }
-
-    #[test]
-    fn a_nested_group_footer_names_the_full_path_without_tree_connectors() {
-        // D10: the footer is a "what is selected" identity line, not a tree row. Selecting the
-        // depth-1 `afkd::selfdev` header names it by its **full path**, with no connector, no
-        // ancestor guides and no collapse chevron — while the row it describes keeps all three,
-        // plus the leaf. The two surfaces diverge deliberately: a one-line footer has no indent
-        // to tell two `selfdev` headers apart, and no subtree for a chevron to toggle (the arm
-        // words that state in its `Enter/h collapse` hint instead).
-        let mut m = nested_open();
-        let v = select_named(&mut m, "afkd::selfdev");
-        let footer = v.footer_text();
-        assert!(
-            footer.starts_with("📦 afkd::selfdev · 2 services · "),
-            "footer: {footer:?}"
-        );
-        // The worded count is the only one on the line — the parenthesized twin is gone.
-        assert!(
-            !footer.contains("(2)"),
-            "the count is spelled exactly once: {footer:?}"
-        );
-        for glyph in ['├', '└', '│', '⊞', '⊟'] {
-            assert!(
-                !footer.contains(glyph),
-                "a tree glyph leaked into the footer: {footer:?}"
-            );
-        }
-        // The row itself is the tree: a connector, and only the leaf.
-        let row = v.rows.iter().find(|r| r.name == "afkd::selfdev").unwrap();
-        assert_eq!(row.service, "├─ ⊟ 📦 selfdev");
-    }
-
-    #[test]
-    fn a_nested_group_footers_worded_count_is_the_fan_outs() {
-        // `afkd` reads 3 (its sub-namespace's two members plus its own direct service), the same
-        // set a group operator key fans over, and the three paths walk the plural/singular flip.
-        let mut m = nested_open();
-        for (path, want) in [("afkd", 3), ("afkd::selfdev", 2), ("ops", 1)] {
-            let v = select_named(&mut m, path);
-            let targets = m.selected_targets().len();
-            let footer = v.footer_text();
-            assert_eq!(targets, want, "{path}: fan-out");
-            let word = if targets == 1 { "service" } else { "services" };
-            assert!(
-                footer.starts_with(&format!("{} · {targets} {word} · ", group_label(path).0)),
-                "{path}: the footer's count is the fan-out's: {footer:?}"
-            );
-        }
-    }
-
     /// The shared ambiguous-leaf fixture (`crate::model::testkit::ambiguous_leaves`), parked
     /// and flipped **flat** — the state the flat render assertions read. Parking pins the small
     /// 🔹 so the rendered cells can be asserted byte for byte.
@@ -4190,9 +4045,7 @@ mod tests {
     fn a_filter_match_force_expands_a_collapsed_group_in_the_view() {
         // ADR-0064: a needle matching a member inside a collapsed group renders the group
         // expanded (chevron `⊟`, member shown) for display only; the other group is gone.
-        // Observes the tree the shell actually paints, not just the model. The filtered count
-        // now speaks from the **footer**, so the needle is confirmed at the end and the header's
-        // worded count read there — one of web.conf's two members.
+        // Observes the tree the shell actually paints, not just the model.
         let mut m = grouped();
         park(&mut m); // pin the small 🔹 member (a seeded card is `Starting` → large otherwise)
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
@@ -4217,20 +4070,13 @@ mod tests {
         ));
         assert_eq!(v.rows[1].service, "└─ 🔹 s1");
 
-        // The filtered count: with the needle still `Typing`, precedence 1 gives the footer to
-        // the filter line, so confirm it (`Typing → Active`, which changes nothing about the
-        // needle-driven rows) and read the group footer. Only s1 of web.conf's two members
-        // passes, so the fan-out — and its word — is 1.
+        // Confirming the needle (`Typing → Active`) changes nothing about the needle-driven
+        // rows: the force-expansion is not a collapse the confirm can undo.
         m.apply_intent(crate::model::UiIntent::FilterConfirm);
         let v = view(&m, m.started);
         assert_eq!(
             v.rows[0].service, "⊟ 📜 web.conf",
             "the header is still force-expanded and still selected"
-        );
-        let footer = v.footer_text();
-        assert!(
-            footer.contains(" · 1 service · "),
-            "the footer words the filtered count: {footer:?}"
         );
     }
 
@@ -4348,30 +4194,12 @@ mod tests {
 
     #[test]
     fn group_selected_footer_offers_the_collapse_toggle_and_globals_only() {
-        // Decision-7: with a group row selected the footer names the group, its member count,
-        // and only the keys that work there — the collapse toggle (verb reflecting state) plus
-        // the globals. No operator/log/info keys (inert on a group).
+        // Decision-7: with a group row selected the footer carries only the keys that work
+        // there — the collapse toggle (verb reflecting state) plus the globals. No
+        // operator/log/info keys (inert on a group).
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("📜 web.conf"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            v.footer_text().contains("2 services"),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The prefix ends in a ` · ` connector before the keys, matching the service-row
-        // footer — the boot selection advertises no operator key, so the collapse toggle
-        // leads; assert the connector, not the following key.
-        assert!(
-            v.footer_text().contains("services · "),
-            "got {:?}",
-            v.footer_text()
-        );
         assert!(
             v.footer_text().contains("Enter/h collapse"),
             "got {:?}",
@@ -4415,33 +4243,6 @@ mod tests {
         assert!(
             v.footer_text().contains("Enter/l expand"),
             "got {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn a_selected_singleton_group_footer_words_the_count_singularly() {
-        // A selected group's footer recomputes the worded member count from the filtered,
-        // folded member set — the one count anything draws — so a singleton group reads
-        // `1 service`, never `1 services`. The plural `2 services` is covered by
-        // group_selected_footer_offers_the_collapse_toggle_and_globals_only.
-        let mut m = grouped();
-        // Walk to the lone-member workers.conf header (row 3 with both groups expanded).
-        m.apply_intent(crate::model::UiIntent::SelectFirst);
-        for _ in 0..3 {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
-        }
-        let v = view(&m, m.started);
-        let sel = v.selected.expect("a group row is selected");
-        assert_eq!(v.rows[sel].service, "⊟ 📜 workers.conf");
-        assert!(
-            v.footer_text().contains("1 service · "),
-            "singular footer word for a one-member group: {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("1 services"),
-            "no plural for a singleton group: {:?}",
             v.footer_text()
         );
     }
@@ -5608,18 +5409,23 @@ mod tests {
         assert_eq!(
             categories(&view(&m, m.started).footer),
             [
-                "🔹 deploy_stage · x stop  t trigger  r restart",
+                "x stop  t trigger  r restart",
                 "o output  i info  Enter peek",
                 "g/G first/last  v flat  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
         );
         // A `Starting` card gates every operator key off, so its actions category is empty —
-        // nothing but the prefix that precedes it.
+        // a leading seam and nothing before it, which `categories_of` then drops.
         let starting = model();
         assert_eq!(
-            categories(&view(&starting, starting.started).footer)[0],
-            "🔷 deploy_stage · "
+            categories(&view(&starting, starting.started).footer),
+            [
+                "",
+                "o output  i info  Enter peek",
+                "g/G first/last  v flat  / find",
+                "Ctrl+R reload  ? help  q quit",
+            ]
         );
         // The group arm: the fan-out operators, then the view keys (no inspect category).
         let mut g = grouped();
@@ -5628,7 +5434,7 @@ mod tests {
         assert_eq!(
             categories(&list_view_stock(&g, g.started).footer),
             [
-                "📜 web.conf · 2 services · x stop  t trigger  r restart",
+                "x stop  t trigger  r restart",
                 "Enter/h collapse  H/L fold all  v flat  g/G first/last  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
@@ -5907,165 +5713,184 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_names_the_selected_service() {
-        let mut m = model();
-        // Make deploy_stage busy, select it (row 1), and check the footer frame.
-        m.apply(
-            ServiceEvent::FireStarted {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        // The control line is dressed like the row it controls: the card's icon (🔷 — the
-        // card is executing and clean) leads the qualified name, interpolated from the
-        // single-source helper rather than typed out, so an icon change moves the assertion.
-        let card = m.selected_card().expect("a service is selected");
-        let icon = card_icon(card);
-        assert_eq!(icon, EXEC_ICON, "a clean, executing card is 🔷");
-        assert!(
-            v.footer_text()
-                .starts_with(&format!("{icon} deploy_stage · ")),
-            "got {:?}",
-            v.footer_text()
-        );
-        // The name→keys join is the prefix's own ` · `, immediately before the first live
-        // control key (`x stop` for Busy) — the state readout the row's `State` cell already
-        // carries (glyph, word and the live fire's elapsed) is **not** reprinted between them.
-        assert!(
-            v.footer_text().contains("· x stop"),
-            "got {:?}",
-            v.footer_text()
-        );
-        for absent in [
-            Badge::Busy.glyph().to_string(),
-            Badge::Busy.label().to_string(),
-            "0s".to_string(),
-        ] {
-            assert!(
-                !v.footer_text().contains(&absent),
-                "the footer restates the row's state {absent:?}: {:?}",
-                v.footer_text()
-            );
-        }
-        // Busy → stop is live, start is omitted (not dimmed to `(s)`).
-        assert!(v.footer_text().contains("x stop"));
-        assert!(!v.footer_text().contains("s start"));
-        assert!(!v.footer_text().contains("(s)"));
-        assert!(v.footer_text().contains("o output"));
-        assert!(v.footer_text().contains("/ find"));
-        assert!(v.footer_text().contains("q quit"));
-    }
-
-    #[test]
-    fn contextual_footer_leads_with_the_rows_icon_and_carries_no_state() {
-        // The prefix is one glued hint — `icon name · ` — and the state readout the row's own
-        // `State` cell carries is **not** reprinted after it. Run over every badge and both
-        // icon axes (clean/troubled, parked/executing) so the no-elapsed shape and the
-        // composite (`… 1m 47s`) one are both exercised — no arm may keep a stale copy — with
-        // a wide-glyph, non-ASCII, namespace-qualified name.
+    fn contextual_footer_opens_at_a_key_and_names_nothing() {
+        // The service arm is hotkeys only. It opens on a key — no icon, no qualified
+        // name, no `(orphan)`/`(stale)` word, no state readout, no cursor glyph — because the
+        // row it controls carries all of that a line or two above, under a selection bar that
+        // survives every shed rung. Run over every badge, both icon axes (clean/troubled,
+        // parked/executing) and all three config states, so the no-elapsed shape, the
+        // composite (`… 1m 47s`) one and both reconcile words are exercised and no arm may
+        // keep a stale copy — with a wide-glyph, non-ASCII, namespace-qualified name.
         for (badge, faulted, want_icon) in [
             (Badge::Idle, false, DEFAULT_ICON),
-            (Badge::Stopped, false, STOPPED_ICON), // the footer follows the row it describes
+            (Badge::Stopped, false, STOPPED_ICON),
             (Badge::Crashed, false, WARN_ICON),
             (Badge::Idle, true, WARN_ICON),
             (Badge::Starting, false, EXEC_ICON),
             (Badge::Busy, false, EXEC_ICON),
             (Badge::Stopping, true, EXEC_WARN_ICON),
         ] {
-            let mut m = DashboardModel::seed(
-                "lunchbox.conf",
-                Instant::now(),
-                vec![CardModel::seed(
-                    "lunchbox::stäubchen-north",
-                    "Every 5m",
-                    false,
-                )],
-            );
-            for card in &mut m.cards {
-                card.group = "lunchbox".to_string();
-                card.badge = badge;
-                card.faulted_since_arm = faulted;
-            }
-            // A `Busy` card is executing only by virtue of a live fire clock, so drive the
-            // real event rather than stamping the badge — that is what grows the icon.
-            if matches!(badge, Badge::Busy) {
-                m.apply(
-                    ServiceEvent::FireStarted {
-                        service: "lunchbox::stäubchen-north".into(),
-                    },
-                    m.started,
+            for config_state in [None, Some("orphan"), Some("stale")] {
+                let mut m = DashboardModel::seed(
+                    "lunchbox.conf",
+                    Instant::now(),
+                    vec![CardModel::seed(
+                        "lunchbox::stäubchen-north",
+                        "Every 5m",
+                        false,
+                    )],
                 );
+                for card in &mut m.cards {
+                    card.group = "lunchbox".to_string();
+                    card.badge = badge;
+                    card.faulted_since_arm = faulted;
+                }
+                // A `Busy` card is executing only by virtue of a live fire clock, so drive the
+                // real event rather than stamping the badge — that is what grows the icon.
+                if matches!(badge, Badge::Busy) {
+                    m.apply(
+                        ServiceEvent::FireStarted {
+                            service: "lunchbox::stäubchen-north".into(),
+                        },
+                        m.started,
+                    );
+                }
+                // The config state is driven through the same reconcile events that raise the
+                // row's 🪦/🕸️ marker, so the words the footer used to spell are live here.
+                match config_state {
+                    Some("orphan") => m.apply(
+                        ServiceEvent::Orphaned {
+                            service: "lunchbox::stäubchen-north".into(),
+                        },
+                        m.started,
+                    ),
+                    Some("stale") => m.apply(
+                        ServiceEvent::Staled {
+                            service: "lunchbox::stäubchen-north".into(),
+                        },
+                        m.started,
+                    ),
+                    _ => {}
+                }
+                m.select_initial();
+                m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
+                m.apply_intent(crate::model::UiIntent::SelectDown); // onto the service
+                let v = view(&m, m.started);
+                let leg = format!("{badge:?}/{config_state:?}");
+
+                // The row's own elapsed is the datum the `State` cell composes from — read it
+                // off the neutral row rather than re-deriving it, so the footer's *absence* of
+                // the whole composite is checked piece by piece against the live values.
+                let (elapsed, orphan, stale) = v
+                    .rows
+                    .iter()
+                    .find_map(|r| match &r.kind {
+                        RowKind::Service {
+                            elapsed,
+                            orphan,
+                            stale,
+                            ..
+                        } => Some((elapsed.clone(), *orphan, *stale)),
+                        _ => None,
+                    })
+                    .expect("the service row is in the view");
+                // Both `State`-cell shapes are covered: the composite `{glyph} {label}
+                // {elapsed}` for a live fire or a transitional dwell, the bare two-token one
+                // for the rest — so the sweep cannot silently degenerate to seven
+                // no-elapsed cases.
+                assert_eq!(
+                    matches!(badge, Badge::Busy | Badge::Starting | Badge::Stopping),
+                    elapsed.is_some(),
+                    "{leg}: the composite shape is the live/transitional badges'"
+                );
+                // …and the config-state axis really is live on the row it was driven onto,
+                // so the two word negatives below are not vacuous.
+                assert_eq!(
+                    (orphan, stale),
+                    (
+                        config_state == Some("orphan"),
+                        config_state == Some("stale")
+                    ),
+                    "{leg}: the reconcile flag reached the row"
+                );
+
+                // Structurally: the very first hint is a key. A badge whose actions are all
+                // gated off leaves that category's zero-width seam marker leading, so the
+                // first *painted* hint is what matters.
+                let first = v
+                    .footer
+                    .iter()
+                    .find(|h| !matches!(h, Hint::Break))
+                    .expect("the footer advertises at least one key");
+                assert!(
+                    matches!(first, Hint::Key { .. }),
+                    "{leg}: the footer opens at a key: {first:?}"
+                );
+
+                // …and on the rendered footer: nothing of the row's identity or state.
+                let ft = v.footer_text();
+                for absent in [
+                    want_icon.to_string(),
+                    "lunchbox::stäubchen-north".to_string(),
+                    "stäubchen".to_string(),
+                    "(orphan)".to_string(),
+                    "(stale)".to_string(),
+                    badge.glyph().to_string(),
+                    badge.label().to_string(),
+                ]
+                .into_iter()
+                .chain(elapsed.clone())
+                {
+                    assert!(
+                        !ft.contains(&absent),
+                        "{leg}: the footer restates the row's {absent:?}: {ft:?}"
+                    );
+                }
+                // Nothing leads it either: the list has had no selection cursor since
+                // `8e5d375` (selection is the row bar), so re-introducing one — a `▸`, which
+                // is a scaled `▶` sitting two cells from the real state glyph — fails here.
+                assert!(!ft.contains('▸'), "{leg}: a cursor glyph is back: {ft:?}");
             }
-            m.select_initial();
-            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
-            m.apply_intent(crate::model::UiIntent::SelectDown); // onto the service
-            let v = view(&m, m.started);
+        }
+    }
 
-            // The row's own elapsed is the datum the `State` cell composes from — read it off
-            // the neutral row rather than re-deriving it, so the footer's *absence* of the
-            // whole composite is checked piece by piece against the live values.
-            let elapsed = v
-                .rows
-                .iter()
-                .find_map(|r| match &r.kind {
-                    RowKind::Service { elapsed, .. } => Some(elapsed.clone()),
-                    _ => None,
-                })
-                .expect("the service row is in the view");
-            // Both `State`-cell shapes are covered: the composite `{glyph} {label} {elapsed}`
-            // for a live fire or a transitional dwell, the bare two-token one for the rest —
-            // so the sweep cannot silently degenerate to seven no-elapsed cases.
-            assert_eq!(
-                matches!(badge, Badge::Busy | Badge::Starting | Badge::Stopping),
-                elapsed.is_some(),
-                "the composite shape is the live/transitional badges': {badge:?}"
-            );
-
-            // The prefix is one `Bare` — icon, qualified name, one
-            // ` · ` join — and the very next hint is a key, so no orphaned connector or state
-            // segment survives between them.
-            assert_eq!(
-                v.footer[0],
-                Hint::bare(format!("{want_icon} lunchbox::stäubchen-north · ")),
-                "the {badge:?} prefix is one glued Bare"
-            );
-            // A badge whose actions are all gated off leaves only that category's zero-width
-            // seam marker behind the prefix, so the first *painted* hint is what matters.
-            let first = v.footer[1..]
+    #[test]
+    fn group_selected_footer_opens_at_a_key_and_names_nothing() {
+        // Selecting a nested header opens the
+        // footer at a key too — no folder icon, no full path, no leaf, no worded member count,
+        // and (it is not a tree row) no connector, guide or chevron. The row itself keeps all
+        // of those, and the collapse hint words the chevron's state.
+        let mut m = nested_open();
+        for path in ["afkd", "afkd::selfdev", "ops"] {
+            let v = select_named(&mut m, path);
+            let first = v
+                .footer
                 .iter()
                 .find(|h| !matches!(h, Hint::Break))
                 .expect("the footer advertises at least one key");
             assert!(
                 matches!(first, Hint::Key { .. }),
-                "a key follows the {badge:?} prefix directly: {first:?}"
+                "{path}: the footer opens at a key: {first:?}"
             );
-
-            // …and on the rendered footer, with exactly one space around the ` · ` join.
             let ft = v.footer_text();
-            assert!(
-                ft.starts_with(&format!("{want_icon} lunchbox::stäubchen-north · ")),
-                "got {ft:?}"
-            );
-            for absent in [badge.glyph().to_string(), badge.label().to_string()]
-                .into_iter()
-                .chain(elapsed.clone())
-            {
+            for absent in ["📦", "📜", path, leaf_segment(path), "service"] {
                 assert!(
-                    !ft.contains(&absent),
-                    "the {badge:?} footer restates the row's state {absent:?}: {ft:?}"
+                    !ft.contains(absent),
+                    "{path}: the footer names {absent:?}: {ft:?}"
                 );
             }
+            for glyph in ['├', '└', '│', '⊞', '⊟', '▸'] {
+                assert!(
+                    !ft.contains(glyph),
+                    "{path}: a tree glyph leaked into the footer: {ft:?}"
+                );
+            }
+            // The row it describes is the tree, and keeps every one of them.
+            let row = &v.rows[m.selected_index()];
             assert!(
-                !ft.contains("  ·") && !ft.contains("·  "),
-                "no doubled space around a join (the no-elapsed shape): {ft:?}"
-            );
-            // …and nothing leads it: the list has had no selection cursor since `8e5d375`
-            // (selection is the row bar), so re-introducing one — a `▸`, which is a scaled
-            // `▶` sitting two cells from the real state glyph — fails here.
-            assert!(
-                !ft.contains('▸'),
-                "a cursor glyph is back on the footer: {ft:?}"
+                row.service.contains(leaf_segment(path)) && row.service.contains('⊟'),
+                "{path}: the row still spells its leaf under a chevron: {:?}",
+                row.service
             );
         }
     }
@@ -6390,8 +6215,8 @@ mod tests {
     fn contextual_footer_hides_control_and_restart_keys_for_starting() {
         // The default seeded/selected card is `Starting` (both control gates false, and
         // restart now gated too): neither control key nor `[r] restart` shows, the
-        // always-on keys do, and spacing stays clean — the empty control segment leaves
-        // exactly the `<icon> deploy_stage · Ctrl+R reload` prefix.
+        // always-on keys do, and spacing stays clean — the empty actions category leaves the
+        // footer opening straight on the inspect category's first key.
         let m = model();
         let v = view(&m, m.started);
         assert!(
@@ -6435,11 +6260,11 @@ mod tests {
             "no bracket in the footer: {:?}",
             v.footer_text()
         );
-        // The prefix's own ` · ` connector runs straight into the first surviving key — the
-        // empty control segment (and the seam marker behind it) leaves no gap and no dangling
-        // connector behind it.
+        // The footer opens *on* the first surviving key — the empty actions category (and
+        // the zero-width seam marker behind it) leaves no leading gap and no dangling
+        // connector before it.
         assert!(
-            v.footer_text().contains("· o output"),
+            v.footer_text().starts_with("o output"),
             "got {:?}",
             v.footer_text()
         );
@@ -6550,12 +6375,10 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // The contextual footer for the surviving match (deploy_stage), icon and all.
+        // The contextual footer for the surviving match (deploy_stage): hotkeys, opening on
+        // the first key its `Starting` badge leaves live, naming neither card nor needle-match.
         assert!(
-            v.footer_text().starts_with(&format!(
-                "{} deploy_stage",
-                card_icon(m.selected_card().expect("a service is selected"))
-            )),
+            v.footer_text().starts_with("o output") && !v.footer_text().contains("deploy_stage"),
             "got {:?}",
             v.footer_text()
         );
@@ -6765,62 +6588,6 @@ mod tests {
             view(&m, m.started).footer_text().starts_with("/ filter:"),
             "typing beats a flash: {:?}",
             view(&m, m.started).footer_text()
-        );
-    }
-
-    #[test]
-    fn selected_orphan_row_footer_spells_it_out() {
-        // The selected service's contextual footer spells the config-state out (the row's
-        // compact 🪦 marker has no room for a word).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Orphaned {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        // The icon leads the name and the config-state stays a *word* behind it — the row's
-        // compact 🪦/🕸️ markers never leak into the footer, which has room for the word.
-        assert!(
-            v.footer_text().contains(&format!(
-                "{} deploy_stage (orphan)",
-                card_icon(m.selected_card().expect("a service is selected"))
-            )),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains('\u{1FAA6}') && !v.footer_text().contains('\u{1F578}'),
-            "no marker glyph in the footer: {:?}",
-            v.footer_text()
-        );
-    }
-
-    #[test]
-    fn selected_stale_row_footer_spells_it_out() {
-        // The selected stale service's contextual footer spells `(stale)` out (the row's
-        // compact 🕸️ marker has no room for a word).
-        let mut m = model();
-        m.apply(
-            ServiceEvent::Staled {
-                service: "deploy_stage".into(),
-            },
-            m.started,
-        );
-        let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains(&format!(
-                "{} deploy_stage (stale)",
-                card_icon(m.selected_card().expect("a service is selected"))
-            )),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains('\u{1FAA6}') && !v.footer_text().contains('\u{1F578}'),
-            "no marker glyph in the footer: {:?}",
-            v.footer_text()
         );
     }
 
@@ -7336,10 +7103,13 @@ mod tests {
         // stop/trigger/restart).
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
         let svc = view(&m, m.started).footer_text();
-        // The selection prefix survives the drain whole — icon and name.
+        // The drained footer opens on its first surviving key — the control verbs are refused,
+        // so `o output` leads — and names nothing (the row bar carries the selection).
         assert!(
-            svc.starts_with(&format!("{DEFAULT_ICON} deploy_stage · ")),
-            "the drain keeps the dressed selection prefix: {svc}"
+            svc.starts_with("o output")
+                && !svc.contains("deploy_stage")
+                && !svc.contains(DEFAULT_ICON),
+            "the drained footer opens at a live key and names nothing: {svc}"
         );
         for live in [
             "o output",
@@ -7356,7 +7126,7 @@ mod tests {
         // Cursor on a group header row: the fold hints are the ones that apply there.
         m.apply_intent(crate::model::UiIntent::SelectFirst); // row 0 — web.conf header
         let group = view(&m, m.started).footer_text();
-        for live in ["web.conf", "collapse", "H/L fold all", "? help", "q quit"] {
+        for live in ["collapse", "H/L fold all", "? help", "q quit"] {
             assert!(
                 group.contains(live),
                 "a live group hint survives {live:?}: {group}"
@@ -7392,8 +7162,8 @@ mod tests {
         // the ordinary footer with exactly the `REFUSED_WHILE_QUITTING` cells removed.
         //
         // Only the `Key` cells are compared, deliberately: `is_quitting()` independently
-        // suppresses the `(orphan)`/`(stale)` prefix words in the `Bare` prefix, which is a
-        // different surface from this card's.
+        // suppresses the row's own `(orphan)`/`(stale)` markers, which is a different
+        // surface from this card's.
         let km = total_rebind();
         let refused: Vec<String> = crate::keys::REFUSED_WHILE_QUITTING
             .iter()
@@ -7424,9 +7194,9 @@ mod tests {
                     }
                     m.apply_intent(crate::model::UiIntent::FilterConfirm);
                 }
-                // `footer()` directly, so the *same* model (same rows, same cursor, same
-                // `Bare` prefix) is rendered under both bits — the only difference is the
-                // suppression under test.
+                // `footer()` directly, so the *same* model (same rows, same cursor) is
+                // rendered under both bits — the only difference is the suppression under
+                // test.
                 let rows = list_view(&m, m.started, Keys::from(&km)).rows;
                 let cursor = (!rows.is_empty()).then(|| m.selected_index());
                 let cells = |quitting: bool| -> Vec<(String, String)> {
@@ -7508,12 +7278,10 @@ mod tests {
         m.begin_quitting(m.started);
         assert_eq!(view(&m, m.started).footer_text(), "a flash");
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
+        let ft = expired.footer_text();
         assert!(
-            expired
-                .footer_text()
-                .starts_with(&format!("{EXEC_ICON} deploy_stage · ")),
-            "the expired flash reverts to the contextual footer, not a drain prompt: {:?}",
-            expired.footer_text()
+            ft.starts_with("o output") && ft.contains("? help") && !ft.contains("deploy_stage"),
+            "the expired flash reverts to the contextual legend, not a drain prompt: {ft:?}"
         );
     }
 

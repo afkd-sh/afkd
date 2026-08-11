@@ -874,8 +874,9 @@ pub enum VisibleRow<'a> {
         /// How deep this header sits: `0` for a root namespace, one more per `::` segment.
         depth: usize,
         /// How many **visible** (filtered) services the whole subtree holds — transitive, so a
-        /// parent's rollup, a group operator's fan-out and the footer's worded count (the only
-        /// count anything draws — the header row spells none) all describe one set.
+        /// parent's rollup, a group operator's fan-out and the blast radius the confirm modal
+        /// titles (`Start 4 services?`) all describe one set. Nothing in the list spells the
+        /// number: neither the header row nor the footer draws a count.
         members: usize,
         /// Whether the group is collapsed (its whole subtree hidden).
         collapsed: bool,

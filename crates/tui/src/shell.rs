@@ -1214,10 +1214,9 @@ fn render_list(
     // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
     render_peek_rails(frame, view, chunks[1], table_state.offset(), color);
 
-    // Each wrapped row is styled independently via `hint_line`: the `icon name · ` prefix and
-    // the trailing ` · /needle (esc)` affordance are each a glued `Bare` (neither whitened, and
-    // nothing in the footer is hued), the keys whiten structurally, and wrap keeps the
-    // affordance on the last row.
+    // Each wrapped row is styled independently via `hint_line`: the trailing
+    // ` · /needle (esc)` affordance is a glued `Bare` (not whitened, and nothing in the footer
+    // is hued), the keys whiten structurally, and wrap keeps the affordance on the last row.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = footer_rows
         .iter()
@@ -2280,7 +2279,8 @@ fn peek_prefix_spans(prefix: &str, empty: bool, color: bool) -> Vec<Span<'static
 /// cheaper, but the body is `{icon} {marker}{name}` with a **user-supplied** icon, so a `::`
 /// inside an icon would be dimmed as if it were structure — the same "re-deriving structure
 /// from rendered text is fragile" objection [`Row::name`](crate::layout::Row::name) already
-/// records for the footer. So the layout says where the name is and this only styles inside it.
+/// records against re-deriving an identity from a composed cell. So the layout says where the
+/// name is and this only styles inside it.
 ///
 /// The emitted spans are a byte **partition** of `cell` — they concatenate back to it exactly —
 /// so `sum(span widths) == cell.width()` by construction and the `Service` column's measured
@@ -2638,10 +2638,11 @@ fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
 
 /// Shed the hidden-hotkey footer ([`legend::hidden_rows`]) down to `cap` rows. The paint
 /// order is header · notes · help, but the *ranking* under a squeeze is different: the note
-/// rows go first (bottom-up), then the help row, leaving the header row last standing. The
-/// way **in** to the hotkeys outranks the explanation of why a key is missing. Classifying by
-/// the row's single hint is total here — the hide shape is built from exactly those three
-/// kinds.
+/// rows go first (bottom-up), then the help row. The way **in** to the hotkeys outranks the
+/// explanation of why a key is missing — so on a list selection, which carries no header, the
+/// `? help` row is last standing; only a header the run view still carries (its `maximized`
+/// tag) outranks it. Classifying by the row's single hint is total here — the hide shape is
+/// built from exactly those three kinds.
 fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
     while rows.len() > cap {
         let note = rows
@@ -4583,12 +4584,12 @@ mod tests {
     }
 
     #[test]
-    fn hint_line_never_whitens_prefix_or_affordance() {
+    fn hint_line_never_whitens_the_affordance() {
         // A contextual legend footer with an active filter carries dynamic text — the
-        // `icon name` prefix and the ` · /needle (esc)` affordance, each a glued `Bare`. Only
-        // the keys (`x`, `q`) whiten; the name and the needle never do — no brackets either.
-        // The fixture is the production wide-glyph, non-ASCII name, filtered on a non-ASCII
-        // needle, so the styling is read over the shapes that actually ship.
+        // ` · /needle (esc)` affordance, a glued `Bare`. Only the keys (`x`, `q`) whiten; the
+        // needle never does — no brackets either. The fixture is filtered on a non-ASCII
+        // needle over the production wide-glyph, non-ASCII name, so the styling is read over
+        // the shapes that actually ship.
         use crate::event::ServiceEvent;
         use crate::layout::list_view;
         use crate::model::{CardModel, DashboardModel, UiIntent};
@@ -4640,11 +4641,10 @@ mod tests {
             white.contains(&"q".to_string()),
             "the quit key whitens: {white:?}"
         );
-        // …but no dynamic text does: the service name / needle and the card's icon leading
-        // the prefix never do.
+        // …but no dynamic text does: the needle riding the affordance never whitens.
         for w in &white {
             assert!(
-                !w.contains("stäubchen") && !w.contains('🔷'),
+                !w.contains("stäubchen"),
                 "dynamic text is never whitened: {w:?}"
             );
         }
@@ -4841,7 +4841,7 @@ mod tests {
     fn footer_rows_caps_at_the_body_floor() {
         // The pathological guard: on a short terminal the footer is capped so at least
         // `FOOTER_BODY_FLOOR` rows are left for the body. A categorised footer this narrow is
-        // under the ceiling, so it hides its hotkeys — two rows at 20×8, comfortably inside the
+        // under the ceiling, so it hides its hotkeys — one row at 20×8, comfortably inside the
         // cap of `8 - TITLE_ROWS - 3 = 3`.
         let footer = contextual_footer();
         assert_eq!(
@@ -4849,17 +4849,18 @@ mod tests {
                 .iter()
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
-            ["🔹 svc", "? help"],
+            ["? help"],
             "the hide shape fits under the cap",
         );
-        // The cap never falls below one row, even on a 1-cell-tall terminal — and the row it
-        // keeps is the header (`shed_hidden`'s ranking).
+        // The cap never falls below one row, even on a 1-cell-tall terminal — and on a list
+        // selection, which carries no header, the row it keeps is `? help` (`shed_hidden`'s
+        // ranking).
         assert_eq!(
             footer_rows(&footer, 20, 1)
                 .iter()
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
-            ["🔹 svc"],
+            ["? help"],
         );
         // The truncation itself now only ever runs on an *uncategorised* footer. Two measured
         // geometries where the cap genuinely bites — the over-wide `i/Esc back` atom takes its
@@ -4881,9 +4882,8 @@ mod tests {
     #[test]
     fn the_ceiling_hides_the_hotkeys_below_the_grids_width() {
         // Three rows of hotkeys is the ceiling: at 40 columns — under the service arm's 58-col
-        // narrowest rung — the footer is the selection line plus `? help` and nothing else, no
-        // four-row reflow and no truncated flat wrap. The body gets back exactly the rows the
-        // wrap used to eat.
+        // narrowest rung — the footer is `? help` and nothing else, no four-row reflow and no
+        // truncated flat wrap. The body gets back exactly the rows the wrap used to eat.
         let (w, h) = (40u16, 24u16);
         let footer = contextual_footer();
         let rows = footer_rows(&footer, w, h);
@@ -4891,12 +4891,12 @@ mod tests {
             rows.iter()
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
-            ["🔹 svc", "? help"],
+            ["? help"],
         );
         assert_eq!(
             legend::wrap_hints(&footer, w as usize).len() - rows.len(),
-            2,
-            "the body gains the two rows the flat wrap used to take",
+            3,
+            "the body gains the three rows the flat wrap used to take",
         );
         let terminal = render_list_buf(&idle_service_model(), w, h, false);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -4913,7 +4913,7 @@ mod tests {
     }
 
     /// The armed one-service model under a wide-glyph, namespace-qualified, non-ASCII name —
-    /// the shape the grid's header row and its display-column math have to survive.
+    /// the shape the row's display-column math has to survive.
     fn idle_unicode_model() -> crate::model::DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
@@ -5074,7 +5074,7 @@ mod tests {
         // A poisoned `Crashed` card keeps its ✕ recovery line when the hotkeys go, above
         // `? help` — at 44 columns, one under that arm's 45-col narrowest rung. When the
         // body-floor cap forces a cut the ranking inverts the paint order: the note goes first,
-        // then the help row, and the header is the last one standing.
+        // and on a list selection — which carries no header — `? help` is last standing.
         let mut m = idle_service_model();
         m.cards[0].badge = Badge::Crashed;
         m.cards[0].poisoned = true;
@@ -5089,32 +5089,27 @@ mod tests {
         assert_eq!(
             text(24),
             [
-                "🔸 svc",
                 "✕ force-abandoned; its thread has not finished yet",
                 "? help",
             ],
         );
-        assert_eq!(text(7), ["🔸 svc", "? help"], "the note sheds first");
-        assert_eq!(text(6), ["🔸 svc"], "the header is last standing");
+        assert_eq!(text(6), ["? help"], "the note sheds first");
     }
 
     #[test]
     fn the_list_footer_paints_its_columns_on_a_real_grid() {
-        // Observed on a real `TestBackend`, not asserted about the pure rows: every cell of a
-        // category starts on the same **screen** column, the category seam is 4 cells against
-        // the 2 inside a spilled one, and the selection prefix owns the header row without its
-        // trailing ` · `.
+        // Observed on a real `TestBackend`, not asserted about the pure rows: the whole footer
+        // band is the grid — no header row above it — every cell of a category starts on the
+        // same **screen** column, and the category seam is 4 cells against the 2 inside a
+        // spilled one.
         let (w, h) = (80u16, 24u16);
         let m = idle_unicode_model();
         let terminal = render_list_buf(&m, w, h, false);
         let buf = terminal.backend().buffer();
-        let painted: Vec<String> = (h - 4..h).map(|y| row_text(buf, y, w)).collect();
+        let painted: Vec<String> = (h - 3..h).map(|y| row_text(buf, y, w)).collect();
         assert_eq!(
             painted.iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
-                // The wide icon occupies two cells, so the buffer dump reads a placeholder
-                // space after it — the header row is `🔹 name`, with no trailing ` · `.
-                "🔹  lunchbox::stäubchen-north",
                 "x stop       o output      g/G first/last    Ctrl+R reload",
                 "t trigger    i info        v grouped         ? help",
                 "r restart    Enter peek    / find            q quit",
@@ -5129,7 +5124,7 @@ mod tests {
         ] {
             let rails: Vec<Option<usize>> = column
                 .iter()
-                .zip(&painted[1..])
+                .zip(&painted[..])
                 .map(|(cell, row)| row.find(cell))
                 .collect();
             assert_eq!(
@@ -5142,7 +5137,7 @@ mod tests {
             );
         }
         // The seam between two categories is 4 cells wide; nothing inside a category is.
-        let widest = &painted[1];
+        let widest = &painted[0];
         assert!(
             widest.contains("x stop       o output"),
             "the actions cell pads to its column, then the 4-cell seam: {widest:?}"
@@ -5156,40 +5151,43 @@ mod tests {
     #[test]
     fn a_short_terminal_hides_the_hotkeys() {
         // A terminal too short for the width's rung hides the hotkeys rather than truncating a
-        // flat wrap mid-legend. (h = 9 → a cap of 4, exactly the 80-col rung's header + 3; h =
-        // 8 → 3, and it does not fit.)
+        // flat wrap mid-legend. The 80-col rung is 3 rows, so `h = 7` (a cap of 2) is the first
+        // height that cannot hold it — the precondition is computed off that cap rather than
+        // typed out, so a rung change cannot make this vacuous.
         let footer = contextual_footer();
-        let (w, h) = (80u16, 8u16);
+        let (w, h) = (80u16, 7u16);
+        let cap = (h - TITLE_ROWS - FOOTER_BODY_FLOOR).max(1) as usize;
         assert!(
-            legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > 3),
-            "the 80-col rung wants more rows than this terminal's cap",
+            legend::grid_rows(&footer, w as usize).is_some_and(|rows| rows.len() > cap),
+            "the 80-col rung wants more rows than this terminal's cap of {cap}",
         );
         assert_eq!(
             footer_rows(&footer, w, h),
             legend::hidden_rows(&footer).expect("the list footer is categorised"),
         );
-        // The ladder helps the short terminal for free: widen the same 8-row terminal past the
+        // The ladder helps the short terminal for free: widen the same 7-row terminal past the
         // arm's one-row band and it takes that rung instead of hiding.
         let wide = footer_rows(&footer, 140, h);
         assert_eq!(
             wide,
             legend::grid_rows(&footer, 140).expect("the service footer grids at 140"),
         );
-        assert_eq!(wide.len(), 2, "header + one hotkey row: {wide:?}");
+        assert_eq!(wide.len(), 1, "one hotkey row and nothing else: {wide:?}");
     }
 
     #[test]
     fn a_wide_terminal_gives_the_list_back_the_rows_the_footer_drops() {
         // The rows the footer gives up go to the body, observed on a real backend rather than
-        // asserted about `footer_rows`: sixteen services (more than the tallest-footer case can
-        // paint) at h = 20, across the service arm's three bands. The footer steps 4 → 3 → 2
-        // rows and the list paints one more service at each step.
+        // asserted about `footer_rows`: seventeen services (more than even the widest band can
+        // paint, so the count is the viewport's and never the fixture's) at h = 20, across the
+        // service arm's three bands. The footer steps 3 → 2 → 1 rows and the list paints one
+        // more service at each step.
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            (0..16)
+            (0..17)
                 .map(|i| CardModel::seed(format!("svc{i:02}"), "manual", false))
                 .collect(),
         );
@@ -5206,14 +5204,14 @@ mod tests {
             let footer = crate::layout::list_view(&m, m.started, stock()).footer;
             let terminal = render_list_buf(&m, w, h, false);
             let whole = whole_buf(terminal.backend().buffer(), w, h);
-            let painted = (0..16)
+            let painted = (0..17)
                 .filter(|i| whole.contains(&format!("svc{i:02}")))
                 .count();
             seen.push((footer_rows(&footer, w, h).len(), painted));
         }
         assert_eq!(
             seen,
-            [(4, 13), (3, 14), (2, 15)],
+            [(3, 14), (2, 15), (1, 16)],
             "each row the footer sheds becomes a service row",
         );
     }
@@ -5321,10 +5319,10 @@ mod tests {
             whole.contains("web.conf"),
             "the group name is painted: {whole:?}",
         );
-        // No member count rides the name any more: the name ends the Service cell, so only
-        // padding follows it — checked at **every** place the buffer paints the name (the header
-        // row and the footer's identity prefix), which is what makes the absence meaningful
-        // rather than one lucky substring miss. The footer's worded count is the survivor.
+        // No count rides the name any more, parenthesized or worded: the name ends the Service
+        // cell, so only padding follows it. Since the footer stopped naming its selection the
+        // header row is the one place the buffer paints the name at all, so the loop is a
+        // single-site check — kept as a loop so a second painting site would be covered too.
         for (at, _) in whole.match_indices("web.conf") {
             let tail = whole[at + "web.conf".len()..].trim_start();
             assert!(
@@ -5333,8 +5331,8 @@ mod tests {
             );
         }
         assert!(
-            whole.contains("web.conf · 2 services"),
-            "the footer words the count instead: {whole:?}",
+            !whole.contains("service"),
+            "no worded member count is painted either: {whole:?}",
         );
         // The wide emoji occupies two cells, so the buffer dump reads a placeholder space
         // after it — assert the connector + default icon prefix, not the name adjacency.
@@ -6030,7 +6028,7 @@ mod tests {
         // narrowest width whose Service column can hold the prefix at all (at 24 the shed has
         // bottomed out at `Service`+`State`, whose reserve alone exceeds the terminal, so the
         // column is squeezed below its `SERVICE_COL_MIN` floor — thinner than `⊟ 📜` itself).
-        // Row-scoped deliberately: the footer names the same group but leads with the bare icon,
+        // Row-scoped deliberately: the assertion is about what survives the *column* squeeze,
         // so a whole-buffer needle would prove nothing about the row.
         let (w, h) = (32u16, 8u16);
         let terminal = render_list_buf_at(&m, now, w, h, false);
@@ -6296,8 +6294,7 @@ mod tests {
         // Locate the group header by its icon (📜), not its name: the Service column is
         // content-fit and squeezes on a narrow terminal, so the name is the one cell that can
         // truncate here — the Liveness age still renders in its fixed cell, which is what this
-        // test pins. The header is the *first* 📜 row (the selected-group footer at the bottom
-        // echoes the icon too).
+        // test pins. The header is the only 📜 row: no footer echoes the icon.
         let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
             let buf = t.backend().buffer();
             (0..h)
@@ -7462,9 +7459,9 @@ mod tests {
     /// The `Table`'s column-header row: the first row of `render_list`'s flexing chunk, i.e.
     /// exactly `y == TITLE_ROWS` under the pinned title band. Read **positionally** rather than
     /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is shed below 63 cols
-    /// (`visible_columns`), and a whole-buffer scan can match the footer, which spells the
-    /// selected service's name too — the false positive `narrow_render_truncates_no_cell` used
-    /// to ride on. If the title band ever changes height every caller fails loudly instead of
+    /// (`visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
+    /// carries the same word — the shape of false positive `narrow_render_truncates_no_cell`
+    /// once rode on. If the title band ever changes height every caller fails loudly instead of
     /// silently matching a body row.
     fn header_line(buf: &ratatui::buffer::Buffer, w: u16) -> String {
         row_text(buf, TITLE_ROWS, w)
@@ -7472,9 +7469,9 @@ mod tests {
 
     /// The list's **body** rows for `m` at `w`×`h`, rendered at `now`: everything under the
     /// column-header row and above the pinned footer band, i.e. the rows that carry service
-    /// cells. Scoping a content assertion to these is what keeps it honest — the footer spells
-    /// the *selected* service's name, so a whole-buffer needle reports a name as un-clipped
-    /// even when its cell clipped.
+    /// cells. Scoping a content assertion to these is what keeps it honest — the column-header
+    /// row and the peek rails sit outside the band, so a whole-buffer needle would report a
+    /// name as un-clipped on a neighbouring surface's strength.
     fn body_rows(m: &crate::model::DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
         let view = crate::layout::list_view(m, now, stock());
         let footer_h = footer_rows(&view.footer, w, h).len() as u16;
@@ -8002,9 +7999,9 @@ mod tests {
         //   2. the widest cell contents render whole once the terminal is wide enough — the
         //      `365d 23h` countdown that exactly saturates `NEXT_COL_WIDTH`, and a 24-char name.
         //
-        // Both are scoped to the header row / the body rows. The old whole-screen scan was a
-        // false positive: the footer spells the selected service's name, so `whole.contains`
-        // passed at 94 cols even though `Service` got 26 cells for a 27-cell `"🔹 " + LONG`.
+        // Both are scoped to the header row / the body rows — a whole-screen scan reads the
+        // surfaces outside them (the column-header row, the peek rails) and so can report a
+        // name as un-clipped when its own cell clipped.
         const LONG: &str = "a_very_long_service_name";
         let now = Instant::now();
         let mut m = DashboardModel::seed(
@@ -10688,12 +10685,12 @@ mod tests {
         // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
         // offset must advance to reveal the tail.
         // Tall enough that the categorised footer leaves the 6 body rows this test is about —
-        // at 150 columns that footer is the ladder's one-row rung plus its header, so `h` is
-        // sized against *that* shape rather than the footer being trimmed to fit.
+        // at 150 columns that footer is the ladder's one-row rung, so `h` is sized against
+        // *that* shape rather than the footer being trimmed to fit.
         let (w, h) = (150u16, 10u16);
         m.set_list_content_width(list_content_width(w));
-        // Read through the body band, never the whole buffer: the footer's header row spells
-        // the *selected* service, which would satisfy the `charlie` needle for free.
+        // Read through the body band, never the whole buffer: the column-header row and the
+        // peek rails outside it would satisfy a needle on their own strength.
         let body = body_rows(&m, m.started, w, h).join("\n");
         assert!(
             body.contains("LASTLEAF"),
@@ -10724,7 +10721,7 @@ mod tests {
                                               // Tall enough to leave the same 6 body rows under the categorised footer's grid.
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(list_content_width(w));
-        // The body band, not the whole buffer — the footer names the selected service.
+        // The body band, not the whole buffer — the surfaces outside it carry names too.
         let body = body_rows(&m, m.started, w, h).join("\n");
         // All three services fit and render from the top — no bias moved the offset.
         for name in ["alpha", "bravo", "charlie"] {
@@ -12360,7 +12357,8 @@ mod tests {
 
     /// The `(x, y)` where the ASCII `name` starts in a render buffer — the leftmost column of
     /// the row whose consecutive cells spell `name` (each ASCII glyph is one cell). Scans body
-    /// rows only (excludes the last row: a selected service spells its name in the footer too).
+    /// rows only (excludes the last row — the pinned footer band, whose hint labels are not a
+    /// row's identity, so a coordinate read there would not be a row's).
     fn name_start(
         t: &Terminal<ratatui::backend::TestBackend>,
         w: u16,
@@ -12398,8 +12396,7 @@ mod tests {
         // `g/G first/last` nav key pushes it past 100 cols.
         let (w, h) = (120u16, 24u16);
 
-        // One rendered row as a string, for substring scans over a *service* row (not the
-        // footer, which spells `svc (orphan)` out for the selected service by design).
+        // One rendered row as a string, for substring scans over a *service* row.
         let row_text = |t: &Terminal<ratatui::backend::TestBackend>, y: u16| -> String {
             let buf = t.backend().buffer();
             (0..w).map(|x| glyph(buf, x, y)).collect()
@@ -12461,7 +12458,7 @@ mod tests {
         assert_eq!(col_in_row(&term, w, normal_y, STALE_MARKER), None);
 
         // The retired bare sigils and the spelled-out words never appear in the service rows
-        // themselves (the footer still names the state in words — a separate surface).
+        // themselves — the words survive only in the help legend and the info view.
         for (label, y) in [
             ("orphan", orphan_y),
             ("stale", stale_y),
@@ -12771,8 +12768,8 @@ mod tests {
     #[test]
     fn content_fills_the_reclaimed_edges() {
         // Wide enough that the (dense) selected-service footer takes its column grid — a
-        // `Starting` card's three categories measure 45 columns — so the footer band is the
-        // header row plus the grid, pinned to the bottom below.
+        // `Starting` card's three categories measure 45 columns — so the footer band *is* the
+        // grid, nothing above it, pinned to the bottom below.
         let (w, h) = (130u16, 24u16);
         let m = one_service_model();
         let terminal = render_list_buf(&m, w, h, false);
@@ -12791,16 +12788,24 @@ mod tests {
             "the header pins to row 0 at col 0: {row0:?}"
         );
 
-        // The footer band is flush to column 0 — the first painted cell of its header row is
-        // the selected card's **icon**, no cursor glyph before it (the list has none). Read
-        // through `card_icon` rather than typed out, so an icon change moves the assertion, and
-        // off `footer_rows` rather than assuming a height.
+        // The footer band is flush to column 0 — the first painted cell of its top row is the
+        // **first live key's** leading glyph: the footer names nothing, and no cursor glyph
+        // precedes it (the list has none). Read off that key's own `keys` string rather than
+        // typed out, so a keymap change moves the assertion, and off `footer_rows` rather than
+        // assuming a height.
         let last: String = (0..w).map(|x| glyph(buf, x, h - 1)).collect();
-        let icon = crate::layout::card_icon(m.selected_card().expect("a service is selected"));
+        let first_key = crate::layout::list_view(&m, m.started, stock())
+            .footer
+            .into_iter()
+            .find_map(|h| match h {
+                legend::Hint::Key { keys, .. } => Some(keys),
+                _ => None,
+            })
+            .expect("the footer advertises at least one key");
         assert_eq!(
             glyph(buf, 0, h - footer_h),
-            icon,
-            "the footer pins to the bottom band at col 0, icon first"
+            first_key.chars().next().expect("a key glyph").to_string(),
+            "the footer pins to the bottom band at col 0, first key first"
         );
         // …and the band reaches the terminal's last row: `q quit` is the global column's bottom
         // cell, so it is always on it.
