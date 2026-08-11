@@ -59,7 +59,8 @@ use crate::treeview::{
 /// ADR-0026): the shell emits them **neutrally** (it knows no engine control type);
 /// the app resolves the selected service name from the model and translates them to
 /// an engine `ServiceControl`. `Continue` covers a redraw tick with no actionable key
-/// (or a key that is inert in the current surface).
+/// (or a key that is inert in the current surface); `Redraw` is the terminal itself
+/// changing shape — no key at all, but the frame on screen is stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
     /// The user asked to **gracefully** quit (`q` or Ctrl-C): the app raises the
@@ -100,6 +101,11 @@ pub enum Control {
     ConfirmCancelled,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
+    /// The terminal changed shape (`Event::Resize`): nothing to dispatch, but the frame
+    /// on screen was laid out for the old geometry and is stale. The only [`Control`] that
+    /// asks for paint without touching the model or the wire — so the repaint reflows the
+    /// layout and nothing else (the held render clock carries through, timers stay put).
+    Redraw,
     /// No actionable control this tick.
     Continue,
 }
@@ -108,7 +114,7 @@ pub enum Control {
 /// side's [`keys::REFUSED_WHILE_QUITTING`] table. The app's `top_command` gates on this
 /// rather than on its own list, so the keys the footer hides while quitting are *exactly*
 /// the ones dispatch turns away. A control with no key action behind it (`Quit`, the
-/// confirm answers, `Intent`, `Continue`) is never refused.
+/// confirm answers, `Intent`, `Redraw`, `Continue`) is never refused.
 pub fn quitting_refuses(control: &Control) -> bool {
     control_action(control).is_some_and(keys::refused_while_quitting)
 }
@@ -127,6 +133,7 @@ fn control_action(control: &Control) -> Option<keys::Action> {
         | Control::ConfirmAccepted
         | Control::ConfirmCancelled
         | Control::Intent(_)
+        | Control::Redraw
         | Control::Continue => None,
     }
 }
@@ -866,7 +873,9 @@ impl Shell {
     /// modal** (`is_confirm`) takes precedence over every other surface, then the capturing
     /// help overlay (`is_help`). `/` begins filter typing; while typing, characters feed the
     /// filter and Enter confirms / Esc cancels. With no key (or a not-yet-wired one) it
-    /// returns [`Control::Continue`].
+    /// returns [`Control::Continue`]; a terminal resize returns [`Control::Redraw`]. The
+    /// classification itself lives in the pure [`translate_event`] — this holds only the
+    /// effects (`event::poll`, `event::read`).
     #[allow(clippy::too_many_arguments)]
     pub fn poll_control(
         &mut self,
@@ -881,20 +890,16 @@ impl Shell {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
-        match event::read()? {
-            Event::Key(key) => Ok(translate_key(
-                &self.keymap,
-                is_confirm,
-                is_help,
-                is_typing,
-                is_log,
-                is_info,
-                is_tree,
-                key,
-            )),
-            // Resize/mouse/paste/focus: nothing actionable, just redraw next tick.
-            _ => Ok(Control::Continue),
-        }
+        Ok(translate_event(
+            &self.keymap,
+            is_confirm,
+            is_help,
+            is_typing,
+            is_log,
+            is_info,
+            is_tree,
+            event::read()?,
+        ))
     }
 }
 
@@ -2871,6 +2876,39 @@ fn quantized_civil_clock(
     }
 }
 
+/// Translate a terminal event to a [`Control`]: a key routes through [`translate_key`],
+/// a **resize** asks for a repaint, and nothing else is actionable. **Pure** (no terminal,
+/// no shell state), so [`poll_control`](Shell::poll_control) keeps only the effects and the
+/// decision is unit-tested directly.
+///
+/// The resize arm sits **outside** every surface gate on purpose: `translate_key` routes
+/// through the confirm modal, the help overlay and the filter-typing capture, all of which
+/// swallow keys they do not bind — and a resize is not a key, so none of them may swallow
+/// it. The `(w, h)` payload is dropped deliberately: [`draw`](Shell::draw) re-reads the real
+/// geometry through `self.terminal.size()` and ratatui's `autoresize`, so the event is a pure
+/// "you are stale" signal. Mouse/paste/focus events never arrive — `TermGuard::enter`
+/// turns on raw mode and the alternate screen only, no mouse capture and no focus or
+/// bracketed-paste reporting — so their arm is kept inert, for exhaustiveness.
+#[allow(clippy::too_many_arguments)]
+fn translate_event(
+    keymap: &Keymap,
+    is_confirm: bool,
+    is_help: bool,
+    is_typing: bool,
+    is_log: bool,
+    is_info: bool,
+    is_tree: bool,
+    event: Event,
+) -> Control {
+    match event {
+        Event::Key(key) => translate_key(
+            keymap, is_confirm, is_help, is_typing, is_log, is_info, is_tree, key,
+        ),
+        Event::Resize(_, _) => Control::Redraw,
+        _ => Control::Continue,
+    }
+}
+
 /// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
 /// Precedence (highest first): the **confirm** modal, the **help** overlay,
 /// then the base views (**log**, **info**, filter **typing**, **list**). The confirm modal
@@ -3256,6 +3294,107 @@ mod tests {
             false,
             key,
         )
+    }
+
+    /// One key surface as `translate_event` takes it:
+    /// `(is_confirm, is_help, is_typing, is_log, is_info, is_tree)`.
+    type Surface = (bool, bool, bool, bool, bool, bool);
+
+    /// Every key surface as a [`Surface`] tuple — the same tuples the
+    /// `list`/`logview`/`treeview`/`infoview`/`typing`/`help`/`confirm` helpers above hand
+    /// `translate_key`, carrying a name for the failure message.
+    const SURFACES: [(&str, Surface); 7] = [
+        ("list", (false, false, false, false, false, false)),
+        ("log view", (false, false, false, true, false, false)),
+        ("run tree", (false, false, false, false, false, true)),
+        ("info view", (false, false, false, false, true, false)),
+        ("filter typing", (false, false, true, false, false, false)),
+        ("help overlay", (false, true, false, false, false, false)),
+        ("confirm modal", (true, false, false, false, false, false)),
+    ];
+
+    /// Translate a whole terminal `event` in one of the [`SURFACES`] tuples, against the
+    /// stock default keymap.
+    fn event_in(surface: Surface, event: Event) -> Control {
+        let (is_confirm, is_help, is_typing, is_log, is_info, is_tree) = surface;
+        translate_event(
+            &Keymap::default(),
+            is_confirm,
+            is_help,
+            is_typing,
+            is_log,
+            is_info,
+            is_tree,
+            event,
+        )
+    }
+
+    #[test]
+    fn a_resize_redraws_in_every_surface_including_the_capturing_ones() {
+        // A resize is not a key, so no *capturing* surface may swallow it: the confirm modal,
+        // the help overlay and filter typing all route keys through translators that return
+        // `Continue` for everything they do not bind, and the resize arm sits outside all of
+        // them. Every surface must ask for the repaint.
+        let geometries = [
+            // The documented `visible_columns` ladder rungs (`SERVICE_COL_WANT`): all five
+            // columns, no `Next Run`, no `Last Activity`…
+            (90u16, 40u16),
+            (79, 24),
+            (63, 10),
+            // …and the degenerate zero area an emulator can report mid-drag. The verdict is
+            // payload-independent — `draw` re-reads the real geometry — so even this redraws.
+            (0, 0),
+        ];
+        for (surface, flags) in SURFACES {
+            for (w, h) in geometries {
+                assert_eq!(
+                    event_in(flags, Event::Resize(w, h)),
+                    Control::Redraw,
+                    "a {w}x{h} resize must repaint the {surface}"
+                );
+            }
+            // The non-goal, pinned: nothing else the terminal can send is actionable. Focus
+            // reporting is never enabled (`TermGuard::enter`), so this arm stays inert.
+            assert_eq!(
+                event_in(flags, Event::FocusGained),
+                Control::Continue,
+                "a focus event stays inert in the {surface}"
+            );
+        }
+
+        // Keys still route through `translate_key` untouched — asserted against that function's
+        // own output over the same input (not a hand-written expectation), so the lift out of
+        // `poll_control` is pinned as behaviour-preserving in every surface…
+        for (surface, flags) in SURFACES {
+            let (is_confirm, is_help, is_typing, is_log, is_info, is_tree) = flags;
+            for k in [key('q'), key('y'), key('/'), ctrl('c'), code(KeyCode::Esc)] {
+                assert_eq!(
+                    event_in(flags, Event::Key(k)),
+                    translate_key(
+                        &Keymap::default(),
+                        is_confirm,
+                        is_help,
+                        is_typing,
+                        is_log,
+                        is_info,
+                        is_tree,
+                        k,
+                    ),
+                    "{k:?} in the {surface} must translate as it always did"
+                );
+            }
+        }
+        // …and that delegation is not vacuous: the two ends of the precedence chain still
+        // resolve to the controls they always did.
+        let flags_of = |name: &str| SURFACES.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert_eq!(
+            event_in(flags_of("list"), Event::Key(key('q'))),
+            Control::Quit
+        );
+        assert_eq!(
+            event_in(flags_of("confirm modal"), Event::Key(key('y'))),
+            Control::ConfirmAccepted
+        );
     }
 
     #[test]

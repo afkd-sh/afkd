@@ -738,10 +738,11 @@ enum Reconnect {
 ///
 /// The board is frozen by **pinning the render clock**: the model is clock-free (`now`
 /// arrives as data), so drawing every frame with the single `frozen` instant captured at
-/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value. The
-/// heartbeat gate is kept
-/// so a terminal resize still repaints — but each repaint carries the same frozen frame,
-/// which ratatui diffs to zero writes.
+/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value. A
+/// terminal resize repaints on its own [`Control::Redraw`] — still with `frozen`, so the
+/// board reflows without unfreezing; the heartbeat gate is what keeps the frozen frame
+/// alive in between, and each such repaint carries the same frame, which ratatui diffs to
+/// zero writes.
 fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
     // coverage: Category-A effectful exclusion — the wait scaffold needs a real shell and
     // a live socket to re-probe; the retryable/fatal decision it acts on is
@@ -755,7 +756,7 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
     let mut last_attempt = Instant::now();
     loop {
         let now = Instant::now();
-        // Redraw on the heartbeat so a resize repaints, but always with the `frozen` clock
+        // Keep the frozen frame alive on the heartbeat, but always with the `frozen` clock
         // so the board stays frozen (no motion) while detached.
         if shell.heartbeat_due(now) {
             let _ = shell.draw(model, frozen);
@@ -778,6 +779,11 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
         // swallowed — there is no daemon to serve while detached.
         if matches!(polled, Ok(Control::Quit) | Err(())) {
             return Reconnect::Quit;
+        }
+        // A resize reflows the detached board on the event rather than at the next tick —
+        // same `frozen` instant, so the reflowed frame reads exactly like the one it replaces.
+        if matches!(polled, Ok(Control::Redraw)) {
+            let _ = shell.draw(model, frozen);
         }
         if now.saturating_duration_since(last_attempt) >= RECONNECT_INTERVAL {
             last_attempt = Instant::now();
@@ -1653,6 +1659,11 @@ fn dispatch_top_control(
         // control) and handed straight to `top_command` — no key polls it, so it never reaches
         // this dispatch match as a live control. Present only to keep the match exhaustive.
         Ok(Control::ForceConfirmed) => false,
+        // The terminal changed shape: the frame on screen is stale, so ask for a repaint.
+        // Neither the model nor the wire is touched, so the fold cannot have moved and the
+        // `view_state()` push below is a no-op by construction — the reflow only relays out
+        // the frame the operator is already looking at, on the held render clock.
+        Ok(Control::Redraw) => true,
         // An idle tick changes nothing — nothing to paint.
         Ok(Control::Continue) => false,
     };
@@ -3688,6 +3699,77 @@ mod tests {
     }
 
     #[test]
+    fn a_resize_redraws_without_touching_the_model_or_the_wire() {
+        // A terminal resize asks for a repaint and *only* a repaint: the frame on screen was
+        // laid out for the old geometry, but nothing about the session moved. So dispatch
+        // reports `redraw: true` — the next iteration's `should_draw` gate runs before the next
+        // poll, which is what takes the reflow off the 1 Hz heartbeat — while the wire stays
+        // silent and the model is left exactly as it was.
+        //
+        // The fixture carries a *real* fold (the group expanded, a member peeked) over the
+        // wide/emoji and long names a board actually has to lay out, so a stray `Frame::View`
+        // push would differ from `last_view` instead of hiding behind an empty default.
+        let mut model = grouped_model(vec![
+            card("lunchbox::reports_📈_début", Badge::Idle),
+            card(
+                "lunchbox::print_weekly_résumé_for_every_subscribers",
+                Badge::Busy,
+            ),
+        ]);
+        model.apply_intent(UiIntent::ToggleCollapse);
+        model.apply_intent(UiIntent::SelectDown);
+        model.apply_intent(UiIntent::ToggleCollapse);
+        // As production does (`session`'s `last_view = model.view_state()`).
+        let mut last_view = model.view_state();
+        let before_view = model.view_state();
+        let before_rows = row_labels(&model);
+        let before_selected = model.selected_card().map(|c| c.name.clone());
+
+        // The whole-frame recorder, not `record_commands`: `record_commands` drops
+        // `Frame::View`, and the view push is exactly what must not happen here.
+        let mut recorded: Vec<Frame> = Vec::new();
+        let dispatched = {
+            let mut writer = |frame: &Frame| -> io::Result<()> {
+                recorded.push(frame.clone());
+                Ok(())
+            };
+            dispatch_top_control(
+                Ok(Control::Redraw),
+                &mut model,
+                &mut writer,
+                Instant::now(),
+                &mut last_view,
+            )
+        };
+
+        assert_eq!(dispatched.step, Step::Continue, "a resize is not a detach");
+        assert!(
+            dispatched.redraw,
+            "a resize repaints — otherwise the reflow waits for the next heartbeat"
+        );
+        assert_eq!(
+            recorded,
+            vec![],
+            "nothing reaches the wire on a resize: no command frame and no view push"
+        );
+        assert_eq!(
+            last_view, before_view,
+            "the pushed-view dedupe is untouched"
+        );
+        assert_eq!(
+            model.view_state(),
+            before_view,
+            "the fold state did not move"
+        );
+        assert_eq!(row_labels(&model), before_rows, "the board did not move");
+        assert_eq!(
+            model.selected_card().map(|c| c.name.clone()),
+            before_selected,
+            "the selection did not move"
+        );
+    }
+
+    #[test]
     fn seed_from_snapshot_cards_start_with_an_empty_tree() {
         // The reconnect decision (ADR-0068 live-only attach): the run tree does NOT survive a
         // reconnect. `run_session` reseeds the model from the fresh snapshot on re-attach, and
@@ -4895,13 +4977,14 @@ mod tests {
         // The force-emit control is the second press of the same (refused) stop key.
         assert!(afkd_tui::quitting_refuses(&Control::ForceConfirmed));
         // The controls a drain leaves alone: detaching, answering a modal, a pure
-        // selection/filter intent, an idle tick. None names an operator key, so none may be
-        // hidden from the legend.
+        // selection/filter intent, a terminal resize, an idle tick. None names an operator
+        // key, so none may be hidden from the legend — a draining board still reflows.
         for control in [
             Control::Quit,
             Control::ConfirmAccepted,
             Control::ConfirmCancelled,
             Control::Intent(UiIntent::SelectDown),
+            Control::Redraw,
             Control::Continue,
         ] {
             assert!(
