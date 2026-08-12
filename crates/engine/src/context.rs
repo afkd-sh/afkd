@@ -184,6 +184,9 @@ pub struct RunContext {
     /// run token (which carries the timestamp and attempt). Stamped by the seven
     /// claim-bearing triggers at their per-fire context build; `None` wherever no unit is
     /// claimed (keyless triggers, by construction) — never invented, never empty-stringed.
+    /// Its reader is the claude worker's session planner (`worker.rs::plan_session`),
+    /// which resolves an `@{run:thread}` session key against it; the interpreter carries
+    /// it onto the worker task with `.with_thread(ctx.thread.clone())`.
     pub thread: Option<String>,
 }
 
