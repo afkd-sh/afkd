@@ -170,6 +170,38 @@ fn row_marked(screen: &str, name: &str, marker: char) -> bool {
         .any(|l| l.contains(name) && l.contains(marker))
 }
 
+/// Whether the footer cell whose text begins `needle` (`"t trigger"`, `"s start"`) is
+/// painted **live** — its key glyph carrying the same hue as a key that is live in this very
+/// frame by construction, the `?` of `? help`. A state-gated key the selection cannot take is
+/// no longer withdrawn from the footer; it is printed muted, so a `contains` check would pass
+/// vacuously and only the *weight* still carries the claim.
+///
+/// Comparing against a live reference rather than naming a `vt100::Color` constant is the
+/// pattern the drain-header parity assertion below already uses: it survives whatever palette
+/// index ratatui's `DarkGray` lands on, and it fails loudly if the whitening itself regresses.
+/// `None` when either cell is not on screen.
+fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
+    let hue = |needle: &str| -> Option<vt100::Color> {
+        (0..40u16).find_map(|r| {
+            let cells = tui.row_cells(r);
+            // The key glyph is the cell the run starts at, so locate the run by **column**
+            // (a wide glyph left of it would slew a byte index).
+            let at = (0..cells.len()).find(|&x| {
+                let mut got = String::new();
+                for (cell, _) in &cells[x..] {
+                    got.push_str(if cell.is_empty() { " " } else { cell.as_str() });
+                    if got.len() >= needle.len() {
+                        break;
+                    }
+                }
+                got.starts_with(needle)
+            })?;
+            Some(cells[at].1)
+        })
+    };
+    Some(hue(needle)? == hue("? help")?)
+}
+
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
 /// with one autostart `interval { every 1h }` service (settles `Idle`, never fires); the
 /// client attaches, renders the service `Idle` (proving attach + snapshot + the arm event
@@ -1534,17 +1566,20 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
         tui.screen()
     );
     // The cursor is on `waiter`, so the contextual footer is its own: once the `Fired waiter`
-    // ack flash expires off the hint row, `[t]` must be withdrawn (its turn is already
+    // ack flash expires off the hint row, `[t]` must read **dim** (its turn is already
     // pending, and a second press was the inert keystroke this whole card is about) while
-    // `[x]` — the key that abandons the wait — stays offered. Asserted while the row is still
-    // `▷ Queued`, so the withdrawal is the wait's doing.
+    // `[x]` — the key that abandons the wait — stays live. The cell is still printed, so the
+    // claim rides its weight, not its presence. Asserted while the row is still `▷ Queued`,
+    // so the muting is the wait's doing.
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("waiter") && l.contains("▷ Queued"))
             && s.contains("x stop")
-            && !s.contains("t trigger")),
-        "the queued forge row's footer never withdrew `[t]` while keeping `[x]`; last \
+            && s.contains("t trigger")
+            && footer_key_is_live(&tui, "t trigger") == Some(false)
+            && footer_key_is_live(&tui, "x stop") == Some(true)),
+        "the queued forge row's footer never muted `[t]` while keeping `[x]` live; last \
          screen:\n{}",
         tui.screen()
     );
@@ -1557,6 +1592,17 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
                 .iter()
                 .any(|b| l.contains(b)))),
         "the waiter row never re-anchored to a freshly-started `▶ Busy`; last screen:\n{}",
+        tui.screen()
+    );
+    // …and once its own run finishes the same cell comes back to life, in the same place: the
+    // footer's strings never moved, only `[t]`'s weight did. This is the leg that keeps the
+    // dim assertion above honest — the probe can read `true`, on this very cell.
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("waiter") && l.contains("Idle"))
+            && footer_key_is_live(&tui, "t trigger") == Some(true)),
+        "the waiter row's `[t]` never came back live once it settled Idle; last screen:\n{}",
         tui.screen()
     );
 
@@ -5587,11 +5633,13 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         tui.screen()
     );
     // The poison lifted on the client too (the model half, end to end): the recovery note is
-    // gone and `[s]` is offered again.
+    // gone and `[s]` is **live** again. `s start` is now printed whatever the state, so the
+    // shell-level half of this claim rides its weight — a `contains` alone would pass
+    // vacuously and only the `Note` would still be under test.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("s start")
-            && !s.contains("force-abandoned")),
-        "the reclaimed card must drop its poison note and offer `s` again; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| !s.contains("force-abandoned")
+            && footer_key_is_live(&tui, "s start") == Some(true)),
+        "the reclaimed card must drop its poison note and light `s` again; last screen:\n{}",
         tui.screen()
     );
 

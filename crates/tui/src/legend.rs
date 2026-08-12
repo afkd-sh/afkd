@@ -39,6 +39,13 @@ pub enum Hint {
         keys: String,
         /// The action label, rendered in the calm base tone.
         label: String,
+        /// Whether the key is pressable **right now**. A state-gated key the selection
+        /// cannot take is still composed — the cell holds its slot, so the footer's shape is
+        /// a constant of the arm rather than of the badge — and only the *weight* the shell
+        /// paints it at tracks the gate (`shell::hint_line`). An **unbound** action is a
+        /// different thing entirely: it has no glyph to print, so it yields no `Hint` at all
+        /// (`keys::Keys::hint_gated`).
+        live: bool,
     },
     /// A legend row that occupies the key column but is **not** a key — the list 🪦
     /// orphan marker. Rendered `glyph label`, never whitened, so the key-vs-legend
@@ -65,6 +72,17 @@ impl Hint {
         Hint::Key {
             keys: keys.into(),
             label: label.into(),
+            live: true,
+        }
+    }
+
+    /// The same cell for a key the selection **cannot take right now** — composed and
+    /// measured exactly like a live one, painted muted (see [`Hint::Key::live`]).
+    pub(crate) fn dim_key(keys: impl Into<String>, label: impl Into<String>) -> Self {
+        Hint::Key {
+            keys: keys.into(),
+            label: label.into(),
+            live: false,
         }
     }
 
@@ -164,7 +182,8 @@ pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
 /// is a marker and takes no columns.
 pub(crate) fn hint_width(h: &Hint) -> usize {
     match h {
-        Hint::Key { keys, label } => {
+        // A dim cell measures like any other — that is what holds the slot still.
+        Hint::Key { keys, label, .. } => {
             UnicodeWidthStr::width(keys.as_str()) + 1 + UnicodeWidthStr::width(label.as_str())
         }
         Hint::Note { glyph, label } => {
@@ -346,9 +365,11 @@ fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     })
 }
 
-/// The live categories of a decomposed footer: the cells split on their seams, a category
-/// with no live keys simply a column that is not there. Free rather than an inherent fn so
-/// the caller can move the other [`FooterParts`] fields out while this still borrows `cells`.
+/// The categories of a decomposed footer: the cells split on their seams, a category with no
+/// cells at all simply a column that is not there. A *dim* cell is still a cell — only a
+/// shed footer ([`shed_dim`]) or an arm that composes no such category leaves the column out.
+/// Free rather than an inherent fn so the caller can move the other [`FooterParts`] fields
+/// out while this still borrows `cells`.
 fn categories_of(cells: &[Hint]) -> Vec<&[Hint]> {
     cells
         .split(|h| matches!(h, Hint::Break))
@@ -415,10 +436,10 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
 /// while within a width band nothing moves at all — the gutters are constants, only the rung
 /// changes, and it changes only at a band edge.
 ///
-/// `None` — the caller falls back to [`hidden_rows`], then to [`wrap_hints`] — when the
-/// footer carries no seam (the info footer, a flash, the filter prompt), when the state
-/// gating left no category alive, or when even the `natural` rung overflows `width`. There is
-/// no taller shape to fall back to: [`GRID_ROWS`] is the ceiling.
+/// `None` — the caller falls back to [`shed_dim`], then to [`hidden_rows`], then to
+/// [`wrap_hints`] — when the footer carries no seam (the info footer, a flash, the filter
+/// prompt), when it has no cells at all, or when even the `natural` rung overflows `width`.
+/// There is no taller shape to fall back to: [`GRID_ROWS`] is the ceiling.
 ///
 /// Not grid cells: a trailing `Bare` affordance is the **header row** above the grid (its
 /// leading ` · ` shed), and each [`Hint::Note`] takes its own full-width row under it. Only
@@ -481,6 +502,23 @@ pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
     Some(out)
 }
 
+/// The footer with its **unavailable** key cells dropped — the rung between the full grid
+/// and the hide (`shell::footer_rows`). A terminal too narrow for the whole block sheds the
+/// cells that cannot be pressed *before* it hides the ones that can, so a narrow terminal
+/// keeps exactly the footer it has always had (the shed cell set is the old build-time
+/// gate's) rather than losing every hotkey to the ceiling.
+///
+/// Everything that is not a state-gated key is untouched — a `Note`, a `Bare` and the seam
+/// markers all survive — so a category shed empty is dropped by [`categories_of`] exactly as
+/// an all-gated one was before.
+pub(crate) fn shed_dim(hints: &[Hint]) -> Vec<Hint> {
+    hints
+        .iter()
+        .filter(|h| !matches!(h, Hint::Key { live: false, .. }))
+        .cloned()
+        .collect()
+}
+
 /// Render a footer's hints to plain text — the styled `hint_line` output stripped of
 /// styling (and, by construction, of brackets): `keys label` / `glyph label` joined by the
 /// [`gap`] rule (two spaces between keys, glued around a `Bare`). Lets the pure footer
@@ -496,7 +534,7 @@ pub(crate) fn render_text(hints: &[Hint]) -> String {
             out.push_str("  ");
         }
         match h {
-            Hint::Key { keys, label } => {
+            Hint::Key { keys, label, .. } => {
                 out.push_str(keys);
                 out.push(' ');
                 out.push_str(label);
@@ -596,6 +634,13 @@ mod tests {
         })
     }
 
+    /// The service arm's band edges — **one** set for every badge but `Stopping`, which is
+    /// the whole point of the fixed four-cell actions category: the cells and their widths no
+    /// longer move with the state, so neither do the rungs. Named so the equality is visible
+    /// in [`bands`] rather than buried in eight repeated literals; asserted directly by
+    /// `every_badge_shares_one_service_band`.
+    const SERVICE_BAND: [usize; 3] = [69, 93, 139];
+
     /// Every arm that reaches a categorised footer, with its measured **band edges**: the
     /// widths at which the 3-, 2- and 1-row rung first fits. One table, so a label change
     /// re-baselines every rung test in one edit — and so a drifting label fails loudly rather
@@ -605,19 +650,19 @@ mod tests {
             (
                 "service idle".to_string(),
                 list_footer(|_| {}),
-                [58, 95, 130],
+                SERVICE_BAND,
             ),
             (
                 "service filtered".to_string(),
                 filtered_footer(),
-                [58, 95, 130],
+                SERVICE_BAND,
             ),
             (
                 "service poisoned".to_string(),
                 poisoned_footer(),
-                [45, 71, 98],
+                SERVICE_BAND,
             ),
-            ("group header".to_string(), group_footer(), [62, 89, 127]),
+            ("group header".to_string(), group_footer(), [73, 87, 136]),
             (
                 "no selection".to_string(),
                 no_selection_footer(),
@@ -625,14 +670,16 @@ mod tests {
             ),
         ];
         for (badge, edges) in [
-            (Badge::Idle, [58, 95, 130]),
-            (Badge::Busy, [58, 84, 119]),
-            (Badge::Queued, [58, 84, 119]),
-            (Badge::Checking, [58, 84, 119]),
-            (Badge::Stopped, [58, 84, 120]),
-            (Badge::Crashed, [58, 84, 120]),
-            (Badge::Stopping, [61, 87, 114]),
-            (Badge::Starting, [45, 71, 98]),
+            (Badge::Idle, SERVICE_BAND),
+            (Badge::Busy, SERVICE_BAND),
+            (Badge::Queued, SERVICE_BAND),
+            (Badge::Checking, SERVICE_BAND),
+            (Badge::Stopped, SERVICE_BAND),
+            (Badge::Crashed, SERVICE_BAND),
+            // The one residual jump: `x force-stop` is 12 columns against `x stop`'s 6, so a
+            // wedged card's actions column widens by 3 and every rung with it.
+            (Badge::Stopping, [72, 98, 145]),
+            (Badge::Starting, SERVICE_BAND),
         ] {
             arms.push((
                 format!("service {badge:?}"),
@@ -863,13 +910,15 @@ mod tests {
     #[test]
     fn grid_rows_lays_the_categories_down_columns() {
         // The card's target shape, byte for byte: no header row at all — act · inspect ·
-        // move · daemon down four columns, and nothing else.
+        // move · daemon down four columns, and nothing else. The actions category is four
+        // cells against a rung of three, so it spills `r restart` into a sibling column at
+        // the ordinary 2-space gap.
         assert_eq!(
             grid_text(&list_footer(|_| {}), 80),
             [
-                "x stop       o output      g/G first/last    Ctrl+R reload",
-                "t trigger    i info        v grouped         ? help",
-                "r restart    Enter peek    / find            q quit",
+                "s start    r restart    o output      g/G first/last    Ctrl+R reload",
+                "x stop                  i info        v grouped         ? help",
+                "t trigger               Enter peek    / find            q quit",
             ]
         );
         // A middling terminal takes the two-row rung: the same categories, still read *down*
@@ -877,8 +926,8 @@ mod tests {
         assert_eq!(
             grid_text(&list_footer(|_| {}), 100),
             [
-                "x stop     r restart    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
-                "t trigger               i info                  v grouped                 ? help",
+                "s start  t trigger    o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
+                "x stop   r restart    i info                  v grouped                 ? help",
             ]
         );
         // A wide one collapses the whole legend onto a single line: one row of chrome where
@@ -886,7 +935,7 @@ mod tests {
         assert_eq!(
             grid_text(&list_footer(|_| {}), 140),
             [
-                "x stop  t trigger  r restart    o output  i info  Enter peek    g/G first/last  v grouped  / find    Ctrl+R reload  ? help  q quit",
+                "s start  x stop  t trigger  r restart    o output  i info  Enter peek    g/G first/last  v grouped  / find    Ctrl+R reload  ? help  q quit",
             ]
         );
         // No row pays for a trailing spacer, on any rung.
@@ -900,11 +949,12 @@ mod tests {
     #[test]
     fn the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges() {
         // Resizing moves nothing *within a band*: the gutters are constants, so the same grid
-        // renders at 58 and at 94. It steps at the band edge — 95 is a different, shorter and
+        // renders at 69 and at 92. It steps at the band edge — 93 is a different, shorter and
         // wider shape — and holds still again until the next one. One column narrower than the
-        // narrowest band there is no grid at all; the caller hides the hotkeys instead.
+        // narrowest band there is no grid at all; the caller sheds the dim cells, then hides
+        // the hotkeys.
         let footer = list_footer(|_| {});
-        for band in [[58, 80, 94], [95, 100, 129], [130, 160, 240]] {
+        for band in [[69, 80, 92], [93, 100, 138], [139, 160, 240]] {
             let at_edge = grid_rows(&footer, band[0])
                 .unwrap_or_else(|| panic!("the service grid fits {}", band[0]));
             for width in band {
@@ -916,7 +966,7 @@ mod tests {
             }
         }
         // Each edge is a genuine step: strictly fewer hotkey rows, and a shape that differs.
-        for (below, at) in [(94, 95), (129, 130)] {
+        for (below, at) in [(92, 93), (138, 139)] {
             assert!(
                 rung(&footer, at) < rung(&footer, below),
                 "the grid steps down a rung at {at}"
@@ -928,9 +978,54 @@ mod tests {
             );
         }
         assert_eq!(
-            grid_rows(&footer, 57),
+            grid_rows(&footer, 68),
             None,
             "below its narrowest band there is no grid"
+        );
+    }
+
+    #[test]
+    fn every_badge_shares_one_service_band() {
+        // The eight badges used to land on four different ladders — `[58,95,130]`,
+        // `[58,84,119]`, `[58,84,120]`, `[45,71,98]` — so the same terminal width painted a
+        // different number of hotkey rows depending on what the service was doing, and every
+        // band edge moved under the operator on a state change. With the actions category
+        // fixed at four cells they collapse onto **one**, bar the `Stopping` label flip.
+        // Read off `bands()`, so it also keeps
+        // `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` and
+        // `the_grid_steps_down_a_rung_at_each_band_edge` honest — both walk the same table.
+        let service: Vec<(String, [usize; 3])> = bands()
+            .into_iter()
+            .filter(|(name, _, _)| name.starts_with("service "))
+            .map(|(name, _, edges)| (name, edges))
+            .collect();
+        // Every service arm the table carries: the eight badges plus the idle/filtered/
+        // poisoned fixtures, so the equality covers the poisoned card (four cells, three of
+        // them dim) and the filtered one (its needle rides the unmeasured header row).
+        assert_eq!(
+            service.len(),
+            11,
+            "every service arm is measured: {service:?}"
+        );
+        for (name, edges) in &service {
+            let want = if name == "service Stopping" {
+                [72, 98, 145]
+            } else {
+                SERVICE_BAND
+            };
+            assert_eq!(
+                *edges, want,
+                "{name} rides the shared service ladder (bar the `force-stop` flip)"
+            );
+        }
+        // …and `Stopping` is the *only* exemption: exactly one arm differs.
+        assert_eq!(
+            service
+                .iter()
+                .filter(|(_, edges)| *edges != SERVICE_BAND)
+                .count(),
+            1,
+            "one residual jump, no more: {service:?}"
         );
     }
 
@@ -964,25 +1059,48 @@ mod tests {
     }
 
     #[test]
-    fn an_all_gated_category_contributes_no_column() {
-        // A `Starting` card has no `s`/`x`/`t`/`r` at all, so the actions category is empty —
-        // and an empty category is a column that is not there, not a blank one: the inspect
-        // column opens the row at offset 0. Its short legend already takes the two-row rung at
-        // 80, so the three-row rung is pinned inside its own band (45–70) as well.
+    fn an_all_gated_category_still_contributes_its_column() {
+        // A `Starting` card can take none of `s`/`x`/`t`/`r` — and its actions column is
+        // there all the same, wholly dim, opening the row at offset 0 exactly where an `Idle`
+        // card's does. That is the reversal: the column is a constant of the arm, only the
+        // weight tracks the badge, so nothing right of it slides when the daemon moves the
+        // card. The rendered grid is byte-identical to the `Idle` one, at every rung.
         let starting = list_footer(|m| m.cards[0].badge = Badge::Starting);
+        let idle = list_footer(|_| {});
+        for width in SERVICE_BAND {
+            assert_eq!(
+                grid_text(&starting, width),
+                grid_text(&idle, width),
+                "the gated arm paints the live arm's grid at {width}"
+            );
+        }
         assert_eq!(
-            grid_text(&starting, 60),
+            grid_text(&starting, 80),
+            [
+                "s start    r restart    o output      g/G first/last    Ctrl+R reload",
+                "x stop                  i info        v grouped         ? help",
+                "t trigger               Enter peek    / find            q quit",
+            ]
+        );
+        // Every one of those four cells is dim, and the row still opens flush at column 0.
+        let rows = grid_rows(&starting, 80).expect("the starting grid fits 80");
+        assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_string(), 0));
+        assert!(
+            starting
+                .iter()
+                .take_while(|h| !matches!(h, Hint::Break))
+                .all(|h| matches!(h, Hint::Key { live: false, .. })),
+            "a Starting card's whole actions category is dim: {starting:?}"
+        );
+        // Shed, the same footer is the one today's build-time gate produced: no actions
+        // category at all, so the inspect column opens the row — which is the shape a
+        // terminal too narrow for the full block still gets (`shell::footer_rows`).
+        assert_eq!(
+            grid_text(&shed_dim(&starting), 60),
             [
                 "o output      g/G first/last    Ctrl+R reload",
                 "i info        v grouped         ? help",
                 "Enter peek    / find            q quit",
-            ]
-        );
-        assert_eq!(
-            grid_text(&starting, 80),
-            [
-                "o output  Enter peek    g/G first/last  / find    Ctrl+R reload  q quit",
-                "i info                  v grouped                 ? help",
             ]
         );
         // The group arm has no inspect category and the no-selection arm no actions category;
@@ -990,9 +1108,9 @@ mod tests {
         assert_eq!(
             grid_text(&group_footer(), 80),
             [
-                "x stop       Enter/h collapse  g/G first/last    Ctrl+R reload",
-                "t trigger    H/L fold all      / find            ? help",
-                "r restart    v flat                              q quit",
+                "s start    r restart    Enter/h collapse  g/G first/last    Ctrl+R reload",
+                "x stop                  H/L fold all      / find            ? help",
+                "t trigger               v flat                              q quit",
             ]
         );
         // The no-selection arm's legend is the shortest of the lot — it is already on the
@@ -1017,42 +1135,49 @@ mod tests {
 
     #[test]
     fn a_short_category_leaves_one_blank_cell_and_holds_the_rails() {
-        // A stopped card's actions column is two tall, so the grid's third row opens on a blank
-        // cell — the column width plus the category gutter — and every other column's rail is
-        // exactly where rows 1–2 put it.
+        // The actions category is four cells against a three-row rung, so it spills its
+        // fourth (`r restart`) into a sibling column one cell tall — and rows 2–3 of that
+        // column are blank, absorbed into the pad before the inspect column. Every other
+        // column's rail is exactly where row 1 put it.
         let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
         let rows = grid_rows(&stopped, 80).expect("the stopped grid fits 80");
         let grid = &rows[..]; // the whole footer: a list arm carries no header row
         assert_eq!(
             grid.iter().map(|r| render_text(r)).collect::<Vec<_>>(),
             [
-                "s start      o output      g/G first/last    Ctrl+R reload",
-                "r restart    i info        v grouped         ? help",
-                "             Enter peek    / find            q quit",
+                "s start    r restart    o output      g/G first/last    Ctrl+R reload",
+                "x stop                  i info        v grouped         ? help",
+                "t trigger               Enter peek    / find            q quit",
             ]
         );
-        // `r restart` is the widest actions cell (9), so the blank leading cell measures 9 + the
-        // 4-column category gutter.
-        let blank = match &grid[2][0] {
+        // Row 2's one spacer swallows the blank cell whole: the slack left in the actions
+        // column (9 − `x stop`'s 6), the 2-space spill gap, the empty 9-wide `r restart`
+        // column, and the 4-column category gutter after it.
+        let blank = match &grid[1][1] {
             Hint::Bare(pad) => pad.clone(),
-            other => panic!("the short column leads with a spacer, got {other:?}"),
+            other => panic!("the blank cell is a spacer, got {other:?}"),
         };
-        assert_eq!(blank, " ".repeat(9 + CATEGORY_GUTTER));
-        // Every column keeps one rail across all three rows.
+        assert_eq!(
+            blank,
+            " ".repeat((9 - 6) + COLUMN_GAP + 9 + CATEGORY_GUTTER)
+        );
+        // Every column keeps one rail across all three rows; the spilled one drops out of
+        // rows 2–3 without moving anything to its right.
         let rails: Vec<Vec<usize>> = grid
             .iter()
             .map(|r| cell_offsets(r).into_iter().map(|(_, at)| at).collect())
             .collect();
-        assert_eq!(rails[0], rails[1], "rows 1 and 2 share their rails");
+        assert_eq!(rails[1], rails[2], "rows 2 and 3 share their rails");
+        let mut without_spill = rails[0].clone();
+        without_spill.remove(1);
         assert_eq!(
-            rails[2],
-            rails[0][1..],
-            "the short row keeps the remaining rails: {rails:?}"
+            rails[1], without_spill,
+            "the short rows keep the remaining rails: {rails:?}"
         );
-        // The rails hold on a shorter rung too: at the `Stopped` arm's two-row width every
-        // column keeps one, and the second row's rails are a subset of the first's — columns
-        // fill top-down, so a short one can only leave the bottom cell blank.
-        let two_row = grid_rows(&stopped, 84).expect("the stopped grid takes two rows at 84");
+        // The rails hold on a shorter rung too: at the two-row width every column keeps one,
+        // and the second row's rails are a subset of the first's — columns fill top-down, so
+        // a short one can only leave the bottom cell blank.
+        let two_row = grid_rows(&stopped, 93).expect("the stopped grid takes two rows at 93");
         let rails: Vec<Vec<usize>> = two_row[..]
             .iter()
             .map(|r| cell_offsets(r).into_iter().map(|(_, at)| at).collect())
@@ -1082,8 +1207,9 @@ mod tests {
             .filter(|h| !matches!(h, Hint::Note { .. }))
             .cloned()
             .collect();
-        // On every rung of this arm's ladder — three rows at 60, two at 80, one at 98.
-        for (width, want_rung) in [(60, 3), (80, 2), (98, 1)] {
+        // On every rung of this arm's ladder — it rides the shared service band now that its
+        // dim `s`/`r` still hold their slots, so three rows at 69, two at 93, one at 139.
+        for (width, want_rung) in [(69, 3), (93, 2), (139, 1)] {
             let rows = grid_rows(&poisoned, width).expect("the poisoned grid fits this width");
             assert_eq!(
                 rung(&poisoned, width),
@@ -1108,9 +1234,9 @@ mod tests {
         // An active filter's ` · /needle (esc)` is the trailing `Bare`, so it *is* the header
         // row (nothing precedes it, so its leading ` · ` connector goes) — and nothing below it
         // moves. The header is never measured, so a long needle cannot flip the rung either: at
-        // 80 (three rows) and at 130 (one) the filtered arm's grid is the plain arm's, verbatim.
+        // 80 (three rows) and at 139 (one) the filtered arm's grid is the plain arm's, verbatim.
         let filtered = filtered_footer();
-        for width in [80, 130] {
+        for width in [80, 139] {
             let rows = grid_rows(&filtered, width).expect("the filtered grid fits this width");
             assert_eq!(
                 render_text(&rows[0]),
@@ -1260,9 +1386,10 @@ mod tests {
         // grid cell. `bands()` is every arm that reaches a categorised footer, so walking it
         // is the whole guard.
         //
-        // `Break` is skipped: a fully state-gated category (a `Starting` card's actions) is a
-        // genuine leading seam marker. `Note` too — the poison ✕ line is lifted to its own row
-        // wherever it sits.
+        // `Break` is skipped: an arm that composes no first category at all (the no-selection
+        // arm, which acts on nothing) is a genuine leading seam marker. State gating no longer
+        // produces one — a `Starting` card's actions category is four dim cells, not none.
+        // `Note` too — the poison ✕ line is lifted to its own row wherever it sits.
         for (name, footer, _) in bands() {
             let first = footer
                 .iter()
@@ -1336,7 +1463,7 @@ mod tests {
         };
         let rows = hidden_rows(&rebound).expect("the rebound footer is categorised");
         match rows.last().expect("the help row").as_slice() {
-            [Hint::Key { keys, label }] => {
+            [Hint::Key { keys, label, .. }] => {
                 assert_eq!(label, HELP_LABEL);
                 assert_ne!(keys, "?", "the rebound glyph, not the default: {rows:?}");
             }

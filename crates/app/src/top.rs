@@ -4946,6 +4946,141 @@ mod tests {
         );
     }
 
+    /// The four operator cells of `model`'s list footer, as `(keys, label, live)` in painted
+    /// order — everything up to the first category seam, keys only (a poisoned card's `✕`
+    /// recovery line rides there too, but it is a `Note`, not a cell).
+    fn footer_action_cells(model: &DashboardModel) -> Vec<(String, String, bool)> {
+        let keymap = afkd_config::Keymap::default();
+        afkd_tui::list_view(model, model.started, afkd_tui::Keys::from(&keymap))
+            .footer
+            .into_iter()
+            .take_while(|h| !matches!(h, afkd_tui::legend::Hint::Break))
+            .filter_map(|h| match h {
+                afkd_tui::legend::Hint::Key { keys, label, live } => Some((keys, label, live)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_footer_weight_matches_the_dispatch_gate() {
+        // The advertised weight and the acted-on key cannot drift: for every state a card can
+        // be in, a footer cell is **live** exactly when pressing it would do something — write
+        // a command, or open a confirm modal. Nothing here re-spells a gate predicate; it
+        // folds the *real* dispatch (`dispatch_top_control` through `dispatch_at`) on a fresh
+        // clone per key, which is the property `control_hints`' doc has always claimed for
+        // presence and now has to hold for weight.
+        //
+        // It also pins the `x` cell's label to the same fact: it reads `force-stop` exactly
+        // when pressing `x` opens the force-confirm modal — one cell, one gesture, where a
+        // mixed group used to advertise two.
+        let verbs = [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::FireSelected,
+            Control::RestartSelected,
+        ];
+        let states: Vec<(String, DashboardModel)> = [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ]
+        .into_iter()
+        .map(|badge| (format!("{badge:?}"), selected_row(badge)))
+        .chain(std::iter::once(("poisoned".to_string(), {
+            let mut m = selected_row(Badge::Crashed);
+            m.cards[0].poisoned = true;
+            m
+        })))
+        // The group arm, over the three shapes the `x` cell has to tell apart: no wedged
+        // member, one among running ones, and all of them.
+        .chain(
+            [
+                ("group running", vec![Badge::Idle, Badge::Stopped]),
+                ("group mixed", vec![Badge::Stopping, Badge::Idle]),
+                ("group all wedged", vec![Badge::Stopping, Badge::Stopping]),
+            ]
+            .into_iter()
+            .map(|(name, badges)| {
+                let cards = badges
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| card(&format!("lunchbox::デプロイ{i}"), b))
+                    .collect();
+                (name.to_string(), grouped_model(cards))
+            }),
+        )
+        .collect();
+
+        for (name, model) in states {
+            let cells = footer_action_cells(&model);
+            assert_eq!(cells.len(), 4, "{name}: four operator cells: {cells:?}");
+            for ((keys, label, live), control) in cells.iter().zip(verbs.iter()) {
+                let mut probe = model.clone();
+                let now = Instant::now();
+                let (_, recorded) = dispatch_at(control.clone(), &mut probe, now);
+                let modal = probe.pending_confirm().cloned();
+                let acted = !recorded.is_empty() || modal.is_some();
+                assert_eq!(
+                    *live,
+                    acted,
+                    "{name}: `{keys} {label}` reads live={live} but pressing it {}",
+                    if acted { "acted" } else { "did nothing" }
+                );
+                // A dim key is inert *and* silent: no wire command, no modal, no flash.
+                if !live {
+                    assert!(
+                        recorded.is_empty(),
+                        "{name}: `{keys} {label}` wrote a command"
+                    );
+                    assert!(modal.is_none(), "{name}: `{keys} {label}` opened a modal");
+                    assert_eq!(
+                        probe.flash_message(now),
+                        None,
+                        "{name}: `{keys} {label}` raised a flash"
+                    );
+                }
+                // The one `x` cell's label is the same fact as the force modal.
+                if matches!(control, Control::StopSelected) {
+                    assert_eq!(
+                        label == "force-stop",
+                        matches!(
+                            modal,
+                            Some(PendingConfirm {
+                                verb: ConfirmVerb::Force,
+                                ..
+                            })
+                        ),
+                        "{name}: the `x` label and the force gesture agree (label {label:?}, \
+                         modal {modal:?})"
+                    );
+                }
+            }
+            // The cells themselves never move: same keys, same order, only the `x` label
+            // flips with the gesture it names.
+            let spelled: Vec<(&str, &str)> = cells
+                .iter()
+                .map(|(k, l, _)| (k.as_str(), l.as_str()))
+                .collect();
+            let wedged = spelled[1].1 == "force-stop";
+            assert_eq!(
+                spelled,
+                [
+                    ("s", "start"),
+                    ("x", if wedged { "force-stop" } else { "stop" }),
+                    ("t", "trigger"),
+                    ("r", "restart"),
+                ],
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn top_command_refuses_every_verb_while_quitting() {
         // Once the daemon is draining, every operator verb — including the

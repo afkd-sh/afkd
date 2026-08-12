@@ -67,8 +67,11 @@ literal — and that includes a key named inside prose (`/ filter:`, `(esc)`), w
 is a key like any other. Prose that names an **operation** instead is not a key and
 does not track a rebind: the 🕸️ legend note deliberately reads "restart to adopt",
 naming what the operator must do to a live service rather than which key does it —
-don't "fix" it back into a keystroke. An action with no bound
-chord renders **no hint at all**: a footer never advertises an unpressable key. A
+don't "fix" it back into a keystroke. An **unbound** action renders **no hint at all**:
+there is no glyph to print, and a footer never advertises an unpressable key. A key that
+*is* bound but whose gate is closed for the current selection is a different case — it is
+rendered **dim, never dropped** (§5, §7, ADR-0026 as amended), because the glyph exists and
+only this instant's state withholds it. A
 confirm dialog's accept hint is labeled with the **bare verb** — see §8.
 
 *Enforced by* `legend::assert_canonical_key_glyphs` — forbids the lowercase
@@ -139,6 +142,16 @@ fire waiting at its `queue` lane's door reads as work that exists but is not
 running. The two pre-fire states share `Busy`'s hue at DIM rather than earning a
 new one, so `Busy` stays the only thing that shouts.
 
+The footer's key cells carry a **third weight** below its two, on the
+grayscale/weight ladder and with no new hue: a key the selection cannot take
+right now paints `DarkGray` + `DIM` on its key cell **and** its label
+(`shell::hint_line`), against the live cell's `White` key over a `DIM` label.
+That is the same de-emphasis `shell::recede_style` already gives a receded
+`Last Activity`/`Next` cell and the `Stopped` badge, so it stays inside the
+existing muted vocabulary. Under `NO_COLOR` it degrades to "the key is not
+bold" — the live key keeps its `BOLD`, the unavailable one drops it, and no
+`DarkGray` is emitted — so the cue rides weight wherever hue is unavailable.
+
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
 
@@ -198,25 +211,36 @@ focused pane · the frame · the daemon* on the run view, cut along the keymap s
 the columns side by side. The grouping is spatial, so it costs no words: no labels, no
 rules, no box-drawing, no hue. The seam is a **4-space gutter**, against the ordinary 2
 inside a category that spills into a sibling column; each cell is left-aligned, so every
-column has exactly one rail and no interior padding. A category with no live keys (a
-`Starting` card's operator keys) contributes **no column**, not a blank one. The affordance —
+column has exactly one rail and no interior padding. A **state-gated** key contributes its
+column whatever the state: the cells and their order are a constant of the *arm*, and only
+their weight tracks the gate (§5) — a `Starting` card's four operator cells are all there,
+all dim, so nothing right of them slides when the daemon moves the card. Only an arm that
+composes no such category at all (the no-selection arm acts on nothing) leaves the column
+out. The affordance —
 a confirmed filter's needle, the run view's `· maximized` tag, its leading ` · ` shed — is the
 **header row** above the grid; a `Hint::Note` (the poison `✕` line) takes a full-width row
 **under** it. No categorised footer opens with a `Bare`, so nothing else rides that row. The
 gutters are constants but the **row count falls as the terminal widens** — `grid_rows` is a ladder
 that takes the fewest rows fitting the width — so the grid is byte-identical **within a width
 band** and steps to a shorter, wider shape at each band edge (the selected-service footer: 3
-rows at 58–94 columns, 2 at 95–129, 1 from 130). An operator resizing inside a band sees
-nothing move; a wide terminal *does* collapse the legend to a line, and the body gets the
-rows back.
+rows at 69–92 columns, 2 at 93–138, 1 from 139 — one ladder for **every** badge, since the
+cells no longer move; a card wedged in `Stopping` is the single exemption, at 72/98/145,
+where the `x` cell's `force-stop` spelling widens its column by 3. The group arm: 73/87/136).
+An operator resizing inside a band sees nothing move; a wide terminal *does* collapse the
+legend to a line, and the body gets the rows back.
 
 **Three rows of hotkeys is the ceiling.** A footer too **narrow** for its 3-row rung — or too
 **short** to paint even one row of it — does not reflow to a fourth row and does not truncate
-a flat wrap mid-legend: it **hides the hotkeys**, keeping any header row, any `✕` note,
-and one row holding `? help` so the way *into* the keys is never lost. When the body floor
-squeezes even that, the note sheds first, then the help row; only a header the run view still
-carries outranks them. The flat greedy `wrap_hints` remains the fallback only for a footer
-that carries **no seam** — the info view's globals, a flash, the filter prompt.
+a flat wrap mid-legend. First it **sheds the dim cells** (`legend::shed_dim`) and re-grids:
+the keys that cannot be pressed go before the keys that can, so a narrow terminal keeps
+exactly the footer it had before the gate moved into the styling (58–68 columns on the
+service arm, jitter and all). Only below that does it **hide the hotkeys**, keeping any
+header row, any `✕` note, and one row holding `? help` so the way *into* the keys is never
+lost. When the body floor squeezes even that, the note sheds first, then the help row; only a
+header the run view still carries outranks them. The flat greedy `wrap_hints` remains the
+fallback only for a footer that carries **no seam** — the info view's globals, a flash, the
+filter prompt. So the card's promise — the key block does not move under the operator — holds
+at ≥69 columns; narrower than that, a shed footer is a second shape and still reflows.
 
 The list footer is **hotkeys only**, on either selection arm — a service row and a group
 header alike. It names neither the selection nor its state: the row's own cells carry its
@@ -225,7 +249,10 @@ background bar that says which row it is, so a second printing would only cost t
 wraps first. That is why nothing else follows the name out of the footer either — the
 `(orphan)`/`(stale)` words live in the help legend and the info view's `Config` row, and a
 group op's blast radius is stated in the confirm modal's title. Every footer hint is a glued
-`Bare` or a `Hint::Key`, and none is hued: whitening a key is the footer's only style axis.
+`Bare` or a `Hint::Key`, and none is **hued**: the footer's style axes are exactly two —
+whitening a live key cell, and receding an unavailable one (key **and** label) to
+`DarkGray` + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
+carries neither.
 
 **No footer wears a cursor or a tree glyph.** Both arms open on a key, flush at column 0
 (matching the title row and the `Service` header). Selection is carried by the
@@ -239,8 +266,13 @@ row that has a subtree to toggle; the group footer arm words that state in the
 *Enforced by* the shared `legend` module (one `Hint` model, one `wrap_hints`, one
 `grid_rows`) and the `assert_canonical_key_glyphs` call on every footer + the help legend
 (dimension 2); the grid rule by `legend::tests::grid_rows_lays_the_categories_down_columns`,
-`the_grid_is_byte_identical_at_every_width_it_fits` and
-`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; the hotkeys-only rule by
+`the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` and
+`shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; the one-ladder-per-badge
+rule by `legend::tests::every_badge_shares_one_service_band` and
+`shell::tests::a_badge_change_moves_no_footer_string`, the shed rung by
+`shell::tests::the_dim_cells_shed_before_the_hotkeys_hide` and the two style axes by
+`shell::tests::hint_line_never_whitens_the_affordance` +
+`a_dim_hint_recedes_in_both_spans`; the hotkeys-only rule by
 `layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (the service arm, over
 every badge and config state) and
 `layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (the group arm, which

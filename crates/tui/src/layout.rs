@@ -1465,12 +1465,14 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///    filter never makes the contextual footer unreachable. No rows (an empty model,
 ///    or a filter matching nothing) yields just the hints + that affordance.
 ///
-/// `s`/`x` are **active and gated** by the selected service's state (ADR-0026): the
-/// live key reads `s`/`x` and is shown only when it applies — `s` only when the
-/// service is stopped/ERR, `x` only when idle/busy; an inactive control key is
-/// omitted, not dimmed. `Ctrl+R` reloads the config (ADR-0028), `o` opens the log
-/// view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds, `?` opens
-/// help, `q` quits.
+/// `s`/`x`/`t`/`r` are **state-gated** by the selected service (ADR-0026, as amended
+/// 2026-08-12): the cell is always printed and the gate picks its *weight* — `s` is live
+/// only when the service is stopped/ERR, `x` only when it is idle/busy (or wedged, where it
+/// reads `force-stop`), and an inactive control key is **dimmed, not omitted**. The gate
+/// moved from composition to rendering so the block of keys under the operator's eyes stops
+/// reflowing every time the daemon moves the card. `Ctrl+R` reloads the config (ADR-0028),
+/// `o` opens the log view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds,
+/// `?` opens help, `q` quits.
 ///
 /// Those glyphs are the **stock** spellings: every one is looked up in `keys` (the
 /// effective keymap) by action, so a `keys { }` rebind moves the advertised key with
@@ -1603,41 +1605,37 @@ fn footer(
             // both — its identity in the `service` cell, its state in the `State` cell — a
             // line or two above, under a selection bar that survives every shed rung, so a
             // second printing costs the line that wraps first. The arm opens flush at column
-            // 0 on its first live key, in the `s x t r` order the operator reaches for.
+            // 0 on `s start` — four fixed cells in the `s x t r` order the operator reaches
+            // for, whatever the badge is doing.
             let mut hints = control_hints(badge, poisoned, keys);
-            // A poisoned `Crashed` card has neither `[s]` (control_hints suppressed it) nor
-            // `[r]` (suppressed below); rather than leave the operator guessing at the two
-            // empty slots, an inert note states why it can't be started and what lifts the
-            // gate — its abandoned thread finishing — under the ✕ Crashed glyph in the key
+            // A poisoned `Crashed` card has neither a live `[s]` (control_hints dimmed it)
+            // nor a live `[r]` (dimmed below); rather than leave the operator guessing at the
+            // two muted slots, an inert note states why it can't be started and what lifts
+            // the gate — its abandoned thread finishing — under the ✕ Crashed glyph in the key
             // column (like the orphan 🪦 marker), same wording as the info-view `Recovery`
-            // row and the force-abandon modal so the surfaces agree.
+            // row and the force-abandon modal so the surfaces agree. It stays *conditional*:
+            // it is a `Note`, not a key, and it explains a state rather than holding a slot.
             if poisoned {
                 hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
             }
-            // A service wedged in `Stopping` advertises the force-stop gesture (the second
-            // `x`, ADR-0026): it fills the otherwise-empty `Stopping` footer slot, and the
-            // `x` there opens the confirm modal rather than sending another `Stop`.
-            if matches!(badge, Badge::Stopping) {
-                hints.extend(keys.hint(act::LIST_STOP, "force-stop"));
-            }
-            // Any idle service advertises its force-fire key (`t`), state-gated exactly
-            // like `s`/`x`: only when a fire is live (`can_fire`, i.e. Idle), matching
-            // the `fire_selected` dispatch so the key is never inert when shown.
-            if badge.can_fire() {
-                hints.extend(keys.hint(act::LIST_FIRE, "trigger"));
-            }
-            // Omit `r restart` while the card is mid-transition (Starting/Stopping), so
-            // the advertised hint matches the now-inert restart routing — mirrors how
-            // `control_hints` omits `s`/`x`. A settled orphan still shows it (drop). The
-            // poison gate is the same one `control_hints` applies to `[s]` and
-            // `command_for_card` applies to the dispatch: a force-abandoned card's restart
-            // is a daemon-side no-op, so advertising it would promise a restart that never
-            // lands. The hint stays here rather than moving into `control_hints`, which
-            // returns `s`/`x` and would reorder the footer to `s x r t` — the documented
-            // order is `s x t r`, and `group_control_hints` mirrors it.
-            if !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping) {
-                hints.extend(keys.hint(act::LIST_RESTART, "restart"));
-            }
+            // Any idle service can take its force-fire key (`t`), state-gated exactly like
+            // `s`/`x`: live only when a fire is (`can_fire`, i.e. Idle), matching the
+            // `fire_selected` dispatch so the key is never inert when it reads live.
+            hints.extend(keys.hint_gated(act::LIST_FIRE, "trigger", badge.can_fire()));
+            // `r restart` dims while the card is mid-transition (Starting/Stopping), so the
+            // advertised weight matches the now-inert restart routing — mirrors how
+            // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
+            // gate is the same one `control_hints` applies to `[s]` and `command_for_card`
+            // applies to the dispatch: a force-abandoned card's restart is a daemon-side
+            // no-op, so advertising it live would promise a restart that never lands. The
+            // hint stays here rather than moving into `control_hints`, which returns `s`/`x`
+            // and would reorder the footer to `s x r t` — the documented order is `s x t r`,
+            // and `group_control_hints` mirrors it.
+            hints.extend(keys.hint_gated(
+                act::LIST_RESTART,
+                "restart",
+                !poisoned && !matches!(badge, Badge::Starting | Badge::Stopping),
+            ));
             // Category seams (`Hint::Break`): act on this service · inspect it · move around
             // the list · the daemon. `grid_rows` runs each down its own column, so the
             // grouping is spatial and a gated-off category is just a missing column.
@@ -1727,55 +1725,79 @@ fn footer(
     }
 }
 
-/// The live `s`/`x` control hints for the selected service's `badge` (ADR-0026 §key
-/// gating): a control key is emitted **only when it applies** and is omitted
-/// otherwise — never rendered as a dimmed hint. `[s] start` is present only when the
-/// service is stopped/ERR **and not poisoned** — a force-abandoned (poisoned) `Crashed`
-/// card refuses a re-arm (Decision 2), so its `[s]` is suppressed to match the dispatch
-/// gate; `x stop` only when idle/busy. Returns 0, 1, or 2 hints.
+/// The `s`/`x` control cells for the selected service's `badge` (ADR-0026 §key gating, as
+/// amended 2026-08-12): both are **always emitted** and the gate picks their weight — an
+/// inapplicable control key is rendered dim, never dropped, so the footer's shape is a
+/// constant of the arm. `s start` is live only when the service is stopped/ERR **and not
+/// poisoned** — a force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2),
+/// so its `[s]` dims to match the dispatch gate. Returns 0, 1 or 2 hints only because an
+/// **unbound** action still renders nothing at all.
+///
+/// The `x` cell is a **single** cell for a single gesture, [`stop_cell`]: its label flips to
+/// `force-stop` exactly when pressing `x` would open the force-confirm modal.
 fn control_hints(badge: Badge, poisoned: bool, keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
-    if badge.can_start() && !poisoned {
-        hints.extend(keys.hint(act::LIST_START, "start"));
-    }
-    if badge.can_stop() {
-        hints.extend(keys.hint(act::LIST_STOP, "stop"));
-    }
+    hints.extend(keys.hint_gated(act::LIST_START, "start", badge.can_start() && !poisoned));
+    hints.extend(stop_cell(
+        matches!(badge, Badge::Stopping),
+        badge.can_stop(),
+        keys,
+    ));
     hints
 }
 
-/// The live operator hints for a selected **group** row (ADR-0064): the group-level
-/// reading of the per-service gating — a key is advertised **only when at least one
-/// member can take it**, omitted otherwise (never dimmed), exactly as [`control_hints`]
-/// and the service branch's `[t]`/`[r]` additions gate at the per-service grain. Folds the
-/// same `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates
-/// over `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so
-/// a group whose only otherwise-eligible members are force-abandoned advertises neither and
-/// never dispatches an empty batch — so the advertised group key and the fanned-out dispatch
-/// ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
+/// The one `x` cell, resolved against the two facts dispatch reads. A `Stop` whose selection
+/// holds ≥1 `Stopping` target opens the force-confirm modal *instead of* writing a stop
+/// (`crates/app/src/top.rs`, ahead of the fan-out arm), so `x` there means force-stop and
+/// nothing else: the cell reads `force-stop` and is live. Otherwise it reads `stop`, live
+/// exactly when the target can be stopped. One cell, one meaning — a mixed group used to
+/// advertise `x stop` **and** `x force-stop` where pressing `x` could only ever force.
+fn stop_cell(stopping: bool, can_stop: bool, keys: Keys<'_>) -> Option<Hint> {
+    if stopping {
+        keys.hint_gated(act::LIST_STOP, "force-stop", true)
+    } else {
+        keys.hint_gated(act::LIST_STOP, "stop", can_stop)
+    }
+}
+
+/// The operator cells for a selected **group** row (ADR-0064): the group-level reading of
+/// the per-service gating — the same four cells in the same order, each **live when at least
+/// one member can take it** and dim otherwise, exactly as [`control_hints`] and the service
+/// branch's `[t]`/`[r]` cells gate at the per-service grain. Folds the same
+/// `can_start`/`can_stop`/`can_fire` (and the not-`Starting`/`Stopping` restart) gates over
+/// `members` — **including** the poison gate both `[s]` and `[r]` carry per service, so a
+/// group whose only otherwise-eligible members are force-abandoned advertises neither as live
+/// and never dispatches an empty batch — so the advertised group key and the fanned-out
+/// dispatch ([`top_command`](crate::top)) can never drift. Order mirrors the service row:
 /// `s x t r`.
 fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
     let mut hints = Vec::new();
-    if members.iter().any(|c| c.badge.can_start() && !c.poisoned) {
-        hints.extend(keys.hint(act::LIST_START, "start"));
-    }
-    if members.iter().any(|c| c.badge.can_stop()) {
-        hints.extend(keys.hint(act::LIST_STOP, "stop"));
-    }
-    // A group with ≥1 member wedged in `Stopping` advertises the fan-out force-stop (the
-    // second `x`, Decision 5): the confirm modal names the blast radius before `y`.
-    if members.iter().any(|c| matches!(c.badge, Badge::Stopping)) {
-        hints.extend(keys.hint(act::LIST_STOP, "force-stop"));
-    }
-    if members.iter().any(|c| c.badge.can_fire()) {
-        hints.extend(keys.hint(act::LIST_FIRE, "trigger"));
-    }
-    if members
-        .iter()
-        .any(|c| !c.poisoned && !matches!(c.badge, Badge::Starting | Badge::Stopping))
-    {
-        hints.extend(keys.hint(act::LIST_RESTART, "restart"));
-    }
+    hints.extend(keys.hint_gated(
+        act::LIST_START,
+        "start",
+        members.iter().any(|c| c.badge.can_start() && !c.poisoned),
+    ));
+    // A group with ≥1 member wedged in `Stopping` is the fan-out force-stop (Decision 5): the
+    // confirm modal names the blast radius before `y`, and the plain stop is unreachable.
+    hints.extend(stop_cell(
+        members.iter().any(|c| matches!(c.badge, Badge::Stopping)),
+        members.iter().any(|c| c.badge.can_stop()),
+        keys,
+    ));
+    hints.extend(keys.hint_gated(
+        act::LIST_FIRE,
+        "trigger",
+        members.iter().any(|c| c.badge.can_fire()),
+    ));
+    hints.extend(
+        keys.hint_gated(
+            act::LIST_RESTART,
+            "restart",
+            members
+                .iter()
+                .any(|c| !c.poisoned && !matches!(c.badge, Badge::Starting | Badge::Stopping)),
+        ),
+    );
     hints
 }
 
@@ -1801,6 +1823,32 @@ impl ListView {
     /// needles. See [`crate::legend::render_text`].
     fn footer_text(&self) -> String {
         crate::legend::render_text(&self.footer)
+    }
+
+    /// The footer's key cells as `("keys label", live)`, in order — the axis a state gate
+    /// moves now that it picks a cell's *weight* rather than its presence. Rendered through
+    /// [`crate::legend::render_text`] so the needle a test writes is the string the shell
+    /// paints; absence still reads as absence (an unbound action contributes nothing).
+    fn footer_cells(&self) -> Vec<(String, bool)> {
+        self.footer
+            .iter()
+            .filter_map(|h| match h {
+                Hint::Key { live, .. } => {
+                    Some((crate::legend::render_text(std::slice::from_ref(h)), *live))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the footer carries `cell` (`"s start"`), and if so whether it is live —
+    /// `None` when the cell is not there at all, which is now only ever an unbound action or
+    /// an arm that has no such key.
+    fn footer_cell(&self, cell: &str) -> Option<bool> {
+        self.footer_cells()
+            .into_iter()
+            .find(|(text, _)| text == cell)
+            .map(|(_, live)| live)
     }
 }
 
@@ -4194,9 +4242,10 @@ mod tests {
 
     #[test]
     fn group_selected_footer_offers_the_collapse_toggle_and_globals_only() {
-        // Decision-7: with a group row selected the footer carries only the keys that work
-        // there — the collapse toggle (verb reflecting state) plus the globals. No
-        // operator/log/info keys (inert on a group).
+        // Decision-7: with a group row selected the footer carries only the keys that *exist*
+        // there — the four operator cells, the collapse toggle (verb reflecting state) and
+        // the globals. The log/info/peek keys are genuinely absent (inert on a group, a
+        // different arm), which is the arm rule this test guards.
         let mut m = grouped();
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
@@ -4228,13 +4277,23 @@ mod tests {
             "got {:?}",
             v.footer_text()
         );
-        // Inert keys are absent — including the service-only `Enter peek` (a group header
-        // advertises its own collapse toggle, not a peek).
-        for absent in ["l log", "i info", "s start", "r restart", "peek"] {
+        // The other arm's keys are absent — including the service-only `Enter peek` (a group
+        // header advertises its own collapse toggle, not a peek).
+        for absent in ["l log", "i info", "peek"] {
             assert!(
                 !v.footer_text().contains(absent),
                 "{absent} leaked: {:?}",
                 v.footer_text()
+            );
+        }
+        // The operator cells are present and wholly dim — no member of an all-`Starting`
+        // group can take any of them.
+        for dim in ["s start", "x stop", "t trigger", "r restart"] {
+            assert_eq!(
+                v.footer_cell(dim),
+                Some(false),
+                "{dim:?} is printed dim on an all-Starting group: {:?}",
+                v.footer_cells()
             );
         }
         // Collapsing flips the verb to "expand".
@@ -4249,24 +4308,24 @@ mod tests {
 
     #[test]
     fn group_footer_advertises_ops_when_a_member_is_eligible() {
-        // A group with an Idle + a Stopped member advertises
-        // every operator key ≥1 member can take — `[s]` (the Stopped member), `[x]`/`[t]`
-        // (the Idle member), `[r]` (both non-transitional) — plus the collapse toggle and
-        // the globals, operator keys leading in the service-row order.
+        // A group with an Idle + a Stopped member lives every
+        // operator key ≥1 member can take — `[s]` (the Stopped member), `[x]`/`[t]` (the Idle
+        // member), `[r]` (both non-transitional) — plus the collapse toggle and the globals,
+        // operator keys leading in the service-row order.
         let mut m = grouped();
         m.cards[0].badge = Badge::Idle; // s1 in web.conf
         m.cards[2].badge = Badge::Stopped; // s2 in web.conf
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        for key in [
-            "s start",
-            "x stop",
-            "t trigger",
-            "r restart",
-            "Enter/h collapse",
-            "Ctrl+R reload",
-            "q quit",
-        ] {
+        for key in ["s start", "x stop", "t trigger", "r restart"] {
+            assert_eq!(
+                v.footer_cell(key),
+                Some(true),
+                "{key} is live for this group: {:?}",
+                v.footer_cells()
+            );
+        }
+        for key in ["Enter/h collapse", "Ctrl+R reload", "q quit"] {
             assert!(
                 v.footer_text().contains(key),
                 "{key} missing: {:?}",
@@ -4280,12 +4339,12 @@ mod tests {
     }
 
     #[test]
-    fn group_footer_hides_start_and_restart_when_every_eligible_member_is_poisoned() {
+    fn group_footer_dims_start_and_restart_when_every_eligible_member_is_poisoned() {
         // `group_control_hints` promises it folds the *per-service* gates over the members,
-        // so a group whose only otherwise-eligible members are force-abandoned must advertise
-        // neither `[s]` nor `[r]` — otherwise the key fans out into an empty batch and the
-        // footer flashes an op that never left the client. Driven through the real `Crashed`
-        // fold, poison bit and all, over both `web.conf` members.
+        // so a group whose only otherwise-eligible members are force-abandoned must offer
+        // neither `[s]` nor `[r]` as live — otherwise the key fans out into an empty batch and
+        // the footer flashes an op that never left the client. Driven through the real
+        // `Crashed` fold, poison bit and all, over both `web.conf` members.
         let mut m = grouped();
         for name in ["s1", "s2"] {
             m.apply(
@@ -4301,25 +4360,27 @@ mod tests {
         }
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        assert!(
-            !v.footer_text().contains("s start") && !v.footer_text().contains("r restart"),
-            "an all-poisoned group advertises neither re-arm key: {:?}",
-            v.footer_text()
+        assert_eq!(
+            (v.footer_cell("s start"), v.footer_cell("r restart")),
+            (Some(false), Some(false)),
+            "an all-poisoned group offers neither re-arm key as live: {:?}",
+            v.footer_cells()
         );
 
         // Un-poison one member — a *plain* crash, still `Crashed`, still the only eligible
-        // member — and both keys come back. The badge did not move, so the poison gate is
-        // the only thing that changed.
+        // member — and both keys come back live. The badge did not move, so the poison gate
+        // is the only thing that changed.
         m.cards
             .iter_mut()
             .find(|c| c.name == "s2")
             .expect("s2 is a web.conf member")
             .poisoned = false;
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("s start") && v.footer_text().contains("r restart"),
-            "one re-armable member restores both keys: {:?}",
-            v.footer_text()
+        assert_eq!(
+            (v.footer_cell("s start"), v.footer_cell("r restart")),
+            (Some(true), Some(true)),
+            "one re-armable member lives both keys: {:?}",
+            v.footer_cells()
         );
     }
 
@@ -5409,23 +5470,20 @@ mod tests {
         assert_eq!(
             categories(&view(&m, m.started).footer),
             [
-                "x stop  t trigger  r restart",
+                "s start  x stop  t trigger  r restart",
                 "o output  i info  Enter peek",
                 "g/G first/last  v flat  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
         );
-        // A `Starting` card gates every operator key off, so its actions category is empty —
-        // a leading seam and nothing before it, which `categories_of` then drops.
+        // A `Starting` card can take none of the four, and its actions category is the
+        // **same** four cells all the same — the category's *text* no longer moves with the
+        // badge, only its weight does.
         let starting = model();
         assert_eq!(
             categories(&view(&starting, starting.started).footer),
-            [
-                "",
-                "o output  i info  Enter peek",
-                "g/G first/last  v flat  / find",
-                "Ctrl+R reload  ? help  q quit",
-            ]
+            categories(&view(&m, m.started).footer),
+            "the seams and their cells are a constant of the arm"
         );
         // The group arm: the fan-out operators, then the view keys (no inspect category).
         let mut g = grouped();
@@ -5434,7 +5492,7 @@ mod tests {
         assert_eq!(
             categories(&list_view_stock(&g, g.started).footer),
             [
-                "x stop  t trigger  r restart",
+                "s start  x stop  t trigger  r restart",
                 "Enter/h collapse  H/L fold all  v flat  g/G first/last  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
@@ -5814,17 +5872,19 @@ mod tests {
                     "{leg}: the reconcile flag reached the row"
                 );
 
-                // Structurally: the very first hint is a key. A badge whose actions are all
-                // gated off leaves that category's zero-width seam marker leading, so the
-                // first *painted* hint is what matters.
-                let first = v
-                    .footer
-                    .iter()
-                    .find(|h| !matches!(h, Hint::Break))
-                    .expect("the footer advertises at least one key");
-                assert!(
-                    matches!(first, Hint::Key { .. }),
-                    "{leg}: the footer opens at a key: {first:?}"
+                // Structurally: the very first hint is a key — and it is the *same* key on
+                // every badge. The actions category is four fixed cells now, so no leading
+                // seam marker precedes it and the arm's opening cell is a constant.
+                let want = if badge.can_start() {
+                    Hint::key("s", "start")
+                } else {
+                    Hint::dim_key("s", "start")
+                };
+                assert_eq!(
+                    v.footer.first(),
+                    Some(&want),
+                    "{leg}: the footer opens on `s start`, weighted by the gate: {:?}",
+                    v.footer_cells()
                 );
 
                 // …and on the rendered footer: nothing of the row's identity or state.
@@ -5863,14 +5923,13 @@ mod tests {
         let mut m = nested_open();
         for path in ["afkd", "afkd::selfdev", "ops"] {
             let v = select_named(&mut m, path);
-            let first = v
-                .footer
-                .iter()
-                .find(|h| !matches!(h, Hint::Break))
-                .expect("the footer advertises at least one key");
-            assert!(
-                matches!(first, Hint::Key { .. }),
-                "{path}: the footer opens at a key: {first:?}"
+            // The group arm's four operator cells are fixed too, so its opening hint is the
+            // same constant — dim here, since a nested header's members are all `Starting`.
+            assert_eq!(
+                v.footer.first(),
+                Some(&Hint::dim_key("s", "start")),
+                "{path}: the footer opens on `s start`: {:?}",
+                v.footer_cells()
             );
             let ft = v.footer_text();
             for absent in ["📦", "📜", path, leaf_segment(path), "service"] {
@@ -5896,9 +5955,10 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_hides_start_when_unavailable_shows_only_stop() {
+    fn contextual_footer_dims_start_when_unavailable_and_keeps_stop_live() {
         let mut m = model();
-        // Busy → only stop applies; start is omitted, neither key shows a `(…)` form.
+        // Busy → only stop applies; `s start` still holds its slot, dim, and neither key
+        // shows a `(…)` form.
         m.apply(
             ServiceEvent::FireStarted {
                 service: "deploy_stage".into(),
@@ -5906,15 +5966,17 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("x stop"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("x stop"),
+            Some(true),
+            "{:?}",
+            v.footer_cells()
         );
-        assert!(
-            !v.footer_text().contains("s start"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("s start"),
+            Some(false),
+            "{:?}",
+            v.footer_cells()
         );
         assert!(
             !v.footer_text().contains("(s)"),
@@ -5929,11 +5991,12 @@ mod tests {
     }
 
     #[test]
-    fn contextual_footer_on_a_queued_card_offers_stop_alone() {
-        // The keys the operator is actually shown for a
+    fn contextual_footer_on_a_queued_card_lives_only_the_keys_it_can_take() {
+        // The weights the operator is actually shown for a
         // lane-blocked card. `x stop` is live (it is what abandons the wait), while `s` is
-        // omitted — the service is not terminal — and so is `t`, even though `Queued`
-        // displaced the fireable `Idle`: a fire is already pending on it.
+        // dim — the service is not terminal — and so is `t`, even though `Queued` displaced
+        // the fireable `Idle`: a fire is already pending on it. Both are still *printed*, so
+        // the block under the operator's eyes does not reflow when the lane frees up.
         let mut m = model();
         m.apply(
             ServiceEvent::Queued {
@@ -5942,19 +6005,42 @@ mod tests {
             },
             m.started,
         );
-        let ft = view(&m, m.started).footer_text();
-        assert!(ft.contains("x stop"), "got {ft:?}");
-        for absent in ["s start", "t trigger", "(s)", "(x)", "(t)"] {
-            assert!(!ft.contains(absent), "{absent:?} on a queued card: {ft:?}");
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.footer_cell("x stop"),
+            Some(true),
+            "{:?}",
+            v.footer_cells()
+        );
+        for dim in ["s start", "t trigger"] {
+            assert_eq!(
+                v.footer_cell(dim),
+                Some(false),
+                "{dim:?} on a queued card: {:?}",
+                v.footer_cells()
+            );
         }
-        // `r restart` is still offered: a queued card is not mid-transition.
-        assert!(ft.contains("r restart"), "got {ft:?}");
+        for absent in ["(s)", "(x)", "(t)"] {
+            assert!(
+                !v.footer_text().contains(absent),
+                "{absent:?}: {:?}",
+                v.footer_text()
+            );
+        }
+        // `r restart` is still live: a queued card is not mid-transition.
+        assert_eq!(
+            v.footer_cell("r restart"),
+            Some(true),
+            "{:?}",
+            v.footer_cells()
+        );
     }
 
     #[test]
-    fn contextual_footer_shows_start_when_available_and_hides_stop() {
+    fn contextual_footer_lives_start_when_available_and_dims_stop() {
         let mut m = model();
-        // Crashed → only start applies; stop is omitted, neither key shows a `(…)` form.
+        // Crashed → only start applies; `x stop` recedes rather than vanishing, and neither
+        // key shows a `(…)` form.
         m.apply(
             ServiceEvent::Crashed {
                 service: "deploy_stage".into(),
@@ -5964,15 +6050,17 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("s start"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("s start"),
+            Some(true),
+            "{:?}",
+            v.footer_cells()
         );
-        assert!(
-            !v.footer_text().contains("x stop"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("x stop"),
+            Some(false),
+            "{:?}",
+            v.footer_cells()
         );
         assert!(
             !v.footer_text().contains("(x)"),
@@ -5988,9 +6076,10 @@ mod tests {
 
     #[test]
     fn footer_advertises_force_stop_for_a_wedged_stopping_card() {
-        // The second `x` gesture (ADR-0026): a service wedged in `Stopping` advertises
-        // `[x] force-stop`, filling the otherwise-empty Stopping footer slot. The plain
-        // `[x] stop` is gone (a `Stopping` card cannot take a fresh stop).
+        // The second `x` gesture (ADR-0026): a service wedged in `Stopping` reads
+        // `x force-stop`, live — pressing `x` there opens the confirm modal. It is the
+        // **same** cell, relabelled, not a second one: `x` has one meaning at a time, so the
+        // real claim is the *count*.
         let mut m = model();
         m.apply(
             ServiceEvent::Stopping {
@@ -5999,25 +6088,144 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("x force-stop"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("x stop"),
-            "got {:?}",
-            v.footer_text()
+        let stops: Vec<(String, bool)> = v
+            .footer_cells()
+            .into_iter()
+            .filter(|(text, _)| text.starts_with("x "))
+            .collect();
+        assert_eq!(
+            stops,
+            vec![("x force-stop".to_string(), true)],
+            "one `x` cell, labelled force-stop and live: {:?}",
+            v.footer_cells()
         );
     }
 
     #[test]
-    fn footer_suppresses_start_and_restart_for_a_poisoned_crashed_card() {
+    fn the_action_cells_are_constant_across_every_badge() {
+        // Only the weights move, which is what stops the block reflowing under the operator.
+        // Over the wide-glyph, namespace-qualified, non-ASCII-named fixture the other footer
+        // tests ship.
+        let arm = |badge: Badge, poisoned: bool| -> Vec<(String, bool)> {
+            let mut m = DashboardModel::seed(
+                "lunchbox.conf",
+                Instant::now(),
+                vec![CardModel::seed(
+                    "lunchbox::stäubchen-north",
+                    "Every 5m",
+                    false,
+                )],
+            );
+            m.cards[0].badge = badge;
+            m.cards[0].poisoned = poisoned;
+            m.select_initial();
+            let v = view(&m, m.started);
+            // The actions category is everything up to the first seam. The poisoned card's
+            // `✕` line rides there too but is a `Note`, not a cell — `decompose` lifts it to
+            // its own full-width row — so it is skipped rather than counted as a slot.
+            v.footer
+                .iter()
+                .take_while(|h| !matches!(h, Hint::Break))
+                .filter_map(|h| match h {
+                    Hint::Key { live, .. } => {
+                        Some((crate::legend::render_text(std::slice::from_ref(h)), *live))
+                    }
+                    Hint::Note { .. } => None,
+                    other => panic!("the actions category is keys and the ✕ note, got {other:?}"),
+                })
+                .collect()
+        };
+        let text = |cells: &[(String, bool)]| -> Vec<String> {
+            cells.iter().map(|(t, _)| t.clone()).collect()
+        };
+        let stock_text = ["s start", "x stop", "t trigger", "r restart"];
+        let every_badge = [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Busy,
+            Badge::Stopping,
+            Badge::Stopped,
+            Badge::Crashed,
+        ];
+        for badge in every_badge {
+            let cells = arm(badge, false);
+            let want: Vec<String> = if matches!(badge, Badge::Stopping) {
+                ["s start", "x force-stop", "t trigger", "r restart"]
+                    .map(str::to_string)
+                    .to_vec()
+            } else {
+                stock_text.map(str::to_string).to_vec()
+            };
+            assert_eq!(text(&cells), want, "{badge:?}");
+        }
+        // The ninth state: a poisoned `Crashed` card, whose cells are the stock four as well
+        // (its `✕` note lives past the seam, and is a `Note`, not a key).
+        assert_eq!(
+            text(&arm(Badge::Crashed, true)),
+            stock_text.map(str::to_string).to_vec()
+        );
+        // The live/dim split per badge is the dispatch gate, spelled once here as the
+        // documented table; `crates/app` folds the *real* dispatch against it.
+        for (badge, poisoned, want) in [
+            (Badge::Starting, false, [false, false, false, false]),
+            (Badge::Idle, false, [false, true, true, true]),
+            (Badge::Queued, false, [false, true, false, true]),
+            (Badge::Checking, false, [false, true, false, true]),
+            (Badge::Busy, false, [false, true, false, true]),
+            (Badge::Stopping, false, [false, true, false, false]),
+            (Badge::Stopped, false, [true, false, false, true]),
+            (Badge::Crashed, false, [true, false, false, true]),
+            (Badge::Crashed, true, [false, false, false, false]),
+        ] {
+            let live: Vec<bool> = arm(badge, poisoned).iter().map(|(_, l)| *l).collect();
+            assert_eq!(live, want, "{badge:?} poisoned={poisoned}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_group_advertises_one_stop_cell() {
+        // The over-advertisement fix: a group holding a `Stopping` member alongside a
+        // stoppable one used to print `x stop` *and* `x force-stop`, though pressing `x`
+        // there can only ever open the force modal. One cell, one meaning.
+        let mut m = grouped();
+        m.cards[0].badge = Badge::Stopping; // s1 in web.conf — wedged
+        m.cards[2].badge = Badge::Idle; // s2 in web.conf — plainly stoppable
+        m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
+        let v = view(&m, m.started);
+        let stops: Vec<(String, bool)> = v
+            .footer_cells()
+            .into_iter()
+            .filter(|(text, _)| text.starts_with("x "))
+            .collect();
+        assert_eq!(
+            stops,
+            vec![("x force-stop".to_string(), true)],
+            "one `x` cell on a mixed group: {:?}",
+            v.footer_cells()
+        );
+        // With no wedged member the same group reads the plain verb, still one cell.
+        m.cards[0].badge = Badge::Idle;
+        let v = view(&m, m.started);
+        assert_eq!(
+            v.footer_cells()
+                .into_iter()
+                .filter(|(text, _)| text.starts_with("x "))
+                .collect::<Vec<_>>(),
+            vec![("x stop".to_string(), true)],
+            "{:?}",
+            v.footer_cells()
+        );
+    }
+
+    #[test]
+    fn footer_dims_start_and_restart_for_a_poisoned_crashed_card() {
         // A force-abandoned (poisoned) `Crashed` card refuses a re-arm (Decision 2), so
-        // **both** re-arming keys are suppressed — `[s] start` and `[r] restart`, matching
-        // the two `command_for_card` dispatch gates. A plain (non-poisoned) crash still
-        // advertises both, and that asymmetry is the whole signal, so both halves are
-        // asserted over the same fixture.
+        // **both** re-arming keys recede — `[s] start` and `[r] restart`, matching the two
+        // `command_for_card` dispatch gates. A plain (non-poisoned) crash keeps both live,
+        // and that asymmetry is the whole signal, so both halves are asserted over the same
+        // fixture.
         let mut m = model();
         m.apply(
             ServiceEvent::Crashed {
@@ -6028,19 +6236,24 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            !v.footer_text().contains("s start"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("s start"),
+            Some(false),
+            "{:?}",
+            v.footer_cells()
         );
-        assert!(
-            !v.footer_text().contains("r restart"),
-            "a poisoned card's restart is a daemon-side no-op, so it is not advertised; got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("r restart"),
+            Some(false),
+            "a poisoned card's restart is a daemon-side no-op, so it is not offered as live: \
+             {:?}",
+            v.footer_cells()
         );
-        // The two empty operator slots are explained by an inert `✕` note, not left blank: it
-        // states why the keys are gone and what lifts the gate (the shared `POISON_RECOVERY`
-        // wording, aligned with the info-view row and the modal).
+        // The two muted operator slots are explained by an inert `✕` note, not left
+        // unaccounted for: it states why the keys cannot be pressed and what lifts the gate
+        // (the shared `POISON_RECOVERY` wording, aligned with the info-view row and the
+        // modal). Unlike the keys the note is *conditional* — it explains a state rather than
+        // holding a slot.
         assert!(
             v.footer_text()
                 .contains(&format!("✕ {}", crate::model::POISON_RECOVERY)),
@@ -6048,7 +6261,7 @@ mod tests {
             v.footer_text()
         );
 
-        // A plain (non-poisoned) crash keeps both keys and shows no recovery note.
+        // A plain (non-poisoned) crash keeps both keys live and shows no recovery note.
         let mut plain = model();
         plain.apply(
             ServiceEvent::Crashed {
@@ -6059,10 +6272,14 @@ mod tests {
             plain.started,
         );
         let v = view(&plain, plain.started);
+        assert_eq!(
+            (v.footer_cell("s start"), v.footer_cell("r restart")),
+            (Some(true), Some(true)),
+            "{:?}",
+            v.footer_cells()
+        );
         assert!(
-            v.footer_text().contains("s start")
-                && v.footer_text().contains("r restart")
-                && !v.footer_text().contains("force-abandoned"),
+            !v.footer_text().contains("force-abandoned"),
             "got {:?}",
             v.footer_text()
         );
@@ -6106,8 +6323,8 @@ mod tests {
     }
 
     #[test]
-    fn footer_shows_trigger_for_any_selected_idle_service() {
-        // The selected-service footer shows `[t] trigger` for ANY idle service (whatever
+    fn footer_lives_trigger_for_any_selected_idle_service() {
+        // The selected-service footer lives `[t] trigger` for ANY idle service (whatever
         // its trigger kind), gated only by the badge `can_fire()` (Idle) — matching the
         // `fire_selected` dispatch gate, which now forces a run of any idle service.
         let a = CardModel::seed("deploy", "Manual", false);
@@ -6127,36 +6344,39 @@ mod tests {
             m.started,
         );
 
-        // Row 0 (`none`, Idle) selected → the footer advertises `[t] trigger`.
+        // Row 0 (`none`, Idle) selected → the footer lives `[t] trigger`.
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("t trigger"),
+        assert_eq!(
+            v.footer_cell("t trigger"),
+            Some(true),
             "idle none footer: {:?}",
-            v.footer_text()
+            v.footer_cells()
         );
 
-        // Select row 1 (a scheduled interval service) → it is idle too, so the hint STILL
-        // shows: `t` forces a run of any idle service, not just a `none` one.
+        // Select row 1 (a scheduled interval service) → it is idle too, so the hint is STILL
+        // live: `t` forces a run of any idle service, not just a `none` one.
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("t trigger"),
-            "any idle service advertises `t`: {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("t trigger"),
+            Some(true),
+            "any idle service can take `t`: {:?}",
+            v.footer_cells()
         );
 
-        // The badge dimension: a selected idle row shows `[t] trigger` **only** when it can
-        // fire (Idle). Drive it through each non-Idle state and assert the hint is gone —
-        // the dispatch is inert there, so the label must be too.
+        // The badge dimension: a selected idle row lives `[t] trigger` **only** when it can
+        // fire (Idle). Drive it through each non-Idle state and assert the cell is still
+        // *there* but dim — the dispatch is inert there, so the weight must say so; dropping
+        // it is what used to reflow the whole key block.
         //
         // A fresh card driven by `events` to the target state, selected at row 0.
-        fn state_footer(events: &[ServiceEvent]) -> String {
+        fn state_footer(events: &[ServiceEvent]) -> Option<bool> {
             let card = CardModel::seed("deploy", "Every 1h", false);
             let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![card]);
             for ev in events {
                 m.apply(ev.clone(), m.started);
             }
-            view(&m, m.started).footer_text()
+            view(&m, m.started).footer_cell("t trigger")
         }
         let deploy = || "deploy".to_string();
         let non_idle: [(&str, Vec<ServiceEvent>); 5] = [
@@ -6197,53 +6417,43 @@ mod tests {
             ),
         ];
         for (state, events) in non_idle {
-            let footer = state_footer(&events);
-            assert!(
-                !footer.contains("t trigger"),
-                "{state} footer must omit the inert `t trigger`: {footer:?}"
+            assert_eq!(
+                state_footer(&events),
+                Some(false),
+                "{state} still prints `t trigger`, dim — the dispatch is inert there"
             );
         }
-        // Re-assert the Idle case shows it, through the same helper.
-        let idle = state_footer(&[ServiceEvent::Armed { service: deploy() }]);
-        assert!(
-            idle.contains("t trigger"),
-            "idle footer shows `t trigger`: {idle:?}"
+        // Re-assert the Idle case lives it, through the same helper.
+        assert_eq!(
+            state_footer(&[ServiceEvent::Armed { service: deploy() }]),
+            Some(true),
+            "an idle footer lives `t trigger`"
         );
     }
 
     #[test]
-    fn contextual_footer_hides_control_and_restart_keys_for_starting() {
-        // The default seeded/selected card is `Starting` (both control gates false, and
-        // restart now gated too): neither control key nor `[r] restart` shows, the
-        // always-on keys do, and spacing stays clean — the empty actions category leaves the
-        // footer opening straight on the inspect category's first key.
+    fn contextual_footer_dims_every_control_key_for_starting() {
+        // The default seeded/selected card is `Starting` — both control gates false, `t`
+        // false and restart gated too. All four cells are still printed, in order, wholly
+        // dim: this is the state that used to drop the whole actions column and slide the
+        // remaining three 13 columns left. The always-on keys are untouched.
         let m = model();
         let v = view(&m, m.started);
-        assert!(
-            !v.footer_text().contains("s start"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("x stop"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("(s)"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("(x)"),
-            "got {:?}",
-            v.footer_text()
-        );
-        assert!(
-            !v.footer_text().contains("r restart"),
-            "got {:?}",
-            v.footer_text()
-        );
+        for dim in ["s start", "x stop", "t trigger", "r restart"] {
+            assert_eq!(
+                v.footer_cell(dim),
+                Some(false),
+                "{dim:?} is printed dim: {:?}",
+                v.footer_cells()
+            );
+        }
+        for absent in ["(s)", "(x)"] {
+            assert!(
+                !v.footer_text().contains(absent),
+                "{absent:?}: {:?}",
+                v.footer_text()
+            );
+        }
         assert!(
             v.footer_text().contains("Ctrl+R reload"),
             "got {:?}",
@@ -6260,11 +6470,10 @@ mod tests {
             "no bracket in the footer: {:?}",
             v.footer_text()
         );
-        // The footer opens *on* the first surviving key — the empty actions category (and
-        // the zero-width seam marker behind it) leaves no leading gap and no dangling
-        // connector before it.
+        // The footer opens *on* `s start` — the actions category is never empty now, so the
+        // arm's first cell is a constant and no leading gap or dangling connector precedes it.
         assert!(
-            v.footer_text().starts_with("o output"),
+            v.footer_text().starts_with("s start"),
             "got {:?}",
             v.footer_text()
         );
@@ -6276,9 +6485,9 @@ mod tests {
     }
 
     #[test]
-    fn footer_omits_restart_for_a_stopping_card() {
-        // A selected `Stopping` card: `[r] restart` is gated out (matches the inert
-        // restart routing), but the global keys remain and spacing stays clean.
+    fn footer_dims_restart_for_a_stopping_card() {
+        // A selected `Stopping` card: `[r] restart` recedes (matching the inert restart
+        // routing) rather than vanishing, the global keys remain and spacing stays clean.
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
@@ -6293,10 +6502,11 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            !v.footer_text().contains("r restart"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("r restart"),
+            Some(false),
+            "{:?}",
+            v.footer_cells()
         );
         assert!(
             v.footer_text().contains("Ctrl+R reload"),
@@ -6316,8 +6526,8 @@ mod tests {
     }
 
     #[test]
-    fn footer_shows_restart_for_a_settled_card() {
-        // A settled (Idle) card advertises `[r] restart` again.
+    fn footer_lives_restart_for_a_settled_card() {
+        // A settled (Idle) card can take `[r] restart`, so the cell reads live again.
         let mut m = model();
         m.apply(
             ServiceEvent::Armed {
@@ -6326,12 +6536,13 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("r restart"),
-            "got {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("r restart"),
+            Some(true),
+            "{:?}",
+            v.footer_cells()
         );
-        // A settled orphan still advertises `[r] restart` (it does the drop).
+        // A settled orphan keeps it live too (it does the drop).
         m.apply(
             ServiceEvent::Orphaned {
                 service: "deploy_stage".into(),
@@ -6339,10 +6550,11 @@ mod tests {
             m.started,
         );
         let v = view(&m, m.started);
-        assert!(
-            v.footer_text().contains("r restart"),
-            "a settled orphan still shows restart: {:?}",
-            v.footer_text()
+        assert_eq!(
+            v.footer_cell("r restart"),
+            Some(true),
+            "a settled orphan still lives restart: {:?}",
+            v.footer_cells()
         );
     }
 
@@ -6376,9 +6588,9 @@ mod tests {
             v.footer_text()
         );
         // The contextual footer for the surviving match (deploy_stage): hotkeys, opening on
-        // the first key its `Starting` badge leaves live, naming neither card nor needle-match.
+        // the service arm's constant first cell, naming neither card nor needle-match.
         assert!(
-            v.footer_text().starts_with("o output") && !v.footer_text().contains("deploy_stage"),
+            v.footer_text().starts_with("s start") && !v.footer_text().contains("deploy_stage"),
             "got {:?}",
             v.footer_text()
         );
@@ -6424,8 +6636,10 @@ mod tests {
             "got {:?}",
             ev.footer_text()
         );
-        // The selection-requiring keys are omitted entirely (not dimmed `(…)`): start,
-        // stop, and restart all need a selection, so none appear in any form.
+        // The selection-requiring keys are omitted entirely — not printed dim, and not in
+        // the retired `(…)` parenthetical form either: start, stop and restart all need a
+        // selection, and this arm composes no actions category at all (a *different* rule
+        // from the state gate, which dims a cell the selected row cannot take right now).
         assert!(
             !ev.footer_text().contains("(s) start"),
             "got {:?}",
@@ -7209,7 +7423,7 @@ mod tests {
                     )
                     .into_iter()
                     .filter_map(|h| match h {
-                        Hint::Key { keys, label } => Some((keys, label)),
+                        Hint::Key { keys, label, .. } => Some((keys, label)),
                         _ => None,
                     })
                     .collect()

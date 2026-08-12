@@ -12,7 +12,10 @@
 //!
 //! An action is named by an [`Action`] const from the block below (never a bare string at
 //! a call site, so a typo is a compile error), and an action with **no** bound chord
-//! renders **no hint at all** — a footer must never advertise an unpressable key.
+//! renders **no hint at all** — a footer must never advertise an unpressable key. An action
+//! that *is* bound but whose gate is closed for the current selection is a different case:
+//! it renders **dim**, not absent ([`Keys::hint_gated`]), because the glyph exists and only
+//! this instant's state withholds it.
 
 use afkd_config::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 
@@ -340,6 +343,27 @@ impl Keys<'_> {
         self.primary(action).map(|keys| Hint::key(keys, label))
     }
 
+    /// [`hint`](Self::hint) for a **state-gated** cell: the hint is composed either way, and
+    /// `live` only picks the weight the shell paints it at. The two "not now" cases are
+    /// deliberately different — an **unbound** action still yields `None` (there is no glyph
+    /// to print), while a bound key the selection cannot take *right now* yields a dim cell
+    /// that holds its slot, so the footer's shape stops tracking the badge. Every
+    /// state-gated call site goes through here, so no call site hand-builds a dim hint.
+    pub(crate) fn hint_gated(
+        &self,
+        action: Action,
+        label: impl Into<String>,
+        live: bool,
+    ) -> Option<Hint> {
+        self.primary(action).map(|keys| {
+            if live {
+                Hint::key(keys, label)
+            } else {
+                Hint::dim_key(keys, label)
+            }
+        })
+    }
+
     /// [`all`](Self::all) wrapped in a [`Hint::Key`] with `label`.
     pub(crate) fn hint_all(&self, action: Action, label: impl Into<String>) -> Option<Hint> {
         self.all(action).map(|keys| Hint::key(keys, label))
@@ -601,6 +625,19 @@ mod tests {
         assert_eq!(keys.alts(act::QUIT), "");
         assert_eq!(keys.hint(act::QUIT, "quit"), None);
         assert_eq!(keys.hint_all(act::QUIT, "quit"), None);
+        // Unbound beats gated, both ways round: a state gate can dim a key that *exists*, but
+        // it can never conjure a cell for a key that does not.
+        assert_eq!(keys.hint_gated(act::QUIT, "quit", true), None);
+        assert_eq!(keys.hint_gated(act::QUIT, "quit", false), None);
+        // …and on a bound action the flag is exactly the weight, nothing else.
+        assert_eq!(
+            keys.hint_gated(act::HELP, "help", true),
+            Some(Hint::key("?", "help"))
+        );
+        assert_eq!(
+            keys.hint_gated(act::HELP, "help", false),
+            Some(Hint::dim_key("?", "help"))
+        );
         // Half a pair is no pair: the whole cell is dropped rather than half-advertised.
         assert_eq!(keys.pair(act::QUIT, act::HELP), None);
         assert_eq!(keys.pair(act::HELP, act::QUIT), None);
@@ -670,6 +707,16 @@ mod tests {
                 refused,
                 "{action:?} (hint)"
             );
+            // The drain **removes** a refused cell; it does not dim it. The gated composer
+            // is no exception — a key the drain has taken away has no glyph to print at all,
+            // whichever way its state gate happens to fall this frame.
+            for live in [true, false] {
+                assert_eq!(
+                    drained.hint_gated(action, "x", live).is_none(),
+                    refused,
+                    "{action:?} (hint_gated, live={live})"
+                );
+            }
             assert_eq!(
                 drained.alts(action).is_empty(),
                 refused || live.alts(action).is_empty(),
