@@ -59,7 +59,15 @@ const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../RE
 const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// The only `~`-anchored paths the manual may name.
-const ALLOWED_HOME_PATHS: &[&str] = &["~/.afkd/afkd.conf", "~/.afkd/selfdev.conf"];
+const ALLOWED_HOME_PATHS: &[&str] = &[
+    "~/.afkd/afkd.conf",
+    "~/.afkd/selfdev.conf",
+    // The codex worker's per-home session map, and the operator's own codex config
+    // home the per-fire `CODEX_HOME` deliberately replaces (§9). Both are afkd- or
+    // vendor-owned locations the manual has to name, not a leaked personal path.
+    "~/.afkd/codex-sessions.json",
+    "~/.codex",
+];
 
 const MIN_CONF_SNIPPETS: usize = 12;
 
@@ -181,8 +189,11 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
     // `crates/config/src/triggers.rs` `WEBHOOK_KEYS` (ADR-0055).
     ("triggers.rs: WEBHOOK_KEYS", &["id", "listen"]),
     // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — the registered
-    // worker kinds (`afkd_claude::WORKER_KIND`).
-    ("factories.rs: registered worker kinds", &["claude"]),
+    // worker kinds (`afkd_claude::WORKER_KIND`, `afkd_codex::WORKER_KIND`).
+    (
+        "factories.rs: registered worker kinds",
+        &["claude", "codex"],
+    ),
     // `crates/config/src/triggers.rs` `DAILY_KEYS` / `HOURLY_KEYS` / `MONTHLY_KEYS`
     // / `FSWATCH_KEYS`. `NONE_KEYS` is empty. `interval` reads `every` with no
     // whitelist at all (see the doc's note). `first`/`last` are also `monthly` `day`
@@ -274,6 +285,13 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "session",
         ],
     ),
+    // `crates/codex/src/settings.rs` `ALLOWED_KEYS`. A subset of claude's above, and
+    // deliberately so: codex has no per-tool rule grammar and no permission-mode
+    // concept, so naming one of those keys on a codex agent is an unknown setting.
+    (
+        "codex/settings.rs: ALLOWED_KEYS",
+        &["model", "effort", "session"],
+    ),
     // `crates/sandbox/src/lib.rs` `ALLOWED_KEYS`.
     (
         "sandbox/lib.rs: ALLOWED_KEYS",
@@ -356,7 +374,9 @@ const NON_KEY_TOKENS: &[&str] = &[
     "no",
     "false",
     "off",      // Sandbox `network` values (`crates/sandbox/src/lib.rs`); `none`/`host` above.
-    "loopback", // `effort` values (`crates/claude/src/settings.rs` `EFFORTS`).
+    "loopback", // `effort` values (`crates/claude/src/settings.rs` and
+    // `crates/codex/src/settings.rs`, whose `EFFORTS` add `minimal` and drop `max`).
+    "minimal",
     "low",
     "medium",
     "high",

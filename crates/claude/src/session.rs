@@ -27,7 +27,7 @@ pub(crate) const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a
 /// keyless-gate (ADR-0067) makes this unreachable in a valid config, so it is a
 /// defensive guard rather than a live path, but it must never synthesize a session
 /// id over an empty thread (which would collide every keyless fire onto one id).
-pub(crate) fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
+pub fn resolve_key(raw: &str, thread: Option<&str>) -> Option<String> {
     const THREAD: &str = "@{run:thread}";
     if !raw.contains(THREAD) {
         return Some(raw.to_string());

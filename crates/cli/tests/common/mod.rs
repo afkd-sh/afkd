@@ -627,9 +627,20 @@ pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
 /// default to `<dir>/.afkd/afkd.conf`.
 pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
+    run_subcommand_with_env(dir, sub, &[])
+}
+
+/// Like [`run_subcommand`], but sets each `(name, value)` in `extra_env` on the child
+/// in addition to the pinned `HOME` — the one-shot counterpart of
+/// [`spawn_headless_with_env`]. `doctor` needs it: an executable readiness probe
+/// resolves its program through the child's `PATH`, so proving a finding appears when
+/// a worker CLI is absent and clears when a stub is present means running the *same*
+/// config twice under two different `PATH`s.
+pub(crate) fn run_subcommand_with_env(dir: &Path, sub: &str, extra_env: &[(&str, &str)]) -> Output {
     Command::new(bin_path())
         .current_dir(dir)
         .env("HOME", dir)
+        .envs(extra_env.iter().copied())
         .arg(sub)
         .output()
         .expect("run afkd subcommand")

@@ -1202,7 +1202,8 @@ agent reviewer {
 
 ### `worker claude { … }`
 
-`claude` is the worker provider. Recognized keys:
+`claude` is the default worker provider (an agent naming no kind gets it).
+Recognized keys:
 
 | Key                | Value                                                                 |
 |--------------------|----------------------------------------------------------------------|
@@ -1246,6 +1247,58 @@ agent critic {
 }
 ```
 
+### `worker codex { … }`
+
+`codex` is the second worker provider: OpenAI's `codex` CLI, run non-interactively
+(`codex exec`). Recognized keys:
+
+| Key       | Value                                                                |
+|-----------|----------------------------------------------------------------------|
+| `model`   | free scalar (no enum, and no unknown-model warning), e.g. `gpt-5.1-codex` |
+| `effort`  | one of `minimal`, `low`, `medium`, `high`, `xhigh`                   |
+| `skills`  | space-separated reusable capabilities, e.g. `code/review git/commit` |
+| `session` | a resumable-conversation key; absent = a cold conversation per fire   |
+
+The `effort` levels are **codex's**, not Claude's: `minimal` is legal here, `max` is
+not. There are no tool-permission keys at all — codex has no analogue of Claude's
+per-tool rule grammar, so `tools` / `allowed_tools` / `disallowed_tools` /
+`permission_mode` are unknown settings on a codex agent (rejected with a
+did-you-mean hint). Codex's own sandbox and approval switches are not exposed
+either: afkd fixes them open and lets OS confinement be the single boundary, so
+`in_sandbox` bounds a codex agent exactly as it bounds a Claude one.
+
+`session "<key>"` behaves identically to the claude spelling above — same key, same
+`@{run:thread}` resolution, same one-conversation-per-claimed-unit result. What
+differs is underneath: codex mints its own conversation id and cannot be told one,
+so afkd remembers each key's id in `~/.afkd/codex-sessions.json`, beside the run
+lock, the status snapshot and the claim journal. A conversation the CLI has pruned
+is not a fault — that fire starts cold and the fresh id replaces the stale one. The
+`in_worktree` caveat holds here too: a service with a fresh `work_dir` every fire
+resumes *within* a fire, not across them.
+
+Skills reach a codex agent through a per-fire config home. afkd stages the agent's
+resolved skills under the run's scratch and points `CODEX_HOME` at that directory,
+which is where codex itself looks for skills. Two consequences: the operator's own
+`~/.codex` configuration deliberately does **not** apply to afkd's agents, and
+authentication has to reach the new home — an `OPENAI_API_KEY` (or `CODEX_API_KEY`)
+in the daemon's environment is inherited by the child and needs nothing further,
+while a saved CLI login is symlinked in rather than copied (codex refreshes that
+token in place). The symlink puts a credential inside a directory the agent can
+read, so prefer the environment key for a confined service. A service `env { … }`
+naming `CODEX_HOME` overrides afkd's choice.
+
+```conf
+agent codexer {
+  timeout 20m
+  worker codex {
+    model   gpt-5.1-codex
+    effort  high
+    skills  code/review
+    session "@{run:thread}"
+  }
+}
+```
+
 ### `run_agent` call-site overrides
 
 A `run_agent NAME { … }` block may override the agent for that call. Recognized
@@ -1260,7 +1313,7 @@ override keys:
 
 Worker settings deep-merge; `skills` and `timeout` replace. The worker **kind**
 cannot be changed at a call site — naming a kind word here is a hard error. Any
-`worker claude` key overrides this way, including `session` (`worker { session
+worker-setting key overrides this way, including `session` (`worker { session
 "@{run:thread}" }`), so a shared agent can resume a per-call conversation.
 
 ```conf

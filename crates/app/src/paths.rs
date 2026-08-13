@@ -103,6 +103,15 @@ pub(crate) const STATUS_FILENAME: &str = "status.json";
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
+/// The per-home codex session-map filename, `~/.afkd/codex-sessions.json` (ADR-0067):
+/// the codex worker provider's `<service>/<agent>/<key>` → conversation-thread-id map.
+/// Codex mints its own conversation ids and cannot be told one, so resuming a
+/// conversation across fires means remembering the id — the provider-owned map ADR-0067
+/// anticipated for a second worker. In the same per-home state family as the run lock /
+/// status snapshot / claim journal, and de-stuttered like them (no `afkd.` stem — the
+/// directory already says it).
+pub(crate) const CODEX_SESSIONS_FILENAME: &str = "codex-sessions.json";
+
 /// The per-home control-socket filename, `~/.afkd/afkd.sock` (ADR-0060 §4, amended
 /// 2026-08-05): the unix-domain listener a running daemon hosts for `afkd top` to
 /// attach to, in the same per-home file family as the run lock / status snapshot /

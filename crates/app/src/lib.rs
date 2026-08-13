@@ -2014,8 +2014,10 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 ///
 /// The staging-subdir map reads each provider's standalone declaration (the
 /// ADR-0014 pattern): the claude provider declares a scratch-relative plugin dir
-/// ([`afkd_claude::skill_staging_subdir`]); a worker kind with no skills concept
-/// declares nothing, so its agents' skill staging is a no-op. The app is the one
+/// ([`afkd_claude::skill_staging_subdir`]) and the codex provider its
+/// scratch-relative config home ([`afkd_codex::skill_staging_subdir`]); a worker kind
+/// with no skills concept declares nothing, so its agents' skill staging is a no-op
+/// (which is exactly why a registered kind must appear here). The app is the one
 /// place that names a vendor declaration, exactly as it is the one place that names
 /// a vendor provider. The engine stages each resolved skill flat under
 /// `<scratch>/<staging-subdir>/skills/<flat>` — never under `working_dir` or
@@ -2030,11 +2032,16 @@ fn skill_prep_for(service: &Service) -> afkd_engine::skills::SkillPrep {
     }
     let mut staging_subdirs: HashMap<String, PathBuf> = HashMap::new();
     // The vendor providers' skill-staging declarations (ADR-0017 Revision §2): the
-    // claude provider declares its scratch-relative plugin subdir; a kind that
-    // declares none is simply absent.
+    // claude provider declares its scratch-relative plugin subdir and the codex
+    // provider its scratch-relative config home (whose `skills/` is codex's own
+    // discovery root); a kind that declares none is simply absent.
     staging_subdirs.insert(
         afkd_claude::WORKER_KIND.to_string(),
         afkd_claude::skill_staging_subdir().to_path_buf(),
+    );
+    staging_subdirs.insert(
+        afkd_codex::WORKER_KIND.to_string(),
+        afkd_codex::skill_staging_subdir().to_path_buf(),
     );
     // Attach the compiled-in bundled skills as the lowest-precedence virtual root
     // (ADR-0062 amendment): the app owns `include_dir!`, the engine stays embed-blind.
@@ -2377,6 +2384,12 @@ pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
 /// The per-home claim-journal path, `~/.afkd/claims.json` (ADR-0059).
 pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(paths::afkd_home_dir()?.join(paths::CLAIM_JOURNAL_FILENAME))
+}
+
+/// The per-home codex session-map path, `~/.afkd/codex-sessions.json` (ADR-0067) — the
+/// codex worker's key → conversation-id map, resolved by its factory.
+pub(crate) fn codex_sessions_path() -> Result<PathBuf, DefaultConfigPathError> {
+    Ok(paths::afkd_home_dir()?.join(paths::CODEX_SESSIONS_FILENAME))
 }
 
 /// The per-home control-socket path, `~/.afkd/afkd.sock` (ADR-0060 §4). `pub` so the
@@ -4490,6 +4503,9 @@ mod tests {
         for key in afkd_claude::settings_keys() {
             authoritative.insert(key.to_string());
         }
+        for key in afkd_codex::settings_keys() {
+            authoritative.insert(key.to_string());
+        }
         for key in afkd_sandbox::settings_keys() {
             authoritative.insert(key.to_string());
         }
@@ -4513,17 +4529,22 @@ mod tests {
     }
 
     #[test]
-    fn skill_prep_declares_the_claude_staging_subdir_and_project_root() {
-        // ADR-0017 §4/§8 Revision §2: the assembled skill-prep config (a) maps the
-        // claude worker kind to its declared scratch-relative staging subdir (read
+    fn skill_prep_declares_both_providers_staging_subdirs_and_the_project_root() {
+        // ADR-0017 §4/§8 Revision §2: the assembled skill-prep config (a) maps EACH
+        // registered worker kind to its declared scratch-relative staging subdir (read
         // from the provider, not spelled here) and leaves an unknown kind unmapped
-        // (no skills concept), and (b) resolves the project search root under
-        // `<service root>/.afkd/skills`.
+        // (no skills concept — which is why a registered kind missing here would make
+        // its agents' `skills` a silent no-op), and (b) resolves the project search
+        // root under `<service root>/.afkd/skills`.
         let cfg = load_src(r#"service s { work_dir "/repo"; trigger interval { } }"#);
         let prep = skill_prep_for(&cfg.services[0]);
         assert_eq!(
             prep.staging_subdir(afkd_claude::WORKER_KIND),
             Some(afkd_claude::skill_staging_subdir())
+        );
+        assert_eq!(
+            prep.staging_subdir(afkd_codex::WORKER_KIND),
+            Some(afkd_codex::skill_staging_subdir())
         );
         assert_eq!(prep.staging_subdir("no-such-kind"), None);
         // The project root (search root 1) is the service root joined with the
@@ -5240,6 +5261,40 @@ mod tests {
     }
 
     #[test]
+    fn gather_collects_a_codex_executable_requirement() {
+        // The second worker kind reaches the same seam: a config wiring a codex agent
+        // declares an executable requirement for `codex`, so `afkd doctor` reports the
+        // CLI as a host need (and fails when it is absent, which on this host it is).
+        // Captured at the construct boundary as node data, with no construct named here
+        // (ADR-0014 §7).
+        let reqs = gather_for(
+            r#"
+            agent codexer { worker codex { model "gpt-5.1-codex"; effort high } }
+            service tick {
+              trigger interval { }
+              run { run_agent codexer { prompt "hi" } }
+            }
+            "#,
+        );
+        assert!(
+            reqs.iter().any(|r| matches!(
+                r,
+                HostRequirement::Executable { program, .. } if program == "codex"
+            )),
+            "expected a codex executable requirement, got {reqs:?}"
+        );
+        // ...and nothing claude-flavoured leaked in: the router built exactly the one
+        // provider this config named.
+        assert!(
+            !reqs.iter().any(|r| matches!(
+                r,
+                HostRequirement::Executable { program, .. } if program == "claude"
+            )),
+            "a codex-only config needs no claude: {reqs:?}"
+        );
+    }
+
+    #[test]
     fn gather_collects_a_confinable_requirement_for_a_service_applying_a_sandbox() {
         // A service whose reachable bodies apply a policy via `in_sandbox`
         // contributes one Confinable requirement (the applied policy's stack),
@@ -5515,6 +5570,27 @@ mod tests {
         assert!(
             !probe_host(&reqs, None, &ChildProcessGroups::new()).is_ready(),
             "an unresolvable skill fails the gate"
+        );
+    }
+
+    #[test]
+    fn doctor_front_half_fails_an_unresolvable_codex_skill() {
+        // The `HostRequirement::Skill` path is kind-blind, and this pins that a codex
+        // agent is genuinely wired into it rather than silently skill-less: the same
+        // unresolvable name on a `worker codex` agent fails the gate exactly as it does
+        // on a claude one, naming the tiers it looked in.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src = unbundled_skill_src(tmp.path()).replace("worker claude", "worker codex");
+        let reqs = gather_for(&src);
+        let findings = skill_findings(&reqs);
+        assert_eq!(findings.len(), 1, "one declared skill ⇒ one row: {reqs:?}");
+        let (target, outcome, reason) = &findings[0];
+        assert_eq!(target, "trello/commenting");
+        assert_eq!(*outcome, ProbeOutcome::NotReady);
+        assert!(reason.contains("the bundled skills"), "{reason}");
+        assert!(
+            !probe_host(&reqs, None, &ChildProcessGroups::new()).is_ready(),
+            "an unresolvable skill fails the gate for a codex agent too"
         );
     }
 

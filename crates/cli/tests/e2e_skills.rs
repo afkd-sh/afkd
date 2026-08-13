@@ -2,8 +2,8 @@
 //! skills (`skills/<vendor>/<action>.py`) driven against the `common::loopback`
 //! forge/bot stub, with the skill's documented base-URL override
 //! (`GITEA_BASE_URL` / `TELEGRAM_API_BASE`) pointed at `127.0.0.1:PORT`. This is
-//! the strongest **hermetic** seam for the skill layer: the only runtime worker
-//! provider is `claude` (matrix `interp-seam`), so a full trigger→agent→skill
+//! the strongest **hermetic** seam for the skill layer: every runtime worker provider
+//! spawns a real vendor binary (matrix `interp-seam`), so a full trigger→agent→skill
 //! drive through the binary is not reachable without a live agent; instead each
 //! skill is invoked directly the way it documents for tests, and its observable
 //! behaviour — exit code, a stdout marker, and the request the stub actually

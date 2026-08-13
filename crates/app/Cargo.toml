@@ -15,6 +15,7 @@ afkd-engine.workspace = true
 afkd-sandbox.workspace = true
 afkd-system.workspace = true
 afkd-claude.workspace = true
+afkd-codex.workspace = true
 afkd-trello.workspace = true
 afkd-gitea.workspace = true
 afkd-gitlab.workspace = true

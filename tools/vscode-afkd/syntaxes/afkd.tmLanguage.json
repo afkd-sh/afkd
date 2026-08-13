@@ -47,7 +47,7 @@
     },
 
     "worker": {
-      "match": "^\\s*(worker)\\s+(claude)\\b",
+      "match": "^\\s*(worker)\\s+(claude|codex)\\b",
       "captures": {
         "1": { "name": "keyword.other.afkd" },
         "2": { "name": "support.class.worker.afkd" }

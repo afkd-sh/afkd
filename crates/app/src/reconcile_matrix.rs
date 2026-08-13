@@ -1193,7 +1193,7 @@ mod gen {
 
     /// An agent's `worker <kind>`: an opaque routing token the core stores and never
     /// interprets (ADR-0006 §5), so a second kind loads exactly as `claude` does.
-    pub(crate) const WORKER_KINDS: [&str; 2] = ["claude", "test-worker"];
+    pub(crate) const WORKER_KINDS: [&str; 3] = ["claude", "codex", "test-worker"];
 
     /// The skill pool, one wider than the longest list [`normalize`] leaves on an agent, so
     /// `skill_added` always has somewhere to go. Four, so the lists it leaves are two *or
@@ -3516,7 +3516,10 @@ mod props {
                     const_ref: None,
                 },
                 GenAgent {
-                    worker_kind: 1,
+                    // The pool's last entry, `test-worker`: an UNREGISTERED kind, so this
+                    // fixture keeps pinning that the core stores the token opaquely
+                    // (ADR-0006 §5) rather than only exercising the registered ones.
+                    worker_kind: 2,
                     timeout: 2,
                     skills: vec![0, 1, 2],
                     model: "unused".into(),

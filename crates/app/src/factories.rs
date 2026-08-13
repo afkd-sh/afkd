@@ -181,6 +181,7 @@ impl ProviderRegistry {
     pub(crate) fn builtin() -> Self {
         let mut workers: HashMap<&'static str, WorkerFactory> = HashMap::new();
         workers.insert(afkd_claude::WORKER_KIND, claude_worker_factory);
+        workers.insert(afkd_codex::WORKER_KIND, codex_worker_factory);
 
         let mut triggers: HashMap<&'static str, TriggerFactory> = HashMap::new();
         triggers.insert(INTERVAL_KIND, interval_trigger_factory);
@@ -279,10 +280,12 @@ const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The worker half of [`TRIGGER_DURATION_KEYS`]. The one registered worker declares nothing:
+/// The worker half of [`TRIGGER_DURATION_KEYS`]. Neither registered worker declares one:
 /// an agent's `timeout` is a typed core field, never a setting.
-const WORKER_DURATION_KEYS: &[(&str, &[&str])] =
-    &[(afkd_claude::WORKER_KIND, afkd_claude::DURATION_KEYS)];
+const WORKER_DURATION_KEYS: &[(&str, &[&str])] = &[
+    (afkd_claude::WORKER_KIND, afkd_claude::DURATION_KEYS),
+    (afkd_codex::WORKER_KIND, afkd_codex::DURATION_KEYS),
+];
 
 /// The production [`SettingsSchema`]: the two tables above, looked up by kind. A ZST, since a
 /// declaration is `&'static` data — which is why [`reconcile`](crate::reconcile::reconcile)
@@ -349,6 +352,37 @@ fn claude_worker_factory(
     // `dyn Worker` below cannot (Worker no longer supertraits it).
     let requirements = worker.host_requirements();
     Ok((Box::new(worker), requirements, warnings))
+}
+
+/// The Codex worker provider's factory: validate the agents' settings, gather the
+/// concrete worker's standalone host-readiness declaration (ADR-0014 §7) while its
+/// type is still known, then box it — mapping a bad setting to a configuration
+/// error.
+///
+/// It resolves the per-home session map itself (`~/.afkd/codex-sessions.json`), the
+/// same "the factory reaches a crate-level per-home fact" shape [`claim_tracker`]
+/// uses, because the [`WorkerFactory`] fn-pointer signature takes no extra argument.
+/// The call is unconditional: a home that will not resolve degrades to "every
+/// conversation cold-starts", and the `validate`/`doctor` build is write-free for a
+/// simpler reason than a flag — it never fires an agent, so the map is never read or
+/// written. Codex raises no [`ConfigWarning`]s (it keeps no model catalog), so the
+/// warning vector is always empty.
+fn codex_worker_factory(
+    agents: &[&Agent],
+    process_groups: &Arc<ChildProcessGroups>,
+) -> Result<BuiltWorker, ConfigError> {
+    use afkd_engine::readiness::DeclaresHostNeeds;
+    let worker = afkd_codex::build_worker(
+        agents,
+        Arc::clone(process_groups),
+        crate::codex_sessions_path().ok(),
+    )
+    .map_err(|e| invalid_setting(afkd_codex::WORKER_KIND, e))?;
+    // Capture the requirement DATA here, at the construct boundary: the concrete
+    // `CodexWorker` implements the standalone `DeclaresHostNeeds`, but the boxed
+    // `dyn Worker` below cannot (Worker no longer supertraits it).
+    let requirements = worker.host_requirements();
+    Ok((Box::new(worker), requirements, Vec::new()))
 }
 
 /// The built-in interval trigger's factory: read `every` (a fixed duration or a

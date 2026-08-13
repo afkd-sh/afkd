@@ -578,7 +578,7 @@ re-identification.
 | `worker`  | `<kind> { … }`    | **yes**  | —       |
 | `timeout` | duration          | no       | `1h`    |
 
-The only worker kind is `claude`. See §9.
+The worker kinds are `claude` and `codex`. See §9.
 
 ### `sandbox`
 
@@ -1342,7 +1342,8 @@ service fix_flaky {
 ## 9. Agents
 
 An `agent` is a named, pre-tuned worker with a deadline. `run_agent NAME` invokes
-it. The only worker kind is `claude`.
+it. There are two worker kinds, `claude` and `codex`; an agent that names none gets
+`claude`.
 
 | `worker claude` key | Value                                                            |
 |---------------------|------------------------------------------------------------------|
@@ -1395,6 +1396,66 @@ OS confinement is the boundary, and it is independent of all of this: a step ins
 `permission_mode bypassPermissions` relaxes Claude's own prompting and widens
 nothing about the sandbox. Tool permissions shape an agent's intent; a sandbox
 bounds its reach.
+
+### `worker codex`
+
+The second worker kind runs OpenAI's `codex` CLI (`codex exec`, non-interactive).
+It takes three settings, plus afkd's own `skills`:
+
+| `worker codex` key | Value                                                       |
+|--------------------|-------------------------------------------------------------|
+| `model`            | free scalar, e.g. `gpt-5.1-codex`; forwarded verbatim, never warned about |
+| `effort`           | one of `minimal`, `low`, `medium`, `high`, `xhigh`           |
+| `session`          | a key naming the conversation this agent's calls continue     |
+| `skills`           | space-separated reusable capabilities, e.g. `code/review gitea` |
+
+`effort` is a closed enum and rejects an unknown value — note it is **codex's** set,
+not Claude's: `minimal` is legal here and `max` is not. `model` has no recognition
+list at all, so any model name loads and is forwarded as written.
+
+There are no tool-permission keys. Codex has no equivalent of Claude's per-tool rule
+grammar, so `tools` / `allowed_tools` / `disallowed_tools` / `permission_mode` are
+simply not codex settings and naming one is a load error with a did-you-mean hint.
+Codex's own sandbox and approval switches are not knobs either: afkd fixes them
+(full access, no approval prompts) so that the OS sandbox stays the one boundary —
+`in_sandbox` confines a codex agent exactly as it confines a Claude one.
+
+Sessions work the same way from the config's side — same `session` key, same
+`@{run:thread}` resolution, one conversation per claimed unit. The mechanism differs
+underneath: Claude is told an id afkd derives, while codex mints its own, so afkd
+remembers each key's conversation id in `~/.afkd/codex-sessions.json` beside its
+other per-home state. A conversation the CLI has since pruned is not an error — that
+fire starts cold and the new id is remembered. One caveat: a service that runs every
+fire in a fresh `in_worktree` copy resumes *within* a fire, not across them.
+
+Skills reach a codex agent through a throwaway config home: afkd stages the agent's
+resolved skills under the run's scratch and points `CODEX_HOME` at it for the fire.
+Two consequences worth knowing. Your personal `~/.codex` configuration deliberately
+does not apply to afkd's agents. And authentication has to reach that home: an
+`OPENAI_API_KEY` (or `CODEX_API_KEY`) in the daemon's environment is inherited by
+the child and needs nothing else, while a saved CLI login is symlinked in — which
+puts a credential inside a directory the agent can read, so prefer the key when the
+service is confined.
+
+```conf
+agent codexer {
+  timeout 20m
+  worker codex {
+    model   gpt-5.1-codex
+    effort  high
+    skills  code/review
+    session "codex-nightly"
+  }
+}
+
+service nightly_codex {
+  work_dir "/srv/repo"
+  trigger daily { at "03:00" }
+  run {
+    run_agent codexer { prompt "Review what landed today." }
+  }
+}
+```
 
 ### Prompts and call-site overrides
 

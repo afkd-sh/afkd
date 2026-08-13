@@ -1,0 +1,248 @@
+//! Session resume/cold-start (ADR-0067), driven end-to-end through the REAL
+//! `CodexWorker`, a PATH-stub `codex` that echoes the argv it saw, and a real
+//! on-disk session store. No real CLI is invoked.
+//!
+//! Codex mints its own conversation ids and has no `--session-id`, so — unlike
+//! claude, which *tells* the CLI a derived id — afkd remembers the id it saw in
+//! `~/.afkd/codex-sessions.json`. Three behaviours are pinned:
+//!
+//! 1. **cold then resume** — the first fire records the `thread.started` id, and a
+//!    second fire of the same service+agent+key (through a *freshly built* store, as
+//!    a config reload or a daemon restart would) spawns `exec resume <that id>`.
+//! 2. **pruned conversation** — a resume whose rollout is gone starts no conversation
+//!    at all; the worker detects the miss structurally (no reply, no `thread.started`),
+//!    respawns once cold, finishes, and re-records the *new* id.
+//! 3. **no session key** — never resumes, and never writes the map at all.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use afkd_codex::{CodexAgentConfig, CodexWorker, SessionStore, WORKER_KIND};
+use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
+use afkd_system::ChildProcessGroups;
+
+/// The documented terminal event a successful stub prints — the same literal the
+/// crate's unit tests classify `Finished`.
+const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
+
+/// The conversation id a cold run reports, in the vendor's uuid v7 shape.
+const COLD_ID: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
+/// A *different* id, minted by the cold respawn after a pruned-rollout miss.
+const FRESH_ID: &str = "0199b7c4-2f10-7a01-9d33-1c0de5b1a4f9";
+
+/// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with its
+/// owning `TempDir` (kept alive so the script survives the call).
+fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let script = dir.path().join("codex-stub.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write stub");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    (dir, script)
+}
+
+/// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
+/// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
+/// `codex` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
+/// line — the log stays clean across retries.
+fn run_until_finished(worker: &CodexWorker, task: &WorkerTask) -> RunOutcome {
+    for _ in 0..50 {
+        // Bound the wall-clock per attempt so a wedged reaper fails loud, not hangs.
+        let outcome = std::thread::scope(|s| {
+            let (tx, rx) = mpsc::channel();
+            s.spawn(move || {
+                let _ = tx.send(worker.run(task).expect("run does not error"));
+            });
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("worker hung")
+        });
+        if outcome != RunOutcome::NoReply {
+            return outcome;
+        }
+    }
+    worker.run(task).expect("run does not error")
+}
+
+/// Read the argv log the stub appends to, one invocation per line (args
+/// space-separated).
+fn argv_lines(log: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A worker over `stub`, whose one agent (`bot`) carries `session`, remembering
+/// conversations in the store at `store_path`.
+fn worker_with(
+    stub: &std::path::Path,
+    session: Option<&str>,
+    store_path: &std::path::Path,
+) -> CodexWorker {
+    let mut configs = BTreeMap::new();
+    configs.insert(
+        "bot".to_string(),
+        CodexAgentConfig {
+            session: session.map(str::to_string),
+            ..Default::default()
+        },
+    );
+    CodexWorker::with_program(
+        stub.to_string_lossy().into_owned(),
+        ChildProcessGroups::new(),
+        configs,
+        SessionStore::at(Some(store_path.to_path_buf())),
+    )
+}
+
+fn session_task(dir: &std::path::Path) -> WorkerTask {
+    WorkerTask::new("bot", WORKER_KIND, "go", dir)
+        .with_run_token("run-session")
+        .with_service_name(Some("svc".into()))
+        .with_thread(Some("card-42".into()))
+}
+
+/// The recorded thread id for `key` in the store file at `path`.
+fn recorded(path: &std::path::Path, key: &str) -> Option<String> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let map: BTreeMap<String, String> = serde_json::from_str(&body).ok()?;
+    map.get(key).cloned()
+}
+
+#[test]
+fn a_second_fire_resumes_the_first_fires_conversation() {
+    // Fire 1 is cold (nothing remembered): its argv carries no `resume`, and the
+    // `thread.started` id it reported is recorded under `<service>/<agent>/<key>`.
+    // Fire 2 runs through a FRESHLY BUILT worker over the same store file — what a
+    // config reload or a daemon restart builds — and resumes that id positionally.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let store = dir.path().join("codex-sessions.json");
+    let (_stub_dir, stub) = shell_stub(&format!(
+        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"{COLD_ID}\"}}' '{TURN_COMPLETED}'",
+        log.display()
+    ));
+    let task = session_task(dir.path());
+
+    let cold = worker_with(&stub, Some("@{run:thread}"), &store);
+    assert!(
+        matches!(
+            run_until_finished(&cold, &task),
+            RunOutcome::Finished { .. }
+        ),
+        "the cold fire finished"
+    );
+    assert_eq!(
+        recorded(&store, "svc/bot/card-42").as_deref(),
+        Some(COLD_ID),
+        "the conversation id was remembered under the resolved key"
+    );
+    assert!(
+        !argv_lines(&log)
+            .last()
+            .expect("one invocation")
+            .contains("resume"),
+        "a cold fire never resumes: {:?}",
+        argv_lines(&log)
+    );
+
+    let reloaded = worker_with(&stub, Some("@{run:thread}"), &store);
+    assert!(
+        matches!(
+            run_until_finished(&reloaded, &task),
+            RunOutcome::Finished { .. }
+        ),
+        "the resuming fire finished"
+    );
+    let last = argv_lines(&log)
+        .last()
+        .cloned()
+        .expect("a second invocation");
+    assert!(
+        last.starts_with(&format!("exec resume {COLD_ID} --json")),
+        "the second fire continues the first fire's conversation: {last}"
+    );
+}
+
+#[test]
+fn a_pruned_conversation_cold_starts_and_re_records() {
+    // The rollout behind a remembered id is gone, so codex starts no conversation on
+    // the resume leg: it prints nothing and exits. The worker sees no reply AND no
+    // `thread.started`, respawns once cold — where the stub mints a DIFFERENT id and
+    // completes its turn — and records the new id over the stale one.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let store = dir.path().join("codex-sessions.json");
+    std::fs::write(&store, "{\n  \"svc/bot/card-42\": \"stale-pruned-id\"\n}\n").expect("seed");
+
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+for a in "$@"; do
+  case "$a" in
+    resume) exit 0 ;;
+  esac
+done
+printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMPLETED}'"#,
+        log = log.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+    let worker = worker_with(&stub, Some("@{run:thread}"), &store);
+
+    assert!(
+        matches!(
+            run_until_finished(&worker, &session_task(dir.path())),
+            RunOutcome::Finished { .. }
+        ),
+        "the cold respawn finished"
+    );
+
+    let lines = argv_lines(&log);
+    let resume_at = lines
+        .iter()
+        .position(|l| l.starts_with("exec resume stale-pruned-id"))
+        .expect("the stale id was tried first");
+    let cold_at = lines
+        .iter()
+        .position(|l| l.starts_with("exec --json"))
+        .expect("a cold respawn followed");
+    assert!(
+        resume_at < cold_at,
+        "resume precedes the respawn: {lines:?}"
+    );
+    assert_eq!(
+        recorded(&store, "svc/bot/card-42").as_deref(),
+        Some(FRESH_ID),
+        "the new conversation replaced the pruned one"
+    );
+}
+
+#[test]
+fn an_agent_with_no_session_key_never_resumes_and_writes_nothing() {
+    // The default: every fire is its own conversation. Nothing is looked up, nothing
+    // is recorded — the map file is never even created.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let store = dir.path().join("codex-sessions.json");
+    let (_stub_dir, stub) = shell_stub(&format!(
+        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"{COLD_ID}\"}}' '{TURN_COMPLETED}'",
+        log.display()
+    ));
+    let worker = worker_with(&stub, None, &store);
+
+    assert!(matches!(
+        run_until_finished(&worker, &session_task(dir.path())),
+        RunOutcome::Finished { .. }
+    ));
+    assert!(
+        !argv_lines(&log).iter().any(|l| l.contains("resume")),
+        "no session key ⇒ no resume: {:?}",
+        argv_lines(&log)
+    );
+    assert!(
+        !store.exists(),
+        "a keyless agent writes no session map at all"
+    );
+}

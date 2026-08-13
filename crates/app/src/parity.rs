@@ -56,6 +56,13 @@
 //!     the recent-8-dir window and the collision-only generation trim both failed, the latter by
 //!     wiping the live run's own ancestors mid-fold.
 //!
+//! 12. [`codex_and_claude_resolve_a_session_key_identically`] — the two worker providers each
+//!     resolve an agent's `session "<key>"` against the fire's claimed-unit thread before
+//!     folding it (claude into a uuid it tells the CLI, codex into the key its remembered-id
+//!     map is stored under). The *resolution* is one semantic duplicated in two crates, so a
+//!     drift in either would silently split one conversation in two — asserted over one shared
+//!     adversarial key/thread list rather than two hand-written expectations.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -1576,5 +1583,60 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
         gen_a_back.len(),
         gen_a.len(),
         "the skipped generation's run still reads back in full",
+    );
+}
+
+/// The shared, adversarial `session` key / thread pairs both providers resolve. Realistic
+/// shapes an afkd fire actually produces — a bare reference, one embedded in a larger key,
+/// one repeated twice, a constant, a unicode/wide thread, a thread carrying `/` and `#` (the
+/// forge unit keys do), an empty thread, and the threadless cold-start case — plus a key
+/// whose literal text merely *looks* like the reference.
+fn session_key_fixture() -> Vec<(&'static str, Option<&'static str>)> {
+    vec![
+        ("@{run:thread}", Some("card-1OW0pvbF")),
+        ("groom-@{run:thread}", Some("card-1OW0pvbF")),
+        ("@{run:thread}/@{run:thread}", Some("card-1OW0pvbF")),
+        ("digest", Some("card-1OW0pvbF")),
+        ("digest", None),
+        ("@{run:thread}", Some("デプロイ 案件 #12")),
+        ("review-@{run:thread}", Some("acme/afkd#472")),
+        ("@{run:thread}", Some("")),
+        ("@{run:thread}", None),
+        ("groom-@{run:thread}", None),
+        ("@{run:threads}", Some("card-1")),
+        ("literal @{run:scratch_dir}", Some("card-1")),
+    ]
+}
+
+/// Criterion 12: the claude and codex providers resolve a `session` key identically.
+///
+/// Both crates own a `resolve_key(raw, thread)` because each folds the result differently
+/// afterwards — claude into a deterministic uuid it hands the CLI, codex into the key its
+/// `codex-sessions.json` entry lives under. The *resolution* is the same semantic in two
+/// places, and a drift would be invisible per-crate: one provider would start a second
+/// conversation for what the operator wrote as one. Asserted as equality between the two
+/// implementations over one shared fixture — never against a hand-written expected string.
+#[test]
+fn codex_and_claude_resolve_a_session_key_identically() {
+    let fixture = session_key_fixture();
+    for (raw, thread) in &fixture {
+        assert_eq!(
+            afkd_claude::session::resolve_key(raw, *thread),
+            afkd_codex::session::resolve_key(raw, *thread),
+            "the providers disagree on `session {raw:?}` with thread {thread:?}",
+        );
+    }
+    // Not vacuous: the fixture really exercises both arms — a substitution that changes the
+    // key, and the threadless cold-start fallback that yields none.
+    assert_eq!(
+        afkd_codex::session::resolve_key("groom-@{run:thread}", Some("card-1OW0pvbF")).as_deref(),
+        Some("groom-card-1OW0pvbF"),
+        "the reference is substituted, not passed through",
+    );
+    assert!(
+        fixture
+            .iter()
+            .any(|(raw, thread)| afkd_codex::session::resolve_key(raw, *thread).is_none()),
+        "the fixture covers the threadless cold-start fallback",
     );
 }

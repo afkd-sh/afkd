@@ -24,6 +24,7 @@ members = [
 
     # vendor workers: implement engine::Worker
     "crates/claude",   # spawns `claude`
+    "crates/codex",    # spawns `codex exec`
 
     # frontend / wiring / binary: the shipped product
     "crates/tui",      # dashboard view-model + ratatui shell
@@ -35,7 +36,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.465"
+version = "0.1.470"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/afkd-sh/afkd"
@@ -72,6 +73,7 @@ afkd-github = { path = "crates/github" }
 
 # vendor workers
 afkd-claude = { path = "crates/claude" }
+afkd-codex = { path = "crates/codex" }
 
 # frontend / wiring
 afkd-tui = { path = "crates/tui" }

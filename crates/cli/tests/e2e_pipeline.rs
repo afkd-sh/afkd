@@ -4,8 +4,8 @@
 //! bundled skill *standalone*; the engine's fake-`Worker` unit tests
 //! (`interp-seam`) exercise `run_agent` in-process. Nothing spawned the real binary
 //! and watched a trigger **fire an agent that runs to completion and, through that
-//! agent, reaches a skill** — because the only runtime-registered worker provider is
-//! `claude`, a real binary the hermetic suite must never invoke.
+//! agent, reaches a skill** — because every runtime-registered worker provider spawns
+//! a real vendor binary (here `claude`) the hermetic suite must never invoke.
 //!
 //! ## The stub-worker mechanism (a PATH stub, no source change)
 //!
