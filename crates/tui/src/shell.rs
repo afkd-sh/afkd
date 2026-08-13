@@ -324,13 +324,15 @@ const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 /// selected row so the eye lands on a filled block rather than hunting for "the brightest
 /// row". A *hue* (not a gray) so the bar reads as "selection" against both pure black and a
 /// themed-dark background (`#1e1e1e`/`#282828`) where the old `Indexed(237)` gray vanished.
-/// Still chosen **darker in luminance than every status fg** (White/Green/Red/DarkGray/default)
-/// so each per-cell tint — including the DarkGray `Stopped` de-emphasis — stays legible on top;
-/// the bar carries selection, the fg keeps carrying status. [`row_style`] also lays
-/// [`Modifier::BOLD`] over the selected line as a **theme-independent** second cue, so selection
-/// survives even where a terminal renders the bar faintly. Under `NO_COLOR` there is no palette,
-/// so [`row_style`] falls back to [`Modifier::REVERSED`] instead (theme-adaptive). A single
-/// const: trivially retunable, and the whole scheme is reversible by design.
+/// Still chosen **darker in luminance than every status fg** (White/Green/Red/default) so each
+/// per-cell **status** hue — the `✕ Crashed` red, the `▶ Busy` cyan, a transitional yellow —
+/// stays legible on top; the bar carries selection, the fg keeps carrying status. The one tint
+/// that does *not* ride the bar is the `Stopped` de-emphasis: `DarkGray` sinks into the blue, so
+/// a selected stopped row lifts its recede entirely instead ([`stopped_recede`]). [`row_style`]
+/// also lays [`Modifier::BOLD`] over the selected line as a **theme-independent** second cue, so
+/// selection survives even where a terminal renders the bar faintly. Under `NO_COLOR` there is
+/// no palette, so [`row_style`] falls back to [`Modifier::REVERSED`] instead (theme-adaptive).
+/// A single const: trivially retunable, and the whole scheme is reversible by design.
 const SELECTION_BG: Color = Color::Indexed(24);
 
 /// The recede [`render_popup`] lays over the **whole frame** before it paints a popup, so a
@@ -928,7 +930,18 @@ fn color_enabled() -> bool {
 /// shades: `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct
 /// side by side.
 /// All `Color` decisions live here, never on the neutral `Row`.
-fn badge_style(badge: Badge, color: bool) -> Style {
+///
+/// `selected` is read for the `stopped` de-emphasis alone ([`stopped_recede`], the one source
+/// [`row_line_style`] reads too, so the badge can never stay gray on a bar the rest of the row
+/// has left): under the cursor the whole stopped row lifts to full weight, so this cell adds
+/// nothing. Every other arm ignores the flag — `crashed`'s red and `busy`'s cyan are status
+/// hues, and selection changes weight, never a hue (the rule [`status_style`] already states).
+fn badge_style(badge: Badge, selected: bool, color: bool) -> Style {
+    // The one cell that patches over the row's line style, so it reads the same predicate: a
+    // selected stopped row is not receded, here or on its line.
+    if matches!(badge, Badge::Stopped) && !stopped_recede(badge, selected) {
+        return Style::default();
+    }
     let base = match badge {
         // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
         // read even with color off.
@@ -970,15 +983,16 @@ fn badge_style(badge: Badge, color: bool) -> Style {
 /// When `elapsed` is `Some` (ADR-0030), it appends to the label as `{label} {elapsed}` — the
 /// signal reads next to its badge instead of at the far-right `Last Activity` cell. The whole
 /// label inherits the badge's own accent ([`badge_style`], unchanged), so the elapsed carries
-/// the same tint. The caller passes a `Some` for a live `▶ Busy` fire (its run age) and a
+/// the same tint; `selected` is passed straight through, read there for the stopped row's
+/// selection lift alone. The caller passes a `Some` for a live `▶ Busy` fire (its run age) and a
 /// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
 /// grows no composite label.
-fn badge_cell(badge: Badge, elapsed: Option<&str>, color: bool) -> Cell<'static> {
+fn badge_cell(badge: Badge, elapsed: Option<&str>, selected: bool, color: bool) -> Cell<'static> {
     // Definitionally the `State` cell (ADR-0064 single-sources it across a service row and a
     // crashed group header), so it names its own column rather than taking an edge parameter
     // with one possible value: the glyph stays flush at the column's left edge.
     aligned_cell(Line::from(badge_state_text(badge, elapsed)), Column::State)
-        .style(badge_style(badge, color))
+        .style(badge_style(badge, selected, color))
 }
 
 /// The exact text a `State` cell renders — `"{glyph} {label}"`, with the elapsed appended
@@ -1003,8 +1017,9 @@ fn badge_state_text(badge: Badge, elapsed: Option<&str>) -> String {
 fn header_accent_style(run_state: RunState, color: bool) -> Style {
     match run_state {
         // Plain under `NO_COLOR` on both arms: `badge_style` already degrades to a bare
-        // `Style::default()` for `Stopping`, matching the running arm's contract.
-        RunState::Quitting { .. } => badge_style(Badge::Stopping, color),
+        // `Style::default()` for `Stopping`, matching the running arm's contract. `selected`
+        // is `false`: the header never sits on a selection bar (and `Stopping` ignores it).
+        RunState::Quitting { .. } => badge_style(Badge::Stopping, false, color),
         RunState::Running if color => Style::default().fg(Color::Green),
         RunState::Running => Style::default(),
     }
@@ -1501,7 +1516,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, color: bool) {
     // the list badge cell.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let state_style = badge_style(view.state_badge, color);
+    // `selected: false` — the info view's `State` row is a detail line, never a selection bar.
+    let state_style = badge_style(view.state_badge, false, color);
     let state_glyph = view.state_badge.glyph();
 
     // Inset the body by one column each side so the panel borders never touch the terminal
@@ -2431,41 +2447,50 @@ fn peek_row_spans(service: &str, status: NodeStatus, color: bool) -> Line<'stati
     Line::from(spans)
 }
 
-/// The whole-row line style: [`row_style`]'s per-selection emphasis with a **color-only**
-/// state tint layered on top, so a stopped service reads its de-emphasis across the *entire*
-/// line. Selection is now carried by the **background** (the [`SELECTION_BG`] bar under color,
-/// [`Modifier::REVERSED`] under `NO_COLOR`) — independent of the fg — so the status tint keeps
-/// the row's **foreground** unmasked: a selected stopped row reads DarkGray fg *over* the bar,
-/// where the old White-fg scheme flattened it. An idle row is unchanged from today.
+/// Does the stopped de-emphasis apply to this row? The **one** source [`row_line_style`] and
+/// [`badge_style`] both read, so the line and its `State` cell can never disagree — a badge
+/// left gray on a bar the rest of the row has lifted off is exactly the drift this predicate
+/// exists to prevent.
 ///
-/// When `color`, `stopped` layers its hue as the row **fg**, reading on every cell that sets
-/// no fg of its own (the per-cell `badge_style` still patches its own hue over
-/// it):
-///   - `stopped` → [`Color::DarkGray`] (drained/quiet — a de-emphasis, not an alarm),
-///   - `crashed`/`idle`/`starting`/`queued`/`busy`/`stopping` → **no tint**. `crashed` is an alarm,
-///     so it stays out of the whole-row fg: the red alarm lives in the `state` cell's
-///     `badge_style` (red+bold `✕ Crashed`) alone, not flooded across the line. The live and
-///     transitional states stay neutral too — the table is not painted everywhere.
+/// A stopped row recedes only while the cursor is elsewhere: the recede is an at-a-glance cue
+/// for the rows the operator is *not* looking at, and the one they are looking at gets
+/// legibility instead (`DarkGray` on the [`SELECTION_BG`] steel-blue, and `DIM` under
+/// `REVERSED`, are the two hardest things on the board to read). Nothing is lost by lifting —
+/// the row still says it is off by *shape*: the `□ Stopped` word in its `State` cell, the ▪️
+/// icon beside its name, and its blank `Next Run`.
+fn stopped_recede(badge: Badge, selected: bool) -> bool {
+    matches!(badge, Badge::Stopped) && !selected
+}
+
+/// The whole-row line style: [`row_style`]'s per-selection emphasis with the stopped
+/// de-emphasis layered on top, so a stopped service reads its recede across the *entire* line —
+/// at the same weight its `□ Stopped` badge reads, rather than a rung brighter. Every other cell
+/// sets no fg and no modifier of its own, so this one style carries the name, the `Trigger`
+/// cadence and the age cell together; the `State` cell patches [`badge_style`] over it and reads
+/// the same [`stopped_recede`] predicate.
 ///
-/// When `!color` it is exactly [`row_style`]: the whole-row hue is strictly additive, so
-/// the `NO_COLOR` render is byte-for-byte today's (the state signal still lives in the
-/// badge cell's bold/dim + glyph). **Pure** — unit-tested without a terminal.
+/// The recede is [`Color::DarkGray`] + [`Modifier::DIM`] (drained/quiet — a de-emphasis, not an
+/// alarm), and applies to `stopped` alone: `crashed` is an alarm, so it stays out of the
+/// whole-row fg — the red lives in the `state` cell's `badge_style` (red+bold `✕ Crashed`)
+/// alone, not flooded across the line — and idle plus the live/transitional states stay neutral
+/// too; the table is not painted everywhere. A **selected** stopped row takes plain
+/// [`row_style`]: no fg, no dim, just the bar (or `REVERSED`) and its BOLD.
+///
+/// The `DIM` rides **both** `color` legs — it is an SGR attribute, not a colour, and `NO_COLOR`
+/// is where a stopped row has the fewest other cues (the same reasoning [`BACKDROP_RECEDE`]
+/// records for its ungated dim). So the `stopped` arm alone is *not* byte-identical to
+/// [`row_style`] under `NO_COLOR`; every other badge still is, and the tree connector escapes
+/// the dim explicitly ([`connector_style`]). **Pure** — unit-tested without a terminal.
 fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
     let base = row_style(selected, color);
-    if !color {
+    if !stopped_recede(badge, selected) {
         return base;
     }
-    match badge {
-        Badge::Stopped => base.fg(Color::DarkGray),
-        // `crashed` keeps its alarm in the badge cell, not the whole row; idle and the
-        // live/transitional states stay neutral — don't paint everything.
-        Badge::Crashed
-        | Badge::Starting
-        | Badge::Idle
-        | Badge::Queued
-        | Badge::Checking
-        | Badge::Busy
-        | Badge::Stopping => base,
+    let receded = base.add_modifier(Modifier::DIM);
+    if color {
+        receded.fg(Color::DarkGray)
+    } else {
+        receded
     }
 }
 
@@ -2473,8 +2498,9 @@ fn row_line_style(badge: Badge, selected: bool, color: bool) -> Style {
 /// vocabulary onto the body, beside [`Column::label`]'s onto the header and
 /// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
 /// state cell) live here; they cascade over the row's own line style. Cells borrow their
-/// strings from `row` (no per-frame clones). `selected` is threaded in for the recede alone
-/// ([`recede_style`]), which has to resolve differently on top of the selection bar.
+/// strings from `row` (no per-frame clones). `selected` is threaded in for the two recedes that
+/// resolve differently on top of the selection bar: [`recede_style`]'s stale-age/far-next dim,
+/// and the `State` cell's stopped de-emphasis, which lifts with its row ([`stopped_recede`]).
 ///
 /// **Every** arm mints its cell through [`aligned_cell`], so which edge a cell flushes to is
 /// the column's own property ([`Column::align`]) and not something an arm decides: a column
@@ -2487,9 +2513,11 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
         // (no busy/idle/stopped aggregate).
         Column::State => match &row.kind {
             RowKind::Service { badge, elapsed, .. } => {
-                badge_cell(*badge, elapsed.as_deref(), color)
+                badge_cell(*badge, elapsed.as_deref(), selected, color)
             }
-            RowKind::Group { crashed: true, .. } => badge_cell(Badge::Crashed, None, color),
+            RowKind::Group { crashed: true, .. } => {
+                badge_cell(Badge::Crashed, None, selected, color)
+            }
             // A group with no crash, and every peek row, carry no state badge.
             RowKind::Group { crashed: false, .. } | RowKind::Peek { .. } => {
                 aligned_cell(Line::from(""), col)
@@ -2583,12 +2611,12 @@ fn row_cell<'a>(row: &'a Row, col: Column, selected: bool, color: bool) -> Cell<
 
 /// One neutral [`Row`] → a `ratatui` table row over the visible `cols`, styled by whether
 /// it is `selected` (point 1) and tinted by its service state. The line carries
-/// [`row_line_style`]: the selection emphasis plus a color-only whole-row state hue
-/// (stopped dark-gray; crashed/idle/live neutral), so the drained state reads across the
-/// whole line. A crash is *not* whole-row-tinted — its red alarm lives in the `state` cell's
-/// `badge_style` (the `✕ Crashed` badge) alone. The per-cell styles ([`row_cell`]) still
-/// **cascade over** the line — the badge is the single source for the `state` cell (its
-/// `badge_style` fg patches over the row tint); every
+/// [`row_line_style`]: the selection emphasis plus a whole-row state recede (stopped
+/// dark-gray + dim, **unselected only**; crashed/idle/live neutral), so the drained state reads
+/// across the whole line. A crash is *not* whole-row-tinted — its red alarm lives in the
+/// `state` cell's `badge_style` (the `✕ Crashed` badge) alone. The per-cell styles
+/// ([`row_cell`]) still **cascade over** the line — the badge is the single source for the
+/// `state` cell (its `badge_style` fg patches over the row tint); every
 /// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
 /// alone decides which cells are emitted.
 fn render_row<'a>(row: &'a Row, cols: &[Column], selected: bool, color: bool) -> TableRow<'a> {
@@ -2769,20 +2797,25 @@ fn recede_style(recede: bool, selected: bool, color: bool) -> Style {
 /// drift into two weights.
 ///
 /// The connector draws at **full weight**: [`Color::Reset`] — the terminal-default fg — under
-/// color, plain under `NO_COLOR`. `Reset` rather than *no* fg because a bare unstyled span would
-/// inherit a `Stopped` row's whole-line [`row_line_style`] `DarkGray` tint through ratatui's
-/// line→cell→span cascade; naming the default explicitly is what escapes that tint. So the style
-/// is **fixed** w.r.t. the row's [`Badge`]: a `Stopped` member's connector resolves exactly like
-/// an `Idle` sibling's and the column keeps constant weight down the group — the property the
-/// connector span was peeled off for in the first place. It sets no bg and no modifier, so a
-/// selected row's [`SELECTION_BG`] bar (and its BOLD) are inherited unchanged and the connector
-/// stays legible on the bar. This `fg` is the single knob for both surfaces. **Pure** —
-/// unit-tested without a terminal.
+/// color, plain under `NO_COLOR`, and an explicit removal of [`Modifier::DIM`] on both legs.
+/// `Reset` rather than *no* fg because a bare unstyled span would inherit a `Stopped` row's
+/// whole-line [`row_line_style`] `DarkGray` tint through ratatui's line→cell→span cascade;
+/// naming the default explicitly is what escapes that tint. The `DIM` removal is that same
+/// argument for the attribute half of the recede, which rides both `color` legs:
+/// [`Style::patch`] applies `sub_modifier` before `add_modifier`, so a span-level removal really
+/// does cancel the line's dim through the cascade. So the style is **fixed** w.r.t. the row's
+/// [`Badge`]: a `Stopped` member's connector resolves exactly like an `Idle` sibling's and the
+/// column keeps constant weight down the group — the property the connector span was peeled off
+/// for in the first place. It sets no bg and adds no modifier, so a selected row's
+/// [`SELECTION_BG`] bar (and its BOLD) are inherited unchanged and the connector stays legible
+/// on the bar. This `fg` is the single knob for both surfaces. **Pure** — unit-tested without a
+/// terminal.
 fn connector_style(color: bool) -> Style {
+    let base = Style::default().remove_modifier(Modifier::DIM);
     if color {
-        Style::default().fg(Color::Reset)
+        base.fg(Color::Reset)
     } else {
-        Style::default()
+        base
     }
 }
 
@@ -4155,23 +4188,24 @@ mod tests {
         // With color OFF the signal survives in the modifier: crashed and busy bold,
         // stopped dims, idle plain. The two resting states can't show two dim shades
         // without color, so the NO_COLOR contract is: idle = normal, stopped = DIM.
-        assert!(badge_style(Badge::Crashed, false)
+        // Unselected throughout — the selected leg is the sweep in the sibling test.
+        assert!(badge_style(Badge::Crashed, false, false)
             .add_modifier
             .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Busy, false)
+        assert!(badge_style(Badge::Busy, false, false)
             .add_modifier
             .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Stopped, false)
+        assert!(badge_style(Badge::Stopped, false, false)
             .add_modifier
             .contains(Modifier::DIM));
-        assert_eq!(badge_style(Badge::Idle, false), Style::default());
+        assert_eq!(badge_style(Badge::Idle, false, false), Style::default());
         // No color is layered when off.
-        assert_eq!(badge_style(Badge::Busy, false).fg, None);
-        assert_eq!(badge_style(Badge::Crashed, false).fg, None);
+        assert_eq!(badge_style(Badge::Busy, false, false).fg, None);
+        assert_eq!(badge_style(Badge::Crashed, false, false).fg, None);
         // The transitional states carry their signal in the label word + elapsed, not a
         // modifier — so with color off they are the bare default: no fg, no added modifier.
         for badge in [Badge::Starting, Badge::Stopping] {
-            let style = badge_style(badge, false);
+            let style = badge_style(badge, false, false);
             assert_eq!(style.fg, None, "{badge:?} adds no color when off");
             assert_eq!(
                 style,
@@ -4184,13 +4218,13 @@ mod tests {
     #[test]
     fn badge_styling_layers_color_additively_when_on() {
         // With color ON the fg is added but the modifier baseline is RETAINED.
-        let crashed = badge_style(Badge::Crashed, true);
+        let crashed = badge_style(Badge::Crashed, false, true);
         assert_eq!(crashed.fg, Some(Color::Red));
         assert!(
             crashed.add_modifier.contains(Modifier::BOLD),
             "crashed keeps bold under color"
         );
-        let stopped = badge_style(Badge::Stopped, true);
+        let stopped = badge_style(Badge::Stopped, false, true);
         assert_eq!(stopped.fg, Some(Color::DarkGray));
         assert!(
             stopped.add_modifier.contains(Modifier::DIM),
@@ -4199,20 +4233,55 @@ mod tests {
         // The arming/draining states pop yellow (transitional/caution); busy is the lone cyan
         // accent (keeping its bold); the two resting states recede in two shades — idle light
         // gray, stopped dark gray — visibly distinct side by side.
-        assert_eq!(badge_style(Badge::Starting, true).fg, Some(Color::Yellow));
-        assert_eq!(badge_style(Badge::Stopping, true).fg, Some(Color::Yellow));
-        let busy = badge_style(Badge::Busy, true);
+        assert_eq!(
+            badge_style(Badge::Starting, false, true).fg,
+            Some(Color::Yellow)
+        );
+        assert_eq!(
+            badge_style(Badge::Stopping, false, true).fg,
+            Some(Color::Yellow)
+        );
+        let busy = badge_style(Badge::Busy, false, true);
         assert_eq!(busy.fg, Some(Color::Cyan));
         assert!(
             busy.add_modifier.contains(Modifier::BOLD),
             "busy keeps bold under color"
         );
-        let idle = badge_style(Badge::Idle, true);
+        let idle = badge_style(Badge::Idle, false, true);
         assert_eq!(idle.fg, Some(Color::Gray));
         assert_ne!(
             idle.fg, stopped.fg,
             "the two resting badges must stay distinct side by side"
         );
+
+        // Selection is read by **one** badge: a selected `Stopped` cell lifts to the neutral
+        // default (its whole row does, so nothing is left gray on the bar), and every other
+        // badge is selection-blind on both `color` legs — selection changes weight, never a
+        // hue, so `Crashed`'s red, `Busy`'s cyan and `Queued`/`Checking`'s dim are untouched.
+        for badge in [
+            Badge::Starting,
+            Badge::Idle,
+            Badge::Busy,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Stopping,
+            Badge::Crashed,
+        ] {
+            for color in [true, false] {
+                assert_eq!(
+                    badge_style(badge, true, color),
+                    badge_style(badge, false, color),
+                    "{badge:?} ignores selection (color = {color})"
+                );
+            }
+        }
+        for color in [true, false] {
+            assert_eq!(
+                badge_style(Badge::Stopped, true, color),
+                Style::default(),
+                "a selected stopped badge adds nothing to its row (color = {color})"
+            );
+        }
     }
 
     #[test]
@@ -4297,7 +4366,7 @@ mod tests {
         for color in [true, false] {
             assert_eq!(
                 header_accent_style(draining, color),
-                badge_style(Badge::Stopping, color),
+                badge_style(Badge::Stopping, false, color),
                 "the quitting accent is the Stopping badge's style (color = {color})"
             );
         }
@@ -4398,7 +4467,7 @@ mod tests {
         );
         // The hue is the badge's, read off `badge_style` (with a pin on what that resolves
         // to today) — no second literal to drift.
-        let hue = badge_style(Badge::Stopping, true).fg;
+        let hue = badge_style(Badge::Stopping, false, true).fg;
         assert_eq!(hue, Some(Color::Yellow), "the drain hue today");
 
         let (start, end) = drain_segment_cols(&view, w);
@@ -6313,6 +6382,244 @@ mod tests {
         }
     }
 
+    /// The stopped member of [`stopped_row_fixture`] — wide CJK in its tail, and no `::`.
+    const STOPPED_MEMBER: &str = "harbour_grooming_監視";
+    /// Its ASCII head, the key a **buffer** row scan matches on: a wide glyph paints a blank
+    /// continuation cell, so the rendered row spells `…_監 視` and never the name itself.
+    const STOPPED_MEMBER_HEAD: &str = "harbour_grooming_";
+
+    /// The board the stopped-row weight tests render: a `harbour.conf` group holding an Idle
+    /// `harbour_dev` and a Stopped `harbour_grooming_監視`, expanded, cursor left on the group
+    /// header (row 0) so **both** members render unselected.
+    ///
+    /// Deliberately adversarial where it matters for a whole-row weight: the stopped member's
+    /// name carries wide CJK (its cells must recede with the rest of the row), its `Trigger`
+    /// outgrows [`TRIGGER_COL_WIDTH`] so the cell ends in the elision `…` (the truncation seam
+    /// must recede too), and the idle sibling wears the widest exact-fit label in the
+    /// vocabulary. Both cards are stamped a **fresh** `last_activity_at` so the age cell holds
+    /// real text — and, on the selected leg, so the only cells [`recede_style`] would leave dim
+    /// (a stale age, a far `Next`) are provably absent; no name here holds a `::` either, the
+    /// third standing exemption ([`dim_separator_spans`]).
+    fn stopped_row_fixture() -> crate::model::DashboardModel {
+        use crate::model::{Badge, CardModel, DashboardModel};
+        let mut idle = CardModel::seed("harbour_dev", "Monthly at 09:15", false);
+        idle.badge = Badge::Idle;
+        let mut stopped = CardModel::seed(STOPPED_MEMBER, "Every 100ms..500ms", false);
+        stopped.badge = Badge::Stopped;
+        let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
+        for card in &mut m.cards {
+            card.group = "harbour.conf".to_string();
+            card.last_activity_at = Some(m.started);
+        }
+        // The board boots flat (ADR-0066 amendment) and these tests render the grouped tree, so
+        // flip it; the group stamps land after `seed`, so the collapse set is empty.
+        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.select_initial(); // row 0 — the harbour.conf header
+        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m
+    }
+
+    /// The `(x, y)` where `needle` begins on the row carrying `service` — scanned in **screen
+    /// columns**, so a wide glyph left of it (the ▪️ icon, a CJK name) shifts a byte index but
+    /// not this probe.
+    fn cell_on_row(
+        buf: &ratatui::buffer::Buffer,
+        w: u16,
+        h: u16,
+        service: &str,
+        needle: &str,
+    ) -> (u16, u16) {
+        let y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains(service))
+            .unwrap_or_else(|| panic!("service {service:?} not rendered"));
+        let x = (0..w)
+            .find(|&x| {
+                let mut got = String::new();
+                for probe in x..w {
+                    got.push_str(&glyph(buf, probe, y));
+                    if got.len() >= needle.len() {
+                        break;
+                    }
+                }
+                got.starts_with(needle)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{needle:?} not on the {service:?} row: {:?}",
+                    row_text(buf, y, w)
+                )
+            });
+        (x, y)
+    }
+
+    /// The `(fg, modifiers)` the buffer holds where `needle` begins on `service`'s row — the
+    /// whole look of a cell, read off one render.
+    fn look_on_row(
+        buf: &ratatui::buffer::Buffer,
+        w: u16,
+        h: u16,
+        service: &str,
+        needle: &str,
+    ) -> (Option<Color>, Modifier) {
+        let (x, y) = cell_on_row(buf, w, h, service, needle);
+        (cell_fg(buf, x, y), cell_mod(buf, x, y))
+    }
+
+    #[test]
+    fn an_unselected_stopped_row_reads_at_its_badges_weight() {
+        // An **unselected** stopped row must
+        // read at *one* weight — its own `□ Stopped` badge's. The name, the `Trigger` cadence
+        // (through its elision `…`) and the `Last Activity` age each read the same `(fg,
+        // modifier)` as that row's `State` cell, asserted as a read-equality of buffer cells on
+        // one render rather than against a re-typed `DarkGray + DIM` literal. On both `color`
+        // legs: the recede rides the `DIM`, so it survives with no palette — which is what makes
+        // a stopped row tell itself apart from an idle one under `NO_COLOR` by more than its
+        // badge and its ▪️ icon.
+        let m = stopped_row_fixture();
+        let (w, h) = (120u16, 12u16);
+        // 27 s after the stamped activity: the age cell holds a real, *fresh* `27s` (no
+        // `recede_style` dim of its own to confuse the equality).
+        let now = m.started + Duration::from_secs(27);
+        for color in [true, false] {
+            let terminal = render_list_buf_at(&m, now, w, h, color);
+            let buf = terminal.backend().buffer();
+            let stopped = STOPPED_MEMBER_HEAD;
+            let badge = look_on_row(buf, w, h, stopped, "□");
+            for (needle, cell) in [
+                ("v", "the name"),
+                ("監", "the name's wide tail"),
+                ("E", "the trigger"),
+                ("…", "the trigger's elision"),
+                ("27s", "the age"),
+            ] {
+                assert_eq!(
+                    look_on_row(buf, w, h, stopped, needle),
+                    badge,
+                    "color = {color}: {cell} reads at the badge's weight"
+                );
+            }
+
+            // Fixture health, so that equality cannot pass vacuously: the shared look *is* the
+            // recede — dim on both legs, dark-gray only where there is a palette.
+            let (fg, modifier) = badge;
+            assert!(
+                modifier.contains(Modifier::DIM),
+                "color = {color}: the shared look is the recede's dim"
+            );
+            assert_eq!(
+                fg,
+                if color {
+                    Some(Color::DarkGray)
+                } else {
+                    Some(Color::Reset)
+                },
+                "color = {color}: the hue is layered only where there is a palette"
+            );
+
+            for needle in ["v", "M"] {
+                let (fg, modifier) = look_on_row(buf, w, h, "harbour_dev", needle);
+                assert!(
+                    !modifier.contains(Modifier::DIM) && fg != Some(Color::DarkGray),
+                    "color = {color}: the idle sibling's {needle:?} cell keeps full weight"
+                );
+            }
+            let (fg, modifier) = look_on_row(buf, w, h, stopped, "└");
+            assert!(
+                !modifier.contains(Modifier::DIM) && fg != Some(Color::DarkGray),
+                "color = {color}: the stopped row's tree guide keeps full weight"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_stopped_row_lifts_its_recede_and_restores_it_off_the_cursor() {
+        // Under the cursor the recede lifts entirely — `DarkGray` sinks into the
+        // `SELECTION_BG` bar and `DIM` under `REVERSED` is no better, so the one row the
+        // operator is looking at trades the cue for legibility (it still says "off" by shape:
+        // `□ Stopped`, the ▪️ icon, the blank `Next Run`). Asserted as a scan of the **whole**
+        // row — no cell carrying `DIM` or a `DarkGray` fg — which is sound for this fixture
+        // precisely because it holds none of the three cells the non-goals leave receding on a
+        // selected row: no `::` in the name, a fresh age, and a blank `Next`.
+        let mut m = stopped_row_fixture();
+        let stopped = STOPPED_MEMBER_HEAD;
+        while m.selected_card().map(|c| c.name.as_str()) != Some(STOPPED_MEMBER) {
+            m.apply_intent(crate::model::UiIntent::SelectDown);
+        }
+        let (w, h) = (120u16, 12u16);
+        let now = m.started + Duration::from_secs(27);
+        for color in [true, false] {
+            let terminal = render_list_buf_at(&m, now, w, h, color);
+            let buf = terminal.backend().buffer();
+            // The four cells that move, first and by name, so a failure says *which* cell
+            // stayed behind rather than just a column number.
+            for (needle, cell) in [
+                ("v", "the name"),
+                ("E", "the trigger"),
+                ("27s", "the age"),
+                ("□", "the State badge"),
+            ] {
+                let (fg, modifier) = look_on_row(buf, w, h, stopped, needle);
+                assert_eq!(
+                    (
+                        fg == Some(Color::DarkGray),
+                        modifier.contains(Modifier::DIM)
+                    ),
+                    (false, false),
+                    "color = {color}: {cell} lifts with its row"
+                );
+            }
+            let y = cell_on_row(buf, w, h, stopped, "□").1;
+            for x in 0..w {
+                assert_ne!(
+                    cell_fg(buf, x, y),
+                    Some(Color::DarkGray),
+                    "color = {color}: column {x} of the selected stopped row is still gray"
+                );
+                assert!(
+                    !cell_mod(buf, x, y).contains(Modifier::DIM),
+                    "color = {color}: column {x} of the selected stopped row is still dim"
+                );
+            }
+
+            // And it still reads as *selected*: the bar + BOLD under colour, REVERSED without.
+            let (nx, ny) = cell_on_row(buf, w, h, stopped, "v");
+            if color {
+                assert_eq!(
+                    cell_bg(buf, nx, ny),
+                    Some(SELECTION_BG),
+                    "the lifted row keeps the selection bar"
+                );
+                assert!(
+                    cell_mod(buf, nx, ny).contains(Modifier::BOLD),
+                    "the lifted row keeps the selected BOLD"
+                );
+            } else {
+                assert!(
+                    cell_mod(buf, nx, ny).contains(Modifier::REVERSED),
+                    "the lifted NO_COLOR row keeps its REVERSED selection"
+                );
+            }
+        }
+
+        m.apply_intent(crate::model::UiIntent::SelectUp);
+        for color in [true, false] {
+            let terminal = render_list_buf_at(&m, now, w, h, color);
+            let buf = terminal.backend().buffer();
+            let badge = look_on_row(buf, w, h, stopped, "□");
+            assert!(
+                badge.1.contains(Modifier::DIM),
+                "color = {color}: the recede is back on the next paint"
+            );
+            for needle in ["v", "E", "27s"] {
+                assert_eq!(
+                    look_on_row(buf, w, h, stopped, needle),
+                    badge,
+                    "color = {color}: {needle:?} recedes with the row again"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_long_group_name_extends_the_service_width_and_truncates_gracefully() {
         // A group header rides the content-fit Service column, so a long name just extends
@@ -6908,13 +7215,16 @@ mod tests {
 
     #[test]
     fn row_line_style_tints_stopped_but_leaves_crashed_neutral_and_preserves_selection() {
-        // The whole-row tint composes over `row_style`: under color only `stopped` sets the
-        // row fg (dark-gray de-emphasis). `crashed` is an alarm and stays neutral — its red
-        // lives in the badge cell, not the whole line — as do idle and the live/transitional
-        // states: the "don't paint everything" assumption.
-        assert_eq!(
-            row_line_style(Badge::Stopped, false, true).fg,
-            Some(Color::DarkGray)
+        // The whole-row recede composes over `row_style`: under color only `stopped` sets the
+        // row fg (dark-gray de-emphasis) — plus the `DIM` that puts the whole line at its own
+        // badge's weight. `crashed` is an alarm and stays neutral — its red lives in the badge
+        // cell, not the whole line — as do idle and the live/transitional states: the "don't
+        // paint everything" assumption.
+        let unsel_stopped = row_line_style(Badge::Stopped, false, true);
+        assert_eq!(unsel_stopped.fg, Some(Color::DarkGray));
+        assert!(
+            unsel_stopped.add_modifier.contains(Modifier::DIM),
+            "the unselected stopped line recedes at its badge's weight, dim included"
         );
         for neutral in [
             Badge::Crashed,
@@ -6931,7 +7241,7 @@ mod tests {
 
         // The crash alarm did not vanish — it moved to the `state` badge cell, which stays
         // red+bold (`badge_style`), so a crashed service still stands out where the eye lands.
-        let crash_badge = badge_style(Badge::Crashed, true);
+        let crash_badge = badge_style(Badge::Crashed, false, true);
         assert_eq!(crash_badge.fg, Some(Color::Red));
         assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
 
@@ -6956,19 +7266,29 @@ mod tests {
             "unselected crashed is plain"
         );
 
-        // A selected **stopped** row proves the tint survives the bar: DarkGray fg reads
-        // *over* `SELECTION_BG` (the steel-blue `Indexed(24)`, darker in luminance than DarkGray),
-        // where the old White-fg selection would have flattened it — now additionally bolded.
+        // A selected **stopped** row **lifts** the recede instead of riding the bar with it:
+        // `DarkGray` sinks into `SELECTION_BG` (the steel-blue `Indexed(24)`) and the dim on top
+        // of it is worse still, so the row the operator is *on* trades the cue for legibility —
+        // it is styled exactly like a selected idle one, and still says "off" by shape (the
+        // `□ Stopped` word, the ▪️ icon, the blank `Next Run`).
         let sel_stopped = row_line_style(Badge::Stopped, true, true);
         assert_eq!(sel_stopped.bg, Some(SELECTION_BG));
         assert_eq!(
-            sel_stopped.fg,
-            Some(Color::DarkGray),
-            "the stopped tint survives the selection bar"
+            sel_stopped.fg, None,
+            "no gray lands on the bar: the selected stopped row drops the tint"
+        );
+        assert!(
+            !sel_stopped.add_modifier.contains(Modifier::DIM),
+            "and drops the dim with it — legibility on the bar beats the recede"
         );
         assert!(
             sel_stopped.add_modifier.contains(Modifier::BOLD),
-            "the DarkGray stopped content reads bar+bold, not lost in the bar"
+            "the lifted row still reads as selected: bar + bold"
+        );
+        assert_eq!(
+            sel_stopped,
+            row_line_style(Badge::Idle, true, true),
+            "a selected stopped row is styled exactly like a selected idle one"
         );
 
         // A **receded** cell on a selected row (recede_style patched over the row's bar+BOLD):
@@ -7007,14 +7327,16 @@ mod tests {
         assert_eq!(row_line_style(Badge::Idle, true, true).fg, None);
         assert_eq!(row_line_style(Badge::Idle, false, true).fg, None);
 
-        // NO_COLOR equivalence: for every badge and selection, the row line style is exactly
-        // `row_style` — the tint is color-only, so the no-color render is unchanged.
+        // NO_COLOR equivalence: for every badge but `Stopped`, and either selection, the row
+        // line style is exactly `row_style` — the hue is color-only, so the no-color render is
+        // unchanged.
         for badge in [
             Badge::Starting,
             Badge::Idle,
             Badge::Busy,
+            Badge::Queued,
+            Badge::Checking,
             Badge::Stopping,
-            Badge::Stopped,
             Badge::Crashed,
         ] {
             for selected in [false, true] {
@@ -7025,6 +7347,26 @@ mod tests {
                 );
             }
         }
+        // `Stopped` is the one arm lifted out of that loop: its recede rides the `DIM`, an SGR
+        // attribute rather than a colour, so it is the one weight cue left where there is no
+        // palette (a stopped row is otherwise byte-identical to an idle one but for its badge
+        // cell and its ▪️ icon). Selected, it lifts here exactly as it does under colour.
+        assert_eq!(
+            row_line_style(Badge::Stopped, false, false),
+            row_style(false, false).add_modifier(Modifier::DIM),
+            "NO_COLOR still carries the stopped recede, as a dim with no fg"
+        );
+        assert_eq!(
+            row_line_style(Badge::Stopped, false, false).fg,
+            None,
+            "and no fg sneaks in with the palette off"
+        );
+        assert_eq!(
+            row_line_style(Badge::Stopped, true, false),
+            row_style(true, false),
+            "a selected stopped row lifts under NO_COLOR too — REVERSED + DIM is as unreadable \
+             as gray on the bar"
+        );
     }
 
     #[test]
@@ -9461,9 +9803,9 @@ mod tests {
             "an unselected NO_COLOR row does not reverse"
         );
 
-        // Move the cursor onto the **stopped** `parked` row: the bar must not flatten its fg —
-        // the DarkGray whole-row tint reads *over* the bar (the exact flattening the card
-        // retires: the old scheme forced White here).
+        // Move the cursor onto the **stopped** `parked` row: the recede **lifts**. DarkGray
+        // sinks into the bar, so the row the operator is on trades its de-emphasis for
+        // legibility — plain fg, no dim, bar + bold, exactly like a selected idle row.
         let mut m = model();
         m.apply_intent(UiIntent::SelectDown);
         m.apply_intent(UiIntent::SelectDown); // row 2 — `parked`
@@ -9477,12 +9819,16 @@ mod tests {
         );
         assert_eq!(
             cell_fg(buf, px, py),
-            Some(Color::DarkGray),
-            "the stopped tint survives the bar (fg not forced white)"
+            Some(Color::Reset),
+            "no gray on the bar: the stopped tint lifts under the cursor"
+        );
+        assert!(
+            !cell_mod(buf, px, py).contains(Modifier::DIM),
+            "and the recede's dim lifts with it"
         );
         assert!(
             cell_mod(buf, px, py).contains(Modifier::BOLD),
-            "the selected stopped row reads bar+bold, its DarkGray content not lost"
+            "the selected stopped row reads bar+bold, at full weight"
         );
 
         // Move onto the **crashed** `crashy` row: its red `✕` badge cell keeps its fg on the
@@ -10429,7 +10775,8 @@ mod tests {
     /// the wide-CJK `監視サービス`, the long `groom_backlog_and_reconcile_trello` and the
     /// combining-mark `café_wörker`, plus a plain top-level `reindex` — over a **mix** of
     /// badges, so the backdrop holds real status hues, cells that are **already** `DIM` (the
-    /// `Stopped` de-emphasis rides [`recede_style`]) and a [`SELECTION_BG`] selection bar.
+    /// `::` separators of every namespaced member — its own stopped member is the *selected*
+    /// row, whose recede lifts, [`stopped_recede`]) and a [`SELECTION_BG`] selection bar.
     /// The already-dim cells are what make the `|= DIM` union assertion non-trivial, and the
     /// bar is the one cell class where flattening the fg to `DarkGray` would have been wrong.
     fn recede_fixture() -> DashboardModel {

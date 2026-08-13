@@ -147,10 +147,23 @@ grayscale/weight ladder and with no new hue: a key the selection cannot take
 right now paints `DarkGray` + `DIM` on its key cell **and** its label
 (`shell::hint_line`), against the live cell's `White` key over a `DIM` label.
 That is the same de-emphasis `shell::recede_style` already gives a receded
-`Last Activity`/`Next` cell and the `Stopped` badge, so it stays inside the
-existing muted vocabulary. Under `NO_COLOR` it degrades to "the key is not
-bold" — the live key keeps its `BOLD`, the unavailable one drops it, and no
-`DarkGray` is emitted — so the cue rides weight wherever hue is unavailable.
+`Last Activity`/`Next` cell, and that the whole `Stopped` **row** takes
+(`shell::row_line_style`, at its own `□ Stopped` badge's weight — so the row
+reads as one switched-off thing rather than a quiet badge on a loud line), so it
+stays inside the existing muted vocabulary. Under `NO_COLOR` it degrades to "the
+key is not bold" — the live key keeps its `BOLD`, the unavailable one drops it,
+and no `DarkGray` is emitted — so the cue rides weight wherever hue is
+unavailable; the stopped row keeps its `DIM` there for the same reason, since a
+row with no palette has nothing else to recede with.
+
+That row recede has exactly three standing exemptions. The tree guide
+(`shell::connector_style`) and the ▪️ switched-off icon keep full weight — the
+guide so the group's column runs unbroken down a stack of stopped members, the
+icon because it is emoji-presented and self-styling — and the **selected** row
+lifts the recede entirely, badge included: `DarkGray` sinks into the selection
+bar and `DIM` under `REVERSED` is no better, so the one row the operator is
+looking at gets legibility, and still says "off" by shape (`□ Stopped`, the ▪️
+icon, the blank `Next Run`).
 
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
