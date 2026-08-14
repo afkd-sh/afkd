@@ -303,13 +303,11 @@ pub enum Step {
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo_0`, `foo_1`, … at the very end of validation (ADR-0047), and
-    /// those names are ordinary bare `Word`s — writable — but they name no *authored*
-    /// service, so an operand naming one is a hard `UnknownService` fault at load. The
-    /// copies stay unaddressable either way: `afkd_stop foo` validates against the
-    /// authored `foo` and then reaches no runtime service — the same unknown-name no-op
-    /// `dispatch_control` already gives. A pre-existing consequence of `instances`,
-    /// surfaced here.
+    /// expands to `foo`, `foo_1`, … at the very end of validation (ADR-0047), and those
+    /// suffixed names are ordinary bare `Word`s — writable — but they name no
+    /// *authored* service, so an operand naming one is a hard `UnknownService` fault at
+    /// load. So the copies above the base stay unaddressable from config; the base does
+    /// not. A consequence of the one-scheme naming rule, surfaced here.
     AfkdLifecycle {
         /// Which lifecycle verb was written.
         action: LifecycleAction,
@@ -787,6 +785,59 @@ pub struct Service {
     /// definition, not a stale one, so [`crate::semantic::StripSpans`] zeroes it (a
     /// changed icon rides a `Changed` metadata drift, never an orphan+re-add).
     pub icon: String,
+    /// The **elastic pool** this service is the base of (`instances auto`), or `None`
+    /// for every service today — including a fixed `instances N`, which expands at load
+    /// and leaves nothing for runtime to know.
+    ///
+    /// This is the single deliberate leak of `instances` past validation, and the
+    /// ADR-0047 decision #1 amendment `auto` forces: a fixed count is a pure load-time
+    /// expansion (decision #1, "nothing downstream knows the word `instances`"), but an
+    /// *elastic* pool is minted and retired while the daemon runs, so the app's pool
+    /// controller has to be told which service is a base. Nothing else reads it.
+    ///
+    /// It is **semantic, not a span**: `instances 3 → auto` is a real definition change,
+    /// so the running base marks stale and is adopted by a restart like any other edit.
+    pub pool: Option<PoolSpec>,
+}
+
+/// How a service's copies are sized (`instances`) — the one shape that survives
+/// validation, on [`Service::pool`].
+///
+/// One variant today: a fixed `instances N` expands into N whole services at load and
+/// carries no pool, so only `auto` is representable here. It is an enum rather than a
+/// bool so a future spelling (`instances auto 4`, an authored ceiling — explicitly not
+/// v1) is an added variant, not a changed field type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolSpec {
+    /// `instances auto`: keep exactly one copy idle and warm, growing to
+    /// `MAX_INSTANCES` copies while every copy is busy and retiring a copy that has
+    /// been idle past the cool-down while another idle copy exists.
+    Auto,
+}
+
+/// The env var each instance copy carries: its own index, `0` on the base (ADR-0047
+/// decision #5). Public because the app's pool controller rewrites exactly this binding
+/// when it mints a copy at run time, and must not spell the name a second time.
+///
+/// Its fixed-count sibling `AFKD_INSTANCE_COUNT` stays private to the expansion: an
+/// `instances auto` pool never injects it (a `hash % COUNT` shard cannot be sound over a
+/// pool whose size changes), so nothing outside `validate` needs the name.
+pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
+
+/// The name of a service's instance copy — the **one** naming rule for `instances`,
+/// shared by the load-time expansion of a fixed count and the runtime mint of an `auto`
+/// pool, so the two can never drift (ADR-0047 decision #2, as amended by `auto`).
+///
+/// Index `0` is the **base** and keeps the authored name unsuffixed; every copy above it
+/// is `<base>_<index>`. So `instances 5` gives `bosse, bosse_1 … bosse_4` and an `auto`
+/// pool grows through those same names — and growing a pool never renames the copy that
+/// is already running.
+pub fn instance_name(base: &str, index: usize) -> String {
+    if index == 0 {
+        base.to_string()
+    } else {
+        format!("{base}_{index}")
+    }
 }
 
 /// A named, reusable confinement policy (ADR-0008 §3) — the fourth top-level

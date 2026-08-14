@@ -146,6 +146,11 @@ impl StripSpans for Service {
             // zeroed — a changed icon then rides a `Changed` metadata drift (via
             // `wire_meta`), never an orphan+re-add.
             icon,
+            // Not a span: `instances 3 → auto` (or back) is a real definition change —
+            // the copies stop being materialized at load and start being minted at run
+            // time — so the running base is correctly marked stale and adopted by a
+            // restart. Span-free already (no line, no file).
+            pool: _,
         } = self;
         *line = 0;
         *icon = String::new();

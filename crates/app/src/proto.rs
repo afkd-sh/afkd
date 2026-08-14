@@ -520,6 +520,28 @@ pub enum Meta {
         /// The service whose card is pulled.
         service: String,
     },
+    /// A single service's card is **new** — the out-of-band twin of
+    /// [`Reloaded`](Meta::Reloaded)'s `added` list, and the missing twin of
+    /// [`Dropped`](Meta::Dropped). Broadcast when an `instances auto` pool mints a copy
+    /// (ADR-0047): the copy is a real service the config never named, so it needs the
+    /// same **full** seed a reload-added service gets — trigger label/detail, icon,
+    /// sandbox flag — rather than the blank husk `BroadcastReporter::emit` would append
+    /// on its first event.
+    ///
+    /// `order` carries the pool-spliced config order (each live ephemeral directly after
+    /// its base), so the new card lands **beside its base** instead of appended past
+    /// every configured service — the same normalization `Reloaded`'s `order` drives.
+    /// Additive variant, so an older client decodes it to [`Unknown`](Meta::Unknown) and
+    /// ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    Spawned {
+        /// The minted copy, with the full seed metadata a card needs — the same wire
+        /// struct the attach snapshot and a reload's `added` carry.
+        service: ServiceState,
+        /// Every card's name in post-mint order (config order with the pool's live
+        /// copies spliced in after their base), which the consumers normalize against.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        order: Vec<String>,
+    },
     /// An out-of-band error message the server sends to a client.
     Error {
         /// The error text.
@@ -1269,6 +1291,57 @@ mod tests {
             r#"{"type":"meta","meta":"dropped","service":"older::chore"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), dropped);
+    }
+
+    #[test]
+    fn meta_spawned_wire_tag_and_round_trips_and_is_ignored_by_an_older_client() {
+        // The out-of-band card **mint**: a whole `ServiceState` plus the pool-spliced order,
+        // tagged `spawned`. Additive, so `PROTO_VERSION` does not move and a client that
+        // never heard of the tag decodes it to `Meta::Unknown` and ignores it (§3 skew).
+        // The payload is a real minted copy — a namespaced base, so the `::` and the `_1`
+        // suffix both survive the tag, and a wide CJK icon so no field is silently ASCII.
+        let bare: ServiceState =
+            from_line(r#"{"name":"媒体::ingest_1","state":"starting"}"#).unwrap();
+        let service = ServiceState {
+            trigger_label: "Trello".to_string(),
+            trigger_detail: "poll 30s".to_string(),
+            icon: "🈶".to_string(),
+            group: "媒体".to_string(),
+            is_poller: true,
+            ..bare
+        };
+        let spawned = Frame::Meta(Meta::Spawned {
+            service: service.clone(),
+            order: vec![
+                "媒体::ingest".to_string(),
+                "媒体::ingest_1".to_string(),
+                "zulu".to_string(),
+            ],
+        });
+        let line = to_line(&spawned);
+        assert!(
+            line.starts_with(
+                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体::ingest_1""#
+            ),
+            "the tag and the carried seed lead the frame: {line}"
+        );
+        assert!(
+            line.contains(r#""order":["媒体::ingest","媒体::ingest_1","zulu"]"#),
+            "the spliced order rides the frame: {line}"
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), spawned);
+
+        // The skew half, over the *same* line: strip the tag an older client never learned
+        // and the frame still decodes — to the catch-all, ignored.
+        let older = line.replace(r#""meta":"spawned""#, r#""meta":"future_meta""#);
+        assert_eq!(
+            from_line::<Frame>(&older).unwrap(),
+            Frame::Meta(Meta::Unknown),
+        );
+        assert_eq!(
+            PROTO_VERSION, 1,
+            "an additive frame never bumps the version"
+        );
     }
 
     #[test]

@@ -17,11 +17,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
-use crate::grammar::{RawMap, RawService};
+use crate::grammar::{RawInstances, RawMap, RawService};
 use crate::keymap::lower_keymap;
 use crate::model::{
-    BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget, Prompt, Queue,
-    RunsDirSetting, Sandbox, Service, Step, TopSetting, Workflow,
+    instance_name, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
+    PoolSpec, Prompt, Queue, RunsDirSetting, Sandbox, Service, Step, TopSetting, Workflow,
+    ENV_INSTANCE,
 };
 use crate::namespace::{first_unknown_prefix, is_under, nearest_sibling, scope_chain};
 use crate::raw::{Located, RawConfig};
@@ -29,11 +30,14 @@ use crate::report::{Finding, LoadOutcome};
 use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::{ConfigWarning, ReservedNamespace, WideningAxis, WideningFs, WideningNetwork};
 
-/// The inclusive upper bound on a service's `instances N` count (ADR-0047 decision
+/// The inclusive upper bound on a service's `instances` copies (ADR-0047 decision
 /// #6). Held as a named constant so raising the cap is a one-line bump; `0` and
 /// anything above this are hard `InvalidInstances` faults. Referenced by
 /// [`crate::error::ConfigError::InvalidInstances`]'s message/hint too.
-pub(crate) const MAX_INSTANCES: usize = 10;
+///
+/// Public because it is the ceiling of an `instances auto` pool as well, and the app's
+/// pool controller must grow against **this** constant rather than a copy of it.
+pub const MAX_INSTANCES: usize = 10;
 
 /// The default service icon when no `icon STRING` is written — 🔹 (U+1F539), a
 /// single codepoint that is inherently emoji (no VS16) and unambiguously 2 cells.
@@ -52,7 +56,6 @@ pub(crate) const MAX_ICON_WIDTH: usize = 8;
 /// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
 /// is the 0-based index matching the visible `_<i>` name suffix; `AFKD_INSTANCE_COUNT`
 /// is the total count.
-const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
 /// The `@{run:scratch_dir}` run-context reference a sandbox names the per-run scratch
@@ -150,13 +153,14 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // this slice), so ordering vs. `lower_services` is irrelevant (ADR-0061 §10).
     check_unique_map_names(&raw.maps, &mut errors);
     reject_duplicate_blocks(&raw.duplicate_blocks, &mut errors);
-    // Capture each authored service's `instances` count keyed by name before
+    // Capture each authored service's `instances` sizing keyed by name before
     // `lower_services` moves the vec: the lowered `Service` is deliberately
-    // instance-ignorant (ADR-0047 decision #1), so the count can only be read off the
-    // raw services here. Names are unique on the clean path where the `Config` is
-    // actually built (a duplicate is a `check_unique_names` fault, and expansion runs
-    // only when `errors.is_empty()`), so the last-write-wins collapse is harmless.
-    let instance_counts: HashMap<String, usize> = raw
+    // instance-ignorant (ADR-0047 decision #1, `pool` aside), so the operand can only be
+    // read off the raw services here. Names are unique on the clean path where the
+    // `Config` is actually built (a duplicate is a `check_unique_names` fault, and
+    // expansion runs only when `errors.is_empty()`), so the last-write-wins collapse is
+    // harmless.
+    let instances: HashMap<String, RawInstances> = raw
         .services
         .iter()
         .map(|s| (s.name.clone(), s.instances))
@@ -166,9 +170,10 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // counts above — `lower_services` moves the vec. Authored, not lowered: a
     // triggerless service is dropped from the lowered list, and naming it would then
     // mint a spurious `UnknownService` on top of its own `ServiceWithoutTrigger`.
-    // Authored, not expanded: `instances N` renames its copies `foo_0`, `foo_1`,
-    // … only on the clean path, and the operator writes against the name in the
-    // config. The namespace column feeds ADR-0072's qualified/local-first resolution.
+    // Authored, not expanded: `instances N` names its copies `foo`, `foo_1`, …
+    // only on the clean path, and the operator writes against the name in the
+    // config (which is copy 0's name too, so that one operand does reach a service).
+    // The namespace column feeds ADR-0072's qualified/local-first resolution.
     let service_registry: Vec<(String, String)> = raw
         .services
         .iter()
@@ -302,7 +307,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
             // service becomes N byte-identical copies. All prior validation ran over
             // the single authored block (decision #7); nothing downstream sees
             // `instances` (decision #1).
-            services: expand_instances(services, &instance_counts),
+            services: expand_instances(services, &instances),
             agents: raw.agents.into_iter().map(|l| l.item).collect(),
             sandboxes: raw.sandboxes,
             queues: raw.queues,
@@ -725,6 +730,9 @@ fn lower_services(
                 cleanup: svc.cleanup,
                 group,
                 icon,
+                // Stamped by `expand_instances`, the only place that reads the authored
+                // `instances` operand (ADR-0047 decision #1: nothing here knows it).
+                pool: None,
             },
         });
     }
@@ -1370,17 +1378,21 @@ fn reject_relative_service_work_dir(services: &[RawService], errors: &mut Vec<Fi
 /// Reject each service whose `instances N` count is outside the accepted range
 /// (`1..=MAX_INSTANCES`) — `0` (nothing to run) or `> MAX_INSTANCES` (ADR-0047
 /// decision #6). Static and config-only: it reads the parsed count, never the
-/// filesystem or environment. Runs over the **raw** services (one per authored
-/// block) so the `InvalidInstances` fault cites the single block at its source line,
-/// never the N in-memory copies (decision #7), and before `lower_services` moves the
-/// vec (`[[validate-consumes-raw-services]]`).
+/// filesystem or environment. `instances auto` bounds nothing here: it authors no
+/// count, and its pool is capped at the same `MAX_INSTANCES` at run time. Runs over the
+/// **raw** services (one per authored block) so the `InvalidInstances` fault cites the
+/// single block at its source line, never the N in-memory copies (decision #7), and
+/// before `lower_services` moves the vec (`[[validate-consumes-raw-services]]`).
 fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
     for svc in services {
-        if svc.instances == 0 || svc.instances > MAX_INSTANCES {
+        let RawInstances::Fixed(count) = svc.instances else {
+            continue;
+        };
+        if count == 0 || count > MAX_INSTANCES {
             errors.push(Finding {
                 file: svc.file.clone(),
                 error: ConfigError::InvalidInstances {
-                    value: svc.instances.to_string(),
+                    value: count.to_string(),
                     line: svc.line,
                 },
             });
@@ -1402,14 +1414,17 @@ fn instance_base(bare: &str) -> Option<&str> {
     shaped.then_some(base)
 }
 
-/// Reject a definition whose name is one `instances N >= 2` would mint (ADR-0047): a
-/// service asking for two or more copies **reserves** every `<base>_<digits>` name in
-/// its namespace, so a hand-written `worker_0` beside `service worker { instances 2 }`
-/// is a hard fault rather than a silent duplicate.
+/// Reject a definition whose name is one `instances N >= 2` — **or** `instances auto` —
+/// would mint (ADR-0047): a service asking for two or more copies, or for an elastic
+/// pool, **reserves** every `<base>_<digits>` name in its namespace, so a hand-written
+/// `worker_0` beside `service worker { instances 2 }` is a hard fault rather than a
+/// silent duplicate.
 ///
 /// Any digit suffix is reserved, not only an in-range one — `worker_5` beside
 /// `instances 2` collides with nothing today, but raising the count to 6 later would
-/// collide silently, and a count must always be safe to raise. The reservation spans the
+/// collide silently, and a count must always be safe to raise. `auto` reserves for the
+/// same reason with none of the "later": it mints its names while the daemon runs, and
+/// `_0` stays reserved though the base is never suffixed. The reservation spans the
 /// **whole** definition namespace (a `workflow worker_1` is the same collision), keyed on
 /// `(namespace, bare)` exactly like [`check_unique_names`] via the shared
 /// [`definition_names`]. `instances 1` mints no copies and so reserves nothing.
@@ -1423,7 +1438,10 @@ fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
     let bases: HashMap<(&str, &str), usize> = raw
         .services
         .iter()
-        .filter(|s| s.instances >= 2)
+        .filter(|s| match s.instances {
+            RawInstances::Fixed(n) => n >= 2,
+            RawInstances::Auto => true,
+        })
         .map(|s| {
             (
                 (s.namespace.as_str(), bare_of(&s.name, &s.namespace)),
@@ -1461,46 +1479,71 @@ fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
 
 /// Materialize each lowered service into its `instances` copies (ADR-0047) — the
 /// final transformation on the clean-config path, after all validation ran over the
-/// single authored block. A count of `1` (or absent, the default) pushes the service
-/// unchanged; `N >= 2` pushes N byte-identical copies named `base_0 … base_(N-1)`
-/// (0-based, underscore, decision #2) — an expanded name stays an ordinary identifier,
-/// so it is a legal git ref and path segment where `base (1)` was neither. Each copy
-/// carries two extra `env` bindings baked onto its
-/// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
-/// (decision #5). Every other field — `line`, `root`, `trigger`, `autostart`,
-/// `persist_runs`, `stop_on_error`, `sandbox`, `init`, `on_trigger`, `cleanup`,
-/// `group` — is cloned verbatim; the shared
-/// authored `line` keeps all copies going stale/reload together under reconcile
-/// (`[[effectivedef-includes-source-line]]`). Counts come from `counts` (keyed by the
-/// authored name), defaulting to `1` for any service not present.
+/// single authored block.
+///
+/// `Fixed(1)` (or absent, the default) pushes the service unchanged; `Fixed(N >= 2)`
+/// pushes N byte-identical copies named by [`instance_name`] — `base, base_1 …
+/// base_(N-1)`, the base keeping the authored name (decision #2 as amended by `auto`),
+/// so growing a count never renames a running service and an expanded name stays an
+/// ordinary identifier (a legal git ref and path segment where `base (1)` was neither).
+/// Each copy carries two extra `env` bindings baked onto its baseline: `AFKD_INSTANCE =
+/// i` (matching the suffix, `0` on the base) and `AFKD_INSTANCE_COUNT = N` (decision
+/// #5).
+///
+/// `Auto` pushes the **base alone** — the pool's copies are minted at run time, through
+/// the same [`instance_name`] rule — with `AFKD_INSTANCE = 0` and, deliberately, **no**
+/// `AFKD_INSTANCE_COUNT`: the `hash % COUNT == INSTANCE` sharding that var exists for
+/// cannot be sound over a pool whose size changes, since a shard assigned to a copy that
+/// is not alive would never be worked. It is the one expansion that stamps
+/// [`Service::pool`], the single thing runtime learns about `instances`.
+///
+/// Every other field — `line`, `root`, `trigger`, `autostart`, `persist_runs`,
+/// `stop_on_error`, `sandbox`, `init`, `on_trigger`, `cleanup`, `group` — is cloned
+/// verbatim; the shared authored `line` keeps all copies going stale/reload together
+/// under reconcile (`[[effectivedef-includes-source-line]]`). Sizings come from
+/// `instances` (keyed by the authored name), defaulting to `Fixed(1)` for any service
+/// not present.
 fn expand_instances(
     services: Vec<Located<Service>>,
-    counts: &HashMap<String, usize>,
+    instances: &HashMap<String, RawInstances>,
 ) -> Vec<Service> {
     let mut out = Vec::with_capacity(services.len());
     for located in services {
         let svc = located.item;
-        let count = counts.get(&svc.name).copied().unwrap_or(1);
-        if count <= 1 {
+        let sizing = instances
+            .get(&svc.name)
+            .copied()
+            .unwrap_or(RawInstances::Fixed(1));
+        // The instance var every copy carries, base included; `AFKD_INSTANCE_COUNT` is
+        // fixed-only, so it is pushed per branch rather than here.
+        let instance_var = |index: usize| EnvBinding {
+            name: ENV_INSTANCE.to_string(),
+            value: index.to_string(),
+            line: svc.line,
+        };
+        match sizing {
             // `instances 1` / absent ⇒ byte-for-byte today's service (decision #3):
             // no suffix, no injected vars.
-            out.push(svc);
-            continue;
-        }
-        for i in 0..count {
-            let mut copy = svc.clone();
-            copy.name = format!("{}_{i}", svc.name);
-            copy.env.push(EnvBinding {
-                name: ENV_INSTANCE.to_string(),
-                value: i.to_string(),
-                line: svc.line,
-            });
-            copy.env.push(EnvBinding {
-                name: ENV_INSTANCE_COUNT.to_string(),
-                value: count.to_string(),
-                line: svc.line,
-            });
-            out.push(copy);
+            RawInstances::Fixed(count) if count <= 1 => out.push(svc),
+            RawInstances::Fixed(count) => {
+                for i in 0..count {
+                    let mut copy = svc.clone();
+                    copy.name = instance_name(&svc.name, i);
+                    copy.env.push(instance_var(i));
+                    copy.env.push(EnvBinding {
+                        name: ENV_INSTANCE_COUNT.to_string(),
+                        value: count.to_string(),
+                        line: svc.line,
+                    });
+                    out.push(copy);
+                }
+            }
+            RawInstances::Auto => {
+                let mut base = svc.clone();
+                base.env.push(instance_var(0));
+                base.pool = Some(PoolSpec::Auto);
+                out.push(base);
+            }
         }
     }
     out
@@ -4769,7 +4812,7 @@ queue ops::heavy
         );
     }
 
-    // --- ADR-0047 service `instances N` property --------------------------------
+    // --- ADR-0047 service `instances` property ----------------------------------
 
     /// The value bound to `name` in a service's `env` baseline, if any.
     fn env_of<'a>(svc: &'a Service, name: &str) -> Option<&'a str> {
@@ -4781,9 +4824,10 @@ queue ops::heavy
 
     #[test]
     fn instances_expands_to_n_suffixed_copies_with_identical_bodies() {
-        // Decisions #1 (pure expansion) + #2 (naming): `instances 4` materializes
-        // exactly four services `bosse_0 … bosse_3`, 0-based and underscore-suffixed,
-        // and every body field is byte-identical across the copies.
+        // Decisions #1 (pure expansion) + #2 (naming, as amended by `auto`):
+        // `instances 4` materializes exactly four services `bosse, bosse_1 … bosse_3` —
+        // the base keeping the authored name — and every body field is byte-identical
+        // across the copies.
         let cfg = load(
             r#"
             service bosse {
@@ -4799,7 +4843,7 @@ queue ops::heavy
         )
         .unwrap();
         let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["bosse_0", "bosse_1", "bosse_2", "bosse_3"]);
+        assert_eq!(names, ["bosse", "bosse_1", "bosse_2", "bosse_3"]);
         // Bodies are byte-identical to the first copy (comparing everything but the
         // per-copy `name` and the injected `env` vars).
         let first = &cfg.services[0];
@@ -4850,7 +4894,7 @@ queue ops::heavy
         )
         .unwrap();
         let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["bosse_0", "bosse_1", "bosse_2"]);
+        assert_eq!(names, ["bosse", "bosse_1", "bosse_2"]);
         for (idx, svc) in cfg.services.iter().enumerate() {
             let zero_based = idx.to_string();
             assert_eq!(env_of(svc, "AFKD_INSTANCE"), Some(zero_based.as_str()));
@@ -4863,9 +4907,10 @@ queue ops::heavy
     }
 
     #[test]
-    fn instances_ten_yields_ten_single_digit_zero_based_names() {
+    fn instances_ten_yields_ten_single_digit_names_over_one_base() {
         // At the `MAX_INSTANCES` cap every index is a single digit, so the copies sort
-        // lexicographically in fire order — `_1 _10 _2` never happens.
+        // lexicographically in fire order — `_1 _10 _2` never happens — and the base
+        // sorts ahead of all of them (a prefix sorts before any extension of it).
         let cfg = load(
             r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "x" } }"#,
         )
@@ -4874,7 +4919,7 @@ queue ops::heavy
         assert_eq!(
             names,
             [
-                "bosse_0", "bosse_1", "bosse_2", "bosse_3", "bosse_4", "bosse_5", "bosse_6",
+                "bosse", "bosse_1", "bosse_2", "bosse_3", "bosse_4", "bosse_5", "bosse_6",
                 "bosse_7", "bosse_8", "bosse_9",
             ]
         );
@@ -4901,7 +4946,7 @@ queue ops::heavy
                 let cfg = load(&src).unwrap_or_else(|e| panic!("{base} × {n} should load: {e}"));
                 assert_eq!(cfg.services.len(), n, "for {base} × {n}");
                 for (i, svc) in cfg.services.iter().enumerate() {
-                    assert_eq!(svc.name, format!("{base}_{i}"), "for {base} × {n}");
+                    assert_eq!(svc.name, instance_name(base, i), "for {base} × {n}");
                     // `check-ref-format`'s refusals, over the *encoded* segment the
                     // worktree layer actually hands git.
                     let segment = crate::namespace::name_segment(&svc.name);
@@ -5083,6 +5128,135 @@ queue ops::heavy
             format!("service worker {{ instances 1; {quiet} }}\nservice worker_0 {{ {quiet} }}\n"),
         ] {
             assert!(load(&src).is_ok(), "should load: {src:?}");
+        }
+    }
+
+    #[test]
+    fn instances_auto_yields_only_the_unsuffixed_base() {
+        // The `auto` amendment: the pool's copies are minted at run time, so load time
+        // yields the base alone — unsuffixed, `AFKD_INSTANCE=0`, and stamped `pool` so
+        // the app's controller can find it. `AFKD_INSTANCE_COUNT` is deliberately
+        // absent: `hash % COUNT == INSTANCE` sharding cannot be sound over a pool whose
+        // size changes under it.
+        let cfg = load(
+            r#"service bosse { instances auto; trigger interval { every 1h } run { run_cmd "x" } }"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.services.len(), 1);
+        assert_eq!(cfg.services[0].name, "bosse");
+        assert_eq!(cfg.services[0].pool, Some(PoolSpec::Auto));
+        assert_eq!(env_of(&cfg.services[0], "AFKD_INSTANCE"), Some("0"));
+        assert_eq!(env_of(&cfg.services[0], "AFKD_INSTANCE_COUNT"), None);
+    }
+
+    #[test]
+    fn only_instances_auto_stamps_a_pool() {
+        // `pool` is the single leak of `instances` past validation (decision #1 as
+        // amended): a fixed count expands and leaves nothing behind, so every copy of
+        // an `instances 3` — and a plain service — carries `None`.
+        for src in [
+            r#"service bosse { trigger interval { every 1h } run { run_cmd "x" } }"#,
+            r#"service bosse { instances 1; trigger interval { every 1h } run { run_cmd "x" } }"#,
+            r#"service bosse { instances 3; trigger interval { every 1h } run { run_cmd "x" } }"#,
+        ] {
+            let cfg = load(src).unwrap();
+            for svc in &cfg.services {
+                assert_eq!(svc.pool, None, "for {src:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fixed_pools_names_are_the_shared_instance_name_rule() {
+        // The `auto` pool's names are `instance_name`'s output by construction
+        // (`autoscale` calls it), so proving the expansion equals it proves the
+        // agreement.
+        for base in ["bosse", "ops::bosse", "媒体_ingest"] {
+            for n in 2..=super::MAX_INSTANCES {
+                let src = format!(
+                    r#"service "{base}" {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
+                );
+                let cfg = load(&src).unwrap_or_else(|e| panic!("{base} × {n} should load: {e}"));
+                let names: Vec<String> = cfg.services.iter().map(|s| s.name.clone()).collect();
+                let minted: Vec<String> = (0..n).map(|k| instance_name(base, k)).collect();
+                assert_eq!(names, minted, "for {base} × {n}");
+                assert!(
+                    !names.iter().any(|n| n.ends_with("_0")),
+                    "no copy is ever named `_0`: {names:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn instances_auto_takes_no_count() {
+        // `instances` reads exactly one operand, so a trailing count is a hard fault —
+        // the same `MissingSeparator` any two-operand property would earn. `instances
+        // auto 5` (an authored ceiling) is explicitly not a v1 spelling, and it must not
+        // silently load as plain `auto`.
+        let src = r#"service bosse { instances auto 5
+              trigger interval { every 1h } run { run_cmd "x" } }"#;
+        let err = load(src).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::MissingSeparator { .. }),
+            "a trailing count must fault, not be swallowed: {err:?}"
+        );
+    }
+
+    #[test]
+    fn an_auto_base_reserves_its_pools_names() {
+        // The reservation is inherited unchanged and covers `auto`, because the pool
+        // mints `<base>_<digits>` while the daemon runs. `_0` is reserved too, though
+        // the base is never suffixed.
+        let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
+        let base = format!("service worker {{ instances auto; {quiet} }}");
+        for name in ["worker_0", "worker_1", "worker_42"] {
+            let src = format!(
+                "{base}
+service {name} {{ {quiet} }}
+"
+            );
+            match load(&src).unwrap_err() {
+                ConfigError::ReservedInstanceName {
+                    name: got, base, ..
+                } => {
+                    assert_eq!(got, name, "for {src:?}");
+                    assert_eq!(base, "worker", "for {src:?}");
+                }
+                other => panic!("expected ReservedInstanceName for {src:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_lifecycle_operand_reaches_the_base_but_never_a_copy() {
+        // The one-scheme rule's consequence (documented on `Step::AfkdLifecycle`): copy
+        // 0 keeps the authored name, so `afkd_stop bosse` validates AND names a real
+        // runtime service. The copies above it stay unaddressable from config — operands
+        // resolve against **authored** names, before expansion — so `afkd_stop bosse_1`
+        // is still the `UnknownService` hard fault it was.
+        let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
+        for sizing in ["instances 3", "instances auto"] {
+            let ok = format!(
+                "service bosse {{ {sizing}; {quiet} }}
+                 service ops {{ trigger interval {{ every 1h }} run {{ afkd_stop bosse }} }}
+"
+            );
+            let cfg = load(&ok).unwrap_or_else(|e| panic!("`afkd_stop bosse` should load: {e}"));
+            assert!(
+                cfg.services.iter().any(|s| s.name == "bosse"),
+                "the operand names a service that really runs: {:?}",
+                cfg.services.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+            let bad = format!(
+                "service bosse {{ {sizing}; {quiet} }}
+                 service ops {{ trigger interval {{ every 1h }} run {{ afkd_stop bosse_1 }} }}
+"
+            );
+            match load(&bad).unwrap_err() {
+                ConfigError::UnknownService { name, .. } => assert_eq!(name, "bosse_1"),
+                other => panic!("expected UnknownService for {bad:?}, got {other:?}"),
+            }
         }
     }
 

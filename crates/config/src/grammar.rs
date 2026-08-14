@@ -459,6 +459,23 @@ pub(crate) struct RawForEach {
     pub order: usize,
 }
 
+/// A service's `instances` operand as parsed (ADR-0047): a whole number, or the word
+/// `auto`.
+///
+/// The two spellings share one naming scheme ([`crate::model::instance_name`]) and
+/// differ only in *when* the copies exist: a `Fixed(n)` expands into n whole services at
+/// load, while `Auto` yields the base alone and leaves the growing and retiring to the
+/// app's pool controller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RawInstances {
+    /// `instances N`: exactly N copies, materialized at load. The count is unbounded
+    /// here — the `1..=MAX_INSTANCES` range is a [`crate::validate`] bounds check.
+    Fixed(usize),
+    /// `instances auto`: the elastic pool. Takes no number (`instances auto 5` leaves
+    /// the `5` on the unknown-property path, a hard fault under strict-prop).
+    Auto,
+}
+
 /// A service as parsed, before semantic validation.
 ///
 /// The trigger is optional here: the "a service must have a trigger" rule is a
@@ -502,12 +519,14 @@ pub(crate) struct RawService {
     /// keeps firing regardless). Covers the `run` body only: `init` keeps its
     /// hardwired crash gate and a `cleanup` fault stays best-effort.
     pub stop_on_error: bool,
-    /// How many byte-identical copies this service materializes (`instances N`,
-    /// ADR-0047); defaults to `1` (an absent key ⇒ today's single service, no
-    /// suffix). The parsed count is unbounded here — the `1..=MAX_INSTANCES` range
+    /// How this service's copies are sized (`instances N` or `instances auto`,
+    /// ADR-0047); defaults to `Fixed(1)` (an absent key ⇒ today's single service, no
+    /// suffix). A parsed count is unbounded here — the `1..=MAX_INSTANCES` range
     /// is a `validate` bounds check ([`crate::validate`]) reporting against this one
     /// authored block, and the N-fold textual expansion happens at lower/resolve time.
-    pub instances: usize,
+    /// `Auto` expands to the base alone and stamps [`crate::model::Service::pool`], the
+    /// one thing runtime learns about `instances`.
+    pub instances: RawInstances,
     /// The service-level environment baseline (`env { … }`, ADR-0023); empty by
     /// default.
     pub env: Vec<EnvBinding>,
@@ -1074,8 +1093,8 @@ impl<'t> Productions<'t> {
         // today's service, whose faulted fires are cosmetic and whose next fire comes
         // anyway.
         let mut stop_on_error = false;
-        // ADR-0047: absent ⇒ `1`, a single service with no `_<i>` suffix.
-        let mut instances = 1;
+        // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `_<i>` suffix.
+        let mut instances = RawInstances::Fixed(1);
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
         // second `sandbox` line is an unambiguous duplicate service key, recorded
         // (like a repeated `trigger`) so `validate` rejects it as a `DuplicateBlock`.
@@ -1312,24 +1331,29 @@ impl<'t> Productions<'t> {
                                 .record_duplicate("icon", "service", &name, first_line, tok.line),
                         }
                     }
-                    // ADR-0047: the instance count, a whole number read through
-                    // `read_opt_value` (a bare or quoted value is accepted). A
-                    // truly-absent operand (newline/`;`/`}`/EOF) yields `None`, and a
-                    // non-numeric operand fails the `usize` parse — both are the hard
-                    // `InvalidInstances` fault, mirroring the `autostart` scalar idiom.
-                    // Only the shape (whole number) is enforced here; the `1..=MAX`
-                    // range is `validate`'s job (ADR-0047 decision #6).
+                    // ADR-0047: the instance sizing — the word `auto`, or a whole
+                    // number — read through `read_opt_value` (a bare or quoted value is
+                    // accepted). A truly-absent operand (newline/`;`/`}`/EOF) yields
+                    // `None`, and any other non-numeric operand fails the `usize` parse
+                    // — both are the hard `InvalidInstances` fault, mirroring the
+                    // `autostart` scalar idiom. Only the shape is enforced here; the
+                    // `1..=MAX` range is `validate`'s job (ADR-0047 decision #6).
+                    // `auto` takes no number: a trailing operand (`instances auto 5`)
+                    // is left on the unknown-property path, a fault under strict-prop.
                     "instances" => {
                         self.cur.bump();
                         let raw = read_opt_value(&mut self.cur);
-                        match raw.as_deref().and_then(|v| v.parse::<usize>().ok()) {
-                            Some(n) => instances = n,
-                            None => {
-                                return Err(ConfigError::InvalidInstances {
-                                    value: raw.unwrap_or_default(),
-                                    line: tok.line,
-                                })
-                            }
+                        match raw.as_deref() {
+                            Some("auto") => instances = RawInstances::Auto,
+                            other => match other.and_then(|v| v.parse::<usize>().ok()) {
+                                Some(n) => instances = RawInstances::Fixed(n),
+                                None => {
+                                    return Err(ConfigError::InvalidInstances {
+                                        value: raw.unwrap_or_default(),
+                                        line: tok.line,
+                                    })
+                                }
+                            },
                         }
                     }
                     other => {

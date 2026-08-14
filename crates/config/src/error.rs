@@ -460,15 +460,16 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A service's `instances N` property named a count outside the accepted range
-    /// (`1..=MAX_INSTANCES`), or a non-numeric / absent operand (ADR-0047). A
-    /// load-time error in the same shape as the `autostart` prop fault above — a
-    /// hard fault, not a warning, carrying the offending value and the authored
-    /// line. It is a sibling of [`ConfigError::InvalidServiceProp`] rather than a
-    /// reuse of it because that variant's message is hardcoded to "is not a
-    /// boolean"; a numeric prop needs a numeric message.
+    /// A service's `instances` property named a count outside the accepted range
+    /// (`1..=MAX_INSTANCES`), or an operand that is neither a whole number nor the
+    /// word `auto` — including an absent one (ADR-0047). A load-time error in the same
+    /// shape as the `autostart` prop fault above — a hard fault, not a warning,
+    /// carrying the offending value and the authored line. It is a sibling of
+    /// [`ConfigError::InvalidServiceProp`] rather than a reuse of it because that
+    /// variant's message is hardcoded to "is not a boolean"; a numeric prop needs a
+    /// numeric message.
     #[error(
-        "invalid instances value on service: `{value}` must be a whole number from 1 to {} (line {line})",
+        "invalid instances value on service: `{value}` must be `auto` or a whole number from 1 to {} (line {line})",
         crate::validate::MAX_INSTANCES
     )]
     InvalidInstances {
@@ -478,14 +479,16 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A definition took a name that a service's `instances N >= 2` reserves for its
-    /// copies (ADR-0047). Expansion mints `<base>_0 … <base>_(N-1)`, so a hand-written
-    /// `worker_0` beside `service worker { instances 2 }` would silently become a
-    /// duplicate after the check for those has already run. **Any** digit suffix is
-    /// reserved, not only an in-range one, so raising a count later can never collide
-    /// silently; the reservation spans the one definition namespace, so a
-    /// `workflow worker_1` is the same fault. Located at the offending definition —
-    /// the one the operator renames — and naming the base's line.
+    /// A definition took a name that a service's `instances N >= 2` — or its
+    /// `instances auto` pool — reserves for its copies (ADR-0047). Expansion mints
+    /// `<base>_1 … <base>_(N-1)` and an `auto` pool mints the same names at run time, so
+    /// a hand-written `worker_1` beside `service worker { instances 2 }` would silently
+    /// become a duplicate after the check for those has already run. **Any** digit
+    /// suffix is reserved — `_0` included, though the base is never suffixed — not only
+    /// an in-range one, so raising a count later can never collide silently; the
+    /// reservation spans the one definition namespace, so a `workflow worker_1` is the
+    /// same fault. Located at the offending definition — the one the operator renames —
+    /// and naming the base's line.
     #[error(
         "reserved instance name: {name} at line {line} is minted by the copies of \
          {base}, declared at line {base_line}"
@@ -1391,7 +1394,7 @@ impl ConfigError {
             }
             ConfigError::InvalidInstances { value, .. } => {
                 format!(
-                    "Instances `{value}` must be a whole number from 1 to {}",
+                    "Instances `{value}` must be `auto` or a whole number from 1 to {}",
                     crate::validate::MAX_INSTANCES
                 )
             }
@@ -1628,7 +1631,10 @@ impl ConfigError {
             },
             ConfigError::InvalidServiceProp { .. } => "Use yes/no/true/false".to_string(),
             ConfigError::InvalidInstances { .. } => {
-                format!("Set instances to 1–{}", crate::validate::MAX_INSTANCES)
+                format!(
+                    "Set instances to `auto`, or to 1–{}",
+                    crate::validate::MAX_INSTANCES
+                )
             }
             ConfigError::ReservedInstanceName { base, .. } => {
                 format!("Rename it, or drop `instances` from `{base}`")

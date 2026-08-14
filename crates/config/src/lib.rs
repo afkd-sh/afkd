@@ -74,8 +74,9 @@ pub use error::{ConfigError, GuardLead};
 pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 pub use loader::{normalize, resolve_include, FsLoader, MemoryLoader, SourceLoader};
 pub use model::{
-    variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction,
-    LifecycleTarget, Prompt, Queue, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
+    instance_name, variant_name, Agent, AgentOverride, BindSetting, Config, EnvBinding, Guard,
+    LifecycleAction, LifecycleTarget, PoolSpec, Prompt, Queue, Sandbox, Service, Step, TopSetting,
+    Trigger, Workflow, ENV_INSTANCE,
 };
 pub use namespace::name_segment;
 pub use report::{Finding, LoadOutcome};
@@ -88,6 +89,7 @@ pub use triggers::{
     DailyConfig, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
     WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
 };
+pub use validate::MAX_INSTANCES;
 pub use vocab::dsl_keywords;
 pub use warning::{
     ConfigWarning, ReservedNamespace, SkillOrigin, WideningAxis, WideningFs, WideningNetwork,

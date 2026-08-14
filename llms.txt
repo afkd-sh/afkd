@@ -276,8 +276,8 @@ is a **load-time error** naming the keys that are; at run time, a reference that
 nowhere **fails the step**, naming the key — never read as its own literal text.
 
 The scratch dir is *also* injected into every child's **environment** as
-`$AFKD_SCRATCH_DIR` (with `$AFKD_INSTANCE` / `$AFKD_INSTANCE_COUNT` for an `instances`
-service). That `$`-form is the **shell's**, not afkd's: `run_cmd "cat $AFKD_SCRATCH_DIR/x"`
+`$AFKD_SCRATCH_DIR` (with `$AFKD_INSTANCE` / `$AFKD_INSTANCE_COUNT` for an `instances N`
+service, and `$AFKD_INSTANCE` alone under `instances auto`). That `$`-form is the **shell's**, not afkd's: `run_cmd "cat $AFKD_SCRATCH_DIR/x"`
 works because `/bin/sh` expands it. So — **in a config value** write `@{run:scratch_dir}`
 (afkd resolves it; `@{env:AFKD_SCRATCH_DIR}` there is an unset-variable error); **inside a
 `run_cmd` body or a prompt** write `$AFKD_SCRATCH_DIR` (the shell/agent expands it). Every
@@ -490,7 +490,7 @@ service noop {
 | `stop_on_error`| boolean           | no       | `false`                       |
 | `sandbox`    | a `sandbox` name    | no       | unconfined                    |
 | `queue`      | a `queue` name      | no       | no lane (runs whenever)       |
-| `instances`  | integer `1`–`10`    | no       | `1`                           |
+| `instances`  | integer `1`–`10`, or `auto` | no | `1`                       |
 | `icon`       | string (interpolable) | no     | 🔹                            |
 
 A service with no `trigger`, or with no `run`, is rejected. A second `trigger` in
@@ -528,10 +528,25 @@ runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so 
 bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
 gone that root is removed too. Default `true` keeps every run on the runs tree.
 
-`instances N` materializes N independent copies named `name_0 … name_(N-1)`, each
-with `AFKD_INSTANCE` (0-based, matching its own suffix) and `AFKD_INSTANCE_COUNT`
-added to its `env`. A service with `N >= 2` reserves every `name_<digits>` name in
-its namespace: another definition with such a name is a hard config error.
+`instances N` materializes N independent copies. The first keeps the authored name
+and the rest take an underscore suffix (`name, name_1 … name_(N-1)`), and each copy
+gets `AFKD_INSTANCE` (matching its own suffix,
+`0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT` added to its `env`.
+
+`instances auto` grows an **elastic pool** instead of a fixed count: the authored
+service is the base and is never renamed, retired or dropped; afkd mints the next
+suffixed copy the moment no copy is idle, and stops-then-drops a copy that has been
+idle for **10 minutes** while another copy is idle. The ceiling is the same 10,
+base included; `auto` takes no number. It injects `AFKD_INSTANCE` only — with no
+fixed count, `hash % AFKD_INSTANCE_COUNT` sharding cannot be sound. A pool only adds
+**capacity** behind a claim-bearing trigger (trello/gitea/gitlab/github), where an
+extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hourly`/
+`monthly`/`fswatch`/`webhook`/`none` a copy runs its own schedule, so it adds firing
+rather than capacity — a non-fatal load warning, as is `instances auto` beside a
+`queue` (the lane serializes the copies, so they claim work and then wait).
+
+A service with `N >= 2`, or with `auto`, reserves every `name_<digits>` name in its
+namespace: another definition with such a name is a hard config error.
 
 `sandbox NAME` on a service is sugar: each of `init`, `run`, and `cleanup` is
 wrapped in an outermost `in_sandbox NAME`. It introduces no new confinement

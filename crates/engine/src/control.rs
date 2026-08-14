@@ -94,6 +94,10 @@ use crate::sync::StopToken;
 /// - [`Insert`](ServiceControl::Insert) — park a brand-new service as **Stopped**
 ///   carrying its arm-recipe (ADR-0028 reload "added" case); a later `Start` arms it.
 ///   A no-op if a service of that name already exists.
+/// - [`Remove`](ServiceControl::Remove) — drop a **stopped** service's entry entirely,
+///   the inverse of `Insert` and the second half of an `instances auto` retire
+///   (ADR-0047). A no-op unless the entry is `Stopped` — its thread joined, its retained
+///   spec inert — so it can never race a live thread; a no-op on an unknown name too.
 /// - [`Restage`](ServiceControl::Restage) — stage a supplied recipe **beside** a service's
 ///   retained spec, leaving both the live spec and the run state untouched (no stop, no
 ///   re-arm). A **running** instance keeps driving its old recipe — and the fire gate that
@@ -151,6 +155,17 @@ pub enum ServiceControl {
     /// Park a brand-new service as Stopped carrying its arm-recipe (ADR-0028); a
     /// later `Start` arms it. A no-op if the name already exists.
     Insert(Box<SupervisedService>),
+    /// Drop a **stopped** service's entry from the supervisor's table, so nothing
+    /// remains of it — the inverse of [`Insert`](Self::Insert). The retired half of an
+    /// `instances auto` pool (ADR-0047): the controller stops the copy, and drops it on
+    /// the `Stopped` edge.
+    ///
+    /// A **documented no-op unless the entry's state is `Stopped`** (its thread joined,
+    /// its retained spec inert) and on an unknown name. That guard is what makes the verb
+    /// safe: it can never race a live thread, drop a service mid-`cleanup`, or strand a
+    /// force-abandoned entry whose leaked thread still holds a board claim. An operator
+    /// who re-arms a retiring copy before the remove lands therefore keeps it.
+    Remove(String),
     /// Stage `recipe` beside a service's retained spec, leaving the live spec and the run
     /// state untouched — the next re-arm adopts the staged spec (ADR-0028). A running
     /// instance therefore keeps its old recipe *and* its live fire gate. A no-op on an
@@ -190,6 +205,7 @@ impl std::fmt::Debug for ServiceControl {
                 .field("thread", thread)
                 .finish(),
             ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
+            ServiceControl::Remove(name) => f.debug_tuple("Remove").field(name).finish(),
             ServiceControl::Restage { name, .. } => f
                 .debug_struct("Restage")
                 .field("name", name)
@@ -551,6 +567,9 @@ mod tests {
 
         let insert = format!("{:?}", ServiceControl::Insert(svc("db")));
         assert_eq!(insert, r#"Insert("db")"#);
+
+        let remove = format!("{:?}", ServiceControl::Remove("db".into()));
+        assert_eq!(remove, r#"Remove("db")"#);
 
         // `Restage` names the service and collapses the opaque staged recipe to a marker.
         let restage = format!(

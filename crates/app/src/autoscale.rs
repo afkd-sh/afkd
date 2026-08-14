@@ -1,0 +1,2083 @@
+//! The `instances auto` pool controller (ADR-0047's `auto` amendment): keep one copy
+//! idle and warm, grow while every copy is busy, retire a spare that has cooled.
+//!
+//! One invariant drives everything here:
+//!
+//! > **one copy is always idle and ready.** The moment none is, afkd mints another; a
+//! > copy that has been idle for [`IDLE_COOL_DOWN`] while another idle copy exists is
+//! > stopped, and dropped once it is stopped.
+//!
+//! The authored service is the **base** — index 0, unsuffixed, never minted and never
+//! retired. Everything above it is ephemeral: `<base>_1 … <base>_9`, named through the
+//! one [`instance_name`] rule a fixed `instances N` expands with, so a grown pool and a
+//! declared one agree name for name.
+//!
+//! [`Autoscale`] is a [`Reporter`] **decorator**: it wraps the broadcasting observer, so
+//! it sees every engine event, forwards each untouched, and folds the ones it cares about
+//! into a per-pool table. Growing and retiring then ride the seams that already exist —
+//! [`ServiceControl`] into the supervisor, `seed_status`/`drop_status` into the status
+//! snapshot, a card frame onto the wire — so a minted copy is indistinguishable
+//! downstream from a configured one. The recipe itself comes out of
+//! [`crate::build_services`], the very function boot and reload use, so it cannot drift
+//! from a configured service either.
+//!
+//! **Where the policy lives**: one pure function, [`decide`], over a snapshot of one
+//! pool. Everything above it is plumbing (fold, mint, retire, narrate); everything the
+//! card argues about is in there, and that is where the tests point.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use afkd_config::{instance_name, Config, PoolSpec, Service, ENV_INSTANCE, MAX_INSTANCES};
+use afkd_engine::active_runs::ActiveRuns;
+use afkd_engine::clock::{Clock, WaitOutcome};
+use afkd_engine::control::{ControlSender, ServiceControl};
+use afkd_engine::queue::QueueRegistry;
+use afkd_engine::report::Reporter;
+use afkd_engine::sync::StopToken;
+use afkd_system::ChildProcessGroups;
+
+use crate::headless::{service_state, HeadlessReporter};
+use crate::host::SocketHost;
+use crate::reconcile::Reconcile;
+use crate::{sandbox_registry, DaemonLog, LogFormat};
+
+/// How long a **spare** copy must sit idle before it is retired. Not authorable in v1
+/// (`instances auto 10m` is not a spelling): the controller takes its cool-down as a
+/// constructor argument so tests drive a short one, and the daemon always passes this.
+pub(crate) const IDLE_COOL_DOWN: Duration = Duration::from_secs(600);
+
+/// How often the controller re-decides. Only the cool-down needs a clock at all, so the
+/// tick is coarse: a second's latency on a mint is invisible beside a fire.
+const TICK: Duration = Duration::from_secs(1);
+
+/// How many consecutive mints may crash on `init` before the pool stops minting. The
+/// card's edge — "if mints keep crashing, the pool stops trying, loudly" — needs a
+/// number; three is enough to ride out a transient and few enough to stop fast. Any mint
+/// that reaches `armed` clears the count.
+const MINT_CRASH_LIMIT: u32 = 3;
+
+/// One pool member's live state, folded from the engine events.
+///
+/// `Idle` is the only state that counts as **capacity**, and the only one that carries a
+/// clock. A poll is deliberately *not* occupation: a claim-bearing poller oscillates
+/// idle → checking → idle on every beat, and reading a check as busy would mint a copy
+/// on every beat of an idle pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Member {
+    /// Armed and unoccupied since this instant — the pool's spare capacity.
+    Idle {
+        /// When this idle spell began. Refreshed by a real state change (an arm, a
+        /// finished fire), **never** by a poll: a beat that restarted the clock would
+        /// keep a spare poller from ever cooling down.
+        since: Instant,
+    },
+    /// Occupied: a fire is running, or the beat is waiting at a queue's door.
+    Busy,
+    /// A `Stop` is in flight — the retire's first half. Not capacity, not retirable
+    /// again.
+    Retiring,
+    /// Its `init` faulted. Never capacity; dropped like a retired copy.
+    Crashed,
+}
+
+/// The one action a tick may take on one pool. Both are **indices**, resolved to names
+/// through [`instance_name`] at the seam, so no name is ever spelled twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    /// Mint the copy at this index (always `>= 1`: the base is never minted).
+    Spawn(usize),
+    /// Stop the copy at this index, to be dropped on its `Stopped` edge (always `>= 1`:
+    /// the base is never retired).
+    Retire(usize),
+}
+
+/// The single action a pool has outstanding. One at a time, always: a pool that is
+/// already growing or shrinking decides nothing until that lands, so a slow `init` or a
+/// long-draining fire can never stack a second mint or a second stop on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InFlight {
+    /// A copy is being minted at this index; cleared on its `armed` edge.
+    Mint(usize),
+    /// A copy is being stopped at this index; cleared when it drops.
+    Retire(usize),
+}
+
+/// One elastic pool: a base service and the copies grown above it.
+#[derive(Debug, Clone)]
+struct Pool {
+    /// The authored service's name — copy 0, and the pool's identity.
+    base: String,
+    /// The live members by index (`0` is the base). A member appears when it **arms**,
+    /// so an `autostart false` or operator-parked base leaves the pool inert with no
+    /// special case, and disappears when it drops.
+    members: BTreeMap<usize, Member>,
+    /// Every index the pool must not mint onto: its members', plus any index whose name
+    /// is live but **unowned** — a force-abandoned ex-member whose thread is leaked, or a
+    /// copy left running by an `instances N → auto` reload. `Insert` is a documented
+    /// no-op on an existing name, so minting onto one of those would silently wedge the
+    /// pool.
+    taken: BTreeSet<usize>,
+    /// The pool's outstanding action, if any.
+    in_flight: Option<InFlight>,
+    /// Set by a reload whose base changed or left the config: retire every ephemeral,
+    /// one at a time, regardless of idleness and cool-down. New mints (once the flag
+    /// clears with the last ephemeral) use the new recipe.
+    retire_all: bool,
+    /// Consecutive mints that crashed on `init`. At [`MINT_CRASH_LIMIT`] the pool stops
+    /// minting; any mint that arms clears it.
+    mint_crashes: u32,
+}
+
+impl Pool {
+    /// A fresh pool for `base`, with no members (they appear as they arm).
+    fn new(base: String) -> Self {
+        Self {
+            base,
+            members: BTreeMap::new(),
+            taken: BTreeSet::new(),
+            in_flight: None,
+            retire_all: false,
+            mint_crashes: 0,
+        }
+    }
+
+    /// The service name of this pool's copy `index` — the shared naming rule, never a
+    /// second `format!`.
+    fn name(&self, index: usize) -> String {
+        instance_name(&self.base, index)
+    }
+
+    /// This pool's **ephemerals** (every member above the base), ascending by index.
+    fn ephemerals(&self) -> impl Iterator<Item = (usize, &Member)> {
+        self.members
+            .iter()
+            .filter(|(k, _)| **k > 0)
+            .map(|(k, m)| (*k, m))
+    }
+}
+
+/// The index of `name` within the pool based at `base` — `Some(0)` for the base itself,
+/// `Some(k)` for `<base>_<k>`, `None` when the name belongs to another service entirely.
+///
+/// The exact inverse of [`instance_name`], and the reason a pool never has to be told its
+/// members' names: the reservation check (`validate`) guarantees no *other* definition can
+/// take a `<base>_<digits>` name, so this mapping is unambiguous.
+fn instance_index(base: &str, name: &str) -> Option<usize> {
+    if name == base {
+        return Some(0);
+    }
+    let digits = name.strip_prefix(base)?.strip_prefix('_')?;
+    // Reject an empty tail and a non-digit one; `_01` would not round-trip through
+    // `instance_name`, so it is not this pool's copy either.
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let index: usize = digits.parse().ok()?;
+    (instance_name(base, index) == name).then_some(index)
+}
+
+/// **The policy**, whole and pure: what one pool should do this tick, given the moment
+/// and the cool-down. Every rule the card argues about is a numbered arm here, in order.
+///
+/// 1. An action already in flight ⇒ nothing. One mint or one retire at a time, always.
+/// 2. A reload-forced drain (`retire_all`) ⇒ retire the next ephemeral, idleness and
+///    cool-down ignored — the recipe those copies run no longer exists.
+/// 3. A base that is absent (never armed, or parked/stopped by the operator) ⇒ nothing.
+///    The controller never arms, stops or retires the base: an `autostart false` pool
+///    stays parked, and stopping the base parks the pool.
+/// 4. Too many mints have crashed ⇒ nothing, and terminally so for this pool: at the
+///    limit no further mint is issued, so no mint can arm to clear the run. Only a reload
+///    that drops and re-creates the pool starts it over. The base keeps running.
+/// 5. **No member idle** and room under the ceiling ⇒ mint at the lowest free index.
+///    This is the invariant: the pool grows the instant its last spare is taken.
+/// 6. **More than one member idle** and the longest-idle *ephemeral* has cooled past
+///    `cool_down` ⇒ retire it. "More than one" is what keeps the last spare warm
+///    forever, and "ephemeral" is what keeps the base out of it.
+/// 7. Otherwise nothing.
+fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
+    if pool.in_flight.is_some() {
+        return None;
+    }
+    if pool.retire_all {
+        // The lowest ephemeral that is still stoppable; a `Retiring` one is already going
+        // and a `Crashed` one drops on its own edge.
+        return pool
+            .ephemerals()
+            .find(|(_, m)| matches!(m, Member::Idle { .. } | Member::Busy))
+            .map(|(k, _)| Action::Retire(k));
+    }
+    match pool.members.get(&0) {
+        Some(Member::Idle { .. } | Member::Busy) => {}
+        _ => return None,
+    }
+    if pool.mint_crashes >= MINT_CRASH_LIMIT {
+        return None;
+    }
+    let idle: Vec<(usize, Instant)> = pool
+        .members
+        .iter()
+        .filter_map(|(k, m)| match m {
+            Member::Idle { since } => Some((*k, *since)),
+            _ => None,
+        })
+        .collect();
+    if idle.is_empty() {
+        if pool.members.len() >= MAX_INSTANCES {
+            return None;
+        }
+        // The lowest index not already spoken for — which is not simply
+        // `members.len()`: a retired copy frees its index, and an abandoned one does not.
+        return (1..MAX_INSTANCES)
+            .find(|k| !pool.taken.contains(k))
+            .map(Action::Spawn);
+    }
+    if idle.len() > 1 {
+        return idle
+            .into_iter()
+            .filter(|(k, _)| *k > 0)
+            .min_by_key(|(_, since)| *since)
+            .filter(|(_, since)| now.duration_since(*since) >= cool_down)
+            .map(|(k, _)| Action::Retire(k));
+    }
+    None
+}
+
+/// Every service name in dashboard order: config order, with each live ephemeral spliced
+/// in directly after its base, ascending by index.
+///
+/// One helper, three callers — the mint's card frame, the retire's, and the reload
+/// broadcast — because an ephemeral appears in no config, so any order built from
+/// `config.services` alone ranks it last and sweeps the whole pool to the bottom of the
+/// dashboard.
+fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -> Vec<String> {
+    let mut order = Vec::with_capacity(config.services.len());
+    for svc in &config.services {
+        order.push(svc.name.clone());
+        if let Some(indices) = ephemerals.get(&svc.name) {
+            order.extend(indices.iter().map(|k| instance_name(&svc.name, *k)));
+        }
+    }
+    order
+}
+
+/// The build handles retained for the whole run, which a mint builds its copy against:
+/// the same chokepoint, active-run registry and queue lanes every configured service
+/// holds, so a minted copy shares the daemon's one process group table and its lanes.
+struct Retained {
+    process_groups: Arc<ChildProcessGroups>,
+    active_runs: Arc<ActiveRuns>,
+    queues: Arc<QueueRegistry>,
+    format: LogFormat,
+}
+
+/// The pool controller: a [`Reporter`] decorator that folds the events it sees into a
+/// per-pool table and drives that table on a tick.
+pub(crate) struct Autoscale {
+    /// A handle to itself, so a minted copy's recipe reports **through the fold** rather
+    /// than straight to the broadcast reporter. Built with [`Arc::new_cyclic`]; the
+    /// upgrade can fail only during teardown, where abandoning the mint is correct.
+    me: Weak<Autoscale>,
+    /// The wrapped observer. Every [`Reporter`] method forwards here first, untouched.
+    inner: Arc<dyn Reporter>,
+    /// The status snapshot half (`afkd status`): a mint seeds an entry, a retire removes
+    /// one.
+    status: Arc<HeadlessReporter>,
+    /// The write side of the supervisor seam.
+    control: ControlSender,
+    /// The daemon transcript: every spawn, retire and drop is narrated with its reason.
+    daemon: Arc<DaemonLog>,
+    /// The client host, when a control socket bound: a mint pushes a full card, a retire
+    /// pulls it.
+    host: Option<Arc<SocketHost>>,
+    /// The clock the cool-down is measured on and the tick waits on.
+    clock: Arc<dyn Clock + Send + Sync>,
+    /// How long a spare idles before it is retired ([`IDLE_COOL_DOWN`] in the daemon).
+    cool_down: Duration,
+    /// The retained build handles, attached once `build_first` has run.
+    build: OnceLock<Retained>,
+    /// The config-of-record a mint copies its base out of; swapped on each applied reload.
+    config: Mutex<Arc<Config>>,
+    /// Every pool, keyed by base name.
+    pools: Mutex<BTreeMap<String, Pool>>,
+    /// Whether the daemon is draining. Suppresses **both** halves: no decision is taken,
+    /// and the drop fold returns early — so `q`/SIGTERM leaves every ephemeral's card in
+    /// place and sends no `Remove` into a supervisor that is already joining threads.
+    draining: AtomicBool,
+}
+
+impl Autoscale {
+    /// Wrap `inner` in a controller seeded from `config`'s `instances auto` services.
+    ///
+    /// Installed unconditionally, pools or not: a reload may *add* an `auto` service, and
+    /// a controller that only exists when boot saw one could never grow it. With no pool
+    /// the fold is one forwarding call and the tick is one map read.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn install(
+        inner: Arc<dyn Reporter>,
+        status: Arc<HeadlessReporter>,
+        control: ControlSender,
+        daemon: Arc<DaemonLog>,
+        host: Option<Arc<SocketHost>>,
+        clock: Arc<dyn Clock + Send + Sync>,
+        cool_down: Duration,
+        config: Arc<Config>,
+    ) -> Arc<Self> {
+        let pools = pools_of(&config, &BTreeMap::new());
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            inner,
+            status,
+            control,
+            daemon,
+            host,
+            clock,
+            cool_down,
+            build: OnceLock::new(),
+            config: Mutex::new(config),
+            pools: Mutex::new(pools),
+            draining: AtomicBool::new(false),
+        })
+    }
+
+    /// Hand the controller the run's retained build handles, once `build_first` has minted
+    /// them. Idempotent; a mint before this lands is refused (there is nothing to build
+    /// against), which cannot happen — the tick thread starts after it.
+    pub(crate) fn attach_build(
+        &self,
+        process_groups: Arc<ChildProcessGroups>,
+        active_runs: Arc<ActiveRuns>,
+        queues: Arc<QueueRegistry>,
+        format: LogFormat,
+    ) {
+        let _ = self.build.set(Retained {
+            process_groups,
+            active_runs,
+            queues,
+            format,
+        });
+    }
+
+    /// Run the decision loop until `stop` is flipped: one [`decide`] per pool per
+    /// [`TICK`], each acted on outside the pool lock.
+    pub(crate) fn run_ticks(&self, stop: &StopToken) {
+        while self.clock.wait(TICK, stop) == WaitOutcome::Elapsed {
+            self.tick();
+        }
+    }
+
+    /// One pass: decide for each pool and act. The lock is taken only to snapshot a pool
+    /// and to record the action — never across a build, a control send, a card frame or a
+    /// daemon-log write.
+    fn tick(&self) {
+        if self.draining.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = self.clock.now();
+        let config = self.config();
+        let bases: Vec<String> = self.pools().keys().cloned().collect();
+        for base in bases {
+            let Some(pool) = self.snapshot(&base, &config) else {
+                continue;
+            };
+            match decide(&pool, now, self.cool_down) {
+                Some(Action::Spawn(index)) => {
+                    {
+                        let mut pools = self.pools();
+                        let Some(pool) = pools.get_mut(&base) else {
+                            continue;
+                        };
+                        pool.in_flight = Some(InFlight::Mint(index));
+                        pool.taken.insert(index);
+                    }
+                    self.mint(&base, index);
+                }
+                Some(Action::Retire(index)) => {
+                    let name = {
+                        let mut pools = self.pools();
+                        let Some(pool) = pools.get_mut(&base) else {
+                            continue;
+                        };
+                        pool.in_flight = Some(InFlight::Retire(index));
+                        pool.members.insert(index, Member::Retiring);
+                        pool.name(index)
+                    };
+                    let reason = if pool.retire_all {
+                        "pool base changed"
+                    } else {
+                        "idle past the cool-down"
+                    };
+                    self.daemon.service(&name, "retiring", Some(reason));
+                    self.control.send(ServiceControl::Stop(name));
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Snapshot `base`'s pool for this tick's decision, settling the one piece of
+    /// bookkeeping a tick owns: a reload-forced drain is **over** once the last ephemeral
+    /// is gone, so the flag clears and the pool grows again — this time on the reloaded
+    /// recipe. Only while the base is still an `auto` service, though: a pool whose base
+    /// left the config has nothing to mint from, so it keeps the flag and stays inert
+    /// (`retire_all` with no ephemeral left ⇒ [`decide`] answers `None` forever) rather
+    /// than minting against a recipe that no longer exists.
+    fn snapshot(&self, base: &str, config: &Config) -> Option<Pool> {
+        let survives = config
+            .services
+            .iter()
+            .any(|s| s.name == base && s.pool == Some(PoolSpec::Auto));
+        let mut pools = self.pools();
+        let pool = pools.get_mut(base)?;
+        if pool.retire_all && survives && pool.ephemerals().next().is_none() {
+            pool.retire_all = false;
+        }
+        Some(pool.clone())
+    }
+
+    /// Mint copy `index` of `base`: build it through the **one** build path, park it, arm
+    /// it, and give it a status entry and a card.
+    ///
+    /// The recipe is built from a **single-service** clone of the config-of-record rather
+    /// than the whole config with one service appended: the same function over a narrower
+    /// input, which avoids re-running every *other* service's trigger factory on every
+    /// mint (a `webhook` re-registers its id against the shared bind registry, an
+    /// `fswatch` re-opens its watches). Nothing about the copy's own build differs —
+    /// agents, sandboxes, constants and the retained queue lanes all come from the same
+    /// cloned config.
+    fn mint(&self, base: &str, index: usize) {
+        let config = self.config();
+        let Some(source) = config.services.iter().find(|s| s.name == base) else {
+            return self.mint_failed(base, index, "the base left the config");
+        };
+        let copy = instance_copy(source, index);
+        let mut single = (*config).clone();
+        single.services = vec![copy.clone()];
+        let Some(build) = self.build.get() else {
+            return self.mint_failed(base, index, "the build handles are not attached");
+        };
+        // The controller hands **itself** as the reporter, so the copy's own events reach
+        // the fold — without it a minted copy would never be seen to arm, fire or park.
+        let Some(me) = self.me.upgrade() else {
+            return; // Teardown: abandoning the mint is correct.
+        };
+        let built = crate::build_services(
+            &single,
+            &build.process_groups,
+            &build.active_runs,
+            &build.queues,
+            None,
+            Some(me as Arc<dyn Reporter>),
+            build.format,
+        );
+        let recipe = match built.map(|mut v| v.pop()) {
+            Ok(Some(recipe)) => recipe,
+            Ok(None) => return self.mint_failed(base, index, "the build yielded no service"),
+            Err(err) => return self.mint_failed(base, index, &err.to_string()),
+        };
+        let name = copy.name.clone();
+        self.daemon
+            .service(&name, "spawned", Some("no idle copy left in the pool"));
+        // Exactly what a reload-added service takes: parked with its recipe, then armed —
+        // which is what runs its `init`.
+        self.control.send(ServiceControl::Insert(Box::new(recipe)));
+        self.control.send(ServiceControl::Start {
+            name: name.clone(),
+            recipe: None,
+        });
+        self.status.seed_status(&name);
+        if let Some(host) = &self.host {
+            let registry = sandbox_registry(&single.sandboxes);
+            host.broadcast_spawned(
+                service_state(&single, &copy, &registry),
+                self.minting_order(&config, base, index),
+            );
+        }
+    }
+
+    /// A mint that never reached a recipe: narrate it, count it, and free the index. The
+    /// same accounting a crashed mint takes, so a build fault and an `init` fault both
+    /// stop a hopeless pool after [`MINT_CRASH_LIMIT`] tries.
+    fn mint_failed(&self, base: &str, index: usize, why: &str) {
+        self.daemon
+            .service(&instance_name(base, index), "spawn failed", Some(why));
+        let gave_up = {
+            let mut pools = self.pools();
+            match pools.get_mut(base) {
+                Some(pool) => {
+                    pool.in_flight = None;
+                    pool.taken.remove(&index);
+                    count_mint_crash(pool)
+                }
+                None => false,
+            }
+        };
+        self.narrate_give_up(base, gave_up);
+    }
+
+    /// Narrate the moment a pool gives up on minting — once, on the edge, so a wedged pool
+    /// says so and then goes quiet. Split from [`count_mint_crash`] because the counting
+    /// happens under the pool lock and no daemon-log write may.
+    fn narrate_give_up(&self, base: &str, gave_up: bool) {
+        if gave_up {
+            self.daemon
+                .service(base, "pool stopped growing", Some("too many mints crashed"));
+        }
+    }
+
+    /// Drop a retired (or crashed) ephemeral: remove its entry from the supervisor's
+    /// table, its row from `afkd status`, and its card from the dashboard. Called on the
+    /// `Stopped` edge — the one state `Remove` acts from — with the pool lock **released**.
+    fn drop_member(&self, name: &str, reason: &str) {
+        self.control.send(ServiceControl::Remove(name.to_string()));
+        self.status.drop_status(name);
+        match &self.host {
+            Some(host) => host.drop_service(name, reason),
+            // Without a socket there is no card to pull, but the transcript still records
+            // the drop — `drop_card` is what narrates it on the other branch.
+            None => self.daemon.service(name, "dropped", Some(reason)),
+        }
+    }
+
+    /// Apply an **applied** reload's verdict (ADR-0028): swap the config-of-record, then
+    /// per pool —
+    ///
+    /// - the base is no longer an `auto` service (it left the config, or its `instances`
+    ///   changed) ⇒ **forget the pool** and send nothing. Whatever is running is now
+    ///   ordinary reconcile's business, and the operator's.
+    /// - the base survived but its definition **changed** ⇒ `retire_all`: an ephemeral
+    ///   copies a recipe that no longer exists, and a fresh mint beats staging one. The
+    ///   base itself stays stale until the operator restarts it (ADR-0028), so the pool
+    ///   briefly runs a mixed generation exactly as a manual `instances N` pool does.
+    /// - otherwise ⇒ leave it alone. An unrelated reload must not touch a live pool.
+    ///
+    /// A newly-`auto` service gets a fresh pool whose `taken` is pre-loaded with any
+    /// live `<base>_<k>` the previous config declared, so the first mint cannot collide
+    /// with a service the reload left running.
+    pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
+        *self.config.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(new.clone());
+        let mut pools = self.pools();
+        pools.retain(
+            |base, pool| match new.services.iter().find(|s| s.name == *base) {
+                // Still a pool: retire everything only if the recipe the copies clone drifted.
+                Some(svc) if svc.pool == Some(PoolSpec::Auto) => {
+                    pool.retire_all |= result.changed.contains(base);
+                    true
+                }
+                // The service stopped being `auto`: forget the pool and touch nothing. Its
+                // copies become ordinary services — reconcile's business, and the operator's.
+                Some(_) => false,
+                // The base left the config entirely: the copies clone a recipe that is gone,
+                // so drain them. The base itself is reconcile's orphan, not the pool's.
+                None => {
+                    pool.retire_all = true;
+                    true
+                }
+            },
+        );
+        // A newly-`auto` service gets a pool whose `taken` is pre-loaded with the copy
+        // indices something already answers to — the `instances N → auto` case, where the
+        // previous config's copies are still running under the names this pool would mint.
+        for (base, seeded) in pools_of(new, &live_by_base(new, running)) {
+            pools.entry(base).or_insert(seeded);
+        }
+    }
+
+    /// The dashboard order this daemon's cards belong in: `config` order with every live
+    /// ephemeral spliced in after its base. Read by the reload broadcast.
+    pub(crate) fn live_order(&self, config: &Config) -> Vec<String> {
+        pool_order(config, &self.live_indices())
+    }
+
+    /// [`Self::live_order`] with `base`'s copy `index` counted as live — the order a
+    /// **mint** ships, since the minted member does not join the table until it arms and
+    /// an order that omitted it would rank the brand-new card last, which is the very
+    /// sweep the splice exists to prevent.
+    fn minting_order(&self, config: &Config, base: &str, index: usize) -> Vec<String> {
+        let mut live = self.live_indices();
+        live.entry(base.to_string()).or_default().insert(index);
+        pool_order(config, &live)
+    }
+
+    /// The live ephemeral **indices** by base, ascending. Indices rather than names so a
+    /// caller can add one (the mint's own) without spelling a name a second time.
+    fn live_indices(&self) -> BTreeMap<String, BTreeSet<usize>> {
+        self.pools()
+            .values()
+            .map(|pool| {
+                (
+                    pool.base.clone(),
+                    pool.ephemerals().map(|(k, _)| k).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The pool table, with a poisoned lock recovered rather than propagated (a fold must
+    /// never panic on the engine's hot path).
+    fn pools(&self) -> MutexGuard<'_, BTreeMap<String, Pool>> {
+        self.pools.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The current config-of-record.
+    fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Locate `service` in the pool table: its base and its index.
+    fn locate(&self, service: &str) -> Option<(String, usize)> {
+        self.pools()
+            .values()
+            .find_map(|pool| instance_index(&pool.base, service).map(|k| (pool.base.clone(), k)))
+    }
+
+    /// Fold a member's new state in, clearing a matching in-flight mint. Returns nothing:
+    /// every side effect a fold triggers happens in the caller, outside the lock.
+    fn set_member(&self, service: &str, state: Member) {
+        let Some((base, index)) = self.locate(service) else {
+            return;
+        };
+        let mut pools = self.pools();
+        let Some(pool) = pools.get_mut(&base) else {
+            return;
+        };
+        // A poll must not restart an idle spell's clock, or a spare poller would never
+        // cool down: an already-idle member keeps the instant it has.
+        if let (Member::Idle { .. }, Some(Member::Idle { .. })) = (state, pool.members.get(&index))
+        {
+            return;
+        }
+        pool.members.insert(index, state);
+        // `taken` is a superset of the member indices by contract: a member that arrived
+        // without a mint of ours behind it — an `instances N → auto` copy the reload
+        // adopted, or a copy an operator restarted — must still be off the spawn search.
+        pool.taken.insert(index);
+        if matches!(state, Member::Idle { .. }) && pool.in_flight == Some(InFlight::Mint(index)) {
+            // The mint arrived: the pool is free to decide again, and the crash run is over.
+            pool.in_flight = None;
+            pool.mint_crashes = 0;
+        }
+    }
+
+    /// A fresh `Idle` at the controller's clock.
+    fn idle_now(&self) -> Member {
+        Member::Idle {
+            since: self.clock.now(),
+        }
+    }
+}
+
+/// Spend one of a pool's mint attempts, answering whether that was the last: at
+/// [`MINT_CRASH_LIMIT`] the pool stops minting until a reload or a manual start clears it.
+/// A free function so it can run under the pool lock while the narration it earns happens
+/// outside ([`Autoscale::narrate_give_up`]).
+fn count_mint_crash(pool: &mut Pool) -> bool {
+    pool.mint_crashes += 1;
+    pool.mint_crashes == MINT_CRASH_LIMIT
+}
+
+/// Seed a pool per `instances auto` service in `config`, pre-loading each pool's `taken`
+/// with the indices `live` already spells for that base.
+fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, Pool> {
+    config
+        .services
+        .iter()
+        .filter(|s| s.pool == Some(PoolSpec::Auto))
+        .map(|s| {
+            let mut pool = Pool::new(s.name.clone());
+            if let Some(indices) = live.get(&s.name) {
+                pool.taken.extend(indices.iter().copied());
+            }
+            (s.name.clone(), pool)
+        })
+        .collect()
+}
+
+/// Which copy indices of each `instances auto` base are already spoken for by a **live or
+/// configured** service of that name — the `instances N → auto` case, where the previous
+/// config's copies are still running under the names the new pool would mint.
+fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, Vec<usize>> {
+    config
+        .services
+        .iter()
+        .filter(|s| s.pool == Some(PoolSpec::Auto))
+        .map(|base| {
+            let indices = running
+                .iter()
+                .map(String::as_str)
+                .chain(config.services.iter().map(|s| s.name.as_str()))
+                .filter_map(|name| instance_index(&base.name, name))
+                .filter(|k| *k > 0)
+                .collect();
+            (base.name.clone(), indices)
+        })
+        .collect()
+}
+
+/// The copy of `source` a mint arms: renamed through the shared rule, its `AFKD_INSTANCE`
+/// rewritten to its own index, and its `pool` cleared — a copy is not a base, and must
+/// never be pooled itself.
+fn instance_copy(source: &Service, index: usize) -> Service {
+    let mut copy = source.clone();
+    copy.name = instance_name(&source.name, index);
+    copy.pool = None;
+    for binding in &mut copy.env {
+        if binding.name == ENV_INSTANCE {
+            binding.value = index.to_string();
+        }
+    }
+    copy
+}
+
+/// Every method forwards to `inner` **first and untouched** — the decorator is
+/// transparent to the dashboard, the status file and the daemon log — and only then folds
+/// what the pool cares about. Forwarding first also keeps the fold off the host's registry
+/// lock while the broadcast holds it.
+impl Reporter for Autoscale {
+    fn service_armed(&self, service: &str) {
+        self.inner.service_armed(service);
+        self.set_member(service, self.idle_now());
+    }
+
+    fn service_paused(&self, service: &str, paused: bool) {
+        self.inner.service_paused(service, paused);
+        if !paused {
+            self.set_member(service, self.idle_now());
+            return;
+        }
+        // The terminal stop edge — a retire's second half, and the same edge an operator's
+        // own stop of an ephemeral produces, which is why an operator stop drops the copy
+        // too. Suppressed while draining: a shutdown parks every service in turn, and
+        // dropping the pool's cards there would erase them from a dashboard watching the
+        // daemon wind down.
+        if self.draining.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some((base, index)) = self.locate(service) else {
+            return;
+        };
+        // The base parks the pool rather than leaving it: no new mints (rule 3), and the
+        // ephemerals retire on their own clocks. It is never removed or un-carded.
+        if index == 0 {
+            let mut pools = self.pools();
+            if let Some(pool) = pools.get_mut(&base) {
+                pool.members.remove(&0);
+            }
+            return;
+        }
+        {
+            let mut pools = self.pools();
+            let Some(pool) = pools.get_mut(&base) else {
+                return;
+            };
+            pool.members.remove(&index);
+            pool.taken.remove(&index);
+            if pool.in_flight == Some(InFlight::Retire(index)) {
+                pool.in_flight = None;
+            }
+        }
+        self.drop_member(service, "pool retired");
+    }
+
+    fn service_stopping(&self, service: &str) {
+        self.inner.service_stopping(service);
+        self.set_member(service, Member::Retiring);
+    }
+
+    fn fire_started(&self, service: &str) {
+        self.inner.fire_started(service);
+        self.set_member(service, Member::Busy);
+    }
+
+    fn step_entered(&self, service: &str, breadcrumb: &str) {
+        self.inner.step_entered(service, breadcrumb);
+    }
+
+    fn fire_ok(&self, service: &str, elapsed: Duration) {
+        self.inner.fire_ok(service, elapsed);
+        self.set_member(service, self.idle_now());
+    }
+
+    fn fire_failed(&self, service: &str, reason: &str, elapsed: Duration) {
+        self.inner.fire_failed(service, reason, elapsed);
+        self.set_member(service, self.idle_now());
+    }
+
+    fn agent_finished(
+        &self,
+        service: &str,
+        turns: Option<u32>,
+        tokens: Option<u64>,
+        cost: Option<f64>,
+    ) {
+        self.inner.agent_finished(service, turns, tokens, cost);
+    }
+
+    fn service_error(&self, service: &str, reason: &str) {
+        self.inner.service_error(service, reason);
+    }
+
+    fn service_crashed(&self, service: &str, reason: &str) {
+        self.inner.service_crashed(service, reason);
+        let Some((base, index)) = self.locate(service) else {
+            return;
+        };
+        // A crashed copy is never capacity, and it is dropped exactly like a retired one
+        // — but **not on the first announcement**. An init fault is announced twice: once
+        // by the crashing thread itself, while the supervisor entry is still `Running`
+        // and its `cleanup` has not run, and again at the settle, once `finish_stop` has
+        // parked the entry `Stopped`. Only the second edge may drop: `Remove` acts from
+        // `Stopped` alone, so dropping on the first would no-op the removal and leave the
+        // entry behind forever (and pull the card mid-`cleanup`).
+        //
+        // The two are told apart by the member's own state, a compare-and-set on
+        // "already crashed" — the same shape every doubled edge in this fold takes.
+        let mut gave_up = false;
+        let settled = {
+            let mut pools = self.pools();
+            let Some(pool) = pools.get_mut(&base) else {
+                return;
+            };
+            let settled = pool.members.get(&index) == Some(&Member::Crashed);
+            if settled {
+                pool.members.remove(&index);
+                pool.taken.remove(&index);
+            } else {
+                // The crash edge: a mint that never armed is not in the table at all, so
+                // this inserts as well as sets. The pool is released and its patience
+                // spent — a mint that keeps crashing must stop the pool, not spin it.
+                pool.members.insert(index, Member::Crashed);
+                pool.taken.insert(index);
+                if pool.in_flight == Some(InFlight::Mint(index)) {
+                    pool.in_flight = None;
+                    gave_up = count_mint_crash(pool);
+                }
+            }
+            settled
+        };
+        self.narrate_give_up(&base, gave_up);
+        // The base is left alone on both edges — the operator's `s` recovers it, and the
+        // pool is inert until then (rule 3). Draining likewise: a shutdown's cards stay.
+        if settled && index > 0 && !self.draining.load(Ordering::SeqCst) {
+            self.drop_member(service, "pool copy crashed");
+        }
+    }
+
+    fn service_abandoned(&self, service: &str, reason: &str) {
+        self.inner.service_abandoned(service, reason);
+        let Some((base, index)) = self.locate(service) else {
+            return;
+        };
+        if index == 0 {
+            return;
+        }
+        // The thread is leaked but alive, so this copy is neither capacity nor removable:
+        // forget the member (it will never report again) but **keep its index taken**, or
+        // the next mint would `Insert` onto a name the supervisor still holds — a
+        // documented no-op that would silently wedge the pool. The index comes back only
+        // if the leaked thread's late `service_paused(true)` reclaim ever arrives.
+        let mut pools = self.pools();
+        if let Some(pool) = pools.get_mut(&base) {
+            pool.members.remove(&index);
+            if pool.in_flight == Some(InFlight::Retire(index)) {
+                pool.in_flight = None;
+            }
+        }
+    }
+
+    fn quit_requested(&self, service: &str) {
+        self.inner.quit_requested(service);
+    }
+
+    fn reload_requested(&self, service: &str) {
+        self.inner.reload_requested(service);
+    }
+
+    fn draining(&self) {
+        self.inner.draining();
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    fn service_next_fire(&self, service: &str, remaining: Option<Duration>) {
+        self.inner.service_next_fire(service, remaining);
+    }
+
+    fn queue_waiting(&self, service: &str, queue: &str) {
+        self.inner.queue_waiting(service, queue);
+        self.set_member(service, Member::Busy);
+    }
+
+    fn check_started(&self, service: &str) {
+        self.inner.check_started(service);
+        // **A poll is not occupation.** A claim-bearing poller oscillates
+        // idle → checking → idle on every beat, so reading a check as busy would mint a
+        // copy on every beat of a pool with nothing to do. It also closes a
+        // `queue_waiting`: the lane is won, and the beat has claimed nothing yet.
+        self.set_member(service, self.idle_now());
+    }
+
+    fn check_finished(&self, service: &str) {
+        self.inner.check_finished(service);
+        self.set_member(service, self.idle_now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::mpsc::Receiver;
+
+    use afkd_config::{ConfigLoader, MemoryLoader};
+    use afkd_engine::control::{control_channel, ControlRequest};
+    use afkd_engine::report::NoopReporter;
+    use afkd_system::SignalListener;
+
+    use super::*;
+    use crate::status::StatusHandle;
+
+    /// A clock the test advances by hand: `now` moves only when [`Self::advance`] is
+    /// called, so a ten-minute cool-down is exercised in microseconds and nothing here
+    /// sleeps. Local rather than `engine::testutil`'s `FakeClock`, whose `now` is a
+    /// constant — the cool-down comparison would then always read zero elapsed.
+    struct ManualClock {
+        start: Instant,
+        offset_ms: AtomicU64,
+    }
+
+    impl ManualClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                start: Instant::now(),
+                offset_ms: AtomicU64::new(0),
+            })
+        }
+
+        /// Move the clock forward.
+        fn advance(&self, by: Duration) {
+            self.offset_ms
+                .fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now(&self) -> Instant {
+            self.start + Duration::from_millis(self.offset_ms.load(Ordering::SeqCst))
+        }
+
+        /// The tests drive [`Autoscale::tick`] directly, so nothing ever waits on this
+        /// clock; answering `Interrupted` means a stray [`Autoscale::run_ticks`] returns
+        /// at once rather than spinning behind the test.
+        fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
+            WaitOutcome::Interrupted
+        }
+    }
+
+    fn load_src(src: &str) -> Config {
+        ConfigLoader::builder()
+            .loader(MemoryLoader::new().with("afkd.conf", src))
+            .root("afkd.conf")
+            .load()
+            .unwrap()
+    }
+
+    /// A cool-down short enough to spell in a test and long enough that a stray
+    /// millisecond cannot cross it.
+    const TEST_COOL_DOWN: Duration = Duration::from_secs(600);
+
+    /// A controller over `src`, its control sends captured rather than dispatched.
+    struct Harness {
+        autoscale: Arc<Autoscale>,
+        controls: Receiver<ControlRequest>,
+        clock: Arc<ManualClock>,
+    }
+
+    impl Harness {
+        fn new(src: &str) -> Self {
+            let clock = ManualClock::new();
+            let daemon = Arc::new(DaemonLog::disabled());
+            let status = Arc::new(HeadlessReporter::new(
+                Arc::new(crate::headless::InterruptInbox::new()),
+                Arc::new(SignalListener::install().expect("install")),
+                Arc::clone(&daemon),
+            ));
+            let (control, controls) = control_channel();
+            let autoscale = Autoscale::install(
+                Arc::new(NoopReporter) as Arc<dyn Reporter>,
+                status,
+                control,
+                daemon,
+                None,
+                Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>,
+                TEST_COOL_DOWN,
+                Arc::new(load_src(src)),
+            );
+            // The real retained handles, so a mint genuinely goes through
+            // `build_services` rather than degrading to the "no handles" refusal — the
+            // `Insert`/`Start` pair these tests read back is the production one.
+            autoscale.attach_build(
+                ChildProcessGroups::new(),
+                ActiveRuns::new(),
+                QueueRegistry::new(),
+                LogFormat::Console,
+            );
+            Self {
+                autoscale,
+                controls,
+                clock,
+            }
+        }
+
+        /// Every control sent since the last drain, rendered `Verb:service`.
+        fn drain(&self) -> Vec<String> {
+            self.controls
+                .try_iter()
+                .map(|req| match req.command {
+                    ServiceControl::Insert(svc) => format!("Insert:{}", svc.name),
+                    ServiceControl::Start { name, .. } => format!("Start:{name}"),
+                    ServiceControl::Stop(name) => format!("Stop:{name}"),
+                    ServiceControl::Remove(name) => format!("Remove:{name}"),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        }
+
+        /// The pool table's shape: each base's member indices with their states.
+        fn members(&self, base: &str) -> Vec<(usize, Member)> {
+            self.autoscale
+                .pools()
+                .get(base)
+                .map(|p| p.members.iter().map(|(k, m)| (*k, *m)).collect())
+                .unwrap_or_default()
+        }
+    }
+
+    /// A single-service `instances auto` config whose trigger claims work.
+    const POOLED: &str = r#"
+        service bosse {
+          instances auto
+          trigger interval { every "50ms" }
+          run { run_cmd "true" }
+        }
+        "#;
+
+    /// A pool with `members`, no in-flight action, `taken` derived from the members.
+    fn pool_with(members: &[(usize, Member)]) -> Pool {
+        let mut pool = Pool::new("bosse".to_string());
+        for (index, member) in members {
+            pool.members.insert(*index, *member);
+            pool.taken.insert(*index);
+        }
+        pool
+    }
+
+    /// An idle member that has been idle for `ago` at `now`.
+    fn idle_for(now: Instant, ago: Duration) -> Member {
+        Member::Idle { since: now - ago }
+    }
+
+    // --- The decision function, one test per rule -------------------------
+
+    #[test]
+    fn no_idle_copy_spawns_exactly_one_at_the_lowest_free_index() {
+        // The invariant itself: the moment the pool's last spare is taken it grows —
+        // once, at the lowest free index, not once per busy member.
+        let now = Instant::now();
+        let pool = pool_with(&[(0, Member::Busy), (1, Member::Busy), (3, Member::Busy)]);
+        assert_eq!(
+            decide(&pool, now, TEST_COOL_DOWN),
+            Some(Action::Spawn(2)),
+            "index 2 is free between two taken ones",
+        );
+    }
+
+    #[test]
+    fn a_second_idle_copy_is_retired_only_after_the_cool_down() {
+        // A spare is not retired the moment it appears: it must have been idle for the
+        // whole cool-down. The boundary is inclusive.
+        let now = Instant::now();
+        let just_under = TEST_COOL_DOWN - Duration::from_millis(1);
+        let pool = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 2)),
+            (1, idle_for(now, just_under)),
+        ]);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+
+        let cooled = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 2)),
+            (1, idle_for(now, TEST_COOL_DOWN)),
+        ]);
+        assert_eq!(
+            decide(&cooled, now, TEST_COOL_DOWN),
+            Some(Action::Retire(1)),
+        );
+    }
+
+    #[test]
+    fn the_longest_idle_ephemeral_is_the_one_retired() {
+        // Among cooled spares the pool sheds the *coldest* one, so a copy that has been
+        // idle longest never sits behind a fresher one forever.
+        let now = Instant::now();
+        let pool = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN)),
+            (1, idle_for(now, TEST_COOL_DOWN * 2)),
+            (2, idle_for(now, TEST_COOL_DOWN * 3)),
+        ]);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(2)));
+    }
+
+    #[test]
+    fn the_last_idle_copy_is_never_retired_however_long_it_idles() {
+        // "Keep one warm" is the whole point: a lone spare beside a busy copy stays,
+        // for any age at all.
+        let now = Instant::now();
+        for age in [
+            TEST_COOL_DOWN,
+            TEST_COOL_DOWN * 100,
+            TEST_COOL_DOWN * 10_000,
+        ] {
+            let pool = pool_with(&[(0, Member::Busy), (1, idle_for(now, age))]);
+            assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None, "for age {age:?}");
+        }
+    }
+
+    #[test]
+    fn the_base_is_never_retired_even_when_it_is_the_coldest() {
+        // The base is the always-warm copy: with the base idle longest and one cooled
+        // ephemeral beside it, the ephemeral goes and the base is untouched.
+        let now = Instant::now();
+        let pool = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 10)),
+            (1, idle_for(now, TEST_COOL_DOWN)),
+        ]);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
+
+        // And with the base as the only cooled idle member, nothing happens at all.
+        let alone = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 10)),
+            (1, idle_for(now, Duration::ZERO)),
+        ]);
+        assert_eq!(decide(&alone, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn a_pool_at_the_ceiling_spawns_nothing() {
+        // `MAX_INSTANCES` copies **including** the base is the ceiling; every one busy
+        // is exactly the shape that would otherwise grow.
+        let now = Instant::now();
+        let members: Vec<(usize, Member)> = (0..MAX_INSTANCES).map(|k| (k, Member::Busy)).collect();
+        let pool = pool_with(&members);
+        assert_eq!(pool.members.len(), MAX_INSTANCES);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn an_action_in_flight_decides_nothing() {
+        // One at a time, always — for a mint and for a retire alike, and even though
+        // each pool below is otherwise screaming for the other action.
+        let now = Instant::now();
+        let mut minting = pool_with(&[(0, Member::Busy)]);
+        minting.in_flight = Some(InFlight::Mint(1));
+        assert_eq!(decide(&minting, now, TEST_COOL_DOWN), None);
+
+        let mut retiring = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 2)),
+            (1, idle_for(now, TEST_COOL_DOWN * 2)),
+        ]);
+        retiring.in_flight = Some(InFlight::Retire(1));
+        assert_eq!(decide(&retiring, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn a_parked_base_decides_nothing() {
+        // A base that never armed (`autostart false`), one the operator stopped (the
+        // member is gone), and one stuck retiring or crashed: the pool is inert, and the
+        // controller never arms the base itself.
+        let now = Instant::now();
+        assert_eq!(
+            decide(&Pool::new("bosse".into()), now, TEST_COOL_DOWN),
+            None
+        );
+        for state in [Member::Retiring, Member::Crashed] {
+            let pool = pool_with(&[(0, state), (1, Member::Busy)]);
+            assert_eq!(
+                decide(&pool, now, TEST_COOL_DOWN),
+                None,
+                "a base that is {state:?} parks the pool",
+            );
+        }
+    }
+
+    #[test]
+    fn a_pool_whose_mints_keep_crashing_stops_trying() {
+        // The card's edge: a pool that cannot mint gives up rather than spinning.
+        let now = Instant::now();
+        let mut pool = pool_with(&[(0, Member::Busy)]);
+        pool.mint_crashes = MINT_CRASH_LIMIT - 1;
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Spawn(1)));
+        pool.mint_crashes = MINT_CRASH_LIMIT;
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn a_taken_but_memberless_index_is_skipped_by_the_spawn_search() {
+        // A force-abandoned copy's index stays `taken` while its leaked thread lives, so
+        // the next mint must step over it — `Insert` is a no-op on an existing name, and
+        // minting onto one would silently wedge the pool.
+        let now = Instant::now();
+        let mut pool = pool_with(&[(0, Member::Busy)]);
+        pool.taken.insert(1);
+        pool.taken.insert(2);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Spawn(3)));
+
+        // And with every index spoken for, the pool declines rather than colliding.
+        pool.taken.extend(1..MAX_INSTANCES);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn retire_all_drains_the_pool_one_at_a_time_ignoring_idleness() {
+        // A reload whose base changed drains the copies whatever they are doing: the
+        // recipe they clone no longer exists. Still one at a time, and still never the
+        // base.
+        let now = Instant::now();
+        let mut pool = pool_with(&[
+            (0, idle_for(now, Duration::ZERO)),
+            (1, Member::Busy),
+            (2, idle_for(now, Duration::ZERO)),
+        ]);
+        pool.retire_all = true;
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
+
+        pool.members.remove(&1);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(2)));
+        pool.members.remove(&2);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None, "the base stays");
+    }
+
+    #[test]
+    fn instance_index_inverts_the_naming_rule_and_rejects_everything_else() {
+        // The fold's whole addressing scheme. Round-trip every in-range index, then the
+        // shapes that are *not* this pool's copies: another service, a non-digit tail, a
+        // non-canonical `_01`, and a deeper suffix that belongs to another base.
+        for base in ["bosse", "ops::bosse", "shard_worker2"] {
+            for k in 0..MAX_INSTANCES {
+                assert_eq!(instance_index(base, &instance_name(base, k)), Some(k));
+            }
+            for other in [
+                "other",
+                "bosse",
+                "bosse_x",
+                "bosse_",
+                "bosse_01",
+                "bosse_1_2",
+            ] {
+                if other == instance_name(base, 0) {
+                    continue;
+                }
+                assert_eq!(instance_index(base, other), None, "{base} vs {other}");
+            }
+        }
+    }
+
+    // --- A poll is never occupation ---------------------------------------
+
+    #[test]
+    fn a_checking_beat_never_grows_the_pool() {
+        // A claim-bearing poller oscillates idle → checking → idle on every beat. Drive
+        // the real `Reporter` surface through many such beats, ticking between each, and
+        // assert the controller sent nothing at all and the pool is still one copy.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        let _ = h.drain();
+        for _ in 0..50 {
+            h.autoscale.check_started("bosse");
+            h.autoscale.tick();
+            h.autoscale.check_finished("bosse");
+            h.autoscale.tick();
+        }
+        assert_eq!(h.drain(), Vec::<String>::new(), "a poll is not occupation");
+        assert_eq!(h.members("bosse").len(), 1);
+    }
+
+    #[test]
+    fn a_poll_never_restarts_the_idle_clock() {
+        // The load-bearing half of the rule above: if a beat refreshed the idle stamp, a
+        // spare poller would poll itself immortal and no pool would ever shrink. Idle a
+        // spare, poll it across the whole cool-down, and assert it still retires.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        for _ in 0..10 {
+            h.clock.advance(TEST_COOL_DOWN / 5);
+            h.autoscale.check_started("bosse_1");
+            h.autoscale.check_finished("bosse_1");
+            h.autoscale.check_started("bosse");
+            h.autoscale.check_finished("bosse");
+        }
+        let _ = h.drain();
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Stop:bosse_1".to_string()],
+            "the spare cooled down under its own beats",
+        );
+    }
+
+    // --- the fold: the drain gate, the abandon release, the drop edge -----------
+
+    #[test]
+    fn a_drain_leaves_every_ephemeral_card_in_place() {
+        // `q`/SIGTERM parks every service in turn, and those are the same
+        // `service_paused(true)` edges a retire drops on. Suppressed while draining: the
+        // pool drains as ordinary services, no `Remove` goes into a supervisor that is
+        // already joining threads, and a watching dashboard keeps its cards.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let _ = h.drain();
+
+        h.autoscale.draining();
+        h.autoscale.service_paused("bosse_1", true);
+        h.autoscale.service_paused("bosse", true);
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "a draining daemon sends no pool control",
+        );
+        // And no decision is taken either, however cold the pool looks.
+        h.clock.advance(TEST_COOL_DOWN * 10);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_retiring_copy_that_is_force_abandoned_releases_the_pool() {
+        // A `Force` on a retiring copy announces `service_abandoned` synchronously, and
+        // that is the honest edge to release on: the thread is leaked, so the copy is
+        // neither capacity nor removable. The pool forgets the member, keeps its index
+        // taken, and sends **no** `Remove` — but is free to act again.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        h.clock.advance(TEST_COOL_DOWN);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+
+        h.autoscale.service_abandoned("bosse_1", "wedged");
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "a leaked thread's entry is never removed",
+        );
+        let pools = h.autoscale.pools();
+        let pool = pools.get("bosse").expect("pool");
+        assert_eq!(pool.in_flight, None, "the pool is released");
+        assert!(!pool.members.contains_key(&1), "the member is forgotten");
+        assert!(pool.taken.contains(&1), "its index stays reserved");
+        drop(pools);
+
+        // B3's second half: a wedged retire must not disable minting for the rest of the
+        // run. Occupy the base and the pool grows again — around the poisoned index.
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse_2".to_string(), "Start:bosse_2".to_string()]
+        );
+    }
+
+    #[test]
+    fn stopping_the_base_parks_the_pool_without_dropping_it() {
+        // An operator stopping the base parks the pool: no new mints, no `Remove` and no
+        // card pull for the base itself, and the ephemerals retire on their own clocks.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let _ = h.drain();
+        h.autoscale.service_paused("bosse", true);
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "the base is never removed or un-carded",
+        );
+        h.autoscale.fire_started("bosse_1");
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
+    }
+
+    #[test]
+    fn an_operator_stopping_an_ephemeral_drops_it_on_the_same_edge() {
+        // The retire's drop edge is not special-cased to the controller's own `Stop`:
+        // whoever stopped the copy, a stopped ephemeral is dropped and its index freed.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let _ = h.drain();
+        h.autoscale.service_paused("bosse_1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+        assert_eq!(h.members("bosse"), vec![(0, h.members("bosse")[0].1)]);
+
+        // The index came back: the next mint reuses it rather than skipping to 2.
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+        );
+    }
+
+    #[test]
+    fn a_crashed_mint_is_dropped_only_on_the_settle_edge() {
+        // An init fault announces `service_crashed` **twice** — once from the crashing
+        // thread, while the supervisor entry is still `Running` and its `cleanup` has not
+        // run, and again once `finish_stop` has parked the entry `Stopped`. `Remove` acts
+        // from `Stopped` alone, so dropping on the first edge would silently no-op the
+        // removal (leaving the entry behind forever) and pull the card mid-`cleanup`.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+        );
+
+        // Edge one: the crash itself. Nothing is removed; the member is `Crashed`, which
+        // is not capacity, and the pool is released for its next decision.
+        h.autoscale.service_crashed("bosse_1", "init failed");
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "a `Remove` here would land on a `Running` entry and no-op",
+        );
+        assert_eq!(h.members("bosse")[1], (1, Member::Crashed));
+
+        // Edge two: the settle, once the entry is parked `Stopped`. Now it drops.
+        h.autoscale.service_crashed("bosse_1", "init failed");
+        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+        assert_eq!(h.members("bosse").len(), 1, "the crashed copy is gone");
+    }
+
+    #[test]
+    fn three_crashed_mints_stop_the_pool_from_trying() {
+        // The card's edge — "if mints keep crashing, the pool stops trying, loudly" —
+        // driven through the real fold: each crashed mint spends one of the pool's three
+        // tries, and the fourth tick decides nothing at all.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.fire_started("bosse");
+        for attempt in 1..=MINT_CRASH_LIMIT {
+            h.autoscale.tick();
+            assert_eq!(
+                h.drain(),
+                vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+                "attempt {attempt} must still mint",
+            );
+            // Both edges, so the crashed copy is fully dropped and its index freed.
+            h.autoscale.service_crashed("bosse_1", "init failed");
+            h.autoscale.service_crashed("bosse_1", "init failed");
+            let _ = h.drain();
+        }
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "a pool that cannot mint stops trying",
+        );
+    }
+
+    // --- the order splice -------------------------------------------------------
+
+    #[test]
+    fn the_pool_order_splices_each_ephemeral_in_after_its_base() {
+        // Read by the mint's card frame and by every reload broadcast. An ephemeral
+        // appears in no config, so an order built from `config.services` alone ranks it
+        // last — one unrelated reload would then sweep the whole pool to the bottom of
+        // the dashboard.
+        let config = load_src(
+            r#"
+            service alpha { trigger interval { every "1h" } run { run_cmd "x" } }
+            service bosse { instances auto; trigger interval { every "1h" } run { run_cmd "x" } }
+            service zulu  { trigger interval { every "1h" } run { run_cmd "x" } }
+            "#,
+        );
+        let mut live = BTreeMap::new();
+        live.insert("bosse".to_string(), BTreeSet::from([1, 2]));
+        assert_eq!(
+            pool_order(&config, &live),
+            ["alpha", "bosse", "bosse_1", "bosse_2", "zulu"],
+        );
+        // With no live copy the order is exactly config order — the pre-pool behaviour.
+        assert_eq!(
+            pool_order(&config, &BTreeMap::new()),
+            ["alpha", "bosse", "zulu"],
+        );
+    }
+
+    #[test]
+    fn the_live_order_reads_the_pool_table_and_the_mint_counts_itself() {
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let config = h.autoscale.config();
+        assert_eq!(h.autoscale.live_order(&config), ["bosse", "bosse_1"]);
+        // A minted copy joins the table only when it **arms**, so the order its own
+        // `Meta::Spawned` ships has to count it explicitly — otherwise the brand-new card
+        // is the one name the order omits, and `config_order_rank` sweeps it to the
+        // bottom of the dashboard: exactly what the splice exists to prevent.
+        assert_eq!(
+            h.autoscale.minting_order(&config, "bosse", 2),
+            ["bosse", "bosse_1", "bosse_2"],
+        );
+    }
+
+    // --- the mint's copy --------------------------------------------------------
+
+    #[test]
+    fn a_minted_copy_is_the_base_renamed_and_re_indexed() {
+        // The copy differs from its base in exactly three ways: its name (through the
+        // shared rule), its `AFKD_INSTANCE`, and its cleared `pool` — a copy is not a
+        // base and must never be pooled itself. Everything else is the base's, verbatim.
+        let config = load_src(POOLED);
+        let base = &config.services[0];
+        let copy = instance_copy(base, 3);
+        assert_eq!(copy.name, "bosse_3");
+        assert_eq!(copy.pool, None);
+        assert_eq!(base.pool, Some(PoolSpec::Auto));
+        let env = |svc: &Service, key: &str| {
+            svc.env
+                .iter()
+                .find(|b| b.name == key)
+                .map(|b| b.value.clone())
+        };
+        assert_eq!(env(&copy, ENV_INSTANCE).as_deref(), Some("3"));
+        assert_eq!(env(base, ENV_INSTANCE).as_deref(), Some("0"));
+        assert_eq!(env(&copy, "AFKD_INSTANCE_COUNT"), None);
+        assert_eq!(copy.trigger, base.trigger);
+        assert_eq!(copy.on_trigger, base.on_trigger);
+        assert_eq!(copy.init, base.init);
+        assert_eq!(copy.cleanup, base.cleanup);
+        assert_eq!(copy.line, base.line);
+        assert_eq!(copy.root, base.root);
+        assert_eq!(copy.env.len(), base.env.len());
+    }
+
+    #[test]
+    fn run_ticks_returns_when_its_token_is_flipped() {
+        // The tick thread is joined right after the supervisor drains, so it must return
+        // on the stop and not outlive the run.
+        let h = Harness::new(POOLED);
+        let stop = StopToken::new();
+        stop.stop();
+        h.autoscale.run_ticks(&stop);
+    }
+
+    // --- The reload hand-off ----------------------------------------------
+
+    /// Reconcile `old` onto `new` with `running` marked running, through the **real**
+    /// `reconcile` — so the verdict the hand-off reads is the one the daemon computes,
+    /// not a hand-built struct.
+    fn reconcile_of(old: &Config, new: &Config, running: &HashSet<String>) -> Reconcile {
+        let cor = crate::reconcile::ConfigOfRecord {
+            config: old.clone(),
+            ..Default::default()
+        };
+        crate::reconcile::reconcile(&cor, new, running, &crate::factories::BuiltinSchema)
+    }
+
+    /// Hand `h`'s controller a reload of `POOLED` onto `new_src`, with `bosse` and
+    /// `bosse_1` running.
+    fn reload_onto(h: &Harness, new_src: &str) -> Config {
+        let new = load_src(new_src);
+        let running: HashSet<String> = ["bosse", "bosse_1"].iter().map(|s| s.to_string()).collect();
+        let result = reconcile_of(&h.autoscale.config(), &new, &running);
+        h.autoscale.on_reload(&new, &result, &running);
+        new
+    }
+
+    /// A pool with its base and one grown copy both armed and idle.
+    fn grown() -> Harness {
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let _ = h.drain();
+        h
+    }
+
+    #[test]
+    fn a_reload_that_edits_the_base_drains_the_pool() {
+        // An ephemeral clones a recipe that no longer exists, and a fresh mint beats
+        // staging one — so a base whose definition drifted retires its copies, whatever
+        // they are doing and whatever their clocks say. (The base itself stays stale until
+        // the operator restarts it: ADR-0028, unchanged here.)
+        let h = grown();
+        reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances auto
+              trigger interval { every "5m" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+    }
+
+    #[test]
+    fn an_unrelated_reload_leaves_a_live_pool_alone() {
+        // The common case: a reload that touches another service must not disturb a pool
+        // in flight — no stop, no mint, and no drop of a card the config never mentions.
+        let h = grown();
+        reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances auto
+              trigger interval { every "50ms" }
+              run { run_cmd "true" }
+            }
+            service other { trigger interval { every "9m" } run { run_cmd "true" } }
+            "#,
+        );
+        h.clock.advance(TEST_COOL_DOWN / 2);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new());
+        assert_eq!(h.members("bosse").len(), 2, "both copies still stand");
+    }
+
+    #[test]
+    fn a_reload_that_drops_auto_forgets_the_pool_and_touches_nothing_running() {
+        // The service stopped being a pool: whatever runs under a copy name is now
+        // ordinary reconcile's business (it is in the new config, so it is `adopted` +
+        // `stale`, restaged and marked 🕸️ — not the controller's to stop). The controller
+        // forgets the pool and sends nothing, ever again.
+        let h = grown();
+        let new = reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances 2
+              trigger interval { every "50ms" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        assert!(h.autoscale.pools().is_empty(), "the pool is forgotten");
+        h.clock.advance(TEST_COOL_DOWN * 10);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new());
+        // …and `bosse_1` is a configured service now, so its card is no longer spliced —
+        // named once, by the config that declares it. This is why `headless_reload` reads
+        // `live_order` *after* the hand-off: read before it, the forgotten pool would still
+        // splice the copy and the broadcast order would carry the name twice.
+        assert_eq!(h.autoscale.live_order(&new), ["bosse", "bosse_1"]);
+    }
+
+    #[test]
+    fn a_drained_pool_grows_again_on_the_reloaded_recipe() {
+        // The other half of `retire_all`: the forced drain is a one-off, not a permanent
+        // freeze. Once the last ephemeral is gone the flag clears and the pool grows
+        // again — this time minting from the config the reload installed.
+        let h = grown();
+        reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances auto
+              trigger interval { every "5m" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+        h.autoscale.service_paused("bosse_1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+
+        // The base goes busy again: a new copy is minted, and it carries the **new**
+        // recipe (the reloaded 5m cadence), because the mint reads the config-of-record
+        // the hand-off swapped in.
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+            "a drained pool must grow again",
+        );
+        // …and it mints from the config the hand-off swapped in, not the boot one: the
+        // base the copy is cloned off now carries the reloaded 5m cadence.
+        let config = h.autoscale.config();
+        let base = config
+            .services
+            .iter()
+            .find(|s| s.name == "bosse")
+            .expect("the base");
+        assert!(
+            format!("{:?}", base.trigger.settings).contains("5m"),
+            "the config-of-record is the reloaded one: {:?}",
+            base.trigger.settings,
+        );
+    }
+
+    #[test]
+    fn a_base_that_left_the_config_drains_its_pool() {
+        // The copies clone a recipe that is gone entirely, so they are drained — while the
+        // base itself is reconcile's orphan (it keeps running and will not re-arm), not
+        // the pool's to stop.
+        let h = grown();
+        reload_onto(
+            &h,
+            r#"service other { trigger interval { every "9m" } run { run_cmd "true" } }"#,
+        );
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+        // The base is never a retire target, however the reload went — and unlike a
+        // base-*edit* drain, this pool stays inert once emptied: there is no base left to
+        // mint from, so it never grows again.
+        h.autoscale.service_paused("bosse_1", true);
+        let _ = h.drain();
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_newly_auto_service_gets_a_pool_that_cannot_collide_with_its_live_copies() {
+        // The `instances N → auto` edit: the previous config's copies are still running
+        // under the very names the fresh pool would mint, and `Insert` is a documented
+        // no-op on an existing name — so a mint onto one would silently wedge the pool.
+        // The fresh pool's `taken` is pre-loaded from the running set and the new config.
+        let h = Harness::new(
+            r#"service bosse { instances 2
+              trigger interval { every "50ms" } run { run_cmd "true" } }"#,
+        );
+        assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
+        let new = load_src(POOLED);
+        let running: HashSet<String> = ["bosse", "bosse_1"].iter().map(|s| s.to_string()).collect();
+        let result = reconcile_of(&h.autoscale.config(), &new, &running);
+        h.autoscale.on_reload(&new, &result, &running);
+
+        // `bosse_1` is live but is not the pool's member — the pool steps over it.
+        h.autoscale.service_armed("bosse");
+        h.autoscale.fire_started("bosse");
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Insert:bosse_2".to_string(), "Start:bosse_2".to_string()],
+            "the mint skips the live `bosse_1`",
+        );
+    }
+
+    // --- End to end over a real supervisor ---------------------------------
+
+    /// Create a FIFO at `path` — the blocking rendezvous these tests sequence on instead
+    /// of sleeping (an `open` for read parks until a writer arrives, and vice versa).
+    fn mkfifo(path: &std::path::Path) {
+        let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("no NUL");
+        // SAFETY: `c_path` is a live NUL-terminated path under the test's own `TempDir`;
+        // `mkfifo` only reads it and returns an error code we check.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo {}", path.display());
+    }
+
+    /// A real supervisor over an `instances auto` config, with the pool controller wired
+    /// in exactly as `run_headless` wires it: the controller decorates the observer, is
+    /// the reporter every built service reports through, and holds the run's retained
+    /// build handles. What the test drives is production wiring, not a stand-in.
+    struct PoolRun {
+        autoscale: Arc<Autoscale>,
+        control: ControlSender,
+        events: Arc<afkd_engine::testutil::RecordingReporter>,
+        clock: Arc<ManualClock>,
+        inbox: Arc<crate::headless::InterruptInbox>,
+        handle: std::thread::JoinHandle<afkd_engine::supervisor::Shutdown>,
+        home: tempfile::TempDir,
+    }
+
+    impl PoolRun {
+        fn start(src: &str, home: tempfile::TempDir) -> Self {
+            let config = load_src(src);
+            let clock = ManualClock::new();
+            let daemon = Arc::new(DaemonLog::start(
+                home.path(),
+                LogFormat::Console,
+                Arc::new(afkd_system::SystemLogClock::new()),
+            ));
+            let status = Arc::new(HeadlessReporter::new(
+                Arc::new(crate::headless::InterruptInbox::new()),
+                Arc::new(SignalListener::install().expect("install")),
+                Arc::clone(&daemon),
+            ));
+            let names: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
+            status.set_status(Arc::new(StatusHandle::new(
+                home.path().join("status.json"),
+                &home.path().join("afkd.conf"),
+                &names,
+            )));
+            let events =
+                Arc::new(afkd_engine::testutil::RecordingReporter::new().recording_stopping());
+            let (control, control_rx) = control_channel();
+            let autoscale = Autoscale::install(
+                Arc::clone(&events) as Arc<dyn Reporter>,
+                Arc::clone(&status),
+                control.clone(),
+                daemon,
+                None,
+                Arc::clone(&clock) as Arc<dyn Clock + Send + Sync>,
+                TEST_COOL_DOWN,
+                Arc::new(config.clone()),
+            );
+            let observer = Arc::clone(&autoscale) as Arc<dyn Reporter>;
+            let (process_groups, active_runs, queues, services) = match crate::build_first(
+                &config,
+                None,
+                Some(Arc::clone(&observer)),
+                LogFormat::Console,
+            )
+            .expect("builds")
+            {
+                crate::FirstBuild::Ready {
+                    process_groups,
+                    active_runs,
+                    queues,
+                    services,
+                } => (process_groups, active_runs, queues, services),
+                crate::FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
+            };
+            autoscale.attach_build(
+                Arc::clone(&process_groups),
+                Arc::clone(&active_runs),
+                Arc::clone(&queues),
+                LogFormat::Console,
+            );
+            let inbox = Arc::new(crate::headless::InterruptInbox::new());
+            let supervisor = afkd_engine::supervisor::Supervisor::new(services)
+                .with_reporter(observer)
+                .with_control(Some(control_rx))
+                .with_active_runs(Arc::clone(&active_runs));
+            let signals: Arc<dyn afkd_engine::interrupt::SignalSource + Send + Sync> =
+                Arc::clone(&inbox) as Arc<dyn afkd_engine::interrupt::SignalSource + Send + Sync>;
+            let groups = Arc::clone(&process_groups);
+            let handle =
+                std::thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
+            Self {
+                autoscale,
+                control,
+                events,
+                clock,
+                inbox,
+                handle,
+                home,
+            }
+        }
+
+        fn wait_for(&self, needle: &str) {
+            assert!(
+                self.events.wait_for(needle, Duration::from_secs(15)),
+                "timed out waiting for {needle:?}; saw {:?}",
+                self.events.snapshot(),
+            );
+        }
+
+        fn status_names(&self) -> Vec<String> {
+            let raw = std::fs::read_to_string(self.home.path().join("status.json")).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            parsed["services"]
+                .as_array()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|e| e["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        /// Spin until `cond` holds, bounded so a regression fails rather than wedging.
+        /// The fold does its drop **after** the wrapped reporter has recorded the event a
+        /// `wait_for` returns on, so the two are not the same instant.
+        fn wait_until(&self, what: &str, cond: impl Fn(&Self) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !cond(self) {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn daemon_log(&self) -> String {
+            std::fs::read_to_string(self.home.path().join(crate::paths::DAEMON_LOG_FILENAME))
+                .expect("the daemon log exists")
+        }
+    }
+
+    /// The whole life of one grown copy, over a real supervisor: a base held busy grows
+    /// `bosse_1`, which **arms and runs its `init`**; it is listed in `afkd status`; both
+    /// fall idle, the cool-down passes, and it is stopped — running its `cleanup` — and
+    /// then dropped from the status snapshot and from the supervisor's table. Every spawn
+    /// and retire is narrated with its reason.
+    ///
+    /// The base is wedged on a FIFO rather than a sleep, so "no copy is idle" is a fact at
+    /// the moment the tick decides, not a timing hope; the fixture's `test ! -f` guard
+    /// holds the 50 ms trigger to exactly one fire, so the release below frees the pool
+    /// rather than being overtaken by the next beat.
+    #[test]
+    fn a_busy_base_grows_a_copy_that_inits_serves_and_retires() {
+        let home = tempfile::TempDir::new().unwrap();
+        let work = home.path().display().to_string();
+        let ready = home.path().join("ready");
+        let wedge = home.path().join("wedge");
+        mkfifo(&ready);
+        mkfifo(&wedge);
+        let run = PoolRun::start(
+            &format!(
+                r#"
+                runs_dir "{work}/runs"
+                service bosse {{
+                  instances auto
+                  work_dir "{work}"
+                  trigger interval {{ every "50ms" }}
+                  init {{ run_cmd "touch init-$AFKD_INSTANCE.marker" }}
+                  run {{
+                    if run_cmd "test ! -f fired.marker" {{
+                      run_cmd "touch fired.marker && exec 3>{ready} && read _ < {wedge}"
+                    }}
+                  }}
+                  cleanup {{ run_cmd "touch cleanup-$AFKD_INSTANCE.marker" }}
+                }}
+                "#,
+                work = work,
+                ready = ready.display(),
+                wedge = wedge.display(),
+            ),
+            home,
+        );
+        run.wait_for("armed:bosse");
+        assert!(
+            run.home.path().join("init-0.marker").exists(),
+            "the base ran its own init with AFKD_INSTANCE=0",
+        );
+
+        // Wedge the base's fire: opening the read end returns exactly when the child is
+        // live, so the pool provably has no idle copy when the tick below decides.
+        let mut ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
+        run.autoscale.tick();
+
+        // The mint armed and ran **its own** `init`, under its own instance index.
+        run.wait_for("armed:bosse_1");
+        assert!(
+            run.home.path().join("init-1.marker").exists(),
+            "the minted copy ran its init with AFKD_INSTANCE=1",
+        );
+        assert!(
+            run.status_names().contains(&"bosse_1".to_string()),
+            "`afkd status` lists the grown copy: {:?}",
+            run.status_names(),
+        );
+
+        // Release the wedged fire; both copies fall idle, and the clock crosses the
+        // cool-down.
+        {
+            use std::io::Write;
+            let mut w = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&wedge)
+                .unwrap();
+            let _ = w.write_all(
+                b"go
+",
+            );
+        }
+        run.wait_for("fire_ok:bosse");
+        // The wedged child's write end closes with it, so this returns once it is gone.
+        {
+            use std::io::Read;
+            let mut drained = String::new();
+            let _ = ready_end.read_to_string(&mut drained);
+        }
+        run.clock.advance(TEST_COOL_DOWN);
+        run.autoscale.tick();
+
+        // Stopped cooperatively — so its `cleanup` ran — then dropped: out of the status
+        // snapshot, and out of the supervisor's table.
+        run.wait_for("paused:bosse_1:true");
+        assert!(
+            run.home.path().join("cleanup-1.marker").exists(),
+            "the retiring copy ran its cleanup before it parked",
+        );
+        run.wait_until("the retired copy to leave `afkd status`", |run| {
+            !run.status_names().contains(&"bosse_1".to_string())
+        });
+
+        // The `Remove` really emptied the table: a `Start` on the name arms nothing. The
+        // base's own stop is the FIFO barrier that proves the `Start` was dispatched
+        // first — one supervisor loop dispatches the control stream in order.
+        run.control.send(ServiceControl::Start {
+            name: "bosse_1".into(),
+            recipe: None,
+        });
+        run.control.send(ServiceControl::Stop("bosse".into()));
+        run.wait_for("paused:bosse:true");
+        assert_eq!(
+            run.events
+                .snapshot()
+                .iter()
+                .filter(|e| *e == "armed:bosse_1")
+                .count(),
+            1,
+            "the removed copy never armed again",
+        );
+
+        // Both halves are narrated with their reasons (ADR-0065).
+        run.wait_until("the drop to be narrated", |run| {
+            run.daemon_log().contains("service bosse_1: dropped")
+        });
+        let log = run.daemon_log();
+        assert!(
+            log.contains("service bosse_1: spawned (no idle copy left in the pool)"),
+            "the spawn is narrated with its reason: {log}",
+        );
+        assert!(
+            log.contains("service bosse_1: retiring (idle past the cool-down)"),
+            "the retire is narrated with its reason: {log}",
+        );
+        assert!(
+            log.contains("service bosse_1: dropped (pool retired)"),
+            "the drop is narrated: {log}",
+        );
+
+        run.inbox.raise();
+        let _ = run.handle.join();
+    }
+
+    /// A status snapshot on a temp home, so the seed/drop halves are observable.
+    fn with_status(h: &Harness, dir: &std::path::Path, names: &[String]) {
+        h.autoscale.status.set_status(Arc::new(StatusHandle::new(
+            dir.join("status.json"),
+            &dir.join("afkd.conf"),
+            names,
+        )));
+    }
+
+    #[test]
+    fn a_retire_takes_the_copy_out_of_afkd_status() {
+        // The status snapshot is `afkd status`'s only source, so a retired copy has to
+        // leave it — otherwise the dashboard drops the card and the CLI still lists it.
+        let dir = tempfile::TempDir::new().unwrap();
+        let h = Harness::new(POOLED);
+        with_status(&h, dir.path(), &["bosse".to_string()]);
+        h.autoscale.status.seed_status("bosse_1");
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        let listed = || {
+            let raw = std::fs::read_to_string(dir.path().join("status.json")).unwrap();
+            raw.contains("bosse_1")
+        };
+        assert!(listed(), "the seeded copy is listed");
+        h.autoscale.service_paused("bosse_1", true);
+        assert!(!listed(), "the retired copy left the snapshot");
+    }
+}

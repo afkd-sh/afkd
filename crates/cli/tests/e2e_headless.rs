@@ -118,6 +118,105 @@ fn status_output(dir: &std::path::Path) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// Poll `<dir>/.afkd/daemon.log` until `needle` appears, with a caller-chosen budget —
+/// [`wait_for_daemon_log`]'s 10 s is too tight for a pool growing at one mint per tick.
+fn wait_for_daemon_log_until(dir: &std::path::Path, needle: &str, budget: Duration) -> bool {
+    let log = dir.join(".afkd").join("daemon.log");
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains(needle)
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
+    // ADR-0047's `auto` amendment, against the real binary: a service whose every fire is
+    // occupied for seconds leaves the pool with no idle copy, so afkd mints one — a whole
+    // service, armed, running its own `init` under its own `AFKD_INSTANCE`, listed by
+    // `afkd status` and narrated in the daemon transcript. The pool then grows only to the
+    // `MAX_INSTANCES = 10` ceiling, base included: `bosse_10` is never minted, however
+    // long every copy stays busy. A final SIGINT drains the whole pool cleanly (exit 0).
+    //
+    // The 3 s fire is what makes "no copy is idle" a fact rather than a race: the trigger
+    // comes due every 100 ms, so each copy is occupied ~97% of the time and the controller's
+    // one-second tick reliably finds the pool full.
+    let dir = dir_with_config(
+        r#"service bosse {
+             instances auto
+             trigger interval { every 100ms }
+             init { run_cmd "touch init-$AFKD_INSTANCE.marker" }
+             run { run_cmd "sleep 3" }
+           }"#,
+    );
+    let child = spawn_headless(dir.path(), &[]);
+
+    // The first mint: narrated with its reason, armed (its own `init` ran under its own
+    // instance index), and listed by `afkd status` — a real service, not a bookkeeping row.
+    let spawned = wait_for_daemon_log(dir.path(), "service bosse_1: spawned", 1);
+    let inited = wait_for(&dir.path().join("init-1.marker"), Duration::from_secs(15));
+    let listed = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if status_lists(&status_output(dir.path()), "bosse_1") {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // The ceiling, observed rather than asserted from the constant: wait for the last
+    // legal copy, then give the controller several more ticks and prove the illegal one
+    // never came.
+    let filled = wait_for_daemon_log_until(
+        dir.path(),
+        "service bosse_9: spawned",
+        Duration::from_secs(60),
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let log =
+        std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log")).unwrap_or_default();
+    let overflowed = log.contains("bosse_10");
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(30));
+    assert!(
+        spawned,
+        "a busy pool must mint a copy; daemon.log=\n{log}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        inited,
+        "the minted copy must arm and run its own init with AFKD_INSTANCE=1; \
+         daemon.log=\n{log}"
+    );
+    assert!(listed, "`afkd status` must list the grown copy");
+    assert!(
+        filled,
+        "the pool must grow to the ceiling; daemon.log=\n{log}"
+    );
+    assert!(
+        !overflowed,
+        "the pool must stop at 10 copies, base included; daemon.log=\n{log}"
+    );
+    assert!(
+        out.status.success(),
+        "SIGINT must drain the whole pool cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn sighup_adds_a_service_parked_not_started() {
     // A live SIGHUP reload **inserts and parks**: start with service `a`, rewrite the

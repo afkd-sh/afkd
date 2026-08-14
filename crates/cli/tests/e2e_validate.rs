@@ -326,6 +326,73 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
 }
 
 #[test]
+fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
+    // ADR-0047's `auto` amendment, through the real binary: an elastic pool behind a
+    // trigger that claims no work is a NUDGE, not a fault — one aligned `⚠` line naming
+    // the service and the kind, exit 0, and `✓ … valid`. The pool still loads and runs;
+    // the copies just double the schedule instead of adding capacity.
+    let dir = dir_with_config(
+        "service bosse { instances auto
+  trigger interval { every \"1m\" }
+           run { run_cmd \"true\" } }
+",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a pool warning never changes the exit code");
+    assert!(
+        stderr.contains(
+            "Service `bosse` grows an `instances auto` pool behind a `interval` trigger — \
+             a minted copy runs its own schedule, adding firing, not capacity  → Drop \
+             `instances auto`, or set a fixed count"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_start().starts_with('⚠'),
+        "an aligned ⚠ line: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
+    // The sibling nudge: the lane serializes the pool's fires, so the extra copies claim
+    // work and then wait their turn holding it. Bad, but it breaks nothing — a warning,
+    // exit 0, still valid. The lane crosses **resolved** (the namespace walk's canonical
+    // name), which is what the operator sees everywhere else.
+    let dir = dir_with_config(
+        "queue ops::lane
+service ops::bosse { instances auto
+  queue lane
+           trigger trello {
+    board \"https://trello.com/b/REPLACE_ME/board\"
+             api_key \"REPLACE_ME\"
+    token \"REPLACE_ME\"
+    pick_from \"Queue\"
+  }
+           run { run_cmd \"true\" } }
+",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "a pool warning never changes the exit code");
+    assert!(
+        stderr.contains(
+            "Service `ops::bosse` grows an `instances auto` pool on queue `ops::lane` — \
+             the lane serializes the copies, so they claim work and then wait  → Drop \
+             `queue ops::lane`, or drop `instances auto`"
+        ),
+        "{stderr}"
+    );
+    // The claim-bearing trigger earns no second warning: this pool would grow capacity if
+    // the lane were not there.
+    assert!(
+        !stderr.contains("adding firing, not capacity"),
+        "a claim-bearing trigger must not earn the claims warning: {stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     // ADR-0054: a `fifth-mon` overshoot is a NUDGE, not a fault — one
     // aligned `⚠` line naming the token and the month-independent skip, and the config

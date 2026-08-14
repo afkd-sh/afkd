@@ -5710,6 +5710,105 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     );
 }
 
+/// ADR-0047's `auto` amendment on the dashboard: a pool that grows mid-session gives an
+/// **attached** client a full card — its icon, its trigger label, and its row **beside its
+/// base** — out of band from any reload, and loses it again when the copy is stopped.
+///
+/// Driven against the real binary end to end: a real daemon on an `instances auto` service
+/// whose every fire is occupied for seconds (so the pool provably has no idle copy), a real
+/// `afkd top` on a sized PTY, and the `Meta::Spawned`/`Meta::Dropped` frames folding into the
+/// live list. The alphabetically-later `zulu` sibling is what makes "beside its base" a real
+/// assertion rather than a tautology: a card the client failed to place would sort *after*
+/// `zulu`, which is exactly the bug an order built from `new.services` alone produces.
+#[test]
+fn top_gains_and_loses_a_pool_copys_card_live() {
+    // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
+    // against a glyph the default 🔹 could never be mistaken for.
+    let dir = dir_with_config(
+        r#"
+        service bosse {
+          instances auto
+          icon "🈶"
+          trigger interval { every 200ms }
+          run { run_cmd "sleep 3" }
+        }
+        service zulu {
+          trigger interval { every 9m }
+          run { run_cmd "true" }
+        }
+        "#,
+    );
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = spawn_captured_sized(dir.path(), &["top"], &[], 100, 24);
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("bosse") && s.contains("zulu")),
+        "the boot cards never rendered; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The pool grows: a whole new card, not a husk — it carries the base's icon and the
+    // base's trigger label, both of which only a full seed can supply.
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("bosse_1")),
+        "the grown copy never gained a card; last screen:\n{}",
+        tui.screen()
+    );
+    let screen = tui.screen();
+    let row = |name: &str| {
+        screen
+            .lines()
+            .position(|l| l.contains(name))
+            .unwrap_or_else(|| panic!("no row for `{name}`; screen:\n{screen}"))
+    };
+    let copy_row = screen
+        .lines()
+        .find(|l| l.contains("bosse_1"))
+        .unwrap_or_default();
+    assert!(
+        copy_row.contains('🈶'),
+        "the minted card carries its base's icon, not the default: {copy_row}"
+    );
+    assert!(
+        copy_row.contains("Every 200ms"),
+        "the minted card carries its base's trigger label: {copy_row}"
+    );
+    // Beside its base, and ahead of the sibling that sorts after it alphabetically.
+    assert!(
+        row("bosse ") < row("bosse_1") && row("bosse_1") < row("zulu"),
+        "the minted card must land beside its base, not appended past every service; \
+         screen:\n{screen}"
+    );
+
+    // …and loses it again. Stopping an ephemeral drops it on the very edge a cool-down
+    // retire uses (the 10-minute clock is not authorable, so this is the reachable half of
+    // that path): step the cursor onto the copy and press `x`. The card is pulled live, out
+    // of band from any reload, while `zulu` stays put — proving the pull is name-exact and
+    // not a prefix or segment match.
+    tui.send(b"j");
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("bosse_1") && s.contains("zulu")),
+        "the stopped copy's card was never pulled; last screen:\n{}",
+        tui.screen()
+    );
+
+    tui.send(b"q");
+    assert_eq!(tui.wait_exit(BUDGET).status.code(), Some(0));
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the daemon drains the whole pool cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The `Liveness` column survives a narrow terminal over the wire, and the columns to its right
 /// do not: layout is a pure client-side render of the pinned PTY width, so the shed ladder ports
 /// directly. One daemon, three **sequential** attaches — 86 and 87 cols both sit in the

@@ -842,6 +842,47 @@ impl SocketHost {
             .retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 
+    /// Broadcast a **minted** `instances auto` copy (ADR-0047): a [`Meta::Spawned`]
+    /// carrying the copy's full seed metadata plus the pool-spliced `order`, and the
+    /// registry upsert that makes a *late* attach snapshot the same card at the same
+    /// position. The `added`-handling of [`broadcast_reload_result`](Self::broadcast_reload_result)
+    /// for exactly one service, under one lock: stamp the entry's dwell, upsert it (a
+    /// husk entry `BroadcastReporter::emit` may have appended is overwritten wholesale),
+    /// re-sort by the carried order, then fan the frame out.
+    pub(crate) fn broadcast_spawned(&self, service: ServiceState, order: Vec<String>) {
+        let line: Arc<str> = format!(
+            "{}\n",
+            proto::to_line(&Frame::Meta(Meta::Spawned {
+                service: service.clone(),
+                order: order.clone(),
+            }))
+        )
+        .into();
+        let mut inner = lock(&self.shared);
+        inner
+            .state_entered_at
+            .insert(service.name.clone(), Instant::now());
+        match inner.services.iter_mut().find(|s| s.name == service.name) {
+            Some(entry) => *entry = service,
+            None => inner.services.push(service),
+        }
+        if !order.is_empty() {
+            inner
+                .services
+                .sort_by_key(|svc| config_order_rank(&order, &svc.name));
+        }
+        inner
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+    }
+
+    /// Pull a **retired** `instances auto` copy's card (ADR-0047), through the same
+    /// [`drop_card`] seam the orphan-stopped edge uses — one drop path, two callers.
+    /// `reason` is what the daemon log records beside the drop.
+    pub(crate) fn drop_service(&self, service: &str, reason: &str) {
+        drop_card(&self.shared, service, reason);
+    }
+
     /// Publish this host's registry as the process-global log-broadcast target
     /// (ADR-0063), so the per-service sinks minted deep in the build path
     /// ([`tap_log_broadcast`]) fan their lines out to attached clients. Set **once**
@@ -850,6 +891,18 @@ impl SocketHost {
     /// pass-through (see [`tap_log_broadcast`]).
     pub(crate) fn install_log_broadcast(&self) {
         let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
+    }
+
+    /// The seed registry's service names, in registry order — what a **late** attach
+    /// snapshots (test observability, read by this module's own tests and by the reload
+    /// tests in `headless`, which assert the pool-spliced order lands here).
+    #[cfg(test)]
+    pub(crate) fn registry_order(&self) -> Vec<String> {
+        lock(&self.shared)
+            .services
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// The number of currently-attached clients (test observability).
@@ -1075,29 +1128,11 @@ impl BroadcastReporter {
 
     /// Pull `service`'s card from every attached client and from the seed registry: the
     /// out-of-band twin of a reload's `dropped` verdict, broadcast when an orphan stops
-    /// (ADR-0028 amendment). The registry prune is the same [`prune_service`] the reload
-    /// path runs, under the one lock that also fans the [`Meta::Dropped`] frame out — so a
-    /// client attaching either side of the drop reads one consistent card set.
+    /// (ADR-0028 amendment). The card work itself is [`drop_card`], shared with the pool
+    /// controller's retire ([`SocketHost::drop_service`]); the `OrphanStash` bookkeeping
+    /// that decides *whether* to drop stays in this caller, where it belongs.
     fn broadcast_dropped(&self, service: &str) {
-        let line: Arc<str> = format!(
-            "{}\n",
-            proto::to_line(&Frame::Meta(Meta::Dropped {
-                service: service.to_string(),
-            }))
-        )
-        .into();
-        let daemon = {
-            let mut inner = lock(&self.shared);
-            prune_service(&mut inner, service);
-            inner
-                .clients
-                .retain(|c| c.tx.try_send(line.clone()).is_ok());
-            inner.daemon_log.clone()
-        };
-        // Narrated outside the registry lock, as every other daemon-log write from here is.
-        if let Some(daemon) = daemon {
-            daemon.service(service, "dropped", Some("orphan stopped"));
-        }
+        drop_card(&self.shared, service, "orphan stopped");
     }
 }
 
@@ -2329,6 +2364,34 @@ fn prune_service(inner: &mut Inner, name: &str) {
     inner.state_entered_at.remove(name);
 }
 
+/// Pull `service`'s card from every attached client **and** from the seed registry, and
+/// narrate the drop with `reason`. The one drop path, two callers: the orphan-stopped
+/// edge inside [`BroadcastReporter`] and the `instances auto` retire
+/// ([`SocketHost::drop_service`]). The registry prune is the same [`prune_service`] the
+/// reload path runs, under the one lock that also fans the [`Meta::Dropped`] frame out —
+/// so a client attaching either side of the drop reads one consistent card set.
+fn drop_card(shared: &Shared, service: &str, reason: &str) {
+    let line: Arc<str> = format!(
+        "{}\n",
+        proto::to_line(&Frame::Meta(Meta::Dropped {
+            service: service.to_string(),
+        }))
+    )
+    .into();
+    let daemon = {
+        let mut inner = lock(shared);
+        prune_service(&mut inner, service);
+        inner
+            .clients
+            .retain(|c| c.tx.try_send(line.clone()).is_ok());
+        inner.daemon_log.clone()
+    };
+    // Narrated outside the registry lock, as every other daemon-log write from here is.
+    if let Some(daemon) = daemon {
+        daemon.service(service, "dropped", Some(reason));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3448,11 +3511,100 @@ mod tests {
 
     /// The registry's current service names, in order — the list a late attach would seed.
     fn registry_names(host: &SocketHost) -> Vec<String> {
-        lock(&host.shared)
-            .services
-            .iter()
-            .map(|s| s.name.clone())
-            .collect()
+        host.registry_order()
+    }
+
+    #[test]
+    fn a_pool_mint_pushes_a_full_card_beside_its_base_and_a_late_attach_agrees() {
+        // ADR-0047: an `instances auto` copy is a real service the config never named, so
+        // its card needs the same full seed a reload-added one gets — and it must land
+        // **beside its base**, not appended past every configured service. Both halves are
+        // asserted over the one registry: the frame an attached client reads, and the
+        // snapshot a client attaching *after* the mint reads.
+        let fx = stop_edge(&[]);
+        let mut client = TestClient::connect(&fx.path);
+        client.attach();
+
+        let base = crate::parity::orphan_group_snapshot()
+            .into_iter()
+            .find(|s| s.name == "older::chore_backup")
+            .expect("the fixture defines the base");
+        let copy = ServiceState {
+            name: "older::chore_backup_1".to_string(),
+            state: "starting".to_string(),
+            ..base
+        };
+        // The pool-spliced order: config order with the copy directly after its base.
+        let order: Vec<String> = vec![
+            "older::chore",
+            "older::chore_backup",
+            "older::chore_backup_1",
+            "gamla::djup::清理",
+            "gamlaste::rutin",
+            "solo",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        fx.host.broadcast_spawned(copy.clone(), order.clone());
+
+        match client.read::<Frame>() {
+            Frame::Meta(Meta::Spawned {
+                service,
+                order: on_wire,
+            }) => {
+                assert_eq!(service, copy, "the whole seed crosses, not a husk");
+                assert_eq!(on_wire, order);
+            }
+            other => panic!("expected a Spawned frame, got {other:?}"),
+        }
+
+        // The registry — what a **late** attach snapshots — carries the same entry at the
+        // same position, so neither view has to be reconciled against the other.
+        assert_eq!(
+            registry_names(&fx.host),
+            order,
+            "the mint upserts at its spliced position",
+        );
+        // `state_ms` is the live dwell the snapshot stamps fresh off `state_entered_at`
+        // (asserted below), so it is the one field that cannot match the seed by value.
+        let snapshotted = snapshot_service(&fx.path, &copy.name);
+        assert!(snapshotted.state_ms.is_some(), "the dwell is stamped fresh");
+        assert_eq!(
+            ServiceState {
+                state_ms: None,
+                ..snapshotted
+            },
+            copy,
+            "a client attaching after the mint snapshots the same card",
+        );
+        assert!(
+            lock(&fx.host.shared)
+                .state_entered_at
+                .contains_key(&copy.name),
+            "the mint stamps the entry's dwell, like a reload-added service",
+        );
+
+        // The retire pulls it through the very same `drop_card` seam the orphan-stop edge
+        // uses — one drop path, two callers.
+        fx.host.drop_service(&copy.name, "pool retired");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Dropped {
+                service: copy.name.clone(),
+            }),
+        );
+        assert_eq!(
+            registry_names(&fx.host),
+            vec![
+                "older::chore",
+                "older::chore_backup",
+                "gamla::djup::清理",
+                "gamlaste::rutin",
+                "solo",
+            ],
+            "the retired copy, and only it, leaves the seed registry",
+        );
     }
 
     #[test]

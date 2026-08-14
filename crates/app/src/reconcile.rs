@@ -615,6 +615,67 @@ mod tests {
     }
 
     #[test]
+    fn a_live_auto_ephemeral_lands_in_no_bucket_but_a_configured_one_is_adopted() {
+        // ADR-0047 `auto`: a pool's grown copy runs under a name **no config mentions**,
+        // and every reconcile bucket is iterated over config names — so an unrelated
+        // reload can never report it as added, changed, orphaned or dropped. That is why
+        // the reload needs no running-set subtraction: there is nothing to subtract.
+        //
+        // The companion fact, in the same test, is what makes that non-vacuous: put the
+        // same name **in** the new config (the `auto → instances 2` edit) and it does land
+        // — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as `added`.
+        // A subtraction would convert that honest verdict into a bogus `added`, which then
+        // narrates "added service `bosse_1` (parked; start to arm)" about a running one.
+        let auto = r#"service bosse { instances auto; trigger interval { every 1h } run { run_cmd "x" } }"#;
+        let old = cor(auto);
+        let live = running(&["bosse", "bosse_1"]);
+
+        let unrelated = load_src(&format!(
+            "{auto}
+service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
+"
+        ));
+        let r = reconcile(&old, &unrelated, &live);
+        for (bucket, names) in [
+            ("added", &r.added),
+            ("orphaned", &r.orphaned),
+            ("dropped", &r.dropped),
+            ("adopted", &r.adopted),
+            ("stale", &r.stale),
+            ("changed", &r.changed),
+            ("replaced", &r.replaced),
+        ] {
+            assert!(
+                !names.iter().any(|n| n == "bosse_1"),
+                "a live ephemeral must be in no bucket, found it in `{bucket}`: {names:?}",
+            );
+        }
+
+        // The companion: the same running name, now configured.
+        let fixed = cor(auto);
+        let two = load_src(
+            r#"service bosse { instances 2; trigger interval { every 1h } run { run_cmd "x" } }"#,
+        );
+        let r = reconcile(&fixed, &two, &live);
+        assert!(
+            r.adopted.contains(&"bosse_1".to_string()),
+            "{:?}",
+            r.adopted
+        );
+        assert!(r.stale.contains(&"bosse_1".to_string()), "{:?}", r.stale);
+        assert!(
+            r.changed.contains(&"bosse_1".to_string()),
+            "{:?}",
+            r.changed
+        );
+        assert!(
+            !r.added.contains(&"bosse_1".to_string()),
+            "a running copy is never `added`: {:?}",
+            r.added,
+        );
+    }
+
+    #[test]
     fn reconcile_instance_count_change_is_ordinary_add_remove() {
         // ADR-0047: a changed `instances` count maps onto reconcile as plain
         // add/remove of the suffixed copies — no reconcile code knows `instances`.

@@ -2862,6 +2862,7 @@ mod surface {
             cleanup,
             group,
             icon,
+            pool,
         } = svc;
         let bodies = "the generator renders only `run`. `effective_def` walks `init`/`run`/\
              `cleanup` through one loop and snapshots the whole stripped `Service`, so an \
@@ -2908,6 +2909,14 @@ mod surface {
                 "cosmetic, not identity: `StripSpans` zeroes it before comparison, so no op \
                  makes it a reconcile drift axis — an icon recolour rides the `wire_meta` \
                  `Changed` seam, not this stripped-config compare",
+            ),
+            excused(
+                pool,
+                "the identical shape two fields up: an `Option` on `Service` that is kept, \
+                 not zeroed, already driven end to end by `ops::SANDBOX_KEY`. A `Pool` op \
+                 would re-run that same stripped-config compare under a different field \
+                 name, at the cost of teaching the property generator an `instances` \
+                 spelling — a card of its own, exactly like the `queue` row above",
             ),
             by(
                 on_trigger,

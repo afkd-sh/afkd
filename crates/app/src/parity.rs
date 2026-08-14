@@ -63,6 +63,13 @@
 //!     drift in either would silently split one conversation in two — asserted over one shared
 //!     adversarial key/thread list rather than two hand-written expectations.
 //!
+//! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
+//!     one service's card is *minted* by two frames, a reload's `added` verdict and the
+//!     out-of-band [`Meta::Spawned`](crate::proto::Meta::Spawned) an `instances auto` pool
+//!     broadcasts. Same verdict, different trigger, so the two folds must leave the same card
+//!     set **in the same order** (the spliced pool order is what puts the copy beside its base)
+//!     and the same group rollups, over the shared group fixture.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -1300,6 +1307,136 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         stop_repaint,
         crate::top::Repaint::Now,
         "a drop repaints now"
+    );
+}
+
+/// A minted `instances auto` copy of the fixture's `older::chore_backup` base: namespaced,
+/// `_1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
+/// builds through `service_state` and pushes on a spawn.
+fn minted_copy() -> ServiceState {
+    let base = orphan_group_snapshot()
+        .into_iter()
+        .find(|s| s.name == "older::chore_backup")
+        .expect("the fixture defines the base");
+    ServiceState {
+        name: "older::chore_backup_1".to_string(),
+        state: "starting".to_string(),
+        ..base
+    }
+}
+
+#[test]
+fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
+    // One verdict, two frames: an `instances auto` mint pushes `Meta::Spawned`, while a
+    // reload's `added` list rides `Meta::Reloaded`. Both mean "here is a new card with its
+    // full seed, and here is where it goes", so they must fold identically — asserted over
+    // one shared adversarial fixture (a namespaced, wide-unicode-iconed base whose leaf
+    // name is shared by a neighbouring group and whose *prefix* is shared by a sibling),
+    // not two hand-written expectations.
+    use crate::proto::{Frame, Meta};
+    use afkd_engine::log::LogSink;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let before = orphan_group_model();
+    let copy = minted_copy();
+    // The order the daemon's `pool_order` splices: the copy directly after its base.
+    let order: Vec<String> = vec![
+        STOPPED_ORPHAN.to_string(),
+        "older::chore_backup".to_string(),
+        copy.name.clone(),
+        "gamla::djup::清理".to_string(),
+        "gamlaste::rutin".to_string(),
+        "solo".to_string(),
+    ];
+
+    let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+    let fold = |frame: Frame| {
+        let mut model = before.clone();
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let repaint = crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
+        (model, repaint)
+    };
+
+    let (spawn, spawn_repaint) = fold(Frame::Meta(Meta::Spawned {
+        service: copy.clone(),
+        order: order.clone(),
+    }));
+    let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
+        message: "Config reloaded: 1 added (parked)".into(),
+        added: vec![copy.clone()],
+        changed: Vec::new(),
+        orphaned: Vec::new(),
+        adopted: Vec::new(),
+        stale: Vec::new(),
+        dropped: Vec::new(),
+        order,
+    }));
+
+    // Parity, half one: the card set **and its order** — the whole point of carrying the
+    // spliced order is that the copy lands beside its base, not appended at the end.
+    assert_eq!(
+        card_names(&spawn),
+        card_names(&reload),
+        "the two add surfaces leave the same cards in the same order",
+    );
+    assert_eq!(
+        card_names(&spawn)
+            .iter()
+            .position(|n| *n == copy.name.as_str()),
+        card_names(&spawn)
+            .iter()
+            .position(|n| *n == "older::chore_backup")
+            .map(|k| k + 1),
+        "the minted copy sits directly after its base: {:?}",
+        card_names(&spawn),
+    );
+
+    // Parity, half two: the group rollups, including the untouched neighbours — the copy
+    // joins its base's group rather than minting a group of its own off the `_1` suffix.
+    for group in ["gamla", "gamla::djup", "gamlaste"] {
+        assert_eq!(
+            group_members(&spawn, group),
+            group_members(&reload, group),
+            "the two add surfaces agree on `{group}`'s member count",
+        );
+    }
+    assert_eq!(
+        group_members(&spawn, "gamla"),
+        group_members(&before, "gamla").map(|n| n + 1),
+        "the mint joins its base's group",
+    );
+
+    // Parity, half three: the card itself — the seed fields a mint must not blank, read off
+    // both models the same way.
+    let card_of = |model: &afkd_tui::DashboardModel| {
+        let card = model
+            .cards
+            .iter()
+            .find(|c| c.name == copy.name)
+            .expect("the minted card exists");
+        (
+            card.trigger_label.clone(),
+            card.trigger_detail.clone(),
+            card.icon.clone(),
+            card.group.clone(),
+        )
+    };
+    assert_eq!(card_of(&spawn), card_of(&reload));
+    assert_eq!(
+        card_of(&spawn),
+        (
+            "Daily".to_string(),
+            "Daily · seeded by the parity fixture".to_string(),
+            "🔹".to_string(),
+            "gamla".to_string(),
+        ),
+        "the minted card carries its base's metadata, not a husk",
+    );
+    assert_eq!(
+        spawn_repaint,
+        crate::top::Repaint::Now,
+        "a mint repaints now"
     );
 }
 

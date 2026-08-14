@@ -125,6 +125,53 @@ pub enum ConfigWarning {
         /// it ([`Self::with_source_file`]).
         file: PathBuf,
     },
+    /// A service declares `instances auto` behind a trigger that **claims no work**
+    /// (ADR-0047's `auto` amendment). Only a claim-bearing trigger — the forge/board
+    /// pollers, which take the next unclaimed unit off a shared queue — gains throughput
+    /// from a second copy; on an `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
+    /// `webhook` or `none` trigger, a minted copy runs its **own** schedule, so the pool
+    /// adds firing rather than capacity.
+    ///
+    /// **Non-fatal**: the mechanism is well-defined either way — the pool still grows
+    /// while every copy is busy and retires copies on their cool-down — so this is a
+    /// footgun, not a fault, and the config loads and runs. Built at the app's wiring
+    /// seam (which knows the built trigger's claim bit) with an **empty** `file`,
+    /// stamped with the root config path there (as [`ConfigWarning::MonthlyDayOvershoot`]
+    /// is).
+    AutoInstancesWithoutClaims {
+        /// Name of the service declaring `instances auto`.
+        service: String,
+        /// The trigger kind as written (`interval`, `webhook`, …).
+        kind: String,
+        /// Line of the service's authored block header — `Service` carries no
+        /// `instances` line, and the block header is what the operator edits.
+        line: usize,
+        /// The source file the service was written in — **empty** as produced by the
+        /// wiring seam, stamped with the root config path there
+        /// ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
+    /// A service declares `instances auto` **and** names a `queue` (ADR-0047's `auto`
+    /// amendment). The lane serializes every fire on it, so the pool's copies can never
+    /// fire concurrently: an extra copy claims a unit and then sits waiting its turn on
+    /// the lane, holding work it cannot start.
+    ///
+    /// **Non-fatal** for the same reason as
+    /// [`ConfigWarning::AutoInstancesWithoutClaims`]: it wastes capacity rather than
+    /// breaking anything. Built at the app's wiring seam with an **empty** `file`,
+    /// stamped there.
+    AutoInstancesOnQueue {
+        /// Name of the service declaring `instances auto`.
+        service: String,
+        /// The lane it names, canonically resolved (as [`crate::Service::queue`] holds it).
+        queue: String,
+        /// Line of the service's authored block header.
+        line: usize,
+        /// The source file the service was written in — **empty** as produced by the
+        /// wiring seam, stamped with the root config path there
+        /// ([`Self::with_source_file`]).
+        file: PathBuf,
+    },
     /// A `webhook` trigger's `id` is short enough to be guessable (ADR-0055). The `id`
     /// **is** the secret (a capability URL — possession of the unguessable path is the
     /// authorization), so a short id is effectively an unauthenticated trigger anyone
@@ -369,6 +416,8 @@ impl ConfigWarning {
             | ConfigWarning::UnknownModel { file, line, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
+            | ConfigWarning::AutoInstancesWithoutClaims { file, line, .. }
+            | ConfigWarning::AutoInstancesOnQueue { file, line, .. }
             | ConfigWarning::WeakWebhookId { file, line, .. }
             | ConfigWarning::MapNamedReserved { file, line, .. }
             | ConfigWarning::KeySteal { file, line, .. }
@@ -393,6 +442,8 @@ impl ConfigWarning {
             | ConfigWarning::UnknownModel { file, .. }
             | ConfigWarning::MonthlyDayOvershoot { file, .. }
             | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
+            | ConfigWarning::AutoInstancesWithoutClaims { file, .. }
+            | ConfigWarning::AutoInstancesOnQueue { file, .. }
             | ConfigWarning::WeakWebhookId { file, .. }
             | ConfigWarning::MapNamedReserved { file, .. }
             | ConfigWarning::KeySteal { file, .. }
@@ -442,6 +493,14 @@ impl ConfigWarning {
                      fifth {weekdays}"
                 )
             }
+            ConfigWarning::AutoInstancesWithoutClaims { service, kind, .. } => format!(
+                "Service `{service}` grows an `instances auto` pool behind a `{kind}` \
+                 trigger — a minted copy runs its own schedule, adding firing, not capacity"
+            ),
+            ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => format!(
+                "Service `{service}` grows an `instances auto` pool on queue `{queue}` — \
+                 the lane serializes the copies, so they claim work and then wait"
+            ),
             ConfigWarning::WeakWebhookId {
                 service, id_len, ..
             } => format!(
@@ -528,6 +587,14 @@ impl ConfigWarning {
             ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
                 let joined = last_tokens(tokens).join(" ");
                 format!("Use `day {joined}` to fire in every month")
+            }
+            // The pool is only ever useful behind a claim-bearing trigger, so the fix
+            // is the count the operator meant: one copy, or a fixed N of them.
+            ConfigWarning::AutoInstancesWithoutClaims { .. } => {
+                "Drop `instances auto`, or set a fixed count".to_string()
+            }
+            ConfigWarning::AutoInstancesOnQueue { queue, .. } => {
+                format!("Drop `queue {queue}`, or drop `instances auto`")
             }
             ConfigWarning::WeakWebhookId { .. } => {
                 "Use a random id of at least 32 characters".to_string()
@@ -1344,6 +1411,8 @@ mod tests {
             ConfigWarning::UnknownModel { .. } => "UnknownModel",
             ConfigWarning::MonthlyDayOvershoot { .. } => "MonthlyDayOvershoot",
             ConfigWarning::MonthlyOrdinalOvershoot { .. } => "MonthlyOrdinalOvershoot",
+            ConfigWarning::AutoInstancesWithoutClaims { .. } => "AutoInstancesWithoutClaims",
+            ConfigWarning::AutoInstancesOnQueue { .. } => "AutoInstancesOnQueue",
             ConfigWarning::WeakWebhookId { .. } => "WeakWebhookId",
             ConfigWarning::MapNamedReserved { .. } => "MapNamedReserved",
             ConfigWarning::KeySteal { .. } => "KeySteal",
@@ -1354,13 +1423,13 @@ mod tests {
     }
 
     /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
-    const WARNING_VARIANT_COUNT: usize = 11;
+    const WARNING_VARIANT_COUNT: usize = 13;
 
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: the three
     /// [`WideningAxis`] shapes, both [`ReservedNamespace`]s, `UnknownModel` with and
     /// without a suggestion, both `MonthlyOrdinalOvershoot` token arities, and
-    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 15 worded shapes behind the 11
+    /// `UnbundledSkill`'s origin × namespaced 2×2 — the 17 worded shapes behind the 13
     /// variants.
     ///
     /// The data is realistic rather than `foo`/`bar` — a CJK skill/agent pair, a
@@ -1442,6 +1511,18 @@ mod tests {
                 service: "deploy".to_string(),
                 id_len: 10,
                 line: 10,
+                file: conf(),
+            },
+            ConfigWarning::AutoInstancesWithoutClaims {
+                service: "媒体-ingest".to_string(),
+                kind: "interval".to_string(),
+                line: 20,
+                file: conf(),
+            },
+            ConfigWarning::AutoInstancesOnQueue {
+                service: "媒体-ingest".to_string(),
+                queue: "ops::媒体".to_string(),
+                line: 21,
                 file: conf(),
             },
             ConfigWarning::MapNamedReserved {

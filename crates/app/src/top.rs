@@ -1134,6 +1134,30 @@ where
             model.apply(ServiceEvent::Dropped { service }, Instant::now());
             Repaint::Now
         }
+        // An `instances auto` pool minted a copy, out of band from any reload: fold it
+        // exactly as a reload's `added` list is — a full card from the carried seed, then
+        // a re-sort onto the pool-spliced order so it lands beside its base rather than
+        // appended past every configured service. No flash: the pool grows on its own
+        // schedule, and a footer message per mint would be noise.
+        Frame::Meta(Meta::Spawned { service, order }) => {
+            let now = Instant::now();
+            model.apply(
+                ServiceEvent::Added {
+                    service: service.name,
+                    trigger_label: service.trigger_label,
+                    trigger_detail: service.trigger_detail,
+                    trigger_fields: service.trigger_fields,
+                    confined: service.confined,
+                    group: service.group,
+                    icon: service.icon,
+                    queue: service.queue,
+                    is_poller: service.is_poller,
+                },
+                now,
+            );
+            model.apply_config_order(&order);
+            Repaint::Now
+        }
         Frame::Meta(Meta::Reloaded {
             message,
             added,

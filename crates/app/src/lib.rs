@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use afkd_config::{
     name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader, ConfigWarning, Finding,
-    LoadOutcome, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
+    LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -97,6 +97,10 @@ pub(crate) use daemonlog::DaemonLog;
 
 mod headless;
 pub use headless::run_headless;
+
+/// The `instances auto` pool controller (ADR-0047's `auto` amendment): the reporter
+/// decorator that grows and retires a service's elastic pool while the daemon runs.
+mod autoscale;
 
 mod atomic;
 
@@ -454,8 +458,44 @@ fn collect_wiring_errors(config: &Config, path: &Path) -> (Vec<Finding>, Vec<Con
                 if !built.provides_thread {
                     errors.extend(thread_ref_errors(config, service, &service.trigger.kind));
                 }
+                // ADR-0047's `auto` amendment: an elastic pool only buys throughput
+                // behind a **claim-bearing** trigger, where a second copy takes the next
+                // unclaimed unit off a shared queue. `provides_thread` is that
+                // declaration — set at each factory site and documented as "this trigger
+                // claims a unit" — so the warning reads it rather than carrying a second
+                // kind→bool table that could silently disagree with it. Non-fatal: a
+                // copy behind a scheduler runs its own schedule, which is well-defined,
+                // just not what the operator wanted.
+                if service.pool == Some(PoolSpec::Auto) && !built.provides_thread {
+                    warnings.push(
+                        ConfigWarning::AutoInstancesWithoutClaims {
+                            service: service.name.clone(),
+                            kind: service.trigger.kind.clone(),
+                            line: service.line,
+                            file: PathBuf::new(),
+                        }
+                        .with_source_file(path.to_path_buf()),
+                    );
+                }
             }
             Err(e) => errors.push(e),
+        }
+        // The lane serializes every fire on it, so the pool's copies can never fire
+        // concurrently — they claim units and then queue behind each other. Raised
+        // outside the trigger match: it is a property of the service and its lane alone,
+        // so a service whose trigger failed to build still earns it.
+        if service.pool == Some(PoolSpec::Auto) {
+            if let Some(queue) = &service.queue {
+                warnings.push(
+                    ConfigWarning::AutoInstancesOnQueue {
+                        service: service.name.clone(),
+                        queue: queue.clone(),
+                        line: service.line,
+                        file: PathBuf::new(),
+                    }
+                    .with_source_file(path.to_path_buf()),
+                );
+            }
         }
     }
 
@@ -2664,8 +2704,12 @@ mod tests {
             disposition: Disposition::Standalone(&["interval"]),
         },
         ExpectedConfig {
+            // Three `interval` copies from the fixed `instances 3` block, plus the
+            // `instances auto` pool's base — whose copies are minted at run time, so
+            // load-time yields the base alone. The names are pinned by
+            // `the_instances_gallery_expands_to_the_documented_names`.
             file: "gallery/25-service-instances.conf",
-            disposition: Disposition::Standalone(&["interval", "interval", "interval"]),
+            disposition: Disposition::Standalone(&["interval", "interval", "interval", "trello"]),
         },
         ExpectedConfig {
             file: "gallery/26-file-guards.conf",
@@ -2780,6 +2824,47 @@ mod tests {
             }
         }
         count
+    }
+
+    #[test]
+    fn the_instances_gallery_expands_to_the_documented_names() {
+        // The shipped `instances` example must read the *shifted* scheme, not the
+        // retired `_0`-suffixed one — the manifest above pins the count and the trigger
+        // kinds, this pins the names. Both halves of the key are exercised: the fixed
+        // count expands to base + suffixed copies at load, and the `instances auto` pool
+        // yields its base **alone** (its copies are minted while the daemon runs).
+        let config = load(format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"))
+            .expect("the gallery example parses");
+        let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "shard_worker",
+                "shard_worker_1",
+                "shard_worker_2",
+                "card_worker",
+            ],
+        );
+        assert!(
+            !names.iter().any(|n| n.ends_with("_0")),
+            "no minted copy is ever named `_0`: {names:?}",
+        );
+        // The pool base is the one service that carries a `pool`, and it carries
+        // `AFKD_INSTANCE` without `AFKD_INSTANCE_COUNT`.
+        let base = config
+            .services
+            .iter()
+            .find(|s| s.name == "card_worker")
+            .expect("the pool base");
+        assert_eq!(base.pool, Some(PoolSpec::Auto));
+        let env = |svc: &afkd_config::Service, key: &str| svc.env.iter().any(|b| b.name == key);
+        assert!(env(base, "AFKD_INSTANCE"));
+        assert!(!env(base, "AFKD_INSTANCE_COUNT"));
+        // …and the fixed copies carry both, `pool` on none of them.
+        for svc in config.services.iter().filter(|s| s.name != "card_worker") {
+            assert_eq!(svc.pool, None, "{}", svc.name);
+            assert!(env(svc, "AFKD_INSTANCE") && env(svc, "AFKD_INSTANCE_COUNT"));
+        }
     }
 
     #[test]
@@ -4110,6 +4195,199 @@ mod tests {
             matches!(err, ConfigError::InvalidSetting { ref kind, .. } if kind == "gitea_pr_review"),
             "got {err:?}"
         );
+    }
+
+    // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
+
+    /// A minimal, buildable trigger body per **registered** kind. Settings only — the
+    /// claim-bearing bit is never spelled here; it is read off the built trigger. A newly
+    /// registered kind that nobody adds a row for fails
+    /// [`auto_warns_exactly_when_the_trigger_claims_no_work`] rather than slipping
+    /// through unconsidered.
+    const TRIGGER_BODIES: &[(&str, &str)] = &[
+        ("interval", r#"{ every "1m" }"#),
+        ("daily", r#"{ at "02:00" }"#),
+        ("hourly", r#"{ at ":15" }"#),
+        ("monthly", r#"{ day "first-mon"; at "09:15" }"#),
+        ("fswatch", r#"{ paths "/repo" }"#),
+        ("webhook", r#"{ id "a-long-enough-webhook-id-000000000" }"#),
+        ("none", "{ }"),
+        (
+            "trello",
+            r#"{ board "https://trello.com/b/abc/board"; api_key "k"; token "t";
+                 pick_from "Up for Grabs" }"#,
+        ),
+        (
+            "gitea",
+            r#"{ base_url "https://gitea.example.com"; repo "acme/widgets"; token "t";
+                 source_label "afkd/ready" }"#,
+        ),
+        (
+            "gitea_pr_review",
+            r#"{ base_url "https://gitea.example.com"; repo "acme/widgets"; token "t";
+                 author_me }"#,
+        ),
+        (
+            "gitlab",
+            r#"{ base_url "https://gitlab.example.com"; project "group/widgets"; token "t";
+                 source_label "afkd::ready" }"#,
+        ),
+        (
+            "gitlab_mr_review",
+            r#"{ base_url "https://gitlab.example.com"; project "group/widgets"; token "t";
+                 author_me }"#,
+        ),
+        (
+            "github",
+            r#"{ host "github.com"; repo "acme/widgets"; token "t";
+                 source_label "afkd/ready" }"#,
+        ),
+        (
+            "github_pr_review",
+            r#"{ host "github.com"; repo "acme/widgets"; token "t"; author_me }"#,
+        ),
+    ];
+
+    /// The `instances auto` warnings a wiring pass over `src` raises, by variant name.
+    fn pool_warnings(src: &str) -> Vec<ConfigWarning> {
+        let config = load_src(src);
+        let (_findings, warnings) = collect_wiring_errors(&config, Path::new("/etc/afkd.conf"));
+        warnings
+            .into_iter()
+            .filter(|w| {
+                matches!(
+                    w,
+                    ConfigWarning::AutoInstancesWithoutClaims { .. }
+                        | ConfigWarning::AutoInstancesOnQueue { .. }
+                )
+            })
+            .collect()
+    }
+
+    /// **The parity that keeps the seven-vs-seven split honest.** `instances auto` only
+    /// buys throughput behind a trigger that *claims* work, and the built trigger already
+    /// declares that (`provides_thread`, set at each factory site). So the warning is
+    /// asserted against **that bool**, read off the same build the warning reads — not
+    /// against a second kind→bool list this test would have to keep in step.
+    ///
+    /// Table-driven over every **registered** kind, so a new vendor kind joins
+    /// automatically: it fails here for want of a settings row, and then its row proves
+    /// its own claim bit.
+    #[test]
+    fn auto_warns_exactly_when_the_trigger_claims_no_work() {
+        let registry = ProviderRegistry::builtin();
+        let kinds = registry.trigger_kinds();
+        let mut covered: Vec<&str> = TRIGGER_BODIES.iter().map(|(kind, _)| *kind).collect();
+        covered.sort_unstable();
+        assert_eq!(
+            covered, kinds,
+            "every registered trigger kind needs a settings row in TRIGGER_BODIES",
+        );
+
+        let groups = ChildProcessGroups::new();
+        let mut claiming = 0usize;
+        for (kind, body) in TRIGGER_BODIES {
+            let src = format!(
+                "service bosse {{\n  instances auto\n  work_dir \"/repo\"\n  \
+                 trigger {kind} {body}\n  run {{ run_cmd \"true\" }}\n}}\n"
+            );
+            let config = load_src(&src);
+            let built = build_service_trigger(&registry, &config, &config.services[0], &groups)
+                .unwrap_or_else(|e| panic!("`{kind}` must build: {e}"));
+            let warned = pool_warnings(&src)
+                .into_iter()
+                .filter(|w| matches!(w, ConfigWarning::AutoInstancesWithoutClaims { .. }))
+                .count();
+            assert_eq!(
+                warned == 1,
+                !built.provides_thread,
+                "`{kind}`: the pool warning must be raised exactly when the trigger claims \
+                 no work (provides_thread = {})",
+                built.provides_thread,
+            );
+            claiming += usize::from(built.provides_thread);
+        }
+        assert_eq!(claiming, 7, "seven registered kinds claim work");
+    }
+
+    #[test]
+    fn the_pool_warning_names_the_service_and_its_trigger_kind() {
+        // The operator has to know *which* service and *why*, and the fault sites at the
+        // authored block header — `Service` carries no `instances` line, and the header is
+        // what they edit. Stamped with the root config path like every other wiring warning.
+        let warnings = pool_warnings(
+            "service bosse {\n  instances auto\n  trigger interval { every \"1m\" }\n  \
+             run { run_cmd \"true\" }\n}\n",
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        match &warnings[0] {
+            ConfigWarning::AutoInstancesWithoutClaims {
+                service,
+                kind,
+                line,
+                file,
+            } => {
+                assert_eq!(service, "bosse");
+                assert_eq!(kind, "interval");
+                assert_eq!(*line, 1, "the authored block header");
+                assert_eq!(file, Path::new("/etc/afkd.conf"));
+            }
+            other => panic!("expected AutoInstancesWithoutClaims, got {other:?}"),
+        }
+        assert!(warnings[0].card_body().contains("bosse"));
+        assert!(warnings[0].location().starts_with("/etc/afkd.conf:"));
+    }
+
+    #[test]
+    fn an_auto_pool_on_a_queue_warns_and_still_builds() {
+        // The lane serializes every fire on it, so extra copies claim work and then wait.
+        // Bad, but well-defined — a warning, and the config still loads, builds and runs.
+        // The queue name crosses **resolved** (the namespace walk's canonical spelling),
+        // which is what the operator sees in the info view's `Queue` row.
+        let src = "queue ops::lane\nservice ops::bosse {\n  instances auto\n  \
+                   queue lane\n  trigger trello {\n    board \"https://trello.com/b/abc/board\"\n\
+                   api_key \"k\"\n    token \"t\"\n    pick_from \"Up for Grabs\"\n  }\n  \
+                   run { run_cmd \"true\" }\n}\n";
+        let warnings = pool_warnings(src);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "a claim-bearing pool on a lane: {warnings:?}"
+        );
+        match &warnings[0] {
+            ConfigWarning::AutoInstancesOnQueue { service, queue, .. } => {
+                assert_eq!(service, "ops::bosse");
+                assert_eq!(queue, "ops::lane", "the resolved lane name");
+            }
+            other => panic!("expected AutoInstancesOnQueue, got {other:?}"),
+        }
+        // Non-fatal: it builds, and the pool runs.
+        let config = load_src(src);
+        build_services(
+            &config,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            None,
+            None,
+            LogFormat::Console,
+        )
+        .expect("a warned pool still builds");
+    }
+
+    #[test]
+    fn a_fixed_count_and_a_plain_service_never_warn() {
+        // Both warnings key on `pool`, not on `instances`: a fixed count expands at load
+        // and leaves nothing behind, so neither an `instances 3` nor a plain service on a
+        // timer or a lane earns a word.
+        for src in [
+            "service bosse { trigger interval { every \"1m\" } run { run_cmd \"true\" } }",
+            "service bosse { instances 3; trigger interval { every \"1m\" } run { run_cmd \"true\" } }",
+            "queue lane\nservice bosse { instances 3; queue lane; trigger interval { every \"1m\" } \
+             run { run_cmd \"true\" } }",
+        ] {
+            assert!(pool_warnings(src).is_empty(), "for {src:?}");
+        }
     }
 
     #[test]

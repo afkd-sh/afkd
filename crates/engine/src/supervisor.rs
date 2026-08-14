@@ -1561,6 +1561,30 @@ fn dispatch_control(
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
+        ServiceControl::Remove(name) => {
+            // ADR-0047's `auto` pool: drop a retired copy's entry, but **only** from
+            // `Stopped` — the one state where the thread is joined and the retained spec
+            // is inert. From any other state (including `Abandoned`, whose thread is
+            // leaked but alive, and `Stopping`, whose `cleanup` is still running) this is
+            // a no-op, so the verb can never race a live thread; an unknown name is a
+            // no-op too. Dropping the entry drops its `RetainedSpec` with it, so nothing
+            // is left to re-arm — a later `Start` finds no service and no-ops.
+            let removed = matches!(
+                services.get(&name).map(|s| &s.state),
+                Some(ServiceState::Stopped)
+            );
+            if removed {
+                services.remove(&name);
+            }
+            resolve_ack(
+                ack,
+                if removed {
+                    LifecycleOutcome::Completed
+                } else {
+                    LifecycleOutcome::NoOp
+                },
+            );
+        }
         ServiceControl::Restage { name, recipe } => {
             // ADR-0028 cold reload: a changed **running** service keeps running on its old
             // recipe; the new one is parked in `staged` (through the one `build_retained`
@@ -7178,6 +7202,100 @@ mod tests {
             awaited(&sender, ServiceControl::Fire { name: "svc".into() }, &stop),
             LifecycleOutcome::NoOp,
             "a stopped service has no live drive to fire",
+        );
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn remove_drops_only_a_stopped_entry() {
+        // ADR-0047's `auto` retire, second half: `Remove` drops the table entry — but
+        // **only** from `Stopped`. On a live service it is a no-op (the service keeps
+        // firing), on an unknown name a no-op, and after a real remove the name is gone:
+        // a following `Start` finds no entry, acks `NoOp`, and arms nothing.
+        let stop = StopToken::new();
+        let runner = RecordingRunner::new();
+        let log = runner.log();
+        let svc = recording_service(
+            "pool_1",
+            runner,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        let (sender, events, signals, run) = spawn_run(vec![svc, probe_service()]);
+        wait_for(&events, "armed:pool_1");
+        wait_for_count(&log, "fire", 1);
+
+        assert_eq!(
+            awaited(&sender, ServiceControl::Remove("ghost".into()), &stop),
+            LifecycleOutcome::NoOp,
+            "an unknown name is a no-op",
+        );
+        assert_eq!(
+            awaited(&sender, ServiceControl::Remove("pool_1".into()), &stop),
+            LifecycleOutcome::NoOp,
+            "a running entry is never dropped out from under its thread",
+        );
+        // Still there and still live: a `Fire` reaches its gate and a second fire runs.
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Fire {
+                    name: "pool_1".into()
+                },
+                &stop
+            ),
+            LifecycleOutcome::Completed,
+            "the refused `Remove` left the service running",
+        );
+        wait_for_count(&log, "fire", 2);
+
+        // Stop it — the cooperative stop runs `cleanup` — then the remove lands.
+        assert_eq!(
+            awaited(&sender, ServiceControl::Stop("pool_1".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        wait_for_count(&log, "cleanup", 1);
+        assert_eq!(
+            awaited(&sender, ServiceControl::Remove("pool_1".into()), &stop),
+            LifecycleOutcome::Completed,
+            "a stopped entry is dropped",
+        );
+
+        // The entry is gone, retained spec and all: a `Start` no-ops rather than
+        // re-arming from the recipe the removed entry used to hold.
+        assert_eq!(
+            awaited(
+                &sender,
+                ServiceControl::Start {
+                    name: "pool_1".into(),
+                    recipe: None,
+                },
+                &stop
+            ),
+            LifecycleOutcome::NoOp,
+            "nothing remains to re-arm",
+        );
+        // FIFO barrier: `probe` settling proves the `Start` was dispatched, so the
+        // absent second arm below is a decision, not a race.
+        barrier(&sender, &events);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "armed:pool_1")
+                .count(),
+            1,
+            "the removed service must never arm again, saw {:?}",
+            *events.lock().unwrap()
+        );
+        assert_eq!(
+            log.lock().unwrap().iter().filter(|t| *t == "init").count(),
+            1,
         );
 
         signals.release();

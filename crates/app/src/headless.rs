@@ -42,8 +42,12 @@ use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::supervisor::{Shutdown, SupervisedService, Supervisor};
-use afkd_system::{ChildProcessGroups, SignalListener, SignalObserver, SystemLogClock};
+use afkd_engine::sync::StopToken;
+use afkd_system::{
+    ChildProcessGroups, SignalListener, SignalObserver, SystemClock, SystemLogClock,
+};
 
+use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
 use crate::factories::BuiltinSchema;
 use crate::host::SocketHost;
 use crate::proto::ServiceState;
@@ -251,7 +255,12 @@ pub fn run_headless(
                 host.install_log_broadcast();
                 daemon.socket_bound(&path);
                 let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
-                (observer, Some(host))
+                // An `Arc` because the pool controller holds the host too, for the two card
+                // frames a mint and a retire push. It marginally delays the host's `Drop`
+                // (the socket unlink) if a reporter `Arc` outlives this local — but the
+                // supervisor releases its reporter at `handle.join()`, and the tick thread
+                // is joined right after, so the timing is unchanged in practice.
+                (observer, Some(Arc::new(host)))
             }
             Err(err) => {
                 eprintln!("afkd: control socket unavailable ({err}); afkd top cannot attach");
@@ -259,6 +268,24 @@ pub fn run_headless(
                 (base, None)
             }
         };
+
+    // The `instances auto` pool controller (ADR-0047's `auto` amendment), installed
+    // **between** the broadcast host and `build_first`: it decorates `observer`, so it sees
+    // every engine event, forwards each untouched, and folds the ones its pools care about.
+    // Every seam below — `build_first`, the `Supervisor`, each `headless_reload` build —
+    // therefore reports through it, which is what lets a minted copy's own events reach the
+    // fold. Installed whether or not this config declares a pool: a reload may add one.
+    let autoscale = Autoscale::install(
+        Arc::clone(&observer),
+        Arc::clone(&reporter),
+        control_sender.clone(),
+        Arc::clone(&daemon),
+        socket_host.clone(),
+        Arc::new(SystemClock::new()),
+        IDLE_COOL_DOWN,
+        Arc::new(config.clone()),
+    );
+    let observer: Arc<dyn Reporter> = Arc::clone(&autoscale) as Arc<dyn Reporter>;
 
     // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
     // a reload can reconcile against a recipe map). `None` sink → the console
@@ -300,6 +327,15 @@ pub fn run_headless(
         )));
     }
 
+    // Hand the controller the retained build handles: a mint builds its copy against the
+    // same chokepoint, active-run registry and queue lanes every configured service holds.
+    autoscale.attach_build(
+        Arc::clone(&process_groups),
+        Arc::clone(&active_runs),
+        Arc::clone(&queues),
+        format,
+    );
+
     let supervisor = Supervisor::new(services)
         .with_reporter(Arc::clone(&observer))
         .with_control(Some(control_rx))
@@ -328,6 +364,16 @@ pub fn run_headless(
             let _ = wake.send(Wake::Done);
             shutdown
         })
+    };
+
+    // The pool controller's tick (ADR-0047): one decision per pool per second. It owns a
+    // `StopToken` this function flips right after the supervisor drains, so no tick can
+    // outlive the run or race the status file's exit stamp.
+    let autoscale_stop = StopToken::new();
+    let autoscale_tick = {
+        let autoscale = Arc::clone(&autoscale);
+        let stop = autoscale_stop.clone();
+        thread::spawn(move || autoscale.run_ticks(&stop))
     };
 
     // The reload forwarder: each SIGHUP wakes the main loop to reconcile. Detached; it
@@ -387,12 +433,19 @@ pub fn run_headless(
             &observer,
             &mut cor,
             format,
-            socket_host.as_ref(),
+            socket_host.as_deref(),
             &daemon,
+            &autoscale,
         );
     }
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
+
+    // Wind the pool controller down before anything else touches the run's state: the
+    // supervisor has drained, so a tick from here could only ever send a control into a
+    // closed channel.
+    autoscale_stop.stop();
+    let _ = autoscale_tick.join();
 
     // Stamp the exit into the status snapshot before the handle drops (ADR-0059). The
     // file outlives the daemon by design (`afkd status` crosses it against the run-lock
@@ -444,7 +497,8 @@ pub fn run_headless(
 /// **non-running** one is armed from it by its next `Start` — reports removed services, and
 /// swaps the config-of-record. Every action is narrated to stderr for the operator.
 // One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
-// format, client host, daemon log) — a wiring seam, not a data clump worth a struct.
+// format, client host, daemon log, pool controller) — a wiring seam, not a data clump worth
+// a struct.
 #[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
@@ -458,6 +512,7 @@ fn headless_reload(
     format: LogFormat,
     host: Option<&SocketHost>,
     daemon: &Arc<DaemonLog>,
+    autoscale: &Arc<Autoscale>,
 ) {
     // Bind the SAME Arc `build_first` was handed at boot, not the bare `HeadlessReporter`:
     // the reporter passed here becomes each built service's `ReportHandle`, and that is what
@@ -630,12 +685,6 @@ fn headless_reload(
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
             let stale = result.stale.clone();
-            // The post-reload config order, read off `new.services` (the same *before the
-            // move* constraint the `added` build above respects), so a reload-added service
-            // lands at its config position on the client instead of appended (ADR-0066).
-            // The daemon is the one place that knows this order; the client applies it.
-            let order: Vec<String> = new.services.iter().map(|s| s.name.clone()).collect();
-
             let msg = reload_summary(
                 result.added.len(),
                 result.changed.len(),
@@ -643,6 +692,24 @@ fn headless_reload(
                 result.orphaned.len(),
                 result.adopted.len(),
             );
+            // Hand the pool controller the new config and the verdict **before** the
+            // config-of-record moves: it keeps a pool whose base survived unchanged,
+            // drains one whose base changed or left the config, and forgets one whose
+            // service stopped being `auto`.
+            autoscale.on_reload(&new, &result, &running);
+            // The post-reload config order, read off `new.services` (the same *before the
+            // move* constraint the `added` build above respects), so a reload-added service
+            // lands at its config position on the client instead of appended (ADR-0066).
+            // The daemon is the one place that knows this order; the client applies it.
+            // A live `instances auto` copy appears in no config, so an order read off
+            // `new.services` alone ranks it last (`config_order_rank` scores an unnamed
+            // service `usize::MAX`) — and one unrelated reload would sweep the whole pool
+            // to the bottom of every dashboard and of the daemon's own attach registry.
+            // Splice each ephemeral in directly after its base instead, through the same
+            // helper the mint's card frame uses — read **after** the hand-off, so a pool
+            // the reload just forgot (`auto` → `instances N`) splices nothing and its
+            // copies are named once, by the config that now declares them.
+            let order: Vec<String> = autoscale.live_order(&new);
             // Field-wise, never a whole-struct swap: the stash is the `Arc` half the
             // reporter also holds, so replacing it would detach the stop-edge drop from the
             // map a reload writes.
@@ -738,7 +805,7 @@ fn added_service_states(
 /// (never the blank husk the broadcast reporter would otherwise append). `state` is the
 /// one field a reload-added service overrides — [`added_service_states`] parks it,
 /// because a hot reload never arms.
-fn service_state(
+pub(crate) fn service_state(
     config: &Config,
     svc: &Service,
     registry: &[(String, SandboxPolicy)],
@@ -1018,14 +1085,14 @@ fn trigger_detail(service: &Service) -> String {
 /// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
 /// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM and from
 /// an `afkd_quit` request alike. One shutdown mechanism, not several.
-struct InterruptInbox {
+pub(crate) struct InterruptInbox {
     pending: Mutex<usize>,
     woken: Condvar,
 }
 
 impl InterruptInbox {
     /// A fresh inbox with no pending interrupts.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             pending: Mutex::new(0),
             woken: Condvar::new(),
@@ -1033,7 +1100,7 @@ impl InterruptInbox {
     }
 
     /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
-    fn raise(&self) {
+    pub(crate) fn raise(&self) {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         *pending += 1;
         self.woken.notify_one();
@@ -1064,7 +1131,7 @@ impl SignalSource for InterruptInbox {
 /// supervisor drains; the run loop then maps the graceful drain to
 /// [`Outcome::Success`] like any clean shutdown, and the process manager owns the
 /// relaunch. No dedicated latch or exit code.
-struct HeadlessReporter {
+pub(crate) struct HeadlessReporter {
     /// The names of services believed to be running (armed, not since crashed/paused).
     running: Mutex<HashSet<String>>,
     /// The names of services **force-abandoned** into a poisoned terminal: their thread is
@@ -1091,7 +1158,7 @@ struct HeadlessReporter {
 }
 
 impl HeadlessReporter {
-    fn new(
+    pub(crate) fn new(
         inbox: Arc<InterruptInbox>,
         listener: Arc<SignalListener>,
         daemon: Arc<DaemonLog>,
@@ -1107,7 +1174,7 @@ impl HeadlessReporter {
     }
 
     /// Attach the status snapshot once the service list is known (idempotent).
-    fn set_status(&self, status: Arc<StatusHandle>) {
+    pub(crate) fn set_status(&self, status: Arc<StatusHandle>) {
         let _ = self.status.set(status);
     }
 
@@ -1143,15 +1210,17 @@ impl HeadlessReporter {
 
     /// Seed a reload-added service **parked** into the status snapshot (ADR-0059) so
     /// `afkd status` lists it immediately — no-op when the run has no status handle.
-    fn seed_status(&self, name: &str) {
+    /// Also the pool controller's mint half ([`crate::autoscale`]), which adds a service
+    /// the config never named.
+    pub(crate) fn seed_status(&self, name: &str) {
         if let Some(status) = self.status() {
             status.seed_service(name);
         }
     }
 
     /// Remove a reload-dropped service from the status snapshot — no-op when the run has
-    /// no status handle.
-    fn drop_status(&self, name: &str) {
+    /// no status handle. Also the pool controller's retire half.
+    pub(crate) fn drop_status(&self, name: &str) {
         if let Some(status) = self.status() {
             status.remove_service(name);
         }
@@ -2299,6 +2368,26 @@ mod tests {
             .drive(recipe.runner.as_ref(), recipe.clock.as_ref(), &stop);
     }
 
+    /// A pool controller for a reload call site, over an empty config: with no
+    /// `instances auto` service it holds no pool, so `live_order` is plain config order
+    /// and the hand-off is inert — exactly the shape every pre-existing reload test wants.
+    fn test_autoscale(
+        reporter: &Arc<HeadlessReporter>,
+        control: &ControlSender,
+        daemon: &Arc<DaemonLog>,
+    ) -> Arc<Autoscale> {
+        Autoscale::install(
+            Arc::new(afkd_engine::report::NoopReporter) as Arc<dyn Reporter>,
+            Arc::clone(reporter),
+            control.clone(),
+            Arc::clone(daemon),
+            None,
+            Arc::new(SystemClock::new()),
+            IDLE_COOL_DOWN,
+            Arc::new(Config::default()),
+        )
+    }
+
     /// The recipes a **reload** hands the supervisor for `src`, built with `observer` as the
     /// build path's reporter. The config-of-record starts empty, so every service in `src`
     /// reconciles as *added* — the reload-added case the fan-out bug was about.
@@ -2326,6 +2415,7 @@ mod tests {
             LogFormat::Console,
             None,
             &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
         );
         // Drop the sender so the drain below terminates; the added services' `Insert`
         // commands carry the recipes the supervisor would arm, in config order.
@@ -2491,6 +2581,7 @@ mod tests {
             LogFormat::Console,
             None,
             &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
         );
         drop(control);
         let commands = control_rx
@@ -2505,6 +2596,129 @@ mod tests {
             })
             .collect();
         (commands, daemon_log_lines(dir.path()))
+    }
+
+    /// A reload over a **live `instances auto` pool**, through the real `headless_reload`
+    /// with a real `SocketHost` attached, returning the order the broadcast left in the
+    /// host's seed registry — the very list a late attach snapshots, and the same one the
+    /// `Meta::Reloaded` frame carries to every attached client.
+    fn reload_order_with_a_live_ephemeral(old_src: &str, new_src: &str) -> Vec<String> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("afkd.conf");
+        std::fs::write(&path, new_src).expect("write config");
+        let daemon = Arc::new(DaemonLog::disabled());
+        let reporter = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::clone(&daemon),
+        ));
+        let (control, _control_rx) = control_channel();
+        let old = load_src(old_src);
+        // The daemon's own boot seed, in config order — what the registry starts as.
+        let registry = sandbox_registry(&old.sandboxes);
+        let seed: Vec<ServiceState> = old
+            .services
+            .iter()
+            .map(|svc| service_state(&old, svc, &registry))
+            .collect();
+        let host = SocketHost::start(
+            &dir.path().join("sock"),
+            control.clone(),
+            Arc::new(|| {}),
+            &seed,
+            None,
+            None,
+            None,
+        )
+        .expect("the host binds");
+
+        // The card the pool's mint already pushed: a full seed under the copy's name, at
+        // its spliced position — the registry state a reload finds a grown pool in.
+        let copy = ServiceState {
+            name: "bosse_1".to_string(),
+            ..seed
+                .iter()
+                .find(|s| s.name == "bosse")
+                .expect("the fixture defines the base")
+                .clone()
+        };
+        host.broadcast_spawned(
+            copy,
+            vec![
+                "bosse".to_string(),
+                "bosse_1".to_string(),
+                "zulu".to_string(),
+            ],
+        );
+
+        // A controller holding a live grown copy, exactly as a running pool would.
+        let autoscale = Autoscale::install(
+            Arc::new(afkd_engine::report::NoopReporter) as Arc<dyn Reporter>,
+            Arc::clone(&reporter),
+            control.clone(),
+            Arc::clone(&daemon),
+            None,
+            Arc::new(SystemClock::new()),
+            IDLE_COOL_DOWN,
+            Arc::new(old.clone()),
+        );
+        for name in ["bosse", "bosse_1"] {
+            autoscale.service_armed(name);
+            reporter.service_armed(name);
+        }
+        let mut cor = ConfigOfRecord {
+            config: old,
+            ..ConfigOfRecord::default()
+        };
+        let observer = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
+        headless_reload(
+            &path,
+            &ChildProcessGroups::new(),
+            &ActiveRuns::new(),
+            &QueueRegistry::new(),
+            &control,
+            &reporter,
+            &observer,
+            &mut cor,
+            LogFormat::Console,
+            Some(&host),
+            &daemon,
+            &autoscale,
+        );
+        host.registry_order()
+    }
+
+    /// The config a live pool reloads from and onto: an `instances auto` base with an
+    /// alphabetically-later sibling, so "spliced after its base" and "appended at the end"
+    /// are different answers.
+    fn pooled_pair(every: &str) -> String {
+        format!(
+            r#"
+            service bosse {{
+              instances auto
+              trigger interval {{ every "{every}" }}
+              run {{ run_cmd "true" }}
+            }}
+            service zulu {{
+              trigger interval {{ every "9m" }}
+              run {{ run_cmd "true" }}
+            }}
+            "#
+        )
+    }
+
+    #[test]
+    fn a_reload_keeps_a_live_pool_copy_beside_its_base_in_the_broadcast_order() {
+        // ADR-0047 + ADR-0066: a grown copy appears in no config, and `config_order_rank`
+        // scores a name the order never lists `usize::MAX` — **last**. So an order read off
+        // `new.services` alone would let one unrelated reload sweep the whole pool to the
+        // bottom of every dashboard *and* of the daemon's own attach registry. The reload
+        // splices each live ephemeral in directly after its base instead.
+        assert_eq!(
+            reload_order_with_a_live_ephemeral(&pooled_pair("50ms"), &pooled_pair("5m")),
+            ["bosse", "bosse_1", "zulu"],
+            "the grown copy sorts beside its base, not after `zulu`",
+        );
     }
 
     /// The `daemon.log` this run wrote, one entry per line (the stamp prefix included —
@@ -2790,6 +3004,7 @@ mod tests {
             LogFormat::Console,
             None,
             &daemon,
+            &test_autoscale(&reporter, &control, &daemon),
         );
         drop(control);
         drop(control_rx);
