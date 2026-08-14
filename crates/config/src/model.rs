@@ -303,11 +303,13 @@ pub enum Step {
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo (1)`, `foo (2)`, … at the very end of validation (ADR-0047),
-    /// and those names are not writable as an operand (a name is a bare `Word`), so
-    /// `afkd_stop foo` validates against the authored `foo` and then reaches no
-    /// runtime service — the same unknown-name no-op `dispatch_control` already
-    /// gives. A pre-existing consequence of `instances`, surfaced here.
+    /// expands to `foo_0`, `foo_1`, … at the very end of validation (ADR-0047), and
+    /// those names are ordinary bare `Word`s — writable — but they name no *authored*
+    /// service, so an operand naming one is a hard `UnknownService` fault at load. The
+    /// copies stay unaddressable either way: `afkd_stop foo` validates against the
+    /// authored `foo` and then reaches no runtime service — the same unknown-name no-op
+    /// `dispatch_control` already gives. A pre-existing consequence of `instances`,
+    /// surfaced here.
     AfkdLifecycle {
         /// Which lifecycle verb was written.
         action: LifecycleAction,

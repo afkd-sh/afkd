@@ -478,6 +478,29 @@ pub enum ConfigError {
         line: usize,
     },
 
+    /// A definition took a name that a service's `instances N >= 2` reserves for its
+    /// copies (ADR-0047). Expansion mints `<base>_0 … <base>_(N-1)`, so a hand-written
+    /// `worker_0` beside `service worker { instances 2 }` would silently become a
+    /// duplicate after the check for those has already run. **Any** digit suffix is
+    /// reserved, not only an in-range one, so raising a count later can never collide
+    /// silently; the reservation spans the one definition namespace, so a
+    /// `workflow worker_1` is the same fault. Located at the offending definition —
+    /// the one the operator renames — and naming the base's line.
+    #[error(
+        "reserved instance name: {name} at line {line} is minted by the copies of \
+         {base}, declared at line {base_line}"
+    )]
+    ReservedInstanceName {
+        /// The offending definition's name, as written.
+        name: String,
+        /// The name of the service whose copies reserve it.
+        base: String,
+        /// Line of that service's authored block.
+        base_line: usize,
+        /// Line of the offending definition.
+        line: usize,
+    },
+
     /// An explicit `icon STRING` carried a value the layout can't safely render: a
     /// control char, a zero-width value, or one wider than the cap
     /// ([`crate::validate::MAX_ICON_WIDTH`] display cells). Icons are arbitrary user
@@ -1197,6 +1220,7 @@ impl ConfigError {
             | ConfigError::InvalidStepProp { line, .. }
             | ConfigError::InvalidServiceProp { line, .. }
             | ConfigError::InvalidInstances { line, .. }
+            | ConfigError::ReservedInstanceName { line, .. }
             | ConfigError::InvalidIcon { line, .. }
             | ConfigError::MutuallyExclusiveProps { line, .. }
             | ConfigError::GuardNotCommand { line, .. }
@@ -1371,6 +1395,12 @@ impl ConfigError {
                     crate::validate::MAX_INSTANCES
                 )
             }
+            ConfigError::ReservedInstanceName {
+                name,
+                base,
+                base_line,
+                ..
+            } => format!("`{name}` is reserved by `{base}`'s copies (base at line {base_line})"),
             ConfigError::InvalidIcon { value, fault, .. } => {
                 format!("Icon `{value}` is {}", fault_word(*fault))
             }
@@ -1599,6 +1629,9 @@ impl ConfigError {
             ConfigError::InvalidServiceProp { .. } => "Use yes/no/true/false".to_string(),
             ConfigError::InvalidInstances { .. } => {
                 format!("Set instances to 1–{}", crate::validate::MAX_INSTANCES)
+            }
+            ConfigError::ReservedInstanceName { base, .. } => {
+                format!("Rename it, or drop `instances` from `{base}`")
             }
             ConfigError::InvalidIcon { .. } => format!(
                 "Use a short icon: 1–{} display cells, no control characters",
@@ -2732,6 +2765,7 @@ mod tests {
             ConfigError::InvalidStepProp { .. } => "InvalidStepProp",
             ConfigError::InvalidServiceProp { .. } => "InvalidServiceProp",
             ConfigError::InvalidInstances { .. } => "InvalidInstances",
+            ConfigError::ReservedInstanceName { .. } => "ReservedInstanceName",
             ConfigError::InvalidIcon { .. } => "InvalidIcon",
             ConfigError::MutuallyExclusiveProps { .. } => "MutuallyExclusiveProps",
             ConfigError::GuardNotCommand { .. } => "GuardNotCommand",
@@ -2780,7 +2814,7 @@ mod tests {
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 74;
+    const VARIANT_COUNT: usize = 75;
 
     /// The four **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -2975,6 +3009,12 @@ mod tests {
             },
             ConfigError::InvalidInstances {
                 value: "many".into(),
+                line: 21,
+            },
+            ConfigError::ReservedInstanceName {
+                name: "媒体-ingest_2".into(),
+                base: "ops::媒体-ingest".into(),
+                base_line: 11,
                 line: 21,
             },
             ConfigError::InvalidIcon {

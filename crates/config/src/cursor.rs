@@ -175,9 +175,9 @@ impl<'t> Cursor<'t> {
 // --- small token helpers ---------------------------------------------------
 
 /// Read a required definition-name token — a bare `Word` or a quoted `Str`
-/// (ADR-0061 §8, the same widening ADR-0047's `service "bosse (2)"` assumes).
+/// (ADR-0061 §8, the widening a `service "@{repo}"` loop body needs).
 /// A `Str` carries text already decoded by `lex_string`, so a quoted name is
-/// returned as its literal content (`"bosse (2)"` ⇒ `bosse (2)`); any `@{…}`
+/// returned as its literal content (`"media ingest"` ⇒ `media ingest`); any `@{…}`
 /// marker inside the quotes is kept verbatim for a later loop pass, not resolved
 /// here. The fault arms are unchanged: a `{` ⇒ UnexpectedBrace, another token ⇒
 /// UnexpectedTopLevel, EOF ⇒ UnclosedBlock at the def line.

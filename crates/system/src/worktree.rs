@@ -688,6 +688,54 @@ mod tests {
     }
 
     #[test]
+    fn an_instance_copys_name_cuts_a_real_branch() {
+        // The bug this locks out (ADR-0047, as amended): an `instances N` copy's name
+        // becomes the worktree namespace (`afkd-app`'s `with_worktree_namespace`), and
+        // `name_segment` only removes `::` — so whatever expansion mints reaches git
+        // raw. Under the old `bosse (10)` naming git refused the ref outright ("is not
+        // a valid branch name") and EVERY multi-instance service using a worktree
+        // failed at its first fire. Real repo, real git: a mock would happily accept
+        // the invalid string.
+        //
+        // The name comes from the config crate's own expansion rather than a hardcoded
+        // `bosse_9`, so the test tracks the naming rule instead of re-encoding it — it
+        // is red on the pre-rename naming, not vacuously green.
+        let cfg = afkd_config::ConfigLoader::builder()
+            .loader(afkd_config::MemoryLoader::new().with(
+                "afkd.conf",
+                r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "true" } }"#,
+            ))
+            .root("afkd.conf")
+            .load()
+            .expect("an instances config loads");
+        let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.len(), 10, "ten copies: {names:?}");
+        let name = names[9].to_string();
+
+        let repo = init_repo();
+        let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
+        wts.set_namespace(Some(name.clone()));
+        let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
+        let raw = token.as_str().to_string();
+
+        let wt = wts
+            .create("main", &token)
+            .unwrap_or_else(|e| panic!("an instance copy `{name}` must cut a branch: {e}"));
+        assert_eq!(wt.branch(), format!("afkd/run/{name}/{raw}"));
+        // Git's own read-back, not just the string afkd built: the ref exists and HEAD
+        // resolves to it.
+        assert_eq!(head_branch(wt.path()), format!("afkd/run/bosse_9/{raw}"));
+        assert!(branch_exists(
+            repo.path(),
+            &format!("afkd/run/bosse_9/{raw}")
+        ));
+
+        let branch = wt.branch().to_string();
+        wts.teardown(wt);
+        assert!(!branch_exists(repo.path(), &branch), "branch not leaked");
+    }
+
+    #[test]
     fn lifecycle_tokens_stay_collision_free_under_the_namespace() {
         // Regression lock (card test 4): the lifecycle token is already service-
         // qualified (`<service>-lifecycle`); adding the worktree namespace keeps

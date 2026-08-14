@@ -1074,7 +1074,7 @@ impl<'t> Productions<'t> {
         // today's service, whose faulted fires are cosmetic and whose next fire comes
         // anyway.
         let mut stop_on_error = false;
-        // ADR-0047: absent ⇒ `1`, a single service with no `(N)` suffix.
+        // ADR-0047: absent ⇒ `1`, a single service with no `_<i>` suffix.
         let mut instances = 1;
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
         // second `sandbox` line is an unambiguous duplicate service key, recorded
@@ -4447,12 +4447,12 @@ mod tests {
 
     #[test]
     fn quoted_definition_names_round_trip_through_load() {
-        // ADR-0061 §8 (the widening ADR-0047's `service "bosse (2)"` assumes): a
+        // ADR-0061 §8 (the widening a `service "@{repo}"` loop body needs): a
         // definition may be named with a quoted string, letting a name carry
-        // spaces and parens that a bare word cannot express.
-        let cfg =
-            load(r#"service "bosse (2)" { trigger interval { } run { run_cmd "true" } }"#).unwrap();
-        assert_eq!(cfg.services[0].name, "bosse (2)");
+        // spaces and punctuation that a bare word cannot express.
+        let cfg = load(r#"service "media ingest" { trigger interval { } run { run_cmd "true" } }"#)
+            .unwrap();
+        assert_eq!(cfg.services[0].name, "media ingest");
 
         // A second definition kind, and a bare-vs-quoted equivalence for a plain
         // name: `workflow "hello"` reads identically to `workflow hello`.

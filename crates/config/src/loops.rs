@@ -1310,7 +1310,7 @@ mod tests {
     #[test]
     fn instances_compose_with_foreach() {
         // `foreach` expands first, then `instances` — a two-entry map with `instances
-        // 2` yields four services, each with the ADR-0047 `(N)` suffix.
+        // 2` yields four services, each with the ADR-0047 `_<i>` suffix.
         let cfg = load(
             "map repos {\n  blog x\n  api y\n}\n\
              foreach repo hook in repos {\n  \
@@ -1324,7 +1324,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             service_names(&cfg),
-            vec!["api (1)", "api (2)", "blog (1)", "blog (2)"]
+            vec!["api_0", "api_1", "blog_0", "blog_1"]
         );
     }
 

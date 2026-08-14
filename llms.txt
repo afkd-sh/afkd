@@ -528,8 +528,10 @@ runner executes — `init` and `cleanup` as well as an `on_trigger` fire — so 
 bounce leaves nothing behind. Once the last run dir under a temp `<service>/` root is
 gone that root is removed too. Default `true` keeps every run on the runs tree.
 
-`instances N` materializes N independent copies named `name (1)` … `name (N)`, each
-with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` added to its `env`.
+`instances N` materializes N independent copies named `name_0 … name_(N-1)`, each
+with `AFKD_INSTANCE` (0-based, matching its own suffix) and `AFKD_INSTANCE_COUNT`
+added to its `env`. A service with `N >= 2` reserves every `name_<digits>` name in
+its namespace: another definition with such a name is a hard config error.
 
 `sandbox NAME` on a service is sugar: each of `init`, `run`, and `cleanup` is
 wrapped in an outermost `in_sandbox NAME`. It introduces no new confinement
