@@ -1861,18 +1861,19 @@ fn top_shows_a_forge_beats_lane_wait_as_queued_then_checking_then_a_live_countdo
     );
 }
 
-/// The **claiming** leg of the same window, on an **unqueued** poller: `● Idle → ◎ Checking
-/// → ▶ Busy`, with no lane anywhere in it.
+/// The **claiming** leg of the same window, on an **unqueued** poller: `◎ Checking → ▶ Busy`,
+/// with no lane anywhere in it — and the check it observes is the one the poller takes **on
+/// arming**, with no `poll_interval` in front of it.
 ///
 /// Three things are proven here that the lane test above cannot. That the check reporting is
 /// **additive**: this service names no `queue`, so its beat takes no lane and announces none
 /// (`acquire_notifying` is silent on a free lane) — yet the window is bracketed exactly as it
-/// is behind a contended one, and `▷ Queued` must never appear on the row at any point. That
-/// `[t]` on an idle poller now **moves the row within one beat** rather than leaving the board
-/// byte-identical for the tens of seconds a board read takes: the daemon's own `Checking` is what
-/// moves it, on a state it actually observed, so the client still folds no optimistic edge.
-/// And that the badge is honest about what follows — the claim lands, and only then does the
-/// row take `▶ Busy` and its run clock, which starts at the fire and not at the check.
+/// is behind a contended one, and `▷ Queued` must never appear on the row at any point. That a
+/// freshly armed poller **checks at once**: nobody presses `[t]` here and the configured
+/// `poll_interval` is 30 s, yet the row is inside its check window seconds after the daemon
+/// booted, on a state the daemon actually observed. And that the badge is honest about what
+/// follows — the claim lands, and only then does the row take `▶ Busy` and its run clock,
+/// which starts at the fire and not at the check.
 ///
 /// The loopback answers the full gitea claim set (`/user`, the deliberately slow issue list,
 /// the won re-read, the labels `GET`/`POST` and the claim `PATCH`) copied from
@@ -1939,41 +1940,25 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
         }
     };
 
-    // At rest: `● Idle` with a live countdown to its next *check*.
-    assert!(
-        tui.wait_until(BUDGET, |s| {
-            watch(s);
-            s.lines()
-                .any(|l| l.contains("triage") && l.contains("● Idle"))
-                && tui
-                    .column_cell("Next Run", "triage")
-                    .is_some_and(|c| c.ends_with('s'))
-        }),
-        "the poller row never settled idle with a poll countdown; last screen:\n{}",
-        tui.screen()
-    );
+    // The board stays permanently eligible, so every beat claims and the row cycles
+    // `◎ Checking` (CHECK_DELAY) → `▶ Busy` (the run) → `◎ Checking` on a ~10 s period: a
+    // single-frame needle like the dwell below comes round once per cycle, so it needs more
+    // headroom than the one-shot [`BUDGET`] a settled row would give it.
+    const CYCLE_BUDGET: Duration = Duration::from_secs(30);
 
-    // `[t]`: one beat later the row is in the window, small 🔹 (nothing is executing yet) and
-    // the countdown blanked. This is the byte-identical repaint the force-fire used to give.
-    tui.send(b"t");
+    // Nobody presses `[t]` and the `poll_interval` is 30 s: the row is nonetheless inside its
+    // check window, small 🔹 (nothing is executing yet) and the countdown blanked — the check
+    // the poller took the moment it armed. Waited on the `2s` dwell so it is a measurable
+    // window and not a sub-frame blink.
     assert!(
-        tui.wait_until(BUDGET, |s| {
+        tui.wait_until(CYCLE_BUDGET, |s| {
             watch(s);
             s.lines()
-                .any(|l| l.contains("triage") && l.contains("🔹") && l.contains("◎ Checking"))
+                .any(|l| l.contains("triage") && l.contains("🔹") && l.contains("◎ Checking 2s"))
                 && tui.column_cell("Next Run", "triage").as_deref() == Some("")
         }),
-        "the force-fired row never moved into `◎ Checking`; last screen:\n{}",
-        tui.screen()
-    );
-    // The dwell advances while the beat sits in the vendor call.
-    assert!(
-        tui.wait_until(BUDGET, |s| {
-            watch(s);
-            s.lines()
-                .any(|l| l.contains("triage") && l.contains("◎ Checking 2s"))
-        }),
-        "the row never dwelled a measurable `◎ Checking 2s`; last screen:\n{}",
+        "the freshly armed poller never dwelled in `◎ Checking` without being fired; last \
+         screen:\n{}",
         tui.screen()
     );
 

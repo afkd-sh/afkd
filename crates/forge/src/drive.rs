@@ -1505,7 +1505,8 @@ mod tests {
     }
 
     /// Drive one beat over `runner` and report the waits the clock recorded: the first
-    /// is the poll interval, the second is what the beat's disposition asked for.
+    /// is the arm-time zero (a poller checks the moment it arms), the second is what the
+    /// beat's disposition asked for.
     fn cadence(script: Arc<Script>, runner: &(dyn StepsRunner + Sync)) -> Vec<Duration> {
         let h = Harness::new(script);
         let clock = FakeClock::interrupting([Tick::Elapsed]);
@@ -1519,8 +1520,8 @@ mod tests {
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         assert_eq!(
             cadence(script, &ScriptRunner::new([Signal::Proceed])),
-            vec![Duration::from_secs(180), Duration::ZERO],
-            "a clean run re-polls immediately"
+            vec![Duration::ZERO, Duration::ZERO],
+            "a poller checks at once on arming, and a clean run re-polls immediately"
         );
     }
 
@@ -1533,7 +1534,7 @@ mod tests {
         script.queue([ScriptUnit::new("acme/widgets", 7)]);
         assert_eq!(
             cadence(script, &MarkerRunner::new()),
-            vec![Duration::from_secs(180), Duration::ZERO],
+            vec![Duration::ZERO, Duration::ZERO],
             "a needs-input park re-polls immediately"
         );
     }
@@ -1549,7 +1550,7 @@ mod tests {
                 script,
                 &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())])
             ),
-            vec![Duration::from_secs(180), Duration::from_secs(180)],
+            vec![Duration::ZERO, Duration::from_secs(180)],
             "an exhausted failure takes the full interval, not an immediate re-poll"
         );
     }
@@ -1559,7 +1560,7 @@ mod tests {
         // The empty-queue beat: nothing claimed, so no work, so the jittered interval.
         assert_eq!(
             cadence(Script::shared(), &ScriptRunner::new([Signal::Proceed])),
-            vec![Duration::from_secs(180), Duration::from_secs(180)]
+            vec![Duration::ZERO, Duration::from_secs(180)]
         );
     }
 

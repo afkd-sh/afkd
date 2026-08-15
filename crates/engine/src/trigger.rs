@@ -488,6 +488,13 @@ fn drive_wall_clock(
 /// paced by `interval`. The re-poll is gated on a beat that *ran a unit* — an agent
 /// invocation, minutes of real work — so re-polls are naturally spaced and never spin.
 ///
+/// The **first** beat is zero for the same reason: the interval is the gap *between*
+/// checks, never a delay before the first one. A poller therefore checks as soon as it is
+/// armed — i.e. as soon as its `init` returns — so a pool copy minted because nothing was
+/// idle starts claiming within its `init` time rather than within its poll interval, and a
+/// reload-added or hand-started poller gets the same. Only an *empty* first check falls
+/// back to a fresh jittered interval, so an exhausted board is still paced by `interval`.
+///
 /// Routing the zero re-poll back through [`wait_or_fire`] (rather than a bare `continue`
 /// that skips the wait) keeps the single wait/stop/fire seam every beat passes through,
 /// so an immediate re-poll can never outrun a pending shutdown: a `clock.wait(ZERO)`
@@ -504,9 +511,10 @@ pub fn drive_poll_loop(
     report: &ReportHandle,
     mut tick: impl FnMut() -> bool,
 ) {
-    // The first beat waits a sampled interval (unchanged first-poll behaviour); an idle
-    // beat re-samples (unchanged jitter); only a working beat collapses to zero.
-    let mut next = crate::jitter::sample(interval);
+    // A poller checks the moment it arms: the wait is the gap *between* checks, never a
+    // delay before the first one. An idle beat re-samples (unchanged jitter); a working
+    // beat collapses to zero.
+    let mut next = Duration::ZERO;
     loop {
         // Report the next **check** as the dashboard countdown (ADR-0070 §1 pollers): a
         // jittered interval, or the `ZERO` immediate re-poll after a working beat. It is
@@ -1276,12 +1284,13 @@ mod tests {
             || did.pop_front().unwrap_or(false),
         );
 
-        // First wait is the sampled interval; then ZERO (worked), interval (idle),
-        // ZERO (worked). Each ZERO is the immediate re-poll after a working beat.
+        // First wait is the arm-time ZERO (the poller checks the moment it arms); then
+        // ZERO (worked), interval (idle), ZERO (worked). Positions 3 and 4 are what
+        // discriminate an idle beat from a working one.
         assert_eq!(
             clock.waits(),
             vec![
-                Duration::from_secs(180),
+                Duration::ZERO,
                 Duration::ZERO,
                 Duration::from_secs(180),
                 Duration::ZERO,
@@ -1313,11 +1322,99 @@ mod tests {
             },
         );
 
-        // One working beat (the sampled interval), then its ZERO re-poll sees the stop.
+        // One working beat (the arm-time ZERO), then its ZERO re-poll sees the stop.
         assert_eq!(ticks, 1);
+        assert_eq!(clock.waits(), vec![Duration::ZERO, Duration::ZERO]);
+    }
+
+    #[test]
+    fn poll_loop_checks_at_once_on_arming_then_takes_the_interval() {
+        // A poller checks the moment it arms — its first wait is `ZERO`, with no
+        // `poll_interval` in front of it, so a freshly minted pool copy starts claiming
+        // within its `init` time.
+        let gate = FireGate::new();
+        let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut ticks = 0u32;
+
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                ticks += 1;
+                false // the board was empty
+            },
+        );
+
+        assert_eq!(ticks, 1, "the armed poller checked once");
         assert_eq!(
             clock.waits(),
-            vec![Duration::from_secs(180), Duration::ZERO]
+            vec![Duration::ZERO, Duration::from_secs(180)],
+            "no interval before the first check, a fresh one after an empty check",
+        );
+    }
+
+    #[test]
+    fn poll_loop_a_stop_before_the_first_check_polls_nothing() {
+        // The arm-time check is stop-responsive. The zero beat still routes through
+        // `wait_or_fire`, so a service stopped before its first check drains without
+        // polling — the `none_prompt_stop_runs_nothing` idiom, where `UntilStop` only
+        // returns because the wake child is born already flipped.
+        let gate = FireGate::new();
+        let clock = FakeClock::new([Tick::UntilStop]);
+        let stop = StopToken::new();
+        stop.stop();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut ticks = 0u32;
+
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                ticks += 1;
+                true
+            },
+        );
+
+        assert_eq!(ticks, 0, "a stop before the first check polls nothing");
+        assert_eq!(clock.waits(), vec![Duration::ZERO]);
+    }
+
+    #[test]
+    fn poll_loop_a_fire_pending_at_arm_collapses_into_one_check() {
+        // A `[t]` pending at arm time is absorbed by the same arm-time beat — the
+        // gate's wake child is born flipped, so the zero wait surfaces as `Fired` and the
+        // beat polls once. One check, not two (an arm check plus a forced one).
+        let gate = FireGate::new();
+        gate.request(); // operator pressed `t` before the loop parks
+        let clock = FakeClock::new([Tick::UntilStop, Tick::Interrupted]);
+        let stop = StopToken::new();
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+        let mut ticks = 0u32;
+
+        drive_poll_loop(
+            &gate,
+            &clock,
+            &stop,
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                ticks += 1;
+                false
+            },
+        );
+
+        assert_eq!(ticks, 1, "the pending fire folded into the arm-time check");
+        assert_eq!(
+            clock.waits(),
+            vec![Duration::ZERO, Duration::from_secs(180)]
         );
     }
 
@@ -1397,8 +1494,9 @@ mod tests {
     #[test]
     fn poll_loop_reports_the_next_check_countdown() {
         // A poller exports its next **check** as the countdown (ADR-0070 §1 pollers): the
-        // first beat reports the sampled interval, a working beat's immediate re-poll
-        // reports `ZERO`. Each fired beat first clears the countdown (`None`) while the
+        // first beat reports the arm-time `ZERO`, a working beat's immediate re-poll
+        // reports `ZERO` too, an idle beat the freshly sampled interval. Each fired beat
+        // first clears the countdown (`None`) while the
         // poll/claim runs, before the loop head re-reports fresh. Same `[true, false]`
         // script as the cadence test, read back as reported countdowns rather than waits.
         let recorder = next_fire_recorder();
@@ -1415,11 +1513,11 @@ mod tests {
             &recorder.handle("svc"),
             || did.pop_front().unwrap_or(false),
         );
-        // interval → (fire) None → ZERO (worked) → (fire) None → interval (idle, pre-stop).
+        // ZERO (arm) → (fire) None → ZERO (worked) → (fire) None → interval (idle, pre-stop).
         assert_eq!(
             recorder.next_fires(),
             vec![
-                Some(Duration::from_secs(180)),
+                Some(Duration::ZERO),
                 None,
                 Some(Duration::ZERO),
                 None,
@@ -1449,15 +1547,11 @@ mod tests {
             &recorder.handle("svc"),
             || false, // empty poll: the claimed unit did no work
         );
-        // Some(interval) → (forced fire) None → Some(interval): the `[t]` beat's blank
+        // Some(ZERO) (arm) → (forced fire) None → Some(interval): the `[t]` beat's blank
         // sits between the two loop-head reports, and the empty poll re-arms fresh.
         assert_eq!(
             recorder.next_fires(),
-            vec![
-                Some(Duration::from_secs(180)),
-                None,
-                Some(Duration::from_secs(180)),
-            ],
+            vec![Some(Duration::ZERO), None, Some(Duration::from_secs(180)),],
         );
     }
 

@@ -149,7 +149,11 @@ included). Every other duration setting takes a fixed one: `fswatch`'s `debounce
 rejects a range outright, while an agent's `timeout` parses leniently and falls back
 to its 1h default on anything it cannot read — so write a fixed duration there and do
 not rely on a diagnostic. An inverted or zero-width range (`3m..2m`, `2m..2m`) is a
-load error.
+load error. The two keys differ in when the **first** wait happens: `poll_interval`
+is the gap *between* checks, so a work-tracker trigger checks the moment it is armed
+(at startup, after a reload, on a hand start, or when an `instances auto` pool mints
+a copy) and only then falls into its cadence, whereas `every`'s first fire is after
+one full period.
 
 **Booleans.** `yes` `true` `1` `on` are true; `no` `false` `0` `off` are false.
 They are case-sensitive bare words, so `True` and `"true"` are not booleans where a

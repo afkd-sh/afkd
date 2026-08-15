@@ -399,6 +399,12 @@ multiple service `instances` stop firing in lockstep. `lo < hi` is required (an
 equal or inverted range is a config error naming the key). A plain `<dur>` is a
 fixed duration, unchanged.
 
+The two keys differ in when the first wait happens. `poll_interval` is the gap
+**between** checks: a poller checks the moment it is armed — at boot, after a
+reload, on a hand start, or when an `instances auto` pool mints a copy — and only
+then falls into its cadence. `every` is the gap **before** every run, first one
+included: an `interval` service waits out its duration before it runs at all.
+
 ### `interval`
 
 Fires when a fixed duration elapses.

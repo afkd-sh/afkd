@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use common::loopback::Loopback;
 use common::*;
 
 /// A guarded interval service named `name` that touches `<name>.marker` exactly once.
@@ -213,6 +214,109 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     assert!(
         out.status.success(),
         "SIGINT must drain the whole pool cleanly; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
+    // A poller checks the moment it arms, end-to-end through the real binary: an
+    // `instances auto` pool of gitea pollers against a never-empty board, configured with a
+    // `poll_interval` of **five minutes** — far longer than the whole test. Nobody presses
+    // `[t]`, so every claim the pool makes is one a freshly armed copy made on its own.
+    //
+    // That interval is what makes this decisive rather than incidental. Before the arm-time
+    // check, the base copy would sit out its first interval, never go busy, and the pool
+    // would mint **nothing** at all inside any budget worth having: the ramp was bounded by
+    // `poll_interval`. Now each copy claims within its `init` time, so the pool fills at the
+    // controller's own one-second tick and copies 1..3 land in seconds.
+    //
+    // The 8 s fire keeps every copy occupied across several controller ticks, so "no copy is
+    // idle" is a fact and not a race. The board stays permanently eligible, so several copies
+    // claim the same issue — unrealistic on a real forge, but it is what "a backlog that
+    // never empties" has to mean here, and the pool's decision only reads busy-vs-idle.
+    let forge = Loopback::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get(
+            "/api/v1/repos/acme/widgets/issues",
+            r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1",
+            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/labels",
+            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+        )
+        .patch(
+            "/api/v1/repos/acme/widgets/issues/1",
+            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
+        )
+        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .start();
+
+    let dir = dir_with_config("placeholder");
+    write_sibling(
+        dir.path(),
+        "afkd.conf",
+        &format!(
+            r#"service bosse {{
+                 instances auto
+                 work_dir "{root}"
+                 trigger gitea {{
+                   base_url "{base}"
+                   repo "acme/widgets"
+                   token "PAT"
+                   source_label "afkd/ready"
+                   poll_interval 5m
+                 }}
+                 run {{ run_cmd "sleep 8" }}
+               }}"#,
+            root = dir.path().display(),
+            base = forge.base_url(),
+        ),
+    );
+    let child = spawn_headless(dir.path(), &[]);
+
+    // The ramp: three copies minted while the `poll_interval` has barely started ticking.
+    let ramped = wait_for_daemon_log_until(
+        dir.path(),
+        "service bosse_3: spawned",
+        Duration::from_secs(30),
+    );
+    // Read while the daemon is still up, so the drain's own `stopping`/`stopped` edges are
+    // not in it: the per-mint narration must be exactly the spawn and the arm.
+    let live_log =
+        std::fs::read_to_string(dir.path().join(".afkd").join("daemon.log")).unwrap_or_default();
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(30));
+
+    assert!(
+        ramped,
+        "a pool of pollers must ramp at init speed, not at one copy per poll interval; \
+         daemon.log=\n{live_log}\nstderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A mint's transcript is unchanged: one `spawned` line carrying its reason, one `armed`
+    // line, and nothing else per copy — no nudge, no extra control, no new noise.
+    let minted: Vec<&str> = live_log
+        .lines()
+        .filter(|l| l.contains("service bosse_1:"))
+        .map(|l| l[l.find("service bosse_1:").expect("just matched")..].trim_end())
+        .collect();
+    assert_eq!(
+        minted,
+        vec![
+            "service bosse_1: spawned (no idle copy left in the pool)",
+            "service bosse_1: armed",
+        ],
+        "the mint narration changed; daemon.log=\n{live_log}"
+    );
+    assert!(
+        out.status.success(),
+        "SIGINT must drain the ramped pool cleanly; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
