@@ -165,9 +165,20 @@ pub trait GithubClient: Send + Sync {
         index: u64,
     ) -> Result<Vec<IssueComment>, GithubError>;
 
-    /// Post a literal comment on an issue/PR —
-    /// `POST /repos/{o}/{r}/issues/{number}/comments`.
-    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError>;
+    /// Post a literal comment on an issue/PR, returning the created comment (its
+    /// id and creation time, which a claim marker needs to recognise and order its
+    /// own word) — `POST /repos/{o}/{r}/issues/{number}/comments`.
+    fn post_comment(
+        &self,
+        repo: &Repo,
+        index: u64,
+        text: &str,
+    ) -> Result<IssueComment, GithubError>;
+
+    /// Delete one comment by id (releasing a claim marker) —
+    /// `DELETE /repos/{o}/{r}/issues/comments/{id}`. GitHub scopes the path to the
+    /// **repo**, not the issue, so no number is carried.
+    fn delete_comment(&self, repo: &Repo, comment_id: u64) -> Result<(), GithubError>;
 
     /// List a PR's reviews — `GET /repos/{o}/{r}/pulls/{number}/reviews`.
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError>;
@@ -225,8 +236,16 @@ impl<T: GithubClient> GithubClient for std::sync::Arc<T> {
     ) -> Result<Vec<IssueComment>, GithubError> {
         (**self).list_issue_comments(repo, index)
     }
-    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+    fn post_comment(
+        &self,
+        repo: &Repo,
+        index: u64,
+        text: &str,
+    ) -> Result<IssueComment, GithubError> {
         (**self).post_comment(repo, index, text)
+    }
+    fn delete_comment(&self, repo: &Repo, comment_id: u64) -> Result<(), GithubError> {
+        (**self).delete_comment(repo, comment_id)
     }
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
         (**self).list_pull_reviews(repo, index)
@@ -452,10 +471,17 @@ impl GithubClient for Github {
         parse_comments(stage, &body)
     }
 
-    fn post_comment(&self, repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+    fn post_comment(
+        &self,
+        repo: &Repo,
+        index: u64,
+        text: &str,
+    ) -> Result<IssueComment, GithubError> {
         let stage = "post comment";
         // POST /repos/{o}/{r}/issues/{number}/comments { body } → a top-level
-        // comment (a PR is an issue, so its comments live on this path).
+        // comment (a PR is an issue, so its comments live on this path). GitHub
+        // answers with the created comment; it is decoded rather than discarded, so
+        // a claim marker can recognise and order its own word.
         let req = self.http.request(
             "POST",
             &format!(
@@ -463,9 +489,22 @@ impl GithubClient for Github {
                 repo.owner, repo.name
             ),
         );
-        self.http
-            .send_json(stage, req, &json!({ "body": text }))
-            .map(|_| ())
+        let body = self.http.send_json(stage, req, &json!({ "body": text }))?;
+        parse_comment(stage, &body)
+    }
+
+    fn delete_comment(&self, repo: &Repo, comment_id: u64) -> Result<(), GithubError> {
+        let stage = "delete comment";
+        // DELETE /repos/{o}/{r}/issues/comments/{id} → drop ONE comment. The path
+        // is repo-scoped: the issue number is not part of it (ADR-0041).
+        let req = self.http.request(
+            "DELETE",
+            &format!(
+                "/repos/{}/{}/issues/comments/{comment_id}",
+                repo.owner, repo.name
+            ),
+        );
+        self.http.send(stage, req).map(|_| ())
     }
 
     fn list_pull_reviews(&self, repo: &Repo, index: u64) -> Result<Vec<Review>, GithubError> {
@@ -532,6 +571,16 @@ pub fn parse_comments(stage: &'static str, body: &str) -> Result<Vec<IssueCommen
         .iter()
         .filter_map(value_to_comment)
         .collect())
+}
+
+/// Parse a single-comment response (the reply to a comment POST) into an
+/// [`IssueComment`]. Strict: a reply that is not a comment object is a decode
+/// failure rather than a synthesized value, so a claim can never be built on a
+/// fabricated id. Shares `value_to_comment` with [`parse_comments`], so the POST
+/// reply and the list reply cannot read a comment differently.
+pub fn parse_comment(stage: &'static str, body: &str) -> Result<IssueComment, GithubError> {
+    let value = GithubError::decode_json(stage, body)?;
+    value_to_comment(&value).ok_or_else(|| GithubError::decode(stage, "comment missing id"))
 }
 
 /// Parse a reviews array into [`Review`]s.
@@ -624,6 +673,14 @@ fn value_to_comment(v: &Value) -> Option<IssueComment> {
     let user = v.get("user").and_then(value_to_user).unwrap_or(User {
         login: String::new(),
     });
+    // Both instants read through the same RFC-3339 reader, and both degrade to the
+    // epoch when absent — an absent field stays distinguishable from a present one
+    // rather than being masked by its sibling's value.
+    let created_at = v
+        .get("created_at")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+        .unwrap_or(UNIX_EPOCH);
     let updated_at = v
         .get("updated_at")
         .and_then(Value::as_str)
@@ -637,6 +694,7 @@ fn value_to_comment(v: &Value) -> Option<IssueComment> {
             .unwrap_or("")
             .to_string(),
         user,
+        created_at,
         updated_at,
     })
 }
@@ -717,6 +775,11 @@ mod mock {
             /// The comment body posted.
             body: String,
         },
+        /// A comment was deleted (by id).
+        DeleteComment {
+            /// The comment id removed.
+            id: u64,
+        },
     }
 
     /// An in-memory forge: tests seed issues/PRs/comments/reviews (each with an
@@ -733,10 +796,18 @@ mod mock {
         actions: Mutex<Vec<Action>>,
         fail_stage: Mutex<Option<&'static str>>,
         panic_stage: Mutex<Option<&'static str>>,
+        /// How many comments have been posted through `post_comment`, so each
+        /// returned comment gets a distinct id and a strictly newer timestamp than
+        /// any seeded one.
+        posted: Mutex<u64>,
         /// When set, the next `add_assignees` also assigns this rival login (the
         /// concurrent-claim race: our add lands, but a rival is now assigned too).
         rival_on_add: Mutex<Option<String>>,
     }
+
+    /// The id/timestamp base a `post_comment` mints from: far above the small ids and
+    /// epoch-relative seconds tests seed, so a posted comment is always the newest.
+    const POSTED_ID_BASE: u64 = 1_000_000;
 
     impl MockClient {
         /// A fresh forge whose authenticated user is `me`.
@@ -792,6 +863,8 @@ mod mock {
                     user: User {
                         login: author.to_string(),
                     },
+                    // A seeded comment is unedited: written when it was last touched.
+                    created_at: UNIX_EPOCH + Duration::from_secs(secs),
                     updated_at: UNIX_EPOCH + Duration::from_secs(secs),
                 });
         }
@@ -1005,12 +1078,43 @@ mod mock {
                 .unwrap_or_default())
         }
 
-        fn post_comment(&self, _repo: &Repo, index: u64, text: &str) -> Result<(), GithubError> {
+        fn post_comment(
+            &self,
+            _repo: &Repo,
+            index: u64,
+            text: &str,
+        ) -> Result<IssueComment, GithubError> {
             self.guard("post comment")?;
+            // The posted comment is minted and handed back, but deliberately NOT
+            // appended to the thread: every trigger fixture here seeds its own
+            // thread, and a bot comment joining it would move the feedback
+            // watermark and change what those tests observe. The posted body is
+            // recorded as an `Action`, which is their observable.
+            let me = lock(&self.me).clone();
+            let n = {
+                let mut posted = lock(&self.posted);
+                *posted += 1;
+                *posted
+            };
             lock(&self.actions).push(Action::Comment {
                 index,
                 body: text.to_string(),
             });
+            Ok(IssueComment {
+                id: POSTED_ID_BASE + n,
+                body: text.to_string(),
+                user: User { login: me },
+                created_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
+                updated_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
+            })
+        }
+
+        fn delete_comment(&self, _repo: &Repo, comment_id: u64) -> Result<(), GithubError> {
+            self.guard("delete comment")?;
+            for thread in lock(&self.comments).values_mut() {
+                thread.retain(|c| c.id != comment_id);
+            }
+            lock(&self.actions).push(Action::DeleteComment { id: comment_id });
             Ok(())
         }
 
@@ -1071,6 +1175,47 @@ mod mock {
         assert!(c.list_issues(&repo(), "open", "").is_err());
         c.clear_failure();
         assert!(c.list_issues(&repo(), "open", "").is_ok());
+    }
+
+    /// The claim-marker round trip through the mock: the posted comment comes back
+    /// identified (a minted id above every seeded one, and a creation time) without
+    /// joining the seeded thread, and deleting a seeded comment by id takes it out.
+    #[test]
+    fn post_then_delete_comment_round_trips_by_id() {
+        let c = MockClient::new("björn-öst[bot]");
+        c.add_comment(7, 42, "robertreviewer", 100);
+        let posted = c
+            .post_comment(
+                &repo(),
+                7,
+                "[afkd-claim] owner=björn-öst[bot]\nheld until 12:00",
+            )
+            .unwrap();
+
+        assert!(
+            posted.id > 42,
+            "a posted id must outrank every seeded one, got {}",
+            posted.id
+        );
+        assert_eq!(posted.user.login, "björn-öst[bot]");
+        assert_eq!(posted.created_at, posted.updated_at);
+        assert!(posted.created_at > UNIX_EPOCH + Duration::from_secs(100));
+        assert_eq!(
+            c.list_issue_comments(&repo(), 7)
+                .unwrap()
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec![42],
+            "the posted comment does not join the seeded thread (it would move the watermark)"
+        );
+
+        c.delete_comment(&repo(), 42).unwrap();
+        assert!(
+            c.list_issue_comments(&repo(), 7).unwrap().is_empty(),
+            "the deleted comment left the thread"
+        );
+        assert!(c.actions().contains(&Action::DeleteComment { id: 42 }));
     }
 }
 
@@ -1189,24 +1334,83 @@ mod parse_tests {
         assert_eq!(pulls[0].user.login, "bot");
     }
 
+    /// The three shapes a real thread mixes: a fresh comment, an **edited** one
+    /// whose `created_at` is two hours before its `updated_at`, and one the forge
+    /// sent without a `created_at` at all. The two times are distinct fields, read
+    /// through the same RFC-3339 reader, and a missing one degrades to the epoch
+    /// rather than borrowing its sibling's value.
     #[test]
     fn parse_comments_and_reviews_read_authors_and_times() {
         let comments = parse_comments(
             "list comments",
-            r#"[{"id":1,"body":"hi","user":{"login":"human"},"updated_at":"2021-01-01T00:00:00Z"}]"#,
+            r#"[
+                {"id":1,"body":"hi","user":{"login":"human"},
+                 "created_at":"2021-01-01T00:00:00Z","updated_at":"2021-01-01T00:00:00Z"},
+                {"id":2,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"björn-öst"},
+                 "created_at":"2021-01-01T00:00:00Z","updated_at":"2021-01-01T02:00:00Z"},
+                {"id":3,"body":"no creation stamp","user":{"login":"human"},
+                 "updated_at":"2021-01-01T00:00:00Z"}
+            ]"#,
         )
         .unwrap();
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_609_459_200);
         assert_eq!(comments[0].user.login, "human");
-        assert_eq!(
-            comments[0].updated_at,
-            UNIX_EPOCH + Duration::from_secs(1_609_459_200)
+        assert_eq!(comments[0].created_at, t0);
+        assert_eq!(comments[0].updated_at, t0);
+
+        // Edited: written at 00:00Z, touched two hours later.
+        assert_eq!(comments[1].user.login, "björn-öst");
+        assert_eq!(comments[1].created_at, t0);
+        assert_eq!(comments[1].updated_at, t0 + Duration::from_secs(7_200));
+        assert!(
+            comments[1].created_at < comments[1].updated_at,
+            "an edited comment was created before it was updated"
         );
+
+        // Absent `created_at` degrades to the epoch — distinguishable from a stamp
+        // equal to `updated_at`, which is what a fallback to the sibling would give.
+        assert_eq!(comments[2].created_at, UNIX_EPOCH);
+        assert_eq!(comments[2].updated_at, t0);
+
         let reviews = parse_reviews(
             "list reviews",
             r#"[{"id":2,"user":{"login":"human"},"submitted_at":"2021-01-01T00:00:00Z"}]"#,
         )
         .unwrap();
         assert_eq!(reviews[0].user.login, "human");
+    }
+
+    /// The POST reply decodes through the very same `value_to_comment` the list
+    /// reply does, and is **strict**: a reply carrying no `id` is a staged decode
+    /// error, never a synthesized comment a claim could be built on.
+    #[test]
+    fn parse_comment_reads_the_posted_comment_or_fails_loudly() {
+        let posted = parse_comment(
+            "post comment",
+            r#"{"id":90210,"body":"[afkd-claim] owner=björn-öst[bot]\nheld until 12:00",
+                "user":{"login":"björn-öst[bot]"},
+                "created_at":"2026-07-20T09:00:00Z","updated_at":"2026-07-20T09:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(posted.id, 90210);
+        assert_eq!(posted.user.login, "björn-öst[bot]");
+        assert_eq!(
+            posted.body,
+            "[afkd-claim] owner=björn-öst[bot]\nheld until 12:00"
+        );
+        assert_eq!(posted.created_at, posted.updated_at);
+
+        let err = parse_comment("post comment", r#"{"message":"rate limited"}"#).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GithubError::Decode {
+                    stage: "post comment",
+                    ..
+                }
+            ),
+            "a reply with no id must be a staged decode error, got {err:?}"
+        );
     }
 
     #[test]
@@ -1405,6 +1609,20 @@ mod http_tests {
         )
     }
 
+    /// The `201 Created` + created resource a comment POST really answers with.
+    fn created_json(body: &str) -> String {
+        format!(
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    /// The `204 No Content` a comment DELETE really answers with.
+    fn no_content() -> &'static str {
+        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+    }
+
     fn repo() -> Repo {
         Repo {
             owner: "acme".into(),
@@ -1563,15 +1781,76 @@ mod http_tests {
         assert_eq!(req.path(), "/repos/acme/widgets/issues/5/comments");
     }
 
+    /// The wire contract *and* the read-back: the POST still carries the body on
+    /// the issue's comments path, and GitHub's `201` + created-comment reply is
+    /// decoded into the id and creation time a claim marker needs. The stub answers
+    /// a real GitHub comment object — a multi-line, non-ASCII claim body and the
+    /// `Z` stamps GitHub emits.
     #[test]
-    fn post_comment_posts_the_body() {
-        let stub = Stub::serve(ok_json("{}"));
+    fn post_comment_posts_the_body_and_returns_the_created_comment() {
+        let stub = Stub::serve(created_json(
+            r#"{"id":90210,"body":"[afkd-claim] owner=björn-öst[bot]\nheld until 12:00",
+                "user":{"login":"björn-öst[bot]"},
+                "created_at":"2026-07-20T09:00:00Z","updated_at":"2026-07-20T09:00:00Z"}"#,
+        ));
         let client = stub.client("t");
-        client.post_comment(&repo(), 5, "handled by afkd").unwrap();
+        let posted = client
+            .post_comment(
+                &repo(),
+                5,
+                "[afkd-claim] owner=björn-öst[bot]\nheld until 12:00",
+            )
+            .unwrap();
+        assert_eq!(posted.id, 90210);
+        assert_eq!(posted.user.login, "björn-öst[bot]");
+        assert_eq!(
+            posted.body,
+            "[afkd-claim] owner=björn-öst[bot]\nheld until 12:00"
+        );
+        assert_eq!(
+            posted.created_at,
+            UNIX_EPOCH + Duration::from_secs(1_784_538_000)
+        );
+        assert_eq!(posted.created_at, posted.updated_at);
+
         let req = stub.captured();
         assert_eq!(req.method, "POST");
         assert_eq!(req.path(), "/repos/acme/widgets/issues/5/comments");
-        assert!(req.body.contains("handled by afkd"));
+        assert!(req.body.contains("afkd-claim"));
+        assert!(req.body.contains("björn-öst[bot]"));
+    }
+
+    /// A reply that is not a comment object (no `id`) is a staged decode error, not
+    /// a silently-successful post: a claim built on a fabricated id is worse than a
+    /// loud failure.
+    #[test]
+    fn post_comment_rejects_a_reply_that_is_not_a_comment() {
+        let stub = Stub::serve(ok_json(r#"{"message":"rate limited"}"#));
+        let client = stub.client("t");
+        let err = client.post_comment(&repo(), 5, "hi").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GithubError::Decode {
+                    stage: "post comment",
+                    ..
+                }
+            ),
+            "an id-less POST reply must map to a staged Decode error, got {err:?}"
+        );
+        let _ = stub.captured();
+    }
+
+    /// The delete path is **repo**-scoped: `…/issues/comments/{id}` carries no
+    /// issue number, unlike the POST that created it.
+    #[test]
+    fn delete_comment_deletes_the_repo_scoped_comment_path() {
+        let stub = Stub::serve(no_content());
+        let client = stub.client("t");
+        client.delete_comment(&repo(), 90210).unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "DELETE");
+        assert_eq!(req.path(), "/repos/acme/widgets/issues/comments/90210");
     }
 
     #[test]

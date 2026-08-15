@@ -354,7 +354,14 @@ mod tests {
         delta.iter().map(|i| i.author.clone()).collect()
     }
 
+    /// An unedited note: written and last touched at the same instant.
     fn note(id: u64, author: &str, secs: u64) -> Note {
+        edited_note(id, author, secs, secs)
+    }
+
+    /// A note written at `created` and last edited at `updated` — the shape that
+    /// tells the watermark's two times apart.
+    fn edited_note(id: u64, author: &str, created: u64, updated: u64) -> Note {
         Note {
             id,
             body: format!("note {id}"),
@@ -362,7 +369,8 @@ mod tests {
                 id: if author == "me" { 1 } else { 99 },
                 username: author.into(),
             },
-            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+            created_at: UNIX_EPOCH + Duration::from_secs(created),
+            updated_at: UNIX_EPOCH + Duration::from_secs(updated),
         }
     }
 
@@ -444,6 +452,40 @@ mod tests {
             "each author keeps their own body"
         );
         assert!(!authors(&delta).contains(&"me".to_string()));
+    }
+
+    /// Now that a note carries **both** times, the MR watermark and delta must keep
+    /// reading `updated_at`: the question is "has this been touched since the bot
+    /// last spoke", and an edit *is* something new to answer. The fixture flips
+    /// under the other key — the bot wrote first but edited last, one human wrote
+    /// before the bot's word and edited after it, one wrote after the bot's word but
+    /// has not touched it since, and the two survivors sort in opposite orders.
+    #[test]
+    fn the_note_watermark_reads_updated_at_not_created_at() {
+        let notes = [
+            edited_note(1, "me", 100, 500),
+            edited_note(2, "robertreviewer", 200, 600),
+            edited_note(3, "björn-öst", 300, 400),
+            edited_note(4, "陳大文", 550, 560),
+        ];
+
+        // The watermark is the bot's *edit* (500), not when it wrote (100).
+        assert_eq!(
+            mr_watermark(&notes, "me"),
+            Some(UNIX_EPOCH + Duration::from_secs(500))
+        );
+        assert!(mr_has_new_feedback(&notes, "me"));
+        // Only the two touched since t=500, oldest *edit* first. Under `created_at`
+        // this would be all three humans, ordered 2, 3, 4.
+        assert_eq!(
+            authors(&mr_feedback_delta(&notes, "me")),
+            vec!["陳大文", "robertreviewer"]
+        );
+
+        // And the note written after the bot but not touched since is not new
+        // feedback on its own — under `created_at` (300 > 100) it would be.
+        let stale = [notes[0].clone(), notes[2].clone()];
+        assert!(!mr_has_new_feedback(&stale, "me"));
     }
 
     /// The vendor's two constants, which the scripted spine suite cannot speak for:

@@ -401,7 +401,13 @@ fn forge_with_comments(thread: &str) -> Forge {
         )
         .patch("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        .post("/api/v1/repos/acme/widgets/issues/1/comments", "{}")
+        // The POST answers the created comment, as Gitea does — the client now
+        // decodes the reply rather than discarding it.
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            r#"{"id":6744,"body":"reviewed, nothing to add","user":{"login":"bot"},
+                "created_at":"2026-07-20T09:10:00Z","updated_at":"2026-07-20T09:10:00Z"}"#,
+        )
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()
 }

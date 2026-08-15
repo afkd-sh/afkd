@@ -101,8 +101,12 @@ pub struct PullRequest {
     pub user: User,
 }
 
-/// A top-level issue/PR discussion comment, with its author and last-update time
-/// (the `updated_at` the watermark compares).
+/// A top-level issue/PR discussion comment, with its author and its two times.
+///
+/// The two are **not** interchangeable, and each has one reader: `created_at` is
+/// when the comment was written, the order a claim marker reads (an edit cannot
+/// reshuffle who spoke first); `updated_at` is when it was last touched, the one
+/// the feedback watermark compares (an edit *is* something new to answer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueComment {
     /// The comment's stable id.
@@ -111,6 +115,8 @@ pub struct IssueComment {
     pub body: String,
     /// The comment author.
     pub user: User,
+    /// When the comment was created, as the forge reports it (RFC-3339).
+    pub created_at: SystemTime,
     /// When the comment was last updated, as the forge reports it (RFC-3339).
     pub updated_at: SystemTime,
 }

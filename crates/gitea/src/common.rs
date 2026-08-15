@@ -132,9 +132,9 @@ pub fn do_action(
         LifecycleAction::Close => client.set_state(repo, index, "closed"),
         // Interpolate `@{run:…}` against the finishing run's facts (ADR-0064). The
         // settings parser has already proven every reference legal for this moment.
-        LifecycleAction::Comment(text) => {
-            client.post_comment(repo, index, &run_ref::substitute(text, facts))
-        }
+        LifecycleAction::Comment(text) => client
+            .post_comment(repo, index, &run_ref::substitute(text, facts))
+            .map(|_| ()),
     }
 }
 
@@ -465,14 +465,22 @@ mod tests {
         assert!(c.assignees_of(7).is_empty());
     }
 
+    /// An unedited comment: written and last touched at the same instant.
     fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
+        edited_comment(id, author, secs, secs)
+    }
+
+    /// A comment written at `created` and last edited at `updated` — the shape that
+    /// tells the gate's two times apart.
+    fn edited_comment(id: u64, author: &str, created: u64, updated: u64) -> IssueComment {
         IssueComment {
             id,
             body: format!("comment {id}"),
             user: User {
                 login: author.to_string(),
             },
-            updated_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+            created_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(created),
+            updated_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(updated),
         }
     }
 
@@ -563,5 +571,38 @@ mod tests {
             ],
             "oldest-first, authored, never the bot's own, and never pre-watermark"
         );
+    }
+
+    /// The `discuss_with` gate's two halves keep reading `updated_at` now that a
+    /// comment also carries `created_at`: the question is "has this been touched
+    /// since the bot last spoke", and an edited answer is still an answer. The
+    /// fixture flips under the other key — the bot wrote first but edited last,
+    /// one human wrote before the bot's word and edited after it, and one wrote
+    /// after the bot's word but has not touched it since.
+    #[test]
+    fn the_reply_gate_reads_updated_at_not_created_at() {
+        let comments = [
+            edited_comment(1, "me", 100, 500),
+            edited_comment(2, "robertreviewer", 200, 600),
+            edited_comment(3, "björn-öst", 300, 400),
+        ];
+
+        // The watermark is the bot's *edit* (500), not when it wrote (100).
+        assert_eq!(
+            comment_watermark(&comments, "me"),
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(500))
+        );
+        // Only the edited-after reply answers the park. Under `created_at` both
+        // humans would count, and `björn-öst` would sort last rather than vanish.
+        assert_eq!(
+            new_reply_comments(&comments, "me", |_| true),
+            vec![FeedbackItem {
+                author: "robertreviewer".into(),
+                body: "comment 2".into(),
+            }]
+        );
+        // The allow-list half is unaffected by the new field: the same fixture with
+        // only the untouched author allowed is still silence.
+        assert!(new_reply_comments(&comments, "me", |l| l == "björn-öst").is_empty());
     }
 }

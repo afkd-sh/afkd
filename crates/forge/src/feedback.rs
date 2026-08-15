@@ -121,14 +121,22 @@ mod tests {
     use crate::units::User;
     use std::time::{Duration, UNIX_EPOCH};
 
+    /// An unedited comment: written and last touched at the same instant.
     fn comment(id: u64, author: &str, secs: u64) -> IssueComment {
+        edited_comment(id, author, secs, secs)
+    }
+
+    /// A comment written at `created` and last edited at `updated` — the shape that
+    /// tells the two times apart.
+    fn edited_comment(id: u64, author: &str, created: u64, updated: u64) -> IssueComment {
         IssueComment {
             id,
             body: format!("comment {id}"),
             user: User {
                 login: author.into(),
             },
-            updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+            created_at: UNIX_EPOCH + Duration::from_secs(created),
+            updated_at: UNIX_EPOCH + Duration::from_secs(updated),
         }
     }
 
@@ -244,6 +252,44 @@ mod tests {
         assert!(!authors(&delta).contains(&"me".to_string()));
     }
 
+    /// Now that a comment carries **both** times, the watermark and the delta must
+    /// keep reading `updated_at`: "has this been touched since the bot last spoke"
+    /// is the question, and an edit *is* something new to answer. The fixture is
+    /// built so keying on `created_at` would flip every assertion below — the bot's
+    /// own word is old but edited last, one human wrote before the bot and edited
+    /// after, one wrote after the bot but has not touched it since, and the delta's
+    /// two survivors sort in opposite orders under the two keys.
+    #[test]
+    fn an_edited_comment_is_read_by_updated_at_not_created_at() {
+        let comments = [
+            edited_comment(1, "me", 100, 500),
+            edited_comment(2, "robertreviewer", 200, 600),
+            edited_comment(3, "björn-öst", 300, 400),
+            edited_comment(4, "陳大文", 550, 560),
+        ];
+        // A bot review older than the bot's edited comment leaves the watermark on
+        // the comment — the PR-review path folds both times through one `max`.
+        let reviews = [review(5, "me", 300)];
+
+        // The watermark is the bot's *edit* (500), not when it wrote (100).
+        assert_eq!(
+            watermark(&comments, &reviews, "me"),
+            Some(UNIX_EPOCH + Duration::from_secs(500))
+        );
+        assert!(has_new(&comments, &reviews, "me"));
+        // Only the two humans touched since t=500, oldest *edit* first. Under
+        // `created_at` this would be all three humans, ordered 2, 3, 4.
+        assert_eq!(
+            authors(&delta(&comments, &reviews, "me")),
+            vec!["陳大文", "robertreviewer"]
+        );
+
+        // And the comment written after the bot but not touched since is not new
+        // feedback on its own — under `created_at` (300 > 100) it would be.
+        let stale = [comments[0].clone(), comments[2].clone()];
+        assert!(!has_new(&stale, &[], "me"));
+    }
+
     // --- The brief ---
 
     /// The whole PR brief over the shapes a real review thread carries — the shared
@@ -284,6 +330,7 @@ mod tests {
                 user: User {
                     login: "bob-döner".into(),
                 },
+                created_at: UNIX_EPOCH + Duration::from_secs(300),
                 updated_at: UNIX_EPOCH + Duration::from_secs(300),
             },
         ];

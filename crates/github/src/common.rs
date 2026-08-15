@@ -109,9 +109,9 @@ pub fn do_action(
         LifecycleAction::Close => client.set_state(repo, index, "closed"),
         // Interpolate `@{run:…}` against the finishing run's facts (ADR-0064). The
         // settings parser has already proven every reference legal for this moment.
-        LifecycleAction::Comment(text) => {
-            client.post_comment(repo, index, &run_ref::substitute(text, facts))
-        }
+        LifecycleAction::Comment(text) => client
+            .post_comment(repo, index, &run_ref::substitute(text, facts))
+            .map(|_| ()),
     }
 }
 
