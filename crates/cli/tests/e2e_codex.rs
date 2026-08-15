@@ -203,6 +203,13 @@ fn doctor_fails_when_codex_is_absent_and_passes_with_a_stub() {
 /// A gitea loopback forge whose authenticated user is `bot`, listing one eligible
 /// issue #1, answering the won claim re-read, and accepting the **comment POST** the
 /// agent's staged skill makes. Mirrors `e2e_pipeline.rs`'s forge.
+/// The claim marker the loopback answers the claim's `POST …/comments` with — and,
+/// under **the same id**, what its `GET …/comments` re-read returns, so the claim
+/// finds itself in the log it decides from and wins. The stamps are spelled out: an
+/// omitted `created_at` decodes as the epoch, i.e. a claim aged out long ago.
+const CLAIM_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
+
 fn forge() -> Loopback {
     Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
@@ -214,7 +221,14 @@ fn forge() -> Loopback {
         )
         .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        .post("/api/v1/repos/acme/widgets/issues/1/comments", "{}")
+        // The claim: post the marker, re-read the log it decides from, and release
+        // it at run end. The POST route also answers the agent skill's own comment.
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", CLAIM_MARKER)
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            &format!("[{CLAIM_MARKER}]"),
+        )
+        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
         .start()
 }
 

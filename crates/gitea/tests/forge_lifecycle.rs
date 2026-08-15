@@ -3,15 +3,23 @@
 //! (`afkd_forge::testutil::Forge`). This is distinct from the two existing in-src suites: the
 //! `trigger_issue.rs` `#[cfg(test)] mod tests` drives a `MockClient` that bypasses
 //! HTTP entirely, and `client.rs`'s `http_tests` pin one endpoint each without any
-//! trigger logic. Here the **whole** poll → claim (assign + label + race-detecting
-//! re-read) → run → finish/fail flow runs through the trigger *and* the real REST
-//! client *and* the wire — the client↔trigger contract neither of the others
-//! exercises.
+//! trigger logic. Here the **whole** poll → claim (post the marker, settle, re-read,
+//! decide) → status label → run → finish/fail flow runs through the trigger *and*
+//! the real REST client *and* the wire — the client↔trigger contract neither of the
+//! others exercises.
 //!
-//! Every fire is made deterministic by a scripted `Clock` (one `Elapsed` poll then
-//! `Interrupted`) and a scripted `StepsRunner`, so there is no timing race: the
-//! forge answers a fixed script and the captured requests are asserted after
-//! `drive` returns (its `thread::scope` joins the unit thread first).
+//! Every fire is made deterministic by a scripted `Clock` (one `Elapsed` to arm the
+//! poll, one for the claim's settle, then `Interrupted`) and a scripted
+//! `StepsRunner`, so there is no timing race: the forge answers a fixed script and
+//! the captured requests are asserted after `drive` returns (its `thread::scope`
+//! joins the unit thread first).
+//!
+//! **The stateless-router trap.** The loopback answers every `GET …/comments` with
+//! one fixed body, so that body must contain our own marker under **the id the
+//! `POST` returned** — otherwise `won_claim` cannot find us and every claim here
+//! would be lost. A rival marker must likewise be `created_at` within
+//! `CLAIM_LIFETIME` *before* ours (an omitted `created_at` decodes as the epoch,
+//! i.e. aged out and harmless), so the fixtures spell both stamps.
 
 use std::time::Duration;
 
@@ -27,21 +35,67 @@ use afkd_gitea::{DiscussWith, Gitea, GiteaConfig, GiteaIssueTrigger, LifecycleAc
 /// One eligible open issue #1 (source label, no claimed label, unassigned).
 const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
 
-/// The claim re-read that wins: issue assigned to us (`bot`), no rival.
-const REREAD_WON: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+/// The issue as `assign_me`/`unassign` read it before the claim's status write:
+/// nobody assigned, so `assign_me` really does `PATCH`.
+const ISSUE_UNASSIGNED: &str =
+    r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[],"labels":[]}"#;
+
+/// The same issue once afkd is assigned — the state `unassign` reads at run end.
+/// (The loopback is a stateless router, so a test picks the one its moment sees.)
+const ISSUE_ASSIGNED: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+
+/// The id the claim's `POST …/comments` hands back — and so the id the re-read must
+/// carry our marker under, and the one the release `DELETE`s.
+const CLAIM_ID: u64 = 6744;
+
+/// Our own claim marker, as the `POST` answers it and as it appears in the re-read.
+const OUR_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
+
+/// A rival's marker, posted a minute before ours — still well inside
+/// `CLAIM_LIFETIME`, so it is live and strictly earlier in the order: we lose.
+const RIVAL_MARKER: &str = r#"{"id":6700,"body":"[afkd-claim] owner=other-bot","user":{"login":"other-bot"},
+     "created_at":"2026-07-20T09:05:00Z","updated_at":"2026-07-20T09:05:00Z"}"#;
+
+/// A `GET …/comments` body from the comment objects `items`, in order.
+fn thread(items: &[&str]) -> String {
+    format!("[{}]", items.join(","))
+}
 
 /// A forge answering the standard poll→claim script for `issue_list`, with the
-/// re-read winning the claim (assigned to `bot`).
+/// re-read carrying our marker alone (so the claim is won).
 fn forge_with(issue_list: &str) -> Forge {
+    forge_with_thread(issue_list, &thread(&[OUR_MARKER]))
+}
+
+/// [`forge_with`] over an explicit comment thread — the body the claim's re-read
+/// **and** the `discuss_with` tail gate both read.
+fn forge_with_thread(issue_list: &str, comments: &str) -> Forge {
+    forge_full(issue_list, comments, ISSUE_UNASSIGNED)
+}
+
+/// The whole script, with the single-issue read (`assign_me`/`unassign`'s input)
+/// spelled out too.
+fn forge_full(issue_list: &str, comments: &str, issue: &str) -> Forge {
     Forge::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/issues", issue_list)
-        .get("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .get("/api/v1/repos/acme/widgets/issues/1", issue)
+        .get("/api/v1/repos/acme/widgets/issues/1/comments", comments)
+        // The claim's marker post; Gitea answers with the created comment, and its
+        // id is what the claim recognises itself by.
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        // The marker release (lost race, abandon, or run end). Repo-scoped, per
+        // Gitea's own path shape.
+        .delete(
+            &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
         )
-        .patch("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()
@@ -90,9 +144,10 @@ fn drive(
         tmp.path().join("scratch"),
     )
     .with_report(recorder.handle("svc"));
-    // One `Elapsed` poll, then interrupted forever — the drive loop leaves on the
-    // interrupt, so an exhausted `FakeClock::interrupting` ends it deterministically.
-    let clock = FakeClock::interrupting([Tick::Elapsed]);
+    // Two `Elapsed`s — the poll arms at zero, then the claim settles — and
+    // interrupted forever after. The drive loop leaves on the interrupt, so an
+    // exhausted `FakeClock::interrupting` ends it deterministically.
+    let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
     let stop = StopToken::new();
     trigger.drive(runner, &clock, &stop);
 }
@@ -116,12 +171,23 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
         "polled for issues"
     );
     assert!(
-        forge.saw_body("PATCH", "/issues/1", "bot"),
-        "claimed by assigning the bot over the wire"
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the claim marker was posted over the wire; captured={:?}",
+        forge.captured()
     );
     assert!(
-        forge.saw("GET", "/repos/acme/widgets/issues/1"),
-        "the claim re-read hit the single-issue endpoint"
+        forge.saw("GET", "/issues/1/comments"),
+        "the claim re-read the comment log it decides from"
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "a won claim shows its status label even with no on_claim block"
+    );
+    // The claim never writes an assignee: with no `on_claim` block nothing PATCHes.
+    assert!(
+        !forge.saw("PATCH", "/issues/1"),
+        "the claim is a marker, not an assignee write; captured={:?}",
+        forge.captured()
     );
 }
 
@@ -195,10 +261,12 @@ fn a_clean_run_closes_the_issue_on_done() {
 
 #[test]
 fn a_faulting_run_unassigns_and_removes_the_label_on_fail() {
-    let forge = forge_with(ELIGIBLE);
+    // The issue read answers "assigned to bot" — the state `on_claim { assign_me }`
+    // leaves behind and `unassign` acts on.
+    let forge = forge_full(ELIGIBLE, &thread(&[OUR_MARKER]), ISSUE_ASSIGNED);
     let config = cfg(
         &forge,
-        vec![],
+        vec![LifecycleAction::AssignMe],
         vec![],
         vec![
             LifecycleAction::LabelRemove("afkd/claimed".into()),
@@ -223,22 +291,11 @@ fn a_faulting_run_unassigns_and_removes_the_label_on_fail() {
 }
 
 #[test]
-fn a_lost_claim_race_releases_and_runs_nothing() {
-    // The re-read shows a rival assignee, so `won_claim` is false: the trigger
-    // releases (remove-by-id + unassign) and never runs the unit.
-    let rival = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"rival"}],"labels":[]}"#;
-    let forge = Forge::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
-        .get("/api/v1/repos/acme/widgets/issues/1", rival)
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
-        )
-        .patch("/api/v1/repos/acme/widgets/issues/1", rival)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
-        .start();
+fn a_lost_claim_race_releases_the_marker_and_runs_nothing() {
+    // The re-read carries an earlier, still-live rival marker beside ours, so
+    // `won_claim` is false: the trigger deletes its own marker and never runs the
+    // unit — and never applies the status label either.
+    let forge = forge_with_thread(ELIGIBLE, &thread(&[RIVAL_MARKER, OUR_MARKER]));
     let config = cfg(&forge, vec![], vec![], vec![], 1);
     let runner = ScriptRunner::proceeding();
     let rec = RecordingReporter::shared();
@@ -246,13 +303,18 @@ fn a_lost_claim_race_releases_and_runs_nothing() {
     drive(&forge, &config, &runner, &rec);
 
     assert!(runner.seen().is_empty(), "a lost race runs nothing");
+    // It reached and lost the race: the marker was posted, the log re-read, and
+    // then *our* marker (by its own id) taken back.
+    assert!(forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"));
+    assert!(forge.saw("GET", "/issues/1/comments"));
     assert!(
-        forge.saw("DELETE", "/issues/1/labels/1"),
-        "the lost claim's label was released by id"
+        forge.saw("DELETE", &format!("/issues/comments/{CLAIM_ID}")),
+        "the lost claim released its own marker; captured={:?}",
+        forge.captured()
     );
     assert!(
-        forge.saw_body("PATCH", "/issues/1", r#""assignees":[]"#),
-        "the lost claim's assignment was released"
+        !forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "a lost claim shows no status"
     );
 }
 
@@ -333,12 +395,21 @@ fn org_wide_polling_lists_repos_then_claims() {
             r#"[{"full_name":"acme/widgets"}]"#,
         )
         .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
-        .get("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .get("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            &thread(&[OUR_MARKER]),
+        )
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .delete(
+            &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
         )
-        .patch("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
+        .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
         .start();
     let mut config = cfg(&forge, vec![], vec![], vec![], 1);
@@ -375,49 +446,26 @@ fn max_attempts_retries_a_faulting_run_then_finishes() {
 
 // --- The `discuss_with` reply gate, over the wire ---
 
-/// A comment thread on issue #1 as Gitea serves it. `updated_at` is what the tail
+/// A human's word on issue #1 as Gitea serves it. `updated_at` is what the tail
 /// boundary compares, so the times are the whole fixture.
-const THREAD_BOT_LAST: &str = r#"[
-  {"id":6742,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"robertreviewer"},"updated_at":"2026-07-20T09:00:00Z"},
-  {"id":6743,"body":"Proposed fix: cap the backoff at 30s.\n\n    max_backoff = 30\n","user":{"login":"bot"},"updated_at":"2026-07-20T09:05:00Z"}
-]"#;
+const HUMAN_ASKED: &str = r#"{"id":6742,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"robertreviewer"},
+     "created_at":"2026-07-20T09:00:00Z","updated_at":"2026-07-20T09:00:00Z"}"#;
 
-/// The same thread before afkd ever spoke: first sight.
-const THREAD_FIRST_SIGHT: &str = r#"[
-  {"id":6742,"body":"The token expires mid-retry — see §4 🙏","user":{"login":"robertreviewer"},"updated_at":"2026-07-20T09:00:00Z"}
-]"#;
-
-/// `forge_with` plus a comments endpoint and a comment POST route — the two calls
-/// the gate and its backstop add.
-fn forge_with_comments(thread: &str) -> Forge {
-    Forge::builder()
-        .get("/api/v1/user", r#"{"login":"bot"}"#)
-        .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
-        .get("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
-        .get("/api/v1/repos/acme/widgets/issues/1/comments", thread)
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
-        )
-        .patch("/api/v1/repos/acme/widgets/issues/1", REREAD_WON)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        // The POST answers the created comment, as Gitea does — the client now
-        // decodes the reply rather than discarding it.
-        .post(
-            "/api/v1/repos/acme/widgets/issues/1/comments",
-            r#"{"id":6744,"body":"reviewed, nothing to add","user":{"login":"bot"},
-                "created_at":"2026-07-20T09:10:00Z","updated_at":"2026-07-20T09:10:00Z"}"#,
-        )
-        .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
-        .start()
-}
+/// afkd's own answer, the tail boundary a re-fire is measured from.
+const BOT_ANSWERED: &str = r#"{"id":6743,"body":"Proposed fix: cap the backoff at 30s.\n\n    max_backoff = 30\n","user":{"login":"bot"},
+     "created_at":"2026-07-20T09:05:00Z","updated_at":"2026-07-20T09:05:00Z"}"#;
 
 #[test]
 fn discuss_with_does_not_reclaim_an_issue_the_bot_answered_last() {
     // The wild bug, over the wire: an eligible, NOT parked issue whose newest
-    // comment is the bot's own. With the gate set the poll reads the thread and
-    // claims nothing — no assign PATCH, no run — so the bot cannot answer itself.
-    let forge = forge_with_comments(THREAD_BOT_LAST);
+    // conversational comment is the bot's own. With the gate set the poll reads the
+    // thread and claims nothing — no marker posted, no run — so the bot cannot
+    // answer itself. Our marker sits in the fixture too (a stranded one from a
+    // previous round) and must not change that: a marker is not a reply.
+    let forge = forge_with_thread(
+        ELIGIBLE,
+        &thread(&[HUMAN_ASKED, BOT_ANSWERED, RIVAL_MARKER]),
+    );
     let config = GiteaConfig {
         discuss_with: Some(DiscussWith::Anyone),
         ..cfg(&forge, vec![], vec![], vec![], 1)
@@ -436,8 +484,8 @@ fn discuss_with_does_not_reclaim_an_issue_the_bot_answered_last() {
         "the answered issue did not re-fire"
     );
     assert!(
-        !forge.saw_body("PATCH", "/issues/1", "bot"),
-        "nothing was claimed; captured={:?}",
+        !forge.saw("POST", "/issues/1/comments"),
+        "a candidate the scan rejects is never posted to; captured={:?}",
         forge.captured()
     );
 }
@@ -445,8 +493,10 @@ fn discuss_with_does_not_reclaim_an_issue_the_bot_answered_last() {
 #[test]
 fn a_silent_discuss_turn_posts_the_backstop_over_the_wire() {
     // First sight (afkd never commented) fires unconditionally; the turn posts
-    // nothing itself, so the backstop reclaims last-speaker with a real POST.
-    let forge = forge_with_comments(THREAD_FIRST_SIGHT);
+    // nothing itself, so the backstop reclaims last-speaker with a real POST — even
+    // though afkd's *claim marker* is newer than everything on the thread, because a
+    // marker is bookkeeping, not a word.
+    let forge = forge_with_thread(ELIGIBLE, &thread(&[HUMAN_ASKED, OUR_MARKER]));
     let config = GiteaConfig {
         discuss_with: Some(DiscussWith::Logins(vec!["robertreviewer".into()])),
         ..cfg(&forge, vec![], vec![], vec![], 1)
@@ -460,6 +510,11 @@ fn a_silent_discuss_turn_posts_the_backstop_over_the_wire() {
     assert!(
         forge.saw_body("POST", "/issues/1/comments", "reviewed, nothing to add"),
         "the silent turn posted one backstop comment; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw("DELETE", &format!("/issues/comments/{CLAIM_ID}")),
+        "and the finished run released its claim marker; captured={:?}",
         forge.captured()
     );
 }

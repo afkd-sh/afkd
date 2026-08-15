@@ -743,7 +743,9 @@ signal suffices.
 **Exactly one** of `repo` (a single `owner/name`) or `org` (every repo of an org)
 is required — naming neither or both is rejected. `author_me` is **not** a key
 here; it belongs to `gitea_pr_review`. The lifecycle actions only manage the
-issue's *claim* — its assignee, labels, and state. Opening the PR and posting the
+issue's *status* — its assignee, labels, and state. The **claim** itself is a
+`[afkd-claim]` marker comment the trigger posts and releases on its own; nothing
+here holds or releases it. Opening the PR and posting the
 reply comment are the **agent's** job, done through the bundled `gitea` skill
 (see [Skills](#skills)), not through lifecycle verbs.
 
@@ -753,7 +755,7 @@ vocabulary from trello's — they act through Gitea's native primitives:
 | Action                  | Effect                                  |
 |-------------------------|-----------------------------------------|
 | `assign_me`             | assign the issue/PR to the bot          |
-| `unassign`              | clear assignees (release for a human)   |
+| `unassign`              | remove the bot from the assignees (a human's stays) |
 | `label_add "<name>"`    | add a named label                       |
 | `label_remove "<name>"` | remove a named label                    |
 | `close`                 | close the issue                         |
@@ -790,7 +792,7 @@ the agent's questions on the issue and writes the marker `needs-input` into the
 run's scratch dir (`$AFKD_SCRATCH_DIR`). The trigger reads that marker at the end of
 the run and *parks* the issue instead of failing it — drops the claim, labels it
 `afkd/awaiting-reply`,
-unassigns, **without closing it**. The label is managed by the trigger itself, so
+removes the bot from the assignees, **without closing it**. The label is managed by the trigger itself, so
 the gate holds even with no `on_needs_input` block; `on_needs_input` is only for
 extras (a custom label, say). A parked issue is **re-claimed automatically on a
 later poll once a human replies** with a comment newer than the bot's last word —

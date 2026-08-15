@@ -92,6 +92,33 @@ pub fn won_claim<Id: Ord>(markers: &[ClaimMarker<Id>], my_id: &Id, lifetime: Dur
     })
 }
 
+/// The claim-journal key for a forge unit's in-flight claim (ADR-0059):
+/// `<location>#<number>#<marker-id>` — the unit's own coordinate (the repo/project
+/// path and the issue/PR number) plus the claim marker's comment id, which the
+/// reaper needs to delete a crashed run's marker.
+///
+/// Built and parsed here, beside the decision the marker id comes from, so the
+/// three forge vendors cannot spell the shape differently.
+pub fn claim_key(location: &str, number: u64, marker_id: u64) -> String {
+    format!("{location}#{number}#{marker_id}")
+}
+
+/// Split a [`claim_key`] back into its `(location, number, marker_id)`. `None` when
+/// the key is not that shape — no `#`, an empty location, or a non-numeric tail —
+/// including the plain `<location>#<number>` a vendor's key had before it carried a
+/// marker (per ADR-0069 such a key is not migrated: it names nothing releasable).
+///
+/// The marker id comes off the *last* `#` and the head goes through
+/// [`split_unit_key`](afkd_engine::claimjournal::split_unit_key), which takes the
+/// number off the last `#` of what remains — so a location with a `#` in it is not
+/// a shape either side has to reason about.
+pub fn split_claim_key(key: &str) -> Option<(&str, u64, u64)> {
+    let (head, marker_id) = key.rsplit_once('#')?;
+    let marker_id: u64 = marker_id.parse().ok()?;
+    let (location, number) = afkd_engine::claimjournal::split_unit_key(head)?;
+    Some((location, number, marker_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +295,45 @@ mod tests {
         // the unique minimum id.
         assert_eq!(sole_winner(&["c", "a", "e", "b", "d"]), "a");
         assert_eq!(sole_winner(&[30u64, 9, 10, 200, 4]), 4);
+    }
+
+    // --- The journal key ---
+
+    #[test]
+    fn claim_key_round_trips_through_split() {
+        // The real shapes: an `owner/name` repo, a nested GitLab-style group path,
+        // and a large marker id.
+        for (location, number, marker) in [
+            ("acme/widgets", 7u64, 4242u64),
+            ("acme/tools/widgets", 412, 1_000_001),
+            ("a", 0, 0),
+        ] {
+            let key = claim_key(location, number, marker);
+            assert_eq!(split_claim_key(&key), Some((location, number, marker)));
+        }
+        assert_eq!(claim_key("acme/widgets", 7, 4242), "acme/widgets#7#4242");
+    }
+
+    #[test]
+    fn split_claim_key_rejects_every_other_shape() {
+        for key in [
+            // No `#` at all, and the bare location.
+            "garbage",
+            "acme/widgets",
+            // The pre-marker two-part key: not migrated, so it names nothing
+            // releasable (ADR-0069).
+            "acme/widgets#7",
+            // An empty location half.
+            "#7#4242",
+            // A non-numeric number or marker id.
+            "acme/widgets#seven#4242",
+            "acme/widgets#7#claim",
+            // A Trello-shaped key, whose ObjectId tail is not a `u64`.
+            "6a7f118d0000000000000045#6a7f118d0000000000000046",
+            "",
+        ] {
+            assert_eq!(split_claim_key(key), None, "{key:?} is not a claim key");
+        }
     }
 
     #[test]

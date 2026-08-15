@@ -47,19 +47,29 @@ const COMMENT: &str = "pipeline reply from the stub agent";
 
 /// One eligible open issue (source label, no claimed label, unassigned).
 const ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"id":9,"name":"afkd/ready"}],"assignees":[]}]"#;
-/// The claim re-read that shows the issue assigned to **us** (`bot`) with no rival:
-/// the claim is **won**, so the fire proceeds.
+/// The issue as the claim's *status* writes see it: `assign_me` reads it before
+/// writing, and nobody is assigned yet, so the union really does `PATCH`.
+const ISSUE_UNASSIGNED: &str =
+    r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[],"labels":[]}"#;
+/// The same issue once afkd is assigned — the `PATCH` reply.
 const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
 
 /// A gitea loopback forge whose authenticated user is `bot`, listing one eligible
 /// issue #1, answering the won claim re-read, and — the new route this file needs —
 /// accepting the **comment POST** the agent's skill makes. Mirrors
 /// `e2e_trigger_forge.rs`'s happy-path forge, plus `/issues/1/comments`.
+/// The claim marker the loopback answers the claim's `POST …/comments` with — and,
+/// under **the same id**, what its `GET …/comments` re-read returns, so the claim
+/// finds itself in the log it decides from and wins. The stamps are spelled out: an
+/// omitted `created_at` decodes as the epoch, i.e. a claim aged out long ago.
+const CLAIM_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
+
 fn forge() -> Loopback {
     Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
-        .get("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
+        .get("/api/v1/repos/acme/widgets/issues/1", ISSUE_UNASSIGNED)
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
@@ -68,8 +78,14 @@ fn forge() -> Loopback {
         // both land on the issue index, discriminated by body.
         .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        // The route the agent's skill hits: `post_comment.py` POSTs the comment here.
-        .post("/api/v1/repos/acme/widgets/issues/1/comments", "{}")
+        // The claim: post the marker, re-read the log it decides from, and release
+        // it at run end. The POST route also answers the agent skill's own comment.
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", CLAIM_MARKER)
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            &format!("[{CLAIM_MARKER}]"),
+        )
+        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
         .start()
 }
 

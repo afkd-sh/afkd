@@ -1,7 +1,18 @@
 //! Drive scaffolding shared by both Gitea triggers (ADR-0031): the env/scratch
 //! spellings, the credentials-env builder, the lifecycle-action executor over the
-//! [`GiteaClient`] seam, and the native assignee + `afkd/claimed`-label claim with
-//! its pure race decision.
+//! [`GiteaClient`] seam, and the **claim** — a `[afkd-claim]` marker comment
+//! decided by `afkd_forge::claim`'s pure winner rule.
+//!
+//! The claim is a marker, not an assignee. Gitea's assignee write is a *replace
+//! set*, so an assign-and-re-read claim decides from its own write: two instances
+//! can both conclude they won (or both back off and wipe the winner's claim). The
+//! marker is written into the issue's append-only comment log, settled, re-read,
+//! and won iff a pure function of that shared list names us — the same decision
+//! Trello makes, and the reason it lives in `afkd_forge` (ADR-0031's revision).
+//! The assignee and the `afkd/claimed` label keep the role the ADR always gave
+//! them: **visible status**, written after the claim is decided. The label is
+//! additionally the re-pick gate, so the trigger — not a user's `on_claim` list —
+//! is what adds it.
 //!
 //! These are vendor-internal names and decisions — the engine names none of them
 //! (ADR-0006). The two triggers differ only in their eligibility/watermark logic;
@@ -10,10 +21,17 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::run_ref;
 use afkd_engine::step::RunFacts;
+use afkd_engine::sync::StopToken;
+use afkd_forge::claim::{
+    claim_key, claim_text, is_claim, split_claim_key, won_claim, ClaimMarker, CLAIM_LIFETIME,
+    CLAIM_SETTLE,
+};
+use afkd_forge::Diagnostics;
 
-use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
+use crate::client::{GiteaClient, GiteaError, IssueComment, Repo};
 use crate::settings::{GiteaConfig, LifecycleAction};
 
 // The vendor-blind file vocabulary + renderers live in the forge base layer;
@@ -78,9 +96,20 @@ pub fn creds_env(cfg: &GiteaConfig) -> BTreeMap<String, String> {
     env
 }
 
-/// The in-flight key for a unit: `owner/name#number`, unique across an org's repos.
+/// The unit's stable identity: `owner/name#number`, unique across an org's repos
+/// and **the same across every claim of the same issue** — the agent-session thread
+/// (ADR-0067). The in-flight journal key carries the claim marker on top of it
+/// ([`claim_key_for`]).
 pub fn unit_key(repo: &Repo, number: u64) -> String {
     format!("{}#{number}", repo.full_name())
+}
+
+/// The in-flight claim-journal key for one claim of a unit (ADR-0059):
+/// [`unit_key`]'s two halves plus the claim marker's comment id, so the startup
+/// reaper can delete a crashed run's marker rather than leaving it to block the
+/// next claim for an hour.
+pub fn claim_key_for(repo: &Repo, number: u64, marker_id: u64) -> String {
+    claim_key(&repo.full_name(), number, marker_id)
 }
 
 /// Run a lifecycle moment's actions in order, stopping at the first failure.
@@ -120,10 +149,12 @@ pub fn do_action(
     facts: &RunFacts,
 ) -> Result<(), GiteaError> {
     match action {
-        LifecycleAction::AssignMe => client
-            .patch_assignees(repo, index, &[me.to_string()])
-            .map(|_| ()),
-        LifecycleAction::Unassign => client.patch_assignees(repo, index, &[]).map(|_| ()),
+        // Both assignee verbs are self-scoped: Gitea has only a replace-set `PATCH`,
+        // so a bare write would evict (or clear) a human's assignment. They
+        // read-modify-write instead — the status afkd shows is its **own** row in
+        // the assignee set, never the whole set.
+        LifecycleAction::AssignMe => assign_me(client, repo, index, me),
+        LifecycleAction::Unassign => unassign_me(client, repo, index, me),
         LifecycleAction::LabelAdd(name) => client.add_label(repo, index, name),
         LifecycleAction::LabelRemove(name) => match client.label_id(repo, name)? {
             Some(id) => client.remove_label(repo, index, &id),
@@ -138,74 +169,226 @@ pub fn do_action(
     }
 }
 
-/// The pure claim decision: we won iff the re-read shows us assigned and **no**
-/// rival assignee landed. Gitea serializes assignee writes server-side, so the
-/// re-read after the claim `PATCH` reflects whoever wrote last.
-pub fn won_claim(issue: &Issue, me: &str) -> bool {
-    let mine = issue.assignees.iter().any(|u| u.login == me);
-    let rival = issue.assignees.iter().any(|u| u.login != me);
-    mine && !rival
+/// Add `me` to issue/PR `index`'s assignees, leaving every other assignee alone
+/// (`assign_me`, and the status half of a won claim). A no-op write is still a
+/// write — the re-read is what makes the union safe, and skipping the `PATCH` when
+/// we are already there is only a saved round-trip.
+fn assign_me(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    index: u64,
+    me: &str,
+) -> Result<(), GiteaError> {
+    let issue = client.get_issue(repo, index)?;
+    if issue.assigned_to(me) {
+        return Ok(());
+    }
+    let mut assignees: Vec<String> = issue.assignees.iter().map(|u| u.login.clone()).collect();
+    assignees.push(me.to_string());
+    client.patch_assignees(repo, index, &assignees).map(|_| ())
 }
 
-/// Claim issue/PR `index` for `me`: assign + add the `afkd/claimed` label, then
-/// re-read and decide via [`won_claim`]. Returns whether we won. On a lost race
-/// the claim is released (remove the label by id + clear assignees) so the rival
-/// keeps it. The claim runs in the drive loop **before** `on_claim`.
+/// Remove `me` from issue/PR `index`'s assignees, leaving every human assignee in
+/// place. The `unassign` action and the park's release both go through here: the
+/// bare `PATCH …{"assignees":[]}` they used to write cleared a human's assignment
+/// too, which is not afkd's to release.
+pub(crate) fn unassign_me(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    index: u64,
+    me: &str,
+) -> Result<(), GiteaError> {
+    let issue = client.get_issue(repo, index)?;
+    if !issue.assigned_to(me) {
+        return Ok(());
+    }
+    let assignees: Vec<String> = issue
+        .assignees
+        .iter()
+        .filter(|u| u.login != me)
+        .map(|u| u.login.clone())
+        .collect();
+    client.patch_assignees(repo, index, &assignees).map(|_| ())
+}
+
+/// What one claim attempt decided.
+///
+/// Three outcomes, not two, because the candidate loops around this call must tell
+/// them apart: a **lost** race means "this unit is someone else's, try the next
+/// candidate", while an **abandoned** attempt means a stop landed before the claim
+/// committed, so the poll must claim nothing further — posting and deleting a
+/// marker on every remaining candidate of every repo during a drain is exactly the
+/// commit-point contract this claim is porting from Trello.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claimed {
+    /// We hold the unit; the payload is our claim marker's comment id (the thing
+    /// released at run end and reaped after a crash).
+    Won(u64),
+    /// A rival's marker out-orders ours. Our marker is gone; the next candidate may
+    /// be tried.
+    Lost,
+    /// A stop arrived during the settle or at the commit point. Our marker is gone
+    /// and nothing is claimed — including any candidate after this one.
+    Abandoned,
+}
+
+/// Claim issue/PR `index` for `me` with a `[afkd-claim]` marker comment.
+///
+/// Post the marker, settle [`CLAIM_SETTLE`] on the beat's own `clock` so a rival's
+/// concurrent marker becomes visible, re-read the thread, and decide with
+/// [`won_claim`] over `(created_at, id)`. Nothing concludes "I won" from its own
+/// write: the decision is a pure function of the re-read list, which both
+/// contenders compute identically.
+///
+/// Every non-winning exit — a stop during the settle, a failed re-read, a stop at
+/// the commit point, a lost race — deletes our marker on the way out, so a marker
+/// never outlives the attempt that posted it. Those deletes are best-effort
+/// (logged through `diag`): a leaked marker ages out after [`CLAIM_LIFETIME`].
+///
+/// The claim runs in the drive loop **before** the visible status (`afkd/claimed`,
+/// then `on_claim`).
 pub fn claim_issue(
     client: &dyn GiteaClient,
     repo: &Repo,
     index: u64,
     me: &str,
-) -> Result<bool, GiteaError> {
-    client.patch_assignees(repo, index, &[me.to_string()])?;
-    client.add_label(repo, index, CLAIMED_LABEL)?;
-    let issue = client.get_issue(repo, index)?;
-    if won_claim(&issue, me) {
-        Ok(true)
-    } else {
-        // Lost the race: release our claim so the winner is undisturbed.
-        release_claim(client, repo, index);
-        Ok(false)
+    clock: &dyn Clock,
+    stop: &StopToken,
+    diag: &Diagnostics,
+) -> Result<Claimed, GiteaError> {
+    let marker = client.post_comment(repo, index, &claim_text(me))?;
+    // Settle so a rival's concurrently-posted marker has time to be visible in the
+    // read the winner is computed from; a stop here abandons the attempt.
+    if clock.wait(CLAIM_SETTLE, stop) == WaitOutcome::Interrupted {
+        delete_marker(client, repo, marker.id, diag);
+        return Ok(Claimed::Abandoned);
+    }
+    let comments = match client.list_issue_comments(repo, index) {
+        Ok(comments) => comments,
+        Err(e) => {
+            delete_marker(client, repo, marker.id, diag);
+            return Err(e);
+        }
+    };
+    if !won_claim(&claim_markers(&comments), &marker.id, CLAIM_LIFETIME) {
+        delete_marker(client, repo, marker.id, diag);
+        return Ok(Claimed::Lost);
+    }
+    // Commit point: we hold the sole live claim. A stop observed here — a realistic
+    // landing spot, since the re-read above is a real round-trip — means we must not
+    // *begin* a unit: release the marker and claim nothing.
+    if stop.is_stopped() {
+        delete_marker(client, repo, marker.id, diag);
+        return Ok(Claimed::Abandoned);
+    }
+    Ok(Claimed::Won(marker.id))
+}
+
+/// Map an issue's comments into the vendor-blind view the shared claim decision
+/// reads ([`won_claim`]): the comment id ties are broken on, the **creation** time
+/// the order and the age are measured with, and the text the marker predicate
+/// reads. Creation, not `updated_at`: editing an older comment must not reshuffle
+/// who spoke first. The whole list is handed over unfiltered — the marker
+/// predicate lives inside the decision.
+fn claim_markers(comments: &[IssueComment]) -> Vec<ClaimMarker<u64>> {
+    comments
+        .iter()
+        .map(|c| ClaimMarker {
+            id: c.id,
+            posted_at: c.created_at,
+            text: c.body.clone(),
+        })
+        .collect()
+}
+
+/// Delete one claim marker, best-effort: a failure is diagnosed, never propagated
+/// (a leaked marker ages out after [`CLAIM_LIFETIME`], and every caller is already
+/// on its way out).
+fn delete_marker(client: &dyn GiteaClient, repo: &Repo, marker_id: u64, diag: &Diagnostics) {
+    if let Err(e) = client.delete_comment(repo, marker_id) {
+        diag.err(&e);
     }
 }
 
-/// Release afkd's claim on an issue/PR: remove the `afkd/claimed` label and clear the
-/// assignees. Best-effort (a partial release is no worse than the leaked claim it
-/// undoes). Shared by the lost-race branch of [`claim_issue`] and the startup
-/// stale-claim reaper (ADR-0059), which releases a crashed run's leftover claims so
-/// the unit is retried from the top.
-pub fn release_claim(client: &dyn GiteaClient, repo: &Repo, index: u64) {
-    if let Ok(Some(id)) = client.label_id(repo, CLAIMED_LABEL) {
-        let _ = client.remove_label(repo, index, &id);
+/// Release afkd's claim on an issue/PR: remove the `afkd/claimed` status label and
+/// delete the claim marker. Best-effort (a partial release is no worse than the
+/// leaked claim it undoes). **Assignees are not touched** — the claim never wrote
+/// the whole set, so releasing must not clear a human's assignment.
+///
+/// The startup stale-claim reaper (ADR-0059) is what calls it: a crashed run's
+/// leftover claim is released so the unit is retried from the top.
+pub fn release_claim(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    index: u64,
+    marker_id: u64,
+    diag: &Diagnostics,
+) {
+    match client.label_id(repo, CLAIMED_LABEL) {
+        Ok(Some(id)) => {
+            if let Err(e) = client.remove_label(repo, index, &id) {
+                diag.err(&e);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => diag.err(&e),
     }
-    let _ = client.patch_assignees(repo, index, &[]);
+    delete_marker(client, repo, marker_id, diag);
+}
+
+/// Release one stale claim named by a whole journal key (ADR-0059), shared by both
+/// triggers' `release_stale` override.
+///
+/// `None` — the key is not a [`claim_key_for`] shape, so it names nothing
+/// releasable and the entry is dropped. `Some(false)` — the location half has no
+/// `owner/name` shape, so the entry is left to retry. `Some(true)` — released
+/// (best-effort, per the ADR-0059 contract).
+pub(crate) fn release_stale(
+    client: &dyn GiteaClient,
+    key: &str,
+    diag: &Diagnostics,
+) -> Option<bool> {
+    let (location, number, marker_id) = split_claim_key(key)?;
+    // A location half with no `owner/name` shape cannot be reconstructed into a
+    // call, but the key is well-formed — leave it to retry rather than dropping it.
+    let Some(repo) = Repo::parse(location) else {
+        return Some(false);
+    };
+    release_claim(client, &repo, number, marker_id, diag);
+    Some(true)
 }
 
 /// Park issue/PR `index` awaiting human input: add [`AWAITING_LABEL`], remove
-/// [`CLAIMED_LABEL`] (by id — never the all-clearing bare path), and clear
-/// assignees. This releases the issue to a human **without closing it**, the
-/// mirror image of [`claim_issue`]. Best-effort in order: the first error is
-/// returned for the caller to log.
+/// [`CLAIMED_LABEL`] (by id — never the all-clearing bare path), and unassign
+/// **afkd only**. This releases the issue to a human **without closing it**.
+/// Best-effort in order: the first error is returned for the caller to log. The
+/// claim marker is released separately, at the end of the run like every other
+/// terminal moment.
 pub(crate) fn park_issue(
     client: &dyn GiteaClient,
     repo: &Repo,
     index: u64,
+    me: &str,
 ) -> Result<(), GiteaError> {
     client.add_label(repo, index, AWAITING_LABEL)?;
     if let Some(id) = client.label_id(repo, CLAIMED_LABEL)? {
         client.remove_label(repo, index, &id)?;
     }
-    client.patch_assignees(repo, index, &[])?;
+    unassign_me(client, repo, index, me)?;
     Ok(())
 }
 
 /// The watermark: the newest `updated_at` among the bot's **own** comments, or
 /// `None` when the bot has said nothing yet (every human comment then counts as
 /// new). The comment-only analogue of `afkd_forge::feedback::watermark`.
+///
+/// A claim marker is not afkd speaking: our own would otherwise suppress the reply
+/// gate sitting beside it (a claim posted on a parked issue would read as the bot
+/// having answered), so it is skipped here exactly as the shared decision skips it.
 pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<SystemTime> {
     comments
         .iter()
-        .filter(|c| c.user.login == me)
+        .filter(|c| c.user.login == me && !is_claim(&c.body))
         .map(|c| c.updated_at)
         .max()
 }
@@ -221,6 +404,10 @@ pub(crate) fn comment_watermark(comments: &[IssueComment], me: &str) -> Option<S
 /// re-arm path, which takes any author). It filters the retained delta, not only the
 /// fire decision, so the brief cannot name an author the gate did not count as a
 /// reply.
+///
+/// A claim marker is dropped whatever its author: a **rival's** carries a different
+/// login and would otherwise be delivered to the brief as human feedback (and count
+/// as the reply that unparks an issue).
 pub(crate) fn new_reply_comments(
     comments: &[IssueComment],
     me: &str,
@@ -231,6 +418,7 @@ pub(crate) fn new_reply_comments(
         .iter()
         .filter(|c| {
             c.user.login != me
+                && !is_claim(&c.body)
                 && watermark.is_none_or(|w| c.updated_at > w)
                 && allows(&c.user.login)
         })
@@ -250,7 +438,8 @@ mod tests {
     //! No network: these drive the in-memory `MockClient`.
 
     use super::*;
-    use crate::client::{MockClient, User};
+    use crate::client::{Action, MockClient, User};
+    use afkd_engine::testutil::{FakeClock, Tick};
 
     fn repo() -> Repo {
         Repo {
@@ -259,44 +448,394 @@ mod tests {
         }
     }
 
+    /// The second every same-second race is staged in — a real wall-clock instant,
+    /// decades from the epoch the seeded fixtures sit at.
+    const T: u64 = 1_700_000_000;
+
+    /// A clock that lets exactly one settle through, then interrupts — the budget one
+    /// claim attempt costs.
+    fn settling() -> FakeClock {
+        FakeClock::interrupting([Tick::Elapsed])
+    }
+
+    /// Claim `index` for `owner` against `c` with a live stop token and a settling
+    /// clock — the shape every claim test but the stop ones drives.
+    fn claim(c: &MockClient, index: u64, owner: &str) -> Claimed {
+        claim_issue(
+            c,
+            &repo(),
+            index,
+            owner,
+            &settling(),
+            &StopToken::new(),
+            &Diagnostics::new(),
+        )
+        .expect("the claim ran")
+    }
+
+    /// The `[afkd-claim]` markers left on issue `index`, as `(id, body)`. Read
+    /// through the trait's own list call — the same thing the claim reads — so no
+    /// test-only accessor can disagree with production about what is on the thread.
+    fn markers_on(c: &MockClient, index: u64) -> Vec<(u64, String)> {
+        c.list_issue_comments(&repo(), index)
+            .expect("read the thread")
+            .into_iter()
+            .filter(|c| is_claim(&c.body))
+            .map(|c| (c.id, c.body))
+            .collect()
+    }
+
+    /// The comment ids this claim deleted, in order.
+    fn deleted(c: &MockClient) -> Vec<u64> {
+        c.actions()
+            .iter()
+            .filter_map(|a| match a {
+                Action::DeleteComment { id } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The id of the surviving marker `owner` posted on `index` — the winner's, by
+    /// construction (a loser deletes its own on the way out).
+    fn surviving_marker(c: &MockClient, index: u64, owner: &str) -> u64 {
+        let text = claim_text(owner);
+        markers_on(c, index)
+            .into_iter()
+            .find(|(_, body)| *body == text)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("no surviving marker for {owner}"))
+    }
+
+    /// Two contenders claiming the same issue **in the same second**: exactly one
+    /// wins and the loser leaves no marker.
+    ///
+    /// The post clock is frozen, so both markers carry an identical `created_at` and
+    /// the only thing that *can* decide is `won_claim`'s `(created_at, id)`
+    /// tie-break on the ids the forge minted. Sequential calls against one mock are
+    /// how the race is staged (a unit test has no true concurrency); each contender
+    /// runs the same `claim_issue` the trigger calls, and the trigger contributes
+    /// nothing to the decision.
     #[test]
-    fn won_claim_requires_us_and_no_rival() {
-        let mk = |logins: &[&str]| Issue {
-            number: 1,
-            title: String::new(),
-            body: String::new(),
-            state: "open".into(),
-            labels: Vec::new(),
-            assignees: logins
+    fn two_contenders_in_the_same_second_yield_exactly_one_winner() {
+        let c = MockClient::new("bot-a");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.set_clock(T);
+
+        let first = claim(&c, 7, "bot-a");
+        let second = claim(&c, 7, "bot-b");
+
+        // Exactly one win, and it is the earlier id — the tie-break, not the order
+        // of the calls (both markers carry second `T`).
+        assert_eq!(first, Claimed::Won(surviving_marker(&c, 7, "bot-a")));
+        assert_eq!(second, Claimed::Lost);
+        // One marker survives on the thread, and it is the *winner's*: the loser
+        // deleted its own on the way out.
+        assert_eq!(
+            markers_on(&c, 7)
+                .into_iter()
+                .map(|(_, body)| body)
+                .collect::<Vec<_>>(),
+            vec![claim_text("bot-a")]
+        );
+        let winner = surviving_marker(&c, 7, "bot-a");
+        assert_eq!(deleted(&c).len(), 1, "one delete: {:?}", deleted(&c));
+        assert!(
+            !deleted(&c).contains(&winner),
+            "the loser deleted its own marker, never the winner's"
+        );
+    }
+
+    /// The N-way shape of the same rule: five contenders in one second leave one
+    /// winner, four losses, and one marker.
+    #[test]
+    fn n_contenders_in_the_same_second_yield_exactly_one_winner() {
+        let c = MockClient::new("bot-1");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.set_clock(T);
+
+        // A non-ASCII owner among them: the identity is handed through verbatim, and
+        // the decision must not care what it says.
+        let owners = ["bot-1", "björn-öst[bot]", "bot-3", "bot-4", "bot-5"];
+        let outcomes: Vec<Claimed> = owners.iter().map(|o| claim(&c, 7, o)).collect();
+
+        assert_eq!(
+            outcomes.iter().filter(|o| o == &&Claimed::Lost).count(),
+            4,
+            "{outcomes:?}"
+        );
+        assert!(
+            matches!(outcomes[0], Claimed::Won(_)),
+            "the first-posted (smallest id) wins: {outcomes:?}"
+        );
+        assert_eq!(
+            markers_on(&c, 7)
+                .into_iter()
+                .map(|(_, body)| body)
+                .collect::<Vec<_>>(),
+            vec![claim_text("bot-1")],
+            "one marker left, the winner's"
+        );
+        assert_eq!(deleted(&c).len(), 4, "each loser deleted its own");
+    }
+
+    /// The decision is a pure function of the **re-read**: our own post succeeded and
+    /// handed us an id, yet an earlier live rival that landed during the settle takes
+    /// the unit. Nothing concludes "I won" from its own write, and the claim path
+    /// records only a comment (no assignee write can be deciding it).
+    #[test]
+    fn the_claim_never_concludes_it_won_from_its_own_write() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.set_clock(T);
+        // A rival marker that landed between our post and our re-read, one second
+        // earlier and so strictly ahead of us in the order.
+        c.rival_claims_next("rival", 42, T - 1);
+
+        assert_eq!(claim(&c, 7, "me"), Claimed::Lost);
+        assert_eq!(
+            markers_on(&c, 7),
+            vec![(42, claim_text("rival"))],
+            "our marker is gone; the rival's is untouched"
+        );
+        assert!(
+            !c.actions()
                 .iter()
-                .map(|l| User {
-                    login: l.to_string(),
-                })
-                .collect(),
-        };
-        assert!(won_claim(&mk(&["me"]), "me"));
-        assert!(!won_claim(&mk(&["rival"]), "me"));
-        assert!(!won_claim(&mk(&["me", "rival"]), "me"));
-        assert!(!won_claim(&mk(&[]), "me"));
+                .any(|a| matches!(a, Action::Assign { .. })),
+            "the claim writes no assignee at all: {:?}",
+            c.actions()
+        );
+    }
+
+    /// The marker order is each comment's **creation** time: a rival created before
+    /// ours but *edited* after it still wins, and the mirror image still loses. Under
+    /// `updated_at` both assertions would flip.
+    #[test]
+    fn an_edited_older_claim_still_orders_first() {
+        // Created before ours, edited long after: still first.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.set_clock(T);
+        c.add_comment_edited(7, 42, "rival", &claim_text("rival"), T - 10, T + 9_000);
+        assert_eq!(claim(&c, 7, "me"), Claimed::Lost);
+
+        // Created after ours, edited before it: never a threat.
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        c.set_clock(T);
+        c.add_comment_edited(7, 42, "rival", &claim_text("rival"), T + 10, T - 10);
+        assert!(matches!(claim(&c, 7, "me"), Claimed::Won(_)));
+    }
+
+    /// Our marker is deleted and
+    /// nothing is claimed. `Abandoned`, not `Lost`, so the candidate loop above
+    /// stops rather than posting a marker on every remaining candidate.
+    #[test]
+    fn a_stop_during_the_settle_abandons_and_leaves_no_marker() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+
+        let outcome = claim_issue(
+            &c,
+            &repo(),
+            7,
+            "me",
+            // Every wait interrupted: the settle never completes.
+            &FakeClock::interrupting([]),
+            &StopToken::new(),
+            &Diagnostics::new(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, Claimed::Abandoned);
+        assert_eq!(
+            c.comment_reads(),
+            0,
+            "an abandoned settle never reaches the re-read"
+        );
+        assert!(markers_on(&c, 7).is_empty(), "{:?}", markers_on(&c, 7));
+        assert_eq!(deleted(&c).len(), 1);
     }
 
     #[test]
-    fn claim_wins_when_unrivalled() {
+    fn a_stop_at_the_commit_point_abandons_and_leaves_no_marker() {
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &["afkd/ready"]);
-        assert!(claim_issue(&c, &repo(), 7, "me").unwrap());
-        assert_eq!(c.assignees_of(7), vec!["me".to_string()]);
-        assert!(c.has_label(7, CLAIMED_LABEL));
+        let stop = StopToken::new();
+        stop.stop();
+
+        let outcome = claim_issue(
+            &c,
+            &repo(),
+            7,
+            "me",
+            &settling(),
+            &stop,
+            &Diagnostics::new(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, Claimed::Abandoned);
+        assert!(
+            markers_on(&c, 7).is_empty(),
+            "the uncommitted claim left no marker: {:?}",
+            markers_on(&c, 7)
+        );
     }
 
+    /// A failed re-read deletes our marker before propagating: the error is still the
+    /// caller's to log, but the issue is not left locked for an hour by a claim
+    /// nobody is acting on.
     #[test]
-    fn claim_loses_to_a_concurrent_rival_and_releases() {
+    fn a_failed_reread_deletes_our_marker_and_propagates() {
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &["afkd/ready"]);
-        c.rival_claims_next("rival");
-        assert!(!claim_issue(&c, &repo(), 7, "me").unwrap());
-        // We released the claim label on the way out (by id).
+        c.fail("list comments");
+
+        let err = claim_issue(
+            &c,
+            &repo(),
+            7,
+            "me",
+            &settling(),
+            &StopToken::new(),
+            &Diagnostics::new(),
+        )
+        .expect_err("the re-read failure propagates");
+        assert_eq!(err.stage(), "list comments");
+
+        c.clear_failure();
+        assert!(markers_on(&c, 7).is_empty(), "{:?}", markers_on(&c, 7));
+    }
+
+    /// A marker older than the claim lifetime does not block a new claim, and one
+    /// exactly *at* the boundary still does. Liveness is measured against our own
+    /// post time, so the fixture is hermetic.
+    #[test]
+    fn a_marker_past_the_claim_lifetime_does_not_block_a_new_claim() {
+        let lifetime = CLAIM_LIFETIME.as_secs();
+        for (age, blocks) in [(lifetime + 1, false), (lifetime, true)] {
+            let c = MockClient::new("me");
+            c.add_issue(7, "T", "B", &["afkd/ready"]);
+            c.set_clock(T);
+            c.add_comment_body(7, 42, "crashed-bot", &claim_text("crashed-bot"), T - age);
+
+            let outcome = claim(&c, 7, "me");
+            assert_eq!(
+                matches!(outcome, Claimed::Lost),
+                blocks,
+                "a marker {age}s old: {outcome:?}"
+            );
+        }
+    }
+
+    /// Releasing never clears an assignee it did not set. The reaper's release
+    /// removes the status label and the crashed run's marker; a human's assignment
+    /// (and afkd's own, which only `on_fail`/park take back) is left byte-identical.
+    #[test]
+    fn release_claim_drops_the_label_and_marker_but_no_assignee() {
+        let c = MockClient::new("me");
+        c.add_issue_assigned(7, "T", "B", &["afkd/claimed"], &["alice", "me"]);
+        c.add_comment_body(7, 42, "me", &claim_text("me"), 100);
+        c.add_comment_body(7, 43, "alice", "any progress?", 200);
+
+        release_claim(&c, &repo(), 7, 42, &Diagnostics::new());
+
         assert!(!c.has_label(7, CLAIMED_LABEL));
+        assert!(markers_on(&c, 7).is_empty());
+        assert_eq!(
+            c.assignees_of(7),
+            vec!["alice".to_string(), "me".to_string()],
+            "the assignee set is untouched"
+        );
+        assert_eq!(
+            c.list_issue_comments(&repo(), 7).unwrap().len(),
+            1,
+            "only the marker was deleted"
+        );
+    }
+
+    /// The reaper's key handling over the three shapes it can be handed: a well-formed
+    /// key releases, an unparseable location half is left to retry, and a key that is
+    /// not a claim key at all names nothing releasable.
+    #[test]
+    fn release_stale_reads_the_three_key_shapes() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/claimed"]);
+        c.add_comment_body(7, 4242, "me", &claim_text("me"), 100);
+
+        assert_eq!(
+            release_stale(&c, "acme/widgets#7#4242", &Diagnostics::new()),
+            Some(true)
+        );
+        assert!(markers_on(&c, 7).is_empty(), "the marker was reaped");
+        assert!(!c.has_label(7, CLAIMED_LABEL));
+
+        // A location half with no `owner/name` shape: retried, not dropped.
+        assert_eq!(
+            release_stale(&c, "not-a-repo#7#4242", &Diagnostics::new()),
+            Some(false)
+        );
+        // The pre-marker two-part key an older binary persisted: not read, not
+        // migrated (ADR-0069) — it names nothing releasable, so it is dropped.
+        assert_eq!(
+            release_stale(&c, "acme/widgets#7", &Diagnostics::new()),
+            None
+        );
+        assert_eq!(release_stale(&c, "garbage", &Diagnostics::new()), None);
+    }
+
+    /// `assign_me` is a union, not a replace: claiming an issue a human is already on
+    /// keeps them there. `unassign` is its mirror, removing afkd alone.
+    #[test]
+    fn the_assignee_verbs_are_self_scoped() {
+        let c = MockClient::new("me");
+        c.add_issue_assigned(7, "T", "B", &[], &["alice"]);
+
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::AssignMe,
+            "me",
+            &RunFacts::none(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.assignees_of(7),
+            vec!["alice".to_string(), "me".to_string()],
+            "the human assignee survives the claim's status write"
+        );
+
+        // Assigning again is a no-op, not a duplicate row.
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::AssignMe,
+            "me",
+            &RunFacts::none(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.assignees_of(7),
+            vec!["alice".to_string(), "me".to_string()]
+        );
+
+        do_action(
+            &c,
+            &repo(),
+            7,
+            &LifecycleAction::Unassign,
+            "me",
+            &RunFacts::none(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.assignees_of(7),
+            vec!["alice".to_string()],
+            "unassign releases afkd's own row only"
+        );
     }
 
     #[test]
@@ -452,17 +991,24 @@ mod tests {
     }
 
     #[test]
-    fn park_adds_awaiting_removes_claimed_and_unassigns() {
+    fn park_adds_awaiting_removes_claimed_and_unassigns_afkd_only() {
         let c = MockClient::new("me");
-        c.add_issue(7, "T", "B", &["afkd/ready", "afkd/claimed"]);
-        c.patch_assignees(&repo(), 7, &["me".into()]).unwrap();
+        // A human is on the issue too — the park hands it back to *them*, so their
+        // assignment must survive it.
+        c.add_issue_assigned(
+            7,
+            "T",
+            "B",
+            &["afkd/ready", "afkd/claimed"],
+            &["alice", "me"],
+        );
 
-        park_issue(&c, &repo(), 7).unwrap();
+        park_issue(&c, &repo(), 7, "me").unwrap();
 
         assert!(c.has_label(7, AWAITING_LABEL));
         assert!(!c.has_label(7, CLAIMED_LABEL));
         assert!(c.has_label(7, "afkd/ready"), "the source label is kept");
-        assert!(c.assignees_of(7).is_empty());
+        assert_eq!(c.assignees_of(7), vec!["alice".to_string()]);
     }
 
     /// An unedited comment: written and last touched at the same instant.
@@ -604,5 +1150,79 @@ mod tests {
         // The allow-list half is unaffected by the new field: the same fixture with
         // only the untouched author allowed is still silence.
         assert!(new_reply_comments(&comments, "me", |l| l == "björn-öst").is_empty());
+    }
+
+    /// A claim marker is never afkd speaking, and never a human's word either.
+    ///
+    /// Asserted as **parity**: the same reply-gate reads over one thread, computed
+    /// with and without two markers interleaved into it, must agree — not two
+    /// hand-written expectations that could drift. The markers sit exactly where
+    /// they would do damage if counted: **ours** after the bot's last word (it would
+    /// push the watermark past the reply and leave a parked issue waiting forever)
+    /// and a **rival's** newest of all, authored by a different login (it would read
+    /// as the human reply that unparks the issue, and be briefed back to the agent
+    /// as feedback).
+    ///
+    /// The thread underneath is the adversarial one: an edited comment, multi-line
+    /// prose with a code block, non-ASCII and wide handles.
+    #[test]
+    fn a_claim_marker_is_never_read_as_conversation() {
+        let body = |id: u64, author: &str, text: &str, created: u64, updated: u64| IssueComment {
+            id,
+            body: text.to_string(),
+            user: User {
+                login: author.to_string(),
+            },
+            created_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(created),
+            updated_at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(updated),
+        };
+        let conversation = [
+            body(1, "me", "Which backoff should I use?", 100, 100),
+            body(
+                2,
+                "álvaro",
+                "Exponential, please — see §4 of the RFC 🙏\n\n    max_backoff = 30\n",
+                150,
+                200,
+            ),
+            body(3, "陳大文", "看起来不对 🚨", 300, 300),
+        ];
+        let mut with_markers = conversation.to_vec();
+        with_markers.push(body(4, "me", &claim_text("me"), 400, 400));
+        with_markers.push(body(
+            5,
+            "björn-öst[bot]",
+            &claim_text("björn-öst[bot]"),
+            500,
+            500,
+        ));
+
+        assert_eq!(
+            comment_watermark(&with_markers, "me"),
+            comment_watermark(&conversation, "me"),
+            "a marker is not the bot's last word"
+        );
+        for allowed in ["álvaro", "陳大文", "björn-öst[bot]"] {
+            assert_eq!(
+                new_reply_comments(&with_markers, "me", |l| l == allowed),
+                new_reply_comments(&conversation, "me", |l| l == allowed),
+                "a marker is neither a reply nor a boundary (allowing {allowed})"
+            );
+        }
+        assert_eq!(
+            new_reply_comments(&with_markers, "me", |_| true),
+            new_reply_comments(&conversation, "me", |_| true)
+        );
+        // Not vacuous: the marker-free read really does carry the two human replies,
+        // and no marker text reaches the brief.
+        assert_eq!(
+            new_reply_comments(&with_markers, "me", |_| true)
+                .iter()
+                .map(|i| i.author.clone())
+                .collect::<Vec<_>>(),
+            vec!["álvaro", "陳大文"]
+        );
+        // …and the rival's marker allowed by name is still not a reply.
+        assert!(new_reply_comments(&with_markers, "me", |l| l == "björn-öst[bot]").is_empty());
     }
 }

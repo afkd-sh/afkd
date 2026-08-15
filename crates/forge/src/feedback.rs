@@ -14,6 +14,7 @@
 
 use std::time::SystemTime;
 
+use crate::claim::is_claim;
 use crate::units::{IssueComment, Review};
 
 /// One piece of human feedback delivered to the brief: the commenter's name
@@ -33,10 +34,14 @@ pub struct FeedbackItem {
 /// The watermark: the newest timestamp among the bot's **own** comments
 /// (`updated_at`) and reviews (`submitted_at`). `None` when the bot has said
 /// nothing yet — every human comment then counts as new feedback (first round).
+///
+/// A claim marker ([`is_claim`]) is skipped whatever its author: ours is
+/// bookkeeping, not a word to measure a reply against, and a *rival's* — authored
+/// by a different login — must not read as feedback and re-fire the unit forever.
 pub fn watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> Option<SystemTime> {
     comments
         .iter()
-        .filter(|c| c.user.login == me)
+        .filter(|c| c.user.login == me && !is_claim(&c.body))
         .map(|c| c.updated_at)
         .chain(
             reviews
@@ -52,12 +57,14 @@ pub fn watermark(comments: &[IssueComment], reviews: &[Review], me: &str) -> Opt
 /// carrying its author, **oldest-first** so a review thread reads chronologically.
 /// A review still collapses to its id — recovering the reviewer's prose is a
 /// separate concern — but it gains the reviewer's name from the same filter site.
+/// Claim markers are dropped on the same grounds as in [`watermark`]: they are the
+/// lock's bookkeeping, never conversation.
 pub fn delta(comments: &[IssueComment], reviews: &[Review], me: &str) -> Vec<FeedbackItem> {
     let watermark = watermark(comments, reviews, me);
     let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
     let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
     for c in comments {
-        if c.user.login != me && after(c.updated_at) {
+        if c.user.login != me && !is_claim(&c.body) && after(c.updated_at) {
             items.push((
                 c.updated_at,
                 FeedbackItem {
@@ -288,6 +295,77 @@ mod tests {
         // feedback on its own — under `created_at` (300 > 100) it would be.
         let stale = [comments[0].clone(), comments[2].clone()];
         assert!(!has_new(&stale, &[], "me"));
+    }
+
+    /// A claim marker is the lock's bookkeeping, never conversation: interleaving
+    /// **ours** and a **rival's** into a real thread must move neither the watermark
+    /// nor the delta nor `has_new`. Asserted as a parity of the same three reads over
+    /// one fixture with and without the markers — not two hand-written expectations —
+    /// so the marker-blind answer cannot drift from the marker-carrying one.
+    ///
+    /// The fixture is the adversarial one: multi-line bodies, non-ASCII and wide
+    /// handles, an edited comment, a review. The markers are placed where they would
+    /// do damage if counted — ours *after* the bot's own last word (it would push the
+    /// watermark forward and swallow the newest reply) and the rival's newest of all
+    /// (it would read as fresh feedback and re-fire the unit every poll).
+    #[test]
+    fn a_claim_marker_is_not_feedback() {
+        let conversation = [
+            edited_comment(1, "me", 100, 500),
+            IssueComment {
+                id: 2,
+                body: "still broken\n\n    retry(1);\n".into(),
+                user: User {
+                    login: "bob-döner".into(),
+                },
+                created_at: UNIX_EPOCH + Duration::from_secs(510),
+                updated_at: UNIX_EPOCH + Duration::from_secs(600),
+            },
+            comment(3, "陳大文", 700),
+        ];
+        let reviews = [review(4, "me", 300), review(5, "alice", 800)];
+
+        let mut with_markers = conversation.to_vec();
+        with_markers.push(IssueComment {
+            id: 6,
+            body: crate::claim::claim_text("me"),
+            user: User { login: "me".into() },
+            created_at: UNIX_EPOCH + Duration::from_secs(900),
+            updated_at: UNIX_EPOCH + Duration::from_secs(900),
+        });
+        with_markers.push(IssueComment {
+            id: 7,
+            body: crate::claim::claim_text("björn-öst[bot]"),
+            user: User {
+                login: "björn-öst[bot]".into(),
+            },
+            created_at: UNIX_EPOCH + Duration::from_secs(1000),
+            updated_at: UNIX_EPOCH + Duration::from_secs(1000),
+        });
+
+        assert_eq!(
+            watermark(&with_markers, &reviews, "me"),
+            watermark(&conversation, &reviews, "me"),
+            "a marker is not the bot's last word"
+        );
+        assert_eq!(
+            delta(&with_markers, &reviews, "me"),
+            delta(&conversation, &reviews, "me"),
+            "a marker is neither delivered nor a boundary"
+        );
+        assert_eq!(
+            has_new(&with_markers, &reviews, "me"),
+            has_new(&conversation, &reviews, "me")
+        );
+        // Not vacuous: the marker-free read really does carry the thread, and the
+        // marker text never reaches the brief.
+        assert_eq!(
+            authors(&delta(&with_markers, &reviews, "me")),
+            vec!["bob-döner", "陳大文", "alice"]
+        );
+        assert!(!bodies(&delta(&with_markers, &reviews, "me"))
+            .iter()
+            .any(|b| b.contains(crate::claim::CLAIM_MARKER)));
     }
 
     // --- The brief ---

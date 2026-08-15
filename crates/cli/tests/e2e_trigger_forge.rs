@@ -65,44 +65,71 @@ fn dir_for_gitea(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfil
     dir
 }
 
-/// The claim re-read that shows the issue assigned to **us** (`bot`) with no rival:
-/// `won_claim` decides the claim is **won**.
-const WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
-/// The claim re-read that shows the issue assigned to a **rival** (`rival`): the
-/// claim is **lost** and released. The stateless router answers every re-read of
-/// `GET /issues/1` with this body, so the poll re-read always reflects the rival.
-const RIVAL_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"rival"}],"labels":[]}"#;
+/// The issue as `assign_me` reads it before writing: nobody assigned, so the union
+/// really does `PATCH`. The claim itself no longer reads or writes the issue at all.
+const ISSUE_UNASSIGNED: &str =
+    r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[],"labels":[]}"#;
+/// The same issue once afkd is assigned — what `unassign` (and the park) read.
+/// The loopback is a stateless router, so each test picks the one its moment sees.
+const ISSUE_ASSIGNED: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
+
+/// The id the claim's `POST …/comments` hands back — so the id the re-read must
+/// carry our marker under, and the one the release `DELETE`s.
+const CLAIM_ID: u64 = 6744;
+/// Our own claim marker, as the `POST` answers it and as the re-read carries it.
+/// **The stamps are the fixture:** an omitted `created_at` decodes as the epoch, so
+/// the marker would read as aged out; and the re-read must hold our marker under
+/// the id the `POST` returned or `won_claim` cannot find us and every claim is lost.
+const OUR_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
+/// A rival's marker, posted a minute before ours — live (well inside the 1 h claim
+/// lifetime) and strictly earlier in the `(created_at, id)` order, so we lose.
+const RIVAL_MARKER: &str = r#"{"id":6700,"body":"[afkd-claim] owner=other-bot","user":{"login":"other-bot"},
+     "created_at":"2026-07-20T09:05:00Z","updated_at":"2026-07-20T09:05:00Z"}"#;
+
+/// A `GET …/comments` body from the comment objects `items`, in order.
+fn comment_thread(items: &[&str]) -> String {
+    format!("[{}]", items.join(","))
+}
 
 /// A loopback forge whose authenticated user is `bot`, that lists one open,
-/// unclaimed, source-labelled issue #1, and answers the claim's re-read
-/// (`GET /issues/1`) with `reread_body` — the sole knob that decides won vs lost.
-/// `issue_list` is the JSON array returned by the poll (swap it for `[]` or an
-/// already-claimed issue).
-fn forge_reread(issue_list: &str, reread_body: &str) -> Loopback {
+/// unclaimed, source-labelled issue #1, and answers the claim's marker `POST` and
+/// its re-read (`GET /issues/1/comments`) — the latter being the sole knob that
+/// decides won vs lost. `issue_list` is the JSON array returned by the poll (swap
+/// it for `[]` or an already-claimed issue); `issue` is what the single-issue read
+/// the assignee verbs make answers.
+fn forge_gitea(issue_list: &str, comments: &str, issue: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/issues", issue_list)
-        // The claim re-read: the caller decides whether it reflects us or a rival.
-        .get("/api/v1/repos/acme/widgets/issues/1", reread_body)
+        // Read by `assign_me`/`unassign` only — the claim is a marker now.
+        .get("/api/v1/repos/acme/widgets/issues/1", issue)
+        // The claim: post the marker (answered with the created comment, whose id
+        // the claim recognises itself by), then re-read the log it decides from.
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .get("/api/v1/repos/acme/widgets/issues/1/comments", comments)
+        // The marker release — a lost race, an abandoned claim, or the run end.
+        // Repo-scoped, per Gitea's own path shape.
+        .delete(
+            &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
         )
-        .patch(
-            "/api/v1/repos/acme/widgets/issues/1",
-            r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
-        )
+        .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        // The lost-race release: remove the claimed label by its resolved id (`1`).
-        // The default `200 []` would serve this too; the explicit route documents intent.
+        // The claimed-label removal by its resolved id (`1`). The default `200 []`
+        // would serve this too; the explicit route documents intent.
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()
 }
 
-/// A loopback forge whose claim re-read shows us the winner (the happy-path default):
-/// a thin wrapper over [`forge_reread`] with [`WON_REREAD`].
+/// A loopback forge whose claim re-read holds our marker alone, so the claim is
+/// **won** (the happy-path default), with the issue not yet assigned.
 fn forge_with(issue_list: &str) -> Loopback {
-    forge_reread(issue_list, WON_REREAD)
+    forge_gitea(issue_list, &comment_thread(&[OUR_MARKER]), ISSUE_UNASSIGNED)
 }
 
 /// One eligible open issue (source label, no claimed label, unassigned).
@@ -143,8 +170,17 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
         "the forge was polled for issues"
     );
     assert!(
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the eligible issue was claimed with a marker comment; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw("GET", "/issues/1/comments"),
+        "the claim re-read the comment log it decides from"
+    );
+    assert!(
         forge.saw_body("PATCH", "/issues/1", "bot"),
-        "the eligible issue was claimed by assigning the bot"
+        "and the on_claim assign_me showed the status"
     );
 }
 
@@ -152,13 +188,15 @@ fn gitea_poll_claims_an_eligible_issue_and_runs_it() {
 /// previous run's crash left issue #7 claimed (a journal entry a prior run persisted at
 /// `~/.afkd/claims.json`); on startup the daemon reads that journal — its frozen
 /// crash-victim set — then the gitea trigger releases the claim on the forge (remove
-/// `afkd/claimed` by id + clear assignees) so it is retried. The poll returns no *new*
-/// eligible issue, so the ONLY forge writes are the reap's. Seeding a persisted journal
-/// and reading it back cleared proves the reaper end-to-end through the real binary.
+/// `afkd/claimed` by id + **delete the stranded claim marker**, whose id the journal key
+/// carries) so it is retried. The poll returns no *new* eligible issue, so the ONLY forge
+/// writes are the reap's. Seeding a persisted journal and reading it back cleared proves
+/// the reaper end-to-end through the real binary.
 #[test]
 fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     // The forge: bot user, an empty eligible list (nothing new to claim), the claimed
-    // label id for the release, and the release routes for issue #7.
+    // label id for the release, and the release routes for issue #7 — the label by id
+    // and the marker by the id the journal key names.
     let forge = Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/issues", "[]")
@@ -167,17 +205,18 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
         )
         .delete("/api/v1/repos/acme/widgets/issues/7/labels/1", "{}")
-        .patch("/api/v1/repos/acme/widgets/issues/7", "{}")
+        .delete("/api/v1/repos/acme/widgets/issues/comments/4242", "{}")
         .start();
     let dir = dir_for_gitea(&forge, "", GUARDED_BODY);
 
     // Seed the persisted journal a previous run left: the service `worker` was mid-fire on
-    // `acme/widgets#7` when it crashed. The daemon loads `claims.json` on start and freezes
-    // its entries as the crash-victim set, so the reaper reads this claim.
+    // `acme/widgets#7`, holding claim marker `4242`, when it crashed. The daemon loads
+    // `claims.json` on start and freezes its entries as the crash-victim set, so the
+    // reaper reads this claim.
     write_sibling(
         dir.path(),
         "claims.json",
-        r#"{"worker":["acme/widgets#7"]}"#,
+        r#"{"worker":["acme/widgets#7#4242"]}"#,
     );
 
     // Headless (the reaper only installs on the run path); the reap fires on the first
@@ -185,19 +224,24 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
     let child = spawn_headless(dir.path(), &[]);
     let released = forge.wait_saw(
         "DELETE",
-        "/repos/acme/widgets/issues/7/labels/1",
+        "/repos/acme/widgets/issues/comments/4242",
         Duration::from_secs(10),
     );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
     assert!(
         released,
-        "the stale claim on #7 must be released on startup; stderr=\n{}",
+        "the crashed run's claim marker must be deleted on startup; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        forge.saw_body("PATCH", "/issues/7", "assignees"),
-        "the reap also clears the assignees"
+        forge.saw("DELETE", "/repos/acme/widgets/issues/7/labels/1"),
+        "the reap also drops the claimed status label, by id"
+    );
+    assert!(
+        !forge.saw("PATCH", "/issues/7"),
+        "and touches no assignee it did not set; captured={:?}",
+        forge.captured()
     );
     // The journal entry is cleared after the release (so it is not reaped again). Read back
     // `claims.json` — the daemon rewrote the persisted journal once the claim was released.
@@ -497,13 +541,15 @@ fn gitea_clean_run_closes_the_issue_on_done() {
 
 /// Fail: a faulting `on_trigger` (a `run_cmd "false"` after a sentinel touch)
 /// drives `on_fail { unassign }`, captured as a `PATCH` clearing the assignees
-/// (`"assignees":[]`) — distinct from the claim's `PATCH` (which assigns `bot`).
+/// (`"assignees":[]`). The single-issue read answers "assigned to bot" — what
+/// `on_claim { assign_me }` left behind — so the self-scoped `unassign` has afkd's
+/// own row to remove and the resulting set is empty.
 #[test]
 fn gitea_faulting_run_applies_on_fail_unassign() {
-    let forge = forge_with(ELIGIBLE);
+    let forge = forge_gitea(ELIGIBLE, &comment_thread(&[OUR_MARKER]), ISSUE_ASSIGNED);
     let dir = dir_for_gitea(
         &forge,
-        r#"on_fail { unassign }"#,
+        r#"on_claim { assign_me } on_fail { unassign }"#,
         r#"run_cmd "touch fired.marker"; run_cmd "false""#,
     );
 
@@ -559,43 +605,60 @@ fn gitea_already_claimed_issue_is_skipped() {
     );
 }
 
-/// Claim lost → no fire, claim released: an eligible issue is claimed (assign + label),
-/// but the claim re-read shows a **rival** assignee, so `claim_issue` loses the race,
-/// releases the claim, and never fires. Driven through the real binary against the
-/// loopback forge (`forge_reread(..., RIVAL_REREAD)`).
+/// Claim lost → no fire, claim released: an eligible issue is claimed (the marker is
+/// posted), but the re-read shows an **earlier, still-live rival marker**, so
+/// `claim_issue` loses the race, deletes its own marker, and never fires.
 ///
-/// The lost path always runs the claim (`PATCH bot` + `POST afkd/claimed` + the re-read
-/// `GET`) *before* deciding, so a PATCH to `/issues/1` is present, not absent — the
-/// unique positive signature of a **lost** race is the release **`DELETE /issues/1/
-/// labels/1`** (the claimed-label removal; no other lifecycle block emits it). A bare
-/// `"assignees":[]` PATCH would *not* discriminate — the `on_fail { unassign }` test
-/// above asserts that identical body. So this test pins: marker **absent** (a lost claim
-/// returns `false`, so no `on_claim`/`on_trigger` runs) **and** the release DELETE seen
-/// **and** the claim was attempted (PATCH `bot`) then re-read (GET) — proving it reached
-/// and lost the race, not that nothing ran.
+/// **The window must not be vacuous.** The claim now takes ≥ 1 s (the settle), which
+/// is inside `expect_no_fire`'s 800 ms budget — so "the marker never appeared" would
+/// pass for the wrong reason. The proof therefore *waits* for the release
+/// `DELETE …/issues/comments/<id>` — the positive evidence that the claim ran and
+/// lost — and only then asserts no fire. That DELETE is the unique lost-race
+/// signature: a **won** claim releases the same marker, but only at run end, having
+/// written `DONE` first.
 #[test]
 fn gitea_lost_claim_releases_and_does_not_fire() {
-    let forge = forge_reread(ELIGIBLE, RIVAL_REREAD);
+    let forge = forge_gitea(
+        ELIGIBLE,
+        &comment_thread(&[RIVAL_MARKER, OUR_MARKER]),
+        ISSUE_UNASSIGNED,
+    );
     let dir = dir_for_gitea(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    // A lost claim never fires, so the guarded marker stays absent through the window.
-    let out = expect_no_fire(dir.path(), DONE);
+    let child = spawn_headless(dir.path(), &[]);
+    // Past the settle: the release only happens after the losing re-read.
+    let released = forge.wait_saw(
+        "DELETE",
+        &format!("/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+        Duration::from_secs(10),
+    );
+    let fired = dir.path().join(DONE).exists();
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    // The positive lost-race discriminator: the claimed label is released by id.
     assert!(
-        forge.wait_saw("DELETE", "/issues/1/labels/", Duration::from_secs(2)),
-        "the lost claim released its claimed label (the DELETE by id)"
+        released,
+        "the lost claim released its own marker; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    // It reached and lost the race: the claim PATCH (assigns `bot`) and the re-read fired.
+    assert!(!fired, "a lost claim never fires");
+    // It reached and lost the race: the marker was posted and the log re-read.
     assert!(
-        forge.saw_body("PATCH", "/issues/1", "bot"),
-        "the claim was attempted (assigned the bot) before losing"
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the claim was attempted before losing"
     );
     assert!(
-        forge.saw("GET", "/issues/1"),
+        forge.saw("GET", "/issues/1/comments"),
         "the claim re-read happened (the race was actually run)"
     );
+    // …and nothing of the won path ran: no status label, no `on_claim` assignment.
+    assert!(
+        !forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "a lost claim shows no status; captured={:?}",
+        forge.captured()
+    );
+    assert!(!forge.saw("PATCH", "/issues/1"), "and assigns nobody");
 }
 
 /// The clarification gate **inside `in_worktree`**: the ask writes its `needs-input`
@@ -620,7 +683,9 @@ fn gitea_in_worktree_ask_parks_the_issue() {
         eprintln!("SKIP gitea_in_worktree_ask_parks_the_issue: `git` not found on PATH.");
         return;
     }
-    let forge = forge_with(ELIGIBLE);
+    // The issue read answers "assigned to bot" — the state `on_claim { assign_me }`
+    // leaves behind, and what the park's self-scoped unassign then acts on.
+    let forge = forge_gitea(ELIGIBLE, &comment_thread(&[OUR_MARKER]), ISSUE_ASSIGNED);
     let dir = dir_for_gitea(
         &forge,
         r#"on_claim { assign_me }"#,

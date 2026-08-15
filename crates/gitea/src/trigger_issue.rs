@@ -5,9 +5,10 @@
 //! [`GiteaClient`] seam for issues that are **open** and either **assigned to the
 //! bot** (the seamless signal — assigning the bot's own user *is* the queue) or
 //! carrying the optional **source label** (the classic fallback gate), claims one
-//! via the native assignee + `afkd/claimed`-label claim (the race-detecting
-//! `PATCH` + re-read runs here, before `on_claim`), and runs it to completion
-//! inline before polling again — strictly one issue at a time, no fan-out. Its
+//! with a `[afkd-claim]` marker comment (the post → settle → re-read → decide runs
+//! here, before the `afkd/claimed` status label and `on_claim`), and runs it to
+//! completion inline before polling again — strictly one issue at a time, no
+//! fan-out. Its
 //! logic — eligibility, the claim, lifecycle reflection — is unit-tested with **no
 //! network** by driving it against [`MockClient`](crate::client::MockClient) and a
 //! fake clock.
@@ -26,8 +27,9 @@
 //! candidate must additionally pass the comment-tail gate ([`tail_decision`]) — it
 //! fires on first sight, then goes quiet once afkd has spoken, and re-fires only on
 //! an allowed author's reply — and every turn ends with a backstop comment so afkd
-//! is always the last speaker. Unset, none of that machinery runs and the claim path
-//! reads no comments at all.
+//! is always the last speaker. Unset, none of that machinery runs and the
+//! **candidate scan** reads no comments at all (the claim itself always costs one
+//! post and one read, whatever the gate says).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,13 +37,15 @@ use std::path::{Path, PathBuf};
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
+use afkd_forge::claim::is_claim;
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::common::{
-    apply_actions, claim_issue, comment_watermark, creds_env, new_reply_comments, park_issue,
-    release_claim, render_feedback_section, unit_key, FeedbackItem, AWAITING_LABEL, CLAIMED_LABEL,
-    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, claim_key_for, comment_watermark, creds_env, new_reply_comments,
+    park_issue, release_stale, render_feedback_section, unit_key, Claimed, FeedbackItem,
+    AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE,
+    NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
@@ -57,6 +61,10 @@ enum Target {
 pub struct Unit {
     repo: Repo,
     number: u64,
+    /// The id of the `[afkd-claim]` marker comment this claim won on — released at
+    /// run end, and the tail of the in-flight journal key so a crashed run's marker
+    /// is reaped rather than left to block the next claim.
+    claim_id: u64,
     title: String,
     body: String,
     /// The comments that unparked this issue (oldest-first, each authored), so the
@@ -194,8 +202,10 @@ impl GiteaIssueUnits {
     /// silent turn leaves the human's reply newest and the issue re-fires every poll.
     /// The diff keys on comment **id + author**, never a timestamp, so a lifecycle
     /// comment afkd posted counts as speaking and a human straggler that landed during
-    /// the run does not. If the after-read fails, post anyway: a rare redundant comment
-    /// beats risking the re-fire loop.
+    /// the run does not. Our own **claim marker** is new and self-authored but is not
+    /// speech, so it is excluded — otherwise every gated turn would look talkative and
+    /// the backstop would never fire. If the after-read fails, post anyway: a rare
+    /// redundant comment beats risking the re-fire loop.
     fn post_backstop_if_silent(
         &self,
         unit: &Unit,
@@ -209,7 +219,7 @@ impl GiteaIssueUnits {
                 let before: HashSet<u64> = unit.before_comments.iter().copied().collect();
                 after
                     .iter()
-                    .any(|c| c.user.login == me && !before.contains(&c.id))
+                    .any(|c| c.user.login == me && !is_claim(&c.body) && !before.contains(&c.id))
             }
             Err(e) => {
                 diag.err(&e);
@@ -282,8 +292,8 @@ impl ForgeUnits for GiteaIssueUnits {
         &self,
         me: &String,
         diag: &Diagnostics,
-        _clock: &dyn Clock,
-        _stop: &StopToken,
+        clock: &dyn Clock,
+        stop: &StopToken,
     ) -> Result<Option<Unit>, GiteaError> {
         // Resolve the `discuss_with` gate once per poll, never per issue. `None`
         // (the unset key) reads no comments outside the awaiting-reply re-arm.
@@ -316,58 +326,84 @@ impl ForgeUnits for GiteaIssueUnits {
                     feedback = replies;
                     before_comments = comments.iter().map(|c| c.id).collect();
                 }
-                if claim_issue(&*self.client, &repo, issue.number, me)? {
-                    // Re-claim of a parked issue: drop the awaiting-reply marker so
-                    // the gate is clean for the next round.
-                    if parked {
+                match claim_issue(&*self.client, &repo, issue.number, me, clock, stop, diag)? {
+                    Claimed::Won(claim_id) => {
+                        // The claim is the marker; the label is the **status** it
+                        // shows — and the re-pick gate `eligible` reads, so the
+                        // trigger adds it itself rather than trusting a user's
+                        // `on_claim` list to spell it.
+                        if let Err(e) = self.client.add_label(&repo, issue.number, CLAIMED_LABEL) {
+                            diag.err(&e);
+                        }
+                        // Re-claim of a parked issue: drop the awaiting-reply marker
+                        // so the gate is clean for the next round.
+                        if parked {
+                            self.apply(
+                                &repo,
+                                issue.number,
+                                &[LifecycleAction::LabelRemove(AWAITING_LABEL.to_string())],
+                                me,
+                                &RunFacts::none(),
+                                diag,
+                            );
+                        }
+                        // First claim of this issue: on_claim runs now (no run yet,
+                        // so neutral facts).
                         self.apply(
                             &repo,
                             issue.number,
-                            &[LifecycleAction::LabelRemove(AWAITING_LABEL.to_string())],
+                            &self.on_claim,
                             me,
                             &RunFacts::none(),
                             diag,
                         );
+                        return Ok(Some(Unit {
+                            repo,
+                            number: issue.number,
+                            claim_id,
+                            title: issue.title,
+                            body: issue.body,
+                            feedback,
+                            before_comments,
+                        }));
                     }
-                    // First claim of this issue: on_claim runs now (no run yet, so
-                    // neutral facts).
-                    self.apply(
-                        &repo,
-                        issue.number,
-                        &self.on_claim,
-                        me,
-                        &RunFacts::none(),
-                        diag,
-                    );
-                    return Ok(Some(Unit {
-                        repo,
-                        number: issue.number,
-                        title: issue.title,
-                        body: issue.body,
-                        feedback,
-                        before_comments,
-                    }));
+                    // Lost the race for this issue; try the next one.
+                    Claimed::Lost => continue,
+                    // A stop landed before the claim committed: claim nothing at all,
+                    // so no further candidate is even posted to (the commit-point
+                    // contract). `drive` leaves on the same stop.
+                    Claimed::Abandoned => return Ok(None),
                 }
-                // Lost the race for this issue; try the next one.
             }
         }
         Ok(None)
     }
 
-    /// Remove the `afkd/claimed` label + unassign on the remote so the unit is retried
-    /// from the top. A key whose repo half has no `owner/name` shape is left in the
-    /// journal to retry.
-    fn release_stale_claim(&self, location: &str, number: u64, _me: &String) -> bool {
-        match Repo::parse(location) {
-            Some(repo) => {
-                release_claim(&*self.client, &repo, number);
-                true
-            }
-            None => false,
-        }
+    /// Release one stale claim named by the whole journal key (ADR-0059): remove the
+    /// `afkd/claimed` status label and delete the crashed run's claim marker, so the
+    /// issue is re-pickable and its marker cannot out-order the next claim.
+    ///
+    /// The whole-key override rather than the halves seam: the key carries a third
+    /// component (the marker id) the spine's `<location>#<number>` split cannot see.
+    fn release_stale(&self, key: &str, _me: &String, diag: &Diagnostics) -> Option<bool> {
+        release_stale(&*self.client, key, diag)
+    }
+
+    /// Never called: [`release_stale`](Self::release_stale) is overridden, because
+    /// the journal key's third component has no place in this seam's two halves.
+    fn release_stale_claim(&self, _location: &str, _number: u64, _me: &String) -> bool {
+        false
     }
 
     fn unit_key(&self, unit: &Unit) -> String {
+        claim_key_for(&unit.repo, unit.number, unit.claim_id)
+    }
+
+    /// The issue's stable coordinate, `<full-name>#<number>` (ADR-0067): the same
+    /// across every claim of the same issue, so an agent session resumes per issue.
+    /// Deliberately **not** the [`unit_key`](Self::unit_key), which carries the
+    /// per-claim marker id and so changes on every claim.
+    fn unit_thread(&self, unit: &Unit) -> String {
         unit_key(&unit.repo, unit.number)
     }
 
@@ -408,8 +444,8 @@ impl ForgeUnits for GiteaIssueUnits {
     }
 
     /// The terminal lifecycle: `on_done` (clean), `on_fail` (exhausted), or the
-    /// **park** (a run asked for human input) — then, on the `discuss_with` path, the
-    /// backstop that keeps afkd the last speaker.
+    /// **park** (a run asked for human input) — then the claim marker's release and,
+    /// on the `discuss_with` path, the backstop that keeps afkd the last speaker.
     fn finish(
         &self,
         unit: &Unit,
@@ -429,7 +465,7 @@ impl ForgeUnits for GiteaIssueUnits {
                 // Park the issue (awaiting-reply label, claim dropped, unassigned),
                 // then run any user-configured extras. The trigger owns the awaiting
                 // label so the gate holds even with an empty block.
-                if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number) {
+                if let Err(e) = park_issue(&*self.client, &unit.repo, unit.number, me) {
                     diag.err(&e);
                 }
                 self.apply(
@@ -441,6 +477,14 @@ impl ForgeUnits for GiteaIssueUnits {
                     diag,
                 );
             }
+        }
+        // The claim is over however it ended, so its marker goes — unconditionally,
+        // unlike Trello's success-gated release: a finished unit must leave no marker
+        // to out-order the next claim, and the re-pick guard here is the
+        // `afkd/claimed` label, not the marker. Best-effort, like every other
+        // wind-down step (a leaked marker ages out after `CLAIM_LIFETIME`).
+        if let Err(e) = self.client.delete_comment(&unit.repo, unit.claim_id) {
+            diag.err(&e);
         }
         // Last, after the terminal lifecycle: a `comment` action there counts as afkd
         // speaking, so a configured on_done/on_fail/on_needs_input comment suppresses
@@ -660,10 +704,46 @@ mod tests {
         "me".to_string()
     }
 
+    /// The clock a poll that makes **one** claim attempt needs: one `Elapsed` for
+    /// the claim's settle, then interrupted forever.
+    ///
+    /// The budget is exact. Each claim attempt costs exactly one `Elapsed`, a *lost*
+    /// attempt continues the candidate loop (so an earlier loser makes the next
+    /// candidate settle too — [`settling_n`]), and an *abandoned* attempt ends the
+    /// poll, so no test needs a tick for a candidate after a stop. A missing tick is
+    /// loud rather than subtle: the claim abandons and the poll returns `None`.
+    fn settling() -> FakeClock {
+        settling_n(1)
+    }
+
+    /// The second a claim race is staged in, frozen on the mock's post clock so a
+    /// rival marker can be placed a known distance either side of our own.
+    const T: u64 = 1_700_000_000;
+
+    /// [`settling`] for a poll that makes `k` claim attempts (an earlier candidate
+    /// lost the race before the claimed one).
+    fn settling_n(k: usize) -> FakeClock {
+        FakeClock::interrupting(vec![Tick::Elapsed; k])
+    }
+
+    /// The `[afkd-claim]` marker bodies on issue `index`, read through the trait's
+    /// own list call — the same thing the claim reads, so no test-only accessor can
+    /// disagree with production about what is on the thread.
+    fn claim_markers_on(h: &Harness, index: u64) -> Vec<String> {
+        h.client
+            .list_issue_comments(&repo(), index)
+            .expect("read the thread")
+            .into_iter()
+            .filter(|c| is_claim(&c.body))
+            .map(|c| c.body)
+            .collect()
+    }
+
     fn unit(number: u64) -> Unit {
         Unit {
             repo: repo(),
             number,
+            claim_id: 1,
             title: "T".into(),
             body: "B".into(),
             feedback: Vec::new(),
@@ -693,13 +773,13 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
     }
 
@@ -713,7 +793,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed via assignment");
         assert_eq!(unit.number, 1);
     }
@@ -735,7 +815,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed the assigned one");
         assert_eq!(unit.number, 2);
     }
@@ -758,9 +838,9 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
 
         h.trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
-        // The claim assigned us and added the claimed label (recorded actions).
+        // `on_claim` assigned us and added the claimed label (recorded actions).
         assert!(h
             .client
             .actions()
@@ -773,19 +853,225 @@ mod tests {
             .any(|a| matches!(a, Action::Label { name, .. } if name == "afkd/claimed")));
     }
 
+    /// The claim never removes a human's assignee. An issue a human already
+    /// assigned to themselves, claimed with `on_claim { assign_me }`, ends up
+    /// carrying **both** of them: the old replace-set write evicted `alice`.
     #[test]
-    fn lost_claim_race_releases_and_skips() {
+    fn claiming_an_issue_a_human_is_assigned_to_keeps_them_assigned() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![LifecycleAction::AssignMe],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        h.client
+            .add_issue_assigned(1, "Fix", "do it", &["afkd/ready"], &["alice"]);
+
+        h.trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+
+        assert_eq!(
+            h.client.assignees_of(1),
+            vec!["alice".to_string(), "me".to_string()]
+        );
+    }
+
+    /// The claim's status half is the trigger's own: a won claim adds
+    /// `afkd/claimed` (the re-pick gate) even when no `on_claim` block spells it —
+    /// the gate cannot be disarmed by a config that names a different label.
+    #[test]
+    fn a_won_claim_labels_the_issue_even_with_an_empty_on_claim() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
-        // A rival overwrites our claim PATCH: the re-read shows the rival assigned.
-        h.client.rival_claims_next("rival");
+
+        h.trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+        assert!(h.client.has_label(1, "afkd/claimed"));
+    }
+
+    #[test]
+    fn lost_claim_race_releases_the_marker_and_skips() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        // A rival's marker lands between our post and our re-read, one second ahead
+        // of ours in the order and well inside the claim lifetime.
+        h.client.set_clock(T);
+        h.client.rival_claims_next("rival", 42, T - 1);
+
+        assert!(h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .is_none());
+        // The status label was never applied, and our marker went with the loss.
+        assert!(!h.client.has_label(1, "afkd/claimed"));
+        assert_eq!(
+            claim_markers_on(&h, 1),
+            vec![afkd_forge::claim::claim_text("rival")],
+            "only the winner's marker is left"
+        );
+    }
+
+    /// The `Lost` arm continues the candidate loop rather than ending the poll: the
+    /// rival takes the first issue, so the *second* eligible one is claimed — and
+    /// the first is left with neither our marker nor the claimed label.
+    #[test]
+    fn a_lost_claim_moves_on_to_the_next_candidate() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.add_issue(2, "Other", "do that", &["afkd/ready"]);
+        // Armed for the next comment read, which is issue #1's claim re-read.
+        h.client.set_clock(T);
+        h.client.rival_claims_next("rival", 42, T - 1);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling_n(2), &StopToken::new())
+            .expect("the second issue is claimed");
+        assert_eq!(unit.number, 2);
+        assert_eq!(
+            claim_markers_on(&h, 1),
+            vec![afkd_forge::claim::claim_text("rival")],
+            "issue #1 keeps only the rival's marker"
+        );
+        assert!(!h.client.has_label(1, "afkd/claimed"), "#1 was left alone");
+        assert!(h.client.has_label(2, "afkd/claimed"));
+    }
+
+    /// Two eligible issues, an all-interrupting clock: exactly one marker is
+    /// posted and immediately taken back, so a drain cannot spray a marker across
+    /// every issue of every repo.
+    ///
+    /// This is the test a two-valued claim fails: collapsing `Abandoned` into `Lost`
+    /// would post-and-delete on issue #2 as well.
+    #[test]
+    fn a_stop_during_the_settle_claims_nothing_further() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.add_issue(2, "Other", "do that", &["afkd/ready"]);
 
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
             .is_none());
-        // We released the claim label rather than seizing the issue.
-        assert!(!h.client.has_label(1, "afkd/claimed"));
+
+        let posted: Vec<u64> = h
+            .client
+            .actions()
+            .iter()
+            .filter_map(|a| match a {
+                Action::Comment { index, .. } => Some(*index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            posted,
+            vec![1],
+            "only the first candidate was ever posted to: {:?}",
+            h.client.actions()
+        );
+        assert_eq!(
+            h.client
+                .actions()
+                .iter()
+                .filter(|a| matches!(a, Action::DeleteComment { .. }))
+                .count(),
+            1,
+            "and its marker was taken back"
+        );
+        assert!(claim_markers_on(&h, 1).is_empty());
+        assert!(claim_markers_on(&h, 2).is_empty());
+    }
+
+    /// The journal key carries the claim, the session thread does not: two successive
+    /// claims of the same issue give two different `unit_key`s (each naming its own
+    /// marker) and one identical `unit_thread`, so an ADR-0067 agent session resumes
+    /// per issue rather than restarting on every claim.
+    #[test]
+    fn the_journal_key_carries_the_claim_but_the_thread_does_not() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(7, "Fix", "do it", &["afkd/ready"]);
+
+        let first = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+        // Wind the claim down as a finished run does, so the issue is claimable
+        // again (the marker released, the status label dropped).
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &first,
+            &me(),
+        );
+        let claimed = h
+            .client
+            .label_id(&repo(), "afkd/claimed")
+            .unwrap()
+            .expect("the claim registered its status label");
+        h.client.remove_label(&repo(), 7, &claimed).unwrap();
+        let second = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("re-claimed");
+
+        let units = h.trigger.units();
+        let (key_a, key_b) = (units.unit_key(&first), units.unit_key(&second));
+        assert_ne!(key_a, key_b, "a fresh claim is a fresh journal key");
+        assert_eq!(
+            units.unit_thread(&first),
+            units.unit_thread(&second),
+            "the session thread is the issue, not the claim"
+        );
+        assert_eq!(units.unit_thread(&first), "acme/widgets#7");
+        // Each key round-trips to the coordinate + the marker the reaper deletes.
+        for (key, unit) in [(&key_a, &first), (&key_b, &second)] {
+            assert_eq!(
+                afkd_forge::claim::split_claim_key(key),
+                Some(("acme/widgets", 7, unit.claim_id))
+            );
+        }
+    }
+
+    /// A finished unit leaves no marker: the run-end release runs whatever the terminal
+    /// moment did, so the next claim of this issue is not out-ordered by a marker
+    /// nobody is acting on.
+    #[test]
+    fn a_finished_unit_leaves_no_claim_marker() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![],
+                vec![LifecycleAction::Close],
+                vec![],
+            ),
+            "me",
+        );
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+        assert_eq!(claim_markers_on(&h, 1).len(), 1, "the claim is held");
+
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+        assert!(
+            claim_markers_on(&h, 1).is_empty(),
+            "the finished run released its marker: {:?}",
+            claim_markers_on(&h, 1)
+        );
     }
 
     #[test]
@@ -810,7 +1096,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         assert_eq!(unit.number, 5);
         // The unit is keyed under the first org repo it was found in.
@@ -860,14 +1146,14 @@ mod tests {
             "me",
         );
         h.client
-            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+            .add_issue_assigned(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"], &["me"]);
         let runner = ScriptRunner::new([Signal::Fault("boom".into())]);
 
         h.trigger
             .run_unit(&runner, &StopToken::new(), &unit(1), &me());
 
         // on_fail removed the claimed label BY ID (not the all-clearing path) and
-        // cleared the assignees.
+        // released afkd's own assignment (here the only one, so the set empties).
         assert!(h
             .client
             .actions()
@@ -1078,14 +1364,14 @@ mod tests {
         // No human reply yet → skipped.
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
 
         // A human replies after the question → re-claimable.
         h.client.add_comment(1, 11, "human", 200);
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("re-claimed");
         assert_eq!(unit.number, 1);
         // The awaiting marker is cleared on re-claim and the claim re-applied.
@@ -1145,7 +1431,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("re-claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger
@@ -1184,7 +1470,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         assert!(unit.feedback.is_empty());
         let runner = ScriptRunner::new([Signal::Proceed]);
@@ -1219,14 +1505,14 @@ mod tests {
         // Bot's question is the last word → still skipped.
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
 
         // Human replies → found via the awaiting-reply query and re-claimed.
         h.client.add_comment(1, 11, "human", 200);
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("re-claimed without source label");
         assert_eq!(unit.number, 1);
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
@@ -1264,7 +1550,7 @@ mod tests {
         );
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("first sight fires");
         assert_eq!(unit.number, 1);
         assert!(unit.feedback.is_empty(), "no comments, no delta");
@@ -1277,7 +1563,7 @@ mod tests {
         h.client.add_comment_body(2, 20, "mallory", "bump", 100);
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("first sight fires regardless");
         assert_eq!(unit.number, 2);
         assert!(
@@ -1307,7 +1593,7 @@ mod tests {
         seed(&h);
         assert!(
             h.trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&me(), &settling(), &StopToken::new())
                 .is_none(),
             "afkd had the last word — it must not answer itself"
         );
@@ -1318,7 +1604,7 @@ mod tests {
         seed(&h);
         assert!(
             h.trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&me(), &settling(), &StopToken::new())
                 .is_some(),
             "unset = today's behaviour"
         );
@@ -1336,7 +1622,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("the allowed reply re-fires it");
         assert_eq!(
             unit.feedback,
@@ -1360,7 +1646,7 @@ mod tests {
 
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
         assert!(
             !h.client.has_label(1, "afkd/claimed"),
@@ -1383,7 +1669,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("the buried allowed reply fires");
         assert_eq!(
             unit.feedback,
@@ -1412,7 +1698,7 @@ mod tests {
 
         assert!(
             h.trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&me(), &settling(), &StopToken::new())
                 .is_none(),
             "`me` allows nobody"
         );
@@ -1421,7 +1707,7 @@ mod tests {
         h.client.add_comment_body(1, 12, "alice", REPLY, 300);
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_some());
     }
 
@@ -1441,16 +1727,17 @@ mod tests {
         h.client.add_comment_body(1, 11, "alice", REPLY, 200);
 
         h.trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("re-claimed");
         assert!(!h.client.has_label(1, "afkd/awaiting-reply"));
         assert!(h.client.has_label(1, "afkd/claimed"));
     }
 
     #[test]
-    fn an_unset_discuss_with_reads_no_comments() {
-        // The default path's forge traffic is pinned: with the gate unset, a
-        // non-parked candidate is claimed without a single comment read.
+    fn an_unset_discuss_with_scans_candidates_without_reading_comments() {
+        // The default path's forge traffic is pinned: with the gate unset, the
+        // **candidate scan** reads no comments at all — the one read a claimed
+        // candidate costs is the claim's own re-read, which every claim pays.
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client
             .add_issue_assigned(1, "Fix the flag", "It is spelled wrong.", &[], &["me"]);
@@ -1458,15 +1745,16 @@ mod tests {
 
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_some());
         assert_eq!(
             h.client.comment_reads(),
-            0,
-            "the default path reads nothing"
+            1,
+            "the claim's re-read, and nothing else"
         );
 
-        // Not a vacuous counter: the awaiting-reply re-arm path still costs one read.
+        // Not a vacuous counter: the awaiting-reply re-arm path reads the tail
+        // *before* claiming, so it costs a second one.
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
         h.client.add_issue(
             2,
@@ -1478,20 +1766,37 @@ mod tests {
 
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_some());
-        assert_eq!(h.client.comment_reads(), 1);
+        assert_eq!(h.client.comment_reads(), 2);
+
+        // …and a candidate the scan *rejects* is never claimed, so it costs the tail
+        // read alone (no marker is posted on an issue we then skip).
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(3, "Fix the flag", "", &[], &["me"]);
+        h.client.add_comment_body(3, 30, "me", ASKED, 100);
+
+        assert!(h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .is_none());
+        assert_eq!(h.client.comment_reads(), 1, "the tail read, no claim");
     }
 
     // --- The backstop: every gated turn ends with afkd as the last speaker ---
 
-    /// The comment bodies posted on `index`, in order.
+    /// The comment bodies afkd **said** on `index`, in order — the claim marker is
+    /// excluded, since it is the lock's bookkeeping and not a word in the thread
+    /// (the same exclusion the last-speaker diff makes).
     fn comments_posted(h: &Harness, index: u64) -> Vec<String> {
         h.client
             .actions()
             .iter()
             .filter_map(|a| match a {
-                Action::Comment { index: i, body } if *i == index => Some(body.clone()),
+                Action::Comment { index: i, body } if *i == index && !is_claim(body) => {
+                    Some(body.clone())
+                }
                 _ => None,
             })
             .collect()
@@ -1508,7 +1813,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
@@ -1521,8 +1826,99 @@ mod tests {
         // And the issue is quiet on the next poll: afkd now has the last word.
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
+    }
+
+    /// A claim marker is not afkd speaking, so a silent turn still backstops.
+    ///
+    /// The run-end release normally takes the marker away before the last-speaker
+    /// diff reads the thread; here that delete **fails** (the realistic case the
+    /// guard exists for), so the marker is still sitting there, self-authored and
+    /// new since the claim-time snapshot. Without the marker exclusion it would read
+    /// as afkd having spoken, the backstop would stand down, and the human's reply
+    /// would stay newest — the re-fire loop the gate exists to stop.
+    #[test]
+    fn a_silent_turn_backstops_even_when_its_claim_marker_is_still_on_the_thread() {
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+        h.client.fail("delete comment");
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+
+        assert_eq!(
+            claim_markers_on(&h, 1).len(),
+            1,
+            "the release failed, so the marker is still there"
+        );
+        assert_eq!(comments_posted(&h, 1), vec!["reviewed, nothing to add"]);
+    }
+
+    /// The tail gate reads a thread with markers exactly as it reads one without. Both
+    /// halves over one fixture: an answered issue whose only word after the bot's is
+    /// a **rival's** marker stays quiet (the marker is not a reply), and first sight
+    /// with a marker already on the thread still fires (the marker is not afkd's
+    /// word either).
+    #[test]
+    fn a_claim_marker_changes_neither_half_of_the_tail_gate() {
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(1, "Retry storm", "It retries forever.", &[], &["me"]);
+        h.client.add_comment_body(1, 10, "álvaro", REPLY, 100);
+        h.client.add_comment_body(1, 11, "me", ASKED, 200);
+        h.client.add_comment_body(
+            1,
+            12,
+            "björn-öst[bot]",
+            &afkd_forge::claim::claim_text("björn-öst[bot]"),
+            300,
+        );
+
+        assert!(
+            h.trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .is_none(),
+            "a rival's marker is not the reply that re-fires an answered issue"
+        );
+
+        // First sight, with a rival's marker already sitting on the thread: the
+        // issue still fires, and the marker is not briefed back as feedback.
+        let h = Harness::new(discuss_cfg(DiscussWith::Anyone), "me");
+        h.client
+            .add_issue_assigned(2, "Flag is misspelled", "", &[], &["me"]);
+        h.client.add_comment_body(
+            2,
+            20,
+            "björn-öst[bot]",
+            &afkd_forge::claim::claim_text("björn-öst[bot]"),
+            100,
+        );
+        h.client.add_comment_body(2, 21, "álvaro", REPLY, 200);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("first sight still fires");
+        assert_eq!(
+            unit.feedback,
+            vec![FeedbackItem {
+                author: "álvaro".into(),
+                body: REPLY.into(),
+            }],
+            "the marker is not conversation: {:?}",
+            unit.feedback
+        );
     }
 
     #[test]
@@ -1540,7 +1936,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Proceed]),
@@ -1563,7 +1959,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         h.trigger
             .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit, &me());
@@ -1583,7 +1979,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         h.trigger.run_unit(
             &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
@@ -1651,12 +2047,12 @@ mod tests {
 
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
         h.client.clear_failure();
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_some());
         assert!(h
             .events()
@@ -1682,7 +2078,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         let runner = ScriptRunner::new([Signal::Proceed]);
         // poll (Elapsed) -> claim + run; next poll Interrupt.
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -1703,7 +2099,7 @@ mod tests {
         h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
     }
 
@@ -1727,7 +2123,7 @@ mod tests {
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
@@ -1745,6 +2141,7 @@ mod tests {
         let bare = Unit {
             repo: repo(),
             number: 9,
+            claim_id: 1,
             title: "Just a title".into(),
             body: "   ".into(),
             feedback: Vec::new(),

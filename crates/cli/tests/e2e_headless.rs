@@ -245,6 +245,20 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
             "/api/v1/repos/acme/widgets/issues/1",
             r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#,
         )
+        // The claim: post the marker, re-read the log it decides from (which must
+        // hold our marker under the id the POST returned, or every claim is lost),
+        // and release it at run end.
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            r#"[{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}]"#,
+        )
+        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,

@@ -123,22 +123,33 @@ fn dir_for_review(
 // --- Per-vendor loopback forges. ---------------------------------------------
 
 /// A gitea loopback whose authenticated user is `bot`, listing `pulls` as the open
-/// PRs, serving `comments` on PR #1 (its eligibility feedback) and no reviews, and
-/// answering the claim re-read (`GET /issues/1`) with `reread` — the sole knob that
-/// decides won vs lost. The lost-race release routes (`GET …/labels` id resolve +
-/// the by-id `DELETE`) are present so a lost claim is served deterministically.
-fn gitea_forge(pulls: &str, comments: &str, reread: &str) -> Loopback {
+/// PRs, serving `comments` on PR #1 and no reviews, and answering the single-issue
+/// read (`GET /issues/1`, what the self-scoped assignee verbs act on) with `issue`.
+///
+/// `comments` does double duty — it is both the eligibility feedback and the
+/// **claim's re-read**, which is the sole knob that decides won vs lost. The
+/// loopback routes on path alone, so that body must carry our own marker under the
+/// id the marker `POST` returns, or the claim can never find itself and every claim
+/// here would be lost.
+fn gitea_forge(pulls: &str, comments: &str, issue: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get("/api/v1/repos/acme/widgets/pulls", pulls)
         .get("/api/v1/repos/acme/widgets/issues/1/comments", comments)
         .get("/api/v1/repos/acme/widgets/pulls/1/reviews", "[]")
-        // The claim writes (assign + label) and the re-read all hang off the issue
-        // index; the caller's `reread` decides whether it reflects us or a rival.
-        .patch("/api/v1/repos/acme/widgets/issues/1", reread)
+        // The claim: post the marker (answered with the created comment), then the
+        // release delete that every non-winning exit and every run end makes.
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .delete(
+            &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
+        // The status writes hang off the issue index; the caller's `issue` is what
+        // `assign_me`/`unassign` read before writing.
+        .patch("/api/v1/repos/acme/widgets/issues/1", issue)
         .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
-        .get("/api/v1/repos/acme/widgets/issues/1", reread)
-        // The lost-race release: resolve the claimed-label id, then remove by id.
+        .get("/api/v1/repos/acme/widgets/issues/1", issue)
+        // The claimed-label release: resolve the id, then remove by id.
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
@@ -191,23 +202,51 @@ const GITLAB_OPEN_MR: &str = r#"[{"iid":1,"title":"MR","source_branch":"feature/
 
 /// One **human** comment with a parseable RFC-3339 stamp: with an empty watermark
 /// (first round, no bot comment) it counts as new feedback ⇒ eligible.
-const GITEA_HUMAN_COMMENT: &str = r#"[{"id":1,"body":"please rename the flag","user":{"login":"human"},"updated_at":"2026-06-27T12:34:56Z"}]"#;
+const HUMAN_COMMENT: &str = r#"{"id":1,"body":"please rename the flag","user":{"login":"human"},"updated_at":"2026-06-27T12:34:56Z"}"#;
+/// The bot's own reply, *newer* than the human's: the watermark then sits at/after
+/// the feedback ⇒ `feedback::has_new` is false and the PR is idle (test 5).
+const BOT_REPLIED: &str =
+    r#"{"id":2,"body":"done","user":{"login":"bot"},"updated_at":"2026-06-28T00:00:00Z"}"#;
 /// The gitlab-notes analogue (author is an id+username, feedback is a note).
 const GITLAB_HUMAN_NOTE: &str = r#"[{"id":1,"body":"please rename the flag","author":{"id":99,"username":"human"},"updated_at":"2026-06-27T12:34:56Z"}]"#;
 
-/// The **idle** fixture: the bot's own comment is *newer* than the human's, so the
-/// watermark is at/after the human feedback ⇒ `feedback::has_new` is false and the
-/// PR drops out before any claim (test 5).
-const GITEA_IDLE_COMMENTS: &str = r#"[{"id":1,"body":"please rename the flag","user":{"login":"human"},"updated_at":"2026-06-27T12:34:56Z"},{"id":2,"body":"done","user":{"login":"bot"},"updated_at":"2026-06-28T00:00:00Z"}]"#;
+/// The id the claim's `POST …/comments` hands back — so the id the re-read must
+/// carry our marker under, and the one the release `DELETE`s.
+const CLAIM_ID: u64 = 6744;
+/// Our own claim marker, as the `POST` answers it and as the re-read carries it.
+/// The stamps are spelled out: an omitted `created_at` decodes as the epoch, i.e. a
+/// claim aged out an eternity ago.
+const OUR_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+     "created_at":"2026-06-29T09:06:00Z","updated_at":"2026-06-29T09:06:00Z"}"#;
+/// A rival's marker, posted a minute before ours — live (well inside the 1 h claim
+/// lifetime) and strictly earlier in the `(created_at, id)` order, so we lose.
+const RIVAL_MARKER: &str = r#"{"id":6700,"body":"[afkd-claim] owner=other-bot","user":{"login":"other-bot"},
+     "created_at":"2026-06-29T09:05:00Z","updated_at":"2026-06-29T09:05:00Z"}"#;
+/// A rival marker posted *after* ours: later in the order, so it never threatens
+/// the claim — the shape for fixtures that need a marker present without losing.
+const LATE_RIVAL_MARKER: &str = r#"{"id":6800,"body":"[afkd-claim] owner=other-bot","user":{"login":"other-bot"},
+     "created_at":"2026-06-29T09:07:00Z","updated_at":"2026-06-29T09:07:00Z"}"#;
 
-/// The claim re-read showing PR #1 assigned to **us** (`bot`) with no rival ⇒ the
-/// claim is **won** (gitea/github, matched by login).
+/// A comments/notes body from the comment objects `items`, in order.
+fn thread(items: &[&str]) -> String {
+    format!("[{}]", items.join(","))
+}
+
+/// The claim's default thread: the human's feedback (what makes the PR eligible)
+/// plus our own marker (what makes the claim winnable).
+fn eligible_thread() -> String {
+    thread(&[HUMAN_COMMENT, OUR_MARKER])
+}
+
+/// The single-issue read showing PR #1 assigned to **us** (`bot`) — the state
+/// `on_claim { assign_me }` leaves, and what `unassign` acts on. Still the
+/// **claim re-read** for github, whose claim this change does not touch.
 const GITEA_WON_REREAD: &str =
     r#"{"number":1,"title":"PR","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
-/// The claim re-read showing a **rival** assignee ⇒ the claim is **lost** and
-/// released. The stateless router answers every re-read with this body.
-const GITEA_RIVAL_REREAD: &str =
-    r#"{"number":1,"title":"PR","state":"open","assignees":[{"login":"rival"}],"labels":[]}"#;
+/// The same read before the claim's status write: nobody assigned, so `assign_me`
+/// really does `PATCH`.
+const GITEA_ISSUE_UNASSIGNED: &str =
+    r#"{"number":1,"title":"PR","state":"open","assignees":[],"labels":[]}"#;
 /// The gitlab won re-read: the item's `assignees` carry the bot's **id** (1), which
 /// `won_claim` matches (usernames are irrelevant to the id-based decision).
 const GITLAB_WON_REREAD: &str = r#"{"iid":1,"assignees":[{"id":1,"username":"me/bot"}]}"#;
@@ -238,7 +277,7 @@ fn expect_no_fire(dir: &Path, marker: &str) -> std::process::Output {
 /// producing the marker — all through the real binary against the loopback forge.
 #[test]
 fn gitea_pr_review_claims_an_eligible_pr_and_runs_it() {
-    let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
+    let forge = gitea_forge(GITEA_OPEN_PR, &eligible_thread(), GITEA_ISSUE_UNASSIGNED);
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,
@@ -265,7 +304,7 @@ fn gitea_pr_review_claims_an_eligible_pr_and_runs_it() {
 /// PATCH) — the vendor's divergent claim signature.
 #[test]
 fn github_pr_review_claims_an_eligible_pr_and_runs_it() {
-    let forge = github_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
+    let forge = github_forge(GITEA_OPEN_PR, &thread(&[HUMAN_COMMENT]), GITEA_WON_REREAD);
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,
@@ -321,7 +360,7 @@ fn gitlab_mr_review_claims_an_eligible_mr_and_runs_it() {
 /// polled (the no-fire is the eligibility filter, not a dead loop).
 #[test]
 fn pr_review_no_eligible_pr_does_not_fire() {
-    let forge = gitea_forge("[]", GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
+    let forge = gitea_forge("[]", &eligible_thread(), GITEA_ISSUE_UNASSIGNED);
     let dir = dir_for_review(&forge, "", GUARDED_BODY, gitea_review_config);
 
     let out = expect_no_fire(dir.path(), DONE);
@@ -342,7 +381,11 @@ fn pr_review_no_eligible_pr_does_not_fire() {
 /// case, so it is what the card's `..._already_claimed_..` name maps onto here.
 #[test]
 fn pr_review_already_claimed_pr_is_skipped() {
-    let forge = gitea_forge(GITEA_OPEN_PR, GITEA_IDLE_COMMENTS, GITEA_WON_REREAD);
+    let forge = gitea_forge(
+        GITEA_OPEN_PR,
+        &thread(&[HUMAN_COMMENT, BOT_REPLIED, RIVAL_MARKER]),
+        GITEA_ISSUE_UNASSIGNED,
+    );
     let dir = dir_for_review(&forge, "", GUARDED_BODY, gitea_review_config);
 
     let out = expect_no_fire(dir.path(), DONE);
@@ -358,18 +401,22 @@ fn pr_review_already_claimed_pr_is_skipped() {
     );
 }
 
-/// Claim lost → no fire, claim released: an eligible PR is claimed (assign + label),
-/// but the claim re-read shows a **rival** assignee, so `claim_issue` loses the race,
-/// releases the claim, and never fires.
+/// Claim lost → no fire, claim released: an eligible PR is claimed (the marker is
+/// posted), but the re-read shows an **earlier, still-live rival marker**, so
+/// `claim_issue` loses the race, deletes its own marker, and never fires.
 ///
-/// The lost path always runs the claim (`PATCH bot` + `POST afkd/claimed` + the
-/// re-read `GET`) *before* deciding, so the unique positive signature of a **lost**
-/// race is the release `DELETE /issues/1/labels/1` (the claimed-label removal). So
-/// this test pins: marker **absent**, the release DELETE seen, and the claim was
-/// attempted (PATCH `bot`) then re-read (GET) — proving it reached and lost the race.
+/// **The window must not be vacuous.** The claim now takes ≥ 1 s (the settle),
+/// which is longer than `expect_no_fire`'s 800 ms budget — so "the marker never
+/// appeared" would pass for the wrong reason. This waits for the release
+/// `DELETE …/issues/comments/<id>` — the positive evidence the claim ran and lost —
+/// and only then asserts no fire.
 #[test]
 fn pr_review_lost_claim_releases_and_does_not_fire() {
-    let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_RIVAL_REREAD);
+    let forge = gitea_forge(
+        GITEA_OPEN_PR,
+        &thread(&[HUMAN_COMMENT, RIVAL_MARKER, OUR_MARKER]),
+        GITEA_ISSUE_UNASSIGNED,
+    );
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,
@@ -377,22 +424,35 @@ fn pr_review_lost_claim_releases_and_does_not_fire() {
         gitea_review_config,
     );
 
-    // A lost claim never fires, so the guarded marker stays absent through the window.
-    let out = expect_no_fire(dir.path(), DONE);
+    let child = spawn_headless(dir.path(), &[]);
+    // Past the settle: the release only happens after the losing re-read.
+    let released = forge.wait_saw(
+        "DELETE",
+        &format!("/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+        Duration::from_secs(10),
+    );
+    let fired = dir.path().join(DONE).exists();
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
-        forge.wait_saw("DELETE", "/issues/1/labels/", Duration::from_secs(2)),
-        "the lost claim released its claimed label (the DELETE by id)"
+        released,
+        "the lost claim released its own marker; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
+    assert!(!fired, "a lost claim never fires");
     assert!(
-        forge.saw_body("PATCH", "/issues/1", "bot"),
-        "the claim was attempted (assigned the bot) before losing"
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the claim was attempted before losing"
     );
+    // Nothing of the won path ran: no status label, no `on_claim` assignment.
     assert!(
-        forge.saw("GET", "/issues/1"),
-        "the claim re-read happened (the race was actually run)"
+        !forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "a lost claim shows no status; captured={:?}",
+        forge.captured()
     );
+    assert!(!forge.saw("PATCH", "/issues/1"), "and assigns nobody");
 }
 
 /// Terminal lifecycle, clean run: a clean fire applies `on_done { close }`, captured
@@ -401,7 +461,7 @@ fn pr_review_lost_claim_releases_and_does_not_fire() {
 /// test-only config choice purely to observe the clean-run terminal path.)
 #[test]
 fn pr_review_clean_run_applies_on_done() {
-    let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
+    let forge = gitea_forge(GITEA_OPEN_PR, &eligible_thread(), GITEA_ISSUE_UNASSIGNED);
     let dir = dir_for_review(
         &forge,
         r#"on_done { close }"#,
@@ -428,10 +488,10 @@ fn pr_review_clean_run_applies_on_done() {
 /// (which assigns `bot`).
 #[test]
 fn pr_review_faulting_run_applies_on_fail() {
-    let forge = gitea_forge(GITEA_OPEN_PR, GITEA_HUMAN_COMMENT, GITEA_WON_REREAD);
+    let forge = gitea_forge(GITEA_OPEN_PR, &eligible_thread(), GITEA_WON_REREAD);
     let dir = dir_for_review(
         &forge,
-        r#"on_fail { unassign }"#,
+        r#"on_claim { assign_me } on_fail { unassign }"#,
         r#"run_cmd "touch fired.marker"; run_cmd "false""#,
         gitea_review_config,
     );
@@ -464,13 +524,17 @@ fn pr_review_faulting_run_applies_on_fail() {
 fn pr_review_brief_attributes_each_comment_to_its_author() {
     // Oldest-first on the wire is *not* the order they must render in: the bot's
     // own comment is dropped, and `álvaro`'s later reply must follow `alice`'s.
-    let thread = concat!(
-        r#"[{"id":1,"body":"stale, already addressed","user":{"login":"alice"},"updated_at":"2026-06-01T00:00:00Z"},"#,
-        r#"{"id":2,"body":"shipping this now","user":{"login":"bot"},"updated_at":"2026-06-02T00:00:00Z"},"#,
-        r#"{"id":4,"body":"disagree — the retry path already handles that 🙂","user":{"login":"álvaro"},"updated_at":"2026-06-04T00:00:00Z"},"#,
-        r#"{"id":3,"body":"this breaks the retry path when the token expires:\n\n    GET /v1 401\n","user":{"login":"alice"},"updated_at":"2026-06-03T00:00:00Z"}]"#,
-    );
-    let forge = gitea_forge(GITEA_OPEN_PR, thread, GITEA_WON_REREAD);
+    // A rival's claim marker sits in the thread too, newest of all: it must reach
+    // neither the delta nor the brief.
+    let brief_thread = thread(&[
+        r#"{"id":1,"body":"stale, already addressed","user":{"login":"alice"},"updated_at":"2026-06-01T00:00:00Z"}"#,
+        r#"{"id":2,"body":"shipping this now","user":{"login":"bot"},"updated_at":"2026-06-02T00:00:00Z"}"#,
+        r#"{"id":4,"body":"disagree — the retry path already handles that 🙂","user":{"login":"álvaro"},"updated_at":"2026-06-04T00:00:00Z"}"#,
+        r#"{"id":3,"body":"this breaks the retry path when the token expires:\n\n    GET /v1 401\n","user":{"login":"alice"},"updated_at":"2026-06-03T00:00:00Z"}"#,
+        OUR_MARKER,
+        LATE_RIVAL_MARKER,
+    ]);
+    let forge = gitea_forge(GITEA_OPEN_PR, &brief_thread, GITEA_ISSUE_UNASSIGNED);
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,

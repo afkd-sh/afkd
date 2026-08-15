@@ -761,8 +761,10 @@ mod mock {
 
     /// An in-memory forge: tests seed issues/PRs/comments/reviews (each with an
     /// explicit timestamp), drive a trigger against it, and inspect the recorded
-    /// [`Action`]s. A stage can be made to fail or panic, and a rival assignee can
-    /// be injected on the next `patch_assignees` to exercise the lost-race path.
+    /// [`Action`]s. A stage can be made to fail or panic, the second a posted
+    /// comment is stamped with can be frozen ([`MockClient::set_clock`], which is
+    /// what makes a *same-second* claim race expressible), and a rival claim marker
+    /// can be injected into the next comment read to exercise the lost-race path.
     #[derive(Default)]
     pub struct MockClient {
         me: Mutex<String>,
@@ -781,9 +783,15 @@ mod mock {
         /// How many comments have been posted through `post_comment`, so each gets a
         /// distinct id and a strictly newer timestamp than any seeded one.
         posted: Mutex<u64>,
-        /// When set, the next `patch_assignees` lands but is immediately overwritten
-        /// by this rival login (the concurrent-claim race).
-        rival_on_patch: Mutex<Option<String>>,
+        /// When set, every posted comment is stamped this many seconds after the
+        /// epoch instead of the minted per-post one — so two posts land in the *same
+        /// second* with distinct, increasing ids and the claim's tie-break is the
+        /// only thing that can decide.
+        post_clock: Mutex<Option<u64>>,
+        /// When set, the next `list_issue_comments` first drops this rival claim
+        /// marker into the thread: a marker that landed between our post and our
+        /// re-read, with the test choosing its side of the `(created_at, id)` order.
+        rival_on_read: Mutex<Option<IssueComment>>,
     }
 
     /// The id/timestamp base a `post_comment` mints from: far above the small ids and
@@ -880,6 +888,22 @@ mod mock {
             body: &str,
             secs: u64,
         ) {
+            // A seeded comment is unedited: written when it was last touched.
+            self.add_comment_edited(index, id, author, body, secs, secs);
+        }
+
+        /// Seed a comment written at `created` and last edited at `updated` — the
+        /// shape that tells the claim's order key (creation) apart from the reply
+        /// gate's (the edit).
+        pub(crate) fn add_comment_edited(
+            &self,
+            index: u64,
+            id: u64,
+            author: &str,
+            body: &str,
+            created: u64,
+            updated: u64,
+        ) {
             lock(&self.comments)
                 .entry(index)
                 .or_default()
@@ -889,9 +913,8 @@ mod mock {
                     user: User {
                         login: author.to_string(),
                     },
-                    // A seeded comment is unedited: written when it was last touched.
-                    created_at: UNIX_EPOCH + Duration::from_secs(secs),
-                    updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+                    created_at: UNIX_EPOCH + Duration::from_secs(created),
+                    updated_at: UNIX_EPOCH + Duration::from_secs(updated),
                 });
         }
 
@@ -921,10 +944,31 @@ mod mock {
             *lock(&self.panic_stage) = Some(stage);
         }
 
-        /// Arm a concurrent rival: the next `patch_assignees` is overwritten by
-        /// `rival`, so the claim re-read loses the race.
-        pub fn rival_claims_next(&self, rival: &str) {
-            *lock(&self.rival_on_patch) = Some(rival.to_string());
+        /// Freeze the second every subsequent `post_comment` is stamped with, leaving
+        /// the id counter alone. Two claims posted under one frozen clock therefore
+        /// carry **equal** `created_at` and distinct, increasing ids — the
+        /// same-second race, where the id tie-break is the only thing that can decide
+        /// the winner. Unset (the default) keeps the minted, strictly-increasing
+        /// stamp.
+        pub(crate) fn set_clock(&self, secs: u64) {
+            *lock(&self.post_clock) = Some(secs);
+        }
+
+        /// Arm a concurrent rival: the next `list_issue_comments` finds a rival
+        /// `[afkd-claim]` marker in the thread — one that landed between our post and
+        /// our re-read — authored by and owned by `owner`, with comment id `id` and
+        /// created `secs` after the epoch. The test picks `id`/`secs` to place the
+        /// rival either side of our marker in the `(created_at, id)` order.
+        pub(crate) fn rival_claims_next(&self, owner: &str, id: u64, secs: u64) {
+            *lock(&self.rival_on_read) = Some(IssueComment {
+                id,
+                body: afkd_forge::claim::claim_text(owner),
+                user: User {
+                    login: owner.to_string(),
+                },
+                created_at: UNIX_EPOCH + Duration::from_secs(secs),
+                updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+            });
         }
 
         /// The recorded mutations, in order.
@@ -1041,7 +1085,6 @@ mod mock {
             assignees: &[String],
         ) -> Result<Issue, GiteaError> {
             self.guard("patch assignees")?;
-            let rival = lock(&self.rival_on_patch).take();
             let mut issues = lock(&self.issues);
             let issue =
                 issues
@@ -1051,15 +1094,12 @@ mod mock {
                         stage: "patch assignees",
                         status: 404,
                     })?;
-            // The write lands, then (if armed) a concurrent rival overwrites it —
-            // the lost-race the claim re-read must detect.
+            // Gitea's PATCH is a replace-set: whatever the caller sends becomes the
+            // whole assignee list.
             issue.assignees = assignees
                 .iter()
                 .map(|l| User { login: l.clone() })
                 .collect();
-            if let Some(rival) = rival {
-                issue.assignees = vec![User { login: rival }];
-            }
             lock(&self.actions).push(Action::Assign {
                 index,
                 assignees: assignees.to_vec(),
@@ -1129,6 +1169,12 @@ mod mock {
             // stage is failed.
             *lock(&self.comment_reads) += 1;
             self.guard("list comments")?;
+            // An armed rival's marker lands in the thread just before this read —
+            // the concurrent claim that was posted while we were settling. It joins
+            // the thread for good, as a real one would.
+            if let Some(rival) = lock(&self.rival_on_read).take() {
+                lock(&self.comments).entry(index).or_default().push(rival);
+            }
             Ok(lock(&self.comments)
                 .get(&index)
                 .cloned()
@@ -1151,12 +1197,16 @@ mod mock {
                 *posted += 1;
                 *posted
             };
+            // The stamp is the frozen clock when one is set (so successive posts tie
+            // in the same second), else the minted, strictly-increasing one.
+            let at = UNIX_EPOCH
+                + Duration::from_secs(lock(&self.post_clock).unwrap_or(POSTED_ID_BASE + n));
             let posted = IssueComment {
                 id: POSTED_ID_BASE + n,
                 body: text.to_string(),
                 user: User { login: me },
-                created_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
-                updated_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
+                created_at: at,
+                updated_at: at,
             };
             lock(&self.comments)
                 .entry(index)
@@ -1200,18 +1250,46 @@ mod mock {
         assert_eq!(c.assignees_of(7), vec!["me".to_string()]);
     }
 
+    /// The lost-race knob: an armed rival marker shows up in the **next** comment
+    /// read, carrying the id and second the test chose (so it can be placed either
+    /// side of ours in the claim order) — and only once, however often the thread is
+    /// read afterwards.
     #[test]
-    fn rival_injection_overwrites_our_patch() {
+    fn rival_injection_lands_in_the_next_comment_read_once() {
         let c = MockClient::new("me");
-        c.add_issue(7, "T", "B", &["afkd/ready"]);
-        c.rival_claims_next("rival");
-        let issue = c.patch_assignees(&repo(), 7, &["me".into()]).unwrap();
+        c.rival_claims_next("rival", 4242, 500);
+
+        let first = c.list_issue_comments(&repo(), 7).unwrap();
+        assert_eq!(first.len(), 1, "the rival joined the thread: {first:?}");
+        assert_eq!(first[0].id, 4242);
+        assert_eq!(first[0].user.login, "rival");
+        assert_eq!(first[0].body, "[afkd-claim] owner=rival");
+        assert_eq!(first[0].created_at, UNIX_EPOCH + Duration::from_secs(500));
+
+        let again = c.list_issue_comments(&repo(), 7).unwrap();
         assert_eq!(
-            issue.assignees,
-            vec![User {
-                login: "rival".into()
-            }]
+            again.len(),
+            1,
+            "injected once, not once per read: {again:?}"
         );
+    }
+
+    /// The frozen post clock: successive posts tie in one second while their ids
+    /// keep increasing — the fixture a same-second claim race is staged on. Without
+    /// it each post is stamped a second later than the last.
+    #[test]
+    fn a_frozen_post_clock_ties_the_second_but_not_the_ids() {
+        let c = MockClient::new("me");
+        c.set_clock(1_700_000_000);
+        let a = c.post_comment(&repo(), 7, "[afkd-claim] owner=a").unwrap();
+        let b = c.post_comment(&repo(), 7, "[afkd-claim] owner=b").unwrap();
+        assert_eq!(a.created_at, b.created_at, "same second");
+        assert!(a.id < b.id, "distinct, increasing ids: {} {}", a.id, b.id);
+
+        let unfrozen = MockClient::new("me");
+        let a = unfrozen.post_comment(&repo(), 7, "one").unwrap();
+        let b = unfrozen.post_comment(&repo(), 7, "two").unwrap();
+        assert!(a.created_at < b.created_at, "unset keeps the minted stamp");
     }
 
     #[test]

@@ -1889,6 +1889,20 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
         .get("/api/v1/user", r#"{"login":"bot"}"#)
         .get_slow("/api/v1/repos/acme/widgets/issues", ELIGIBLE, CHECK_DELAY)
         .get("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
+        // The claim: post the marker, re-read the log it decides from (which must
+        // hold our marker under the id the POST returned, or the claim is lost), and
+        // release it at run end.
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            r#"{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#,
+        )
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            r#"[{"id":6744,"body":"[afkd-claim] owner=bot","user":{"login":"bot"},
+                "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}]"#,
+        )
+        .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
         .get(
             "/api/v1/repos/acme/widgets/labels",
             r#"[{"id":1,"name":"afkd/claimed"}]"#,
