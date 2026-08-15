@@ -2,7 +2,7 @@
 //! trigger providers share.
 //!
 //! Each forge vendor crate is a structural sibling (a `client.rs` HTTP seam, a
-//! `common.rs` claim helper, `settings.rs`, and two triggers). Four slices of that
+//! `common.rs` claim helper, `settings.rs`, and two triggers). Five slices of that
 //! are genuinely vendor-blind — they depend only on `afkd_config`/`afkd_engine` +
 //! std (plus the HTTP agent) and name no vendor concept, so they live here and the
 //! three vendors use one copy instead of maintaining three:
@@ -28,13 +28,20 @@
 //!   feedback delta, and the brief they render into. Each vendor decodes its own
 //!   JSON *into* these types, so the eligibility rule cannot drift between two
 //!   forges whose APIs are the same shape.
+//! - the **claim decision** ([`claim`]): the marker text, the marker predicate and
+//!   the winner rule — a marker written into the unit's append-only comment log, a
+//!   settle, a re-read, and a winner picked by a *pure function of that shared list*,
+//!   so two racing instances compute the same answer. Generic in the vendor's
+//!   comment-id type, since a forge's ids are numeric where Trello's are opaque
+//!   strings and a lexical compare of numbers would order them wrongly.
 //!
 //! This is the *base*, not the variant. What stays per-vendor is what genuinely
 //! diverges: the eligibility rule and the target iteration (one repo, an org's
-//! repos, a project), the claim semantics — the credential vocabulary, the
-//! assignee/label/state strategies, and the lifecycle-action dispatch (Gitea's
-//! replace-set assignee vs GitHub's additive add/remove vs GitLab's id-set, by-id
-//! vs by-name label removal, the login vs user-record identity) — and the brief.
+//! repos, a project), how a win is *shown* on the unit once the shared decision
+//! above has been made — the credential vocabulary, the assignee/label/state
+//! strategies, and the lifecycle-action dispatch (Gitea's replace-set assignee vs
+//! GitHub's additive add/remove vs GitLab's id-set, by-id vs by-name label removal,
+//! the login vs user-record identity) — and the brief.
 //! So does the endpoint vocabulary itself — every path, payload and query key,
 //! and the host resolution that turns a configured base into an API root — which
 //! is why the spine takes a *finished* root and hands the request builder back
@@ -55,6 +62,7 @@ use afkd_engine::log::{JsonlTraceSink, RunFileTee};
 use afkd_engine::logclock::LogClock;
 use afkd_engine::runname::{run_name, RunKind};
 
+pub mod claim;
 pub mod drive;
 pub mod feedback;
 pub mod http;

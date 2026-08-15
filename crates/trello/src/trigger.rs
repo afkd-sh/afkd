@@ -49,25 +49,19 @@ use afkd_engine::run_ref;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
+use afkd_forge::claim::{
+    claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
+};
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
-
-/// Marker prefix on a claim comment (the lightweight lock).
-const CLAIM_MARKER: &str = "[afkd-claim]";
 
 /// Marker prefix on a failed-attempt comment.
 const ATTEMPT_MARKER: &str = "[afkd-attempt]";
 
 /// Marker prefix on the durable high-water-mark comment posted at run end.
 const RAN_MARKER: &str = "[afkd-ran]";
-
-/// A claim's lifetime, measured from its own post time.
-const CLAIM_LIFETIME: Duration = Duration::from_secs(3600);
-
-/// The default settle period waited after posting a claim before re-reading.
-const DEFAULT_SETTLE: Duration = Duration::from_secs(1);
 
 // --- Scratch-directory layout (internal spellings, referenced
 // by these constants, never spelled inline). ---
@@ -388,7 +382,7 @@ impl ForgeUnits for TrelloCardUnits {
             without_label: cfg.without_label.clone(),
             discuss_with: cfg.discuss_with.clone(),
             min_age: cfg.min_age,
-            settle: DEFAULT_SETTLE,
+            settle: CLAIM_SETTLE,
             claim_lifetime: CLAIM_LIFETIME,
             on_claim: cfg.on_claim.clone(),
             on_done: cfg.on_done.clone(),
@@ -525,7 +519,7 @@ impl ForgeUnits for TrelloCardUnits {
                 return Err(e);
             }
         };
-        if won_claim(&comments, &claim.id, self.claim_lifetime) {
+        if won_claim(&claim_markers(&comments), &claim.id, self.claim_lifetime) {
             // Commit point: we hold the sole live claim. But a stop observed here
             // — a realistic landing spot, since the `card_comments` read above is
             // a real HTTP round-trip — means we must not *begin* a unit. Abandon:
@@ -758,14 +752,21 @@ fn split_card_key(key: &str) -> Option<(&str, &str)> {
     key.split_once('#')
 }
 
-/// The text of a claim comment carrying `owner`'s identity.
-fn claim_text(owner: &str) -> String {
-    format!("{CLAIM_MARKER} owner={owner}")
-}
-
-/// Whether a comment's text is a claim comment.
-fn is_claim(text: &str) -> bool {
-    text.trim_start().starts_with(CLAIM_MARKER)
+/// Map a card's comments into the vendor-blind view the shared claim decision
+/// reads ([`won_claim`]): the comment id ties are broken on, the post time the
+/// order and the age are measured with, and the text the marker predicate reads.
+/// The claim analogue of the `FeedbackItem` mapping the forge vendors do — the
+/// whole list is handed over, unfiltered, because the marker predicate lives
+/// inside the decision.
+fn claim_markers(comments: &[Comment]) -> Vec<ClaimMarker<String>> {
+    comments
+        .iter()
+        .map(|c| ClaimMarker {
+            id: c.id.clone(),
+            posted_at: c.posted_at,
+            text: c.text.clone(),
+        })
+        .collect()
 }
 
 /// The text of a failed-attempt marker comment (`n/max: reason`).
@@ -839,38 +840,6 @@ fn claimed_line(card: &Card) -> String {
 /// The success line for a released lease, naming the card's title.
 fn released_line(card: &Card) -> String {
     format!("{ACTION_TAG} released claim on card \"{}\"", card.title)
-}
-
-/// Whether our claim is the unique minimum among still-live claims under the
-/// total order `(posted_at, id)`.
-///
-/// Trello comment post-times are only second-granular (recovered from the
-/// ObjectId prefix), so two claims posted in the same second carry *equal*
-/// `posted_at`. Ordering on `posted_at` alone is not a total order: with equality
-/// each contender sees the other as "at or before" and both back off, so the card
-/// is never claimed (the same-second livelock fixed here). We instead break ties
-/// by the unique comment id, giving a total order both processes — reading the
-/// same comment set — compute identically and so agree on exactly one winner.
-///
-/// Liveness is judged relative to our own claim's post time `t0` (no shared clock
-/// is trusted): a *different* claim `c` is a threat iff it is still within
-/// `lifetime` of `t0` *and* strictly earlier in the order —
-/// `c.posted_at < t0 || (c.posted_at == t0 && c.id < my_id)`. A same-second rival
-/// has age 0 (live); the smaller id wins it. We win iff nothing threatens.
-fn won_claim(comments: &[Comment], my_id: &str, lifetime: Duration) -> bool {
-    let claims: Vec<&Comment> = comments.iter().filter(|c| is_claim(&c.text)).collect();
-    let Some(mine) = claims.iter().find(|c| c.id == my_id) else {
-        return false;
-    };
-    let t0 = mine.posted_at;
-    !claims.iter().any(|c| {
-        let earlier_in_order = c.posted_at < t0 || (c.posted_at == t0 && c.id.as_str() < my_id);
-        c.id != my_id
-            && earlier_in_order
-            && t0
-                .duration_since(c.posted_at)
-                .is_ok_and(|age| age <= lifetime)
-    })
 }
 
 /// Build the task text: the title, or the title, a blank line, then the body.
@@ -999,7 +968,7 @@ fn delivered_upto(comments: &[Comment], feedback: &[Comment]) -> SystemTime {
 /// bookkeeping, not conversation.
 fn is_control_marker(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with(CLAIM_MARKER) || t.starts_with(ATTEMPT_MARKER) || t.starts_with(RAN_MARKER)
+    is_claim(text) || t.starts_with(ATTEMPT_MARKER) || t.starts_with(RAN_MARKER)
 }
 
 /// Whether a comment is afkd's own. Identity is the **member id**: afkd's own id
@@ -1144,6 +1113,9 @@ mod tests {
     use afkd_engine::step::StepsRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    // The marker prefix itself is only named by the brief tests (it must never leak
+    // into a brief); the production path reaches it through `is_claim`/`claim_text`.
+    use afkd_forge::claim::CLAIM_MARKER;
     use afkd_forge::lock;
     use std::sync::{Arc, Mutex};
     use std::time::UNIX_EPOCH;
@@ -1315,73 +1287,6 @@ mod tests {
             author_name: "Robin Vale".into(),
             ..comment(id, text, secs)
         }
-    }
-
-    #[test]
-    fn won_claim_when_sole_live_and_earliest() {
-        let mine = comment("mine", &claim_text("me"), 100);
-        // Sole claim.
-        assert!(won_claim(
-            std::slice::from_ref(&mine),
-            "mine",
-            CLAIM_LIFETIME
-        ));
-        // A later rival does not beat us.
-        let later = comment("r", &claim_text("rival"), 200);
-        assert!(won_claim(&[mine.clone(), later], "mine", CLAIM_LIFETIME));
-    }
-
-    #[test]
-    fn loses_claim_to_an_earlier_still_live_claim() {
-        let earlier = comment("r", &claim_text("rival"), 50);
-        let mine = comment("mine", &claim_text("me"), 100);
-        assert!(!won_claim(&[earlier, mine], "mine", CLAIM_LIFETIME));
-    }
-
-    #[test]
-    fn earlier_claim_past_its_lifetime_does_not_block() {
-        // Rival posted 2h before ours: aged out, so we win.
-        let stale = comment("r", &claim_text("rival"), 100);
-        let mine = comment("mine", &claim_text("me"), 100 + 7200);
-        assert!(won_claim(&[stale, mine], "mine", CLAIM_LIFETIME));
-    }
-
-    // Regression: two `afkd` instances racing for one card processed it 0
-    // times. Trello post-times are second-granular, so claims landing in the same
-    // second had equal `posted_at`; the old "at or before" rule made each see the
-    // other as a threat, so BOTH backed off and deleted their claims — starvation.
-    // The `(posted_at, id)` total order below breaks the tie so exactly one wins.
-
-    #[test]
-    fn same_second_tie_is_broken_by_id_so_exactly_one_wins() {
-        // Two claims with EQUAL posted_at, different ids.
-        let a = comment("aaa", &claim_text("inst-a"), 100);
-        let b = comment("bbb", &claim_text("inst-b"), 100);
-        let pair = [a, b];
-        // The smaller-id claim wins; the larger-id claim loses.
-        let a_wins = won_claim(&pair, "aaa", CLAIM_LIFETIME);
-        let b_wins = won_claim(&pair, "bbb", CLAIM_LIFETIME);
-        assert!(a_wins);
-        assert!(!b_wins);
-        // Exactly one of the contenders considers itself the winner.
-        assert_eq!([a_wins, b_wins].iter().filter(|w| **w).count(), 1);
-    }
-
-    #[test]
-    fn many_same_second_claims_yield_exactly_one_winner() {
-        // N (>= 3) claims all posted in the same second: exactly one wins.
-        let ids = ["c", "a", "e", "b", "d"];
-        let claims: Vec<Comment> = ids
-            .iter()
-            .map(|id| comment(id, &claim_text("inst"), 100))
-            .collect();
-        let winners = ids
-            .iter()
-            .filter(|id| won_claim(&claims, id, CLAIM_LIFETIME))
-            .count();
-        assert_eq!(winners, 1);
-        // It is the unique minimum id ("a").
-        assert!(won_claim(&claims, "a", CLAIM_LIFETIME));
     }
 
     // --- Feedback delta + brief (pure helpers, no seam) ---
@@ -4612,7 +4517,10 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(crate::DEFAULT_PROPTEST_CASES))]
 
         /// A sole claim always wins; adding strictly-later claims never turns a
-        /// win into a loss (only earlier live claims can).
+        /// win into a loss (only earlier live claims can). Driven through
+        /// [`claim_markers`], the exact mapping the claim path feeds the shared
+        /// decision — so what this covers is Trello's half of it: a `Comment`
+        /// reaches [`won_claim`] with its id, post time and text intact.
         #[test]
         fn prop_later_claims_never_unseat_us(laters in proptest::collection::vec(1u64..3600, 0..6)) {
             let base = 10_000u64;
@@ -4620,7 +4528,7 @@ mod tests {
             for (i, dt) in laters.iter().enumerate() {
                 comments.push(comment(&format!("r{i}"), &claim_text("rival"), base + dt));
             }
-            prop_assert!(won_claim(&comments, "mine", CLAIM_LIFETIME));
+            prop_assert!(won_claim(&claim_markers(&comments), &"mine".to_string(), CLAIM_LIFETIME));
         }
     }
 
