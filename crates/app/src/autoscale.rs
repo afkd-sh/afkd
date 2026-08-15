@@ -94,17 +94,6 @@ enum Action {
     Retire(usize),
 }
 
-/// The single action a pool has outstanding. One at a time, always: a pool that is
-/// already growing or shrinking decides nothing until that lands, so a slow `init` or a
-/// long-draining fire can never stack a second mint or a second stop on top.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InFlight {
-    /// A copy is being minted at this index; cleared on its `armed` edge.
-    Mint(usize),
-    /// A copy is being stopped at this index; cleared when it drops.
-    Retire(usize),
-}
-
 /// One elastic pool: a base service and the copies grown above it.
 #[derive(Debug, Clone)]
 struct Pool {
@@ -120,8 +109,15 @@ struct Pool {
     /// no-op on an existing name, so minting onto one of those would silently wedge the
     /// pool.
     taken: BTreeSet<usize>,
-    /// The pool's outstanding action, if any.
-    in_flight: Option<InFlight>,
+    /// The index of the copy being **minted**, if any; cleared on its `armed` edge, or by
+    /// a build fault or an `init` crash. Two mints must never overlap: a second one
+    /// before the first arms would take a second index for capacity nobody asked for.
+    minting: Option<usize>,
+    /// The index of the copy being **retired**, if any; cleared when it drops, or when an
+    /// operator force-abandons it. Kept apart from `minting` deliberately: a drain is
+    /// graceful and open-ended, so serialising a mint behind one would pause the pool's
+    /// invariant for as long as that copy's fire plus `cleanup` takes — see [`decide`].
+    retiring: Option<usize>,
     /// Set by a reload whose base changed or left the config: retire every ephemeral,
     /// one at a time, regardless of idleness and cool-down. New mints (once the flag
     /// clears with the last ephemeral) use the new recipe.
@@ -138,7 +134,8 @@ impl Pool {
             base,
             members: BTreeMap::new(),
             taken: BTreeSet::new(),
-            in_flight: None,
+            minting: None,
+            retiring: None,
             retire_all: false,
             mint_crashes: 0,
         }
@@ -182,9 +179,21 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 /// **The policy**, whole and pure: what one pool should do this tick, given the moment
 /// and the cool-down. Every rule the card argues about is a numbered arm here, in order.
 ///
-/// 1. An action already in flight ⇒ nothing. One mint or one retire at a time, always.
+/// 1. **One mint and one retire at a time — tracked apart** (`minting`, `retiring`).
+///    Not an arm of its own: each gate sits on the arm it guards, so a mint in flight
+///    blocks rule 5 and a retire in flight blocks rules 2 and 6. A retire does **not**
+///    block a mint. The retiring copy keeps its index in `taken` until it drops, so a
+///    concurrent mint takes a different, free index and cannot `Insert` onto a name the
+///    supervisor still holds — the hazard `taken` exists for. Serialising the mint behind
+///    the drain instead would pause the invariant for as long as that copy's fire plus
+///    `cleanup` takes, and forever if the stop wedges. Overshoot is accepted and
+///    self-correcting: if the drain lands just after the mint the pool briefly holds two
+///    spares and the cool-down sheds one, which is the ordinary shrink path. A copy with
+///    its stop on the wire is never counted as idle, whatever its last folded edge said —
+///    a late `fire_ok` must not let a doomed copy pose as the pool's warm spare.
 /// 2. A reload-forced drain (`retire_all`) ⇒ retire the next ephemeral, idleness and
-///    cool-down ignored — the recipe those copies run no longer exists.
+///    cool-down ignored — the recipe those copies run no longer exists. Gated on
+///    `retiring`.
 /// 3. A base that is absent (never armed, or parked/stopped by the operator) ⇒ nothing.
 ///    The controller never arms, stops or retires the base: an `autostart false` pool
 ///    stays parked, and stopping the base parks the pool.
@@ -192,16 +201,18 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 ///    limit no further mint is issued, so no mint can arm to clear the run. Only a reload
 ///    that drops and re-creates the pool starts it over. The base keeps running.
 /// 5. **No member idle** and room under the ceiling ⇒ mint at the lowest free index.
-///    This is the invariant: the pool grows the instant its last spare is taken.
+///    This is the invariant: the pool grows the instant its last spare is taken. Gated on
+///    `minting`; a `Retiring` member still counts against the ceiling, so a pool that
+///    grows mid-drain stays conservative at [`MAX_INSTANCES`].
 /// 6. **More than one member idle** and the longest-idle *ephemeral* has cooled past
 ///    `cool_down` ⇒ retire it. "More than one" is what keeps the last spare warm
-///    forever, and "ephemeral" is what keeps the base out of it.
+///    forever, and "ephemeral" is what keeps the base out of it. Gated on `retiring`.
 /// 7. Otherwise nothing.
 fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
-    if pool.in_flight.is_some() {
-        return None;
-    }
     if pool.retire_all {
+        if pool.retiring.is_some() {
+            return None;
+        }
         // The lowest ephemeral that is still stoppable; a `Retiring` one is already going
         // and a `Crashed` one drops on its own edge.
         return pool
@@ -219,12 +230,20 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
     let idle: Vec<(usize, Instant)> = pool
         .members
         .iter()
+        // The copy whose `Stop` is on the wire is not capacity, whatever its last folded
+        // edge said: a trigger that wins a fire before the drive loop observes the token
+        // folds it back to `Idle`, and counting that as the pool's spare would decline
+        // the mint — for as long as the drain takes, and forever if the stop wedges.
+        .filter(|(k, _)| Some(**k) != pool.retiring)
         .filter_map(|(k, m)| match m {
             Member::Idle { since } => Some((*k, *since)),
             _ => None,
         })
         .collect();
     if idle.is_empty() {
+        if pool.minting.is_some() {
+            return None;
+        }
         if pool.members.len() >= MAX_INSTANCES {
             return None;
         }
@@ -235,6 +254,9 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
             .map(Action::Spawn);
     }
     if idle.len() > 1 {
+        if pool.retiring.is_some() {
+            return None;
+        }
         return idle
             .into_iter()
             .filter(|(k, _)| *k > 0)
@@ -389,25 +411,14 @@ impl Autoscale {
                         let Some(pool) = pools.get_mut(&base) else {
                             continue;
                         };
-                        pool.in_flight = Some(InFlight::Mint(index));
+                        pool.minting = Some(index);
                         pool.taken.insert(index);
                     }
                     self.mint(&base, index);
                 }
                 Some(Action::Retire(index)) => {
-                    let name = {
-                        let mut pools = self.pools();
-                        let Some(pool) = pools.get_mut(&base) else {
-                            continue;
-                        };
-                        pool.in_flight = Some(InFlight::Retire(index));
-                        pool.members.insert(index, Member::Retiring);
-                        pool.name(index)
-                    };
-                    let reason = if pool.retire_all {
-                        "pool base changed"
-                    } else {
-                        "idle past the cool-down"
+                    let Some((name, reason)) = self.commit_retire(&base, index) else {
+                        continue;
                     };
                     self.daemon.service(&name, "retiring", Some(reason));
                     self.control.send(ServiceControl::Stop(name));
@@ -415,6 +426,32 @@ impl Autoscale {
                 None => {}
             }
         }
+    }
+
+    /// Commit a chosen retire **under the pool lock**, re-confirming it first: the fold
+    /// may have turned the member `Busy` between this tick's snapshot and this instant,
+    /// and a copy that has just taken work must not be stopped for being idle. Answers
+    /// the copy's name and the reason to narrate, or `None` when the retire is abandoned
+    /// — no slot taken, no `Stop` sent, and the next tick decides afresh.
+    ///
+    /// A reload-forced drain retires whatever the member is doing, by design (rule 2), so
+    /// it is not re-confirmed. The reason is read from the **live** pool rather than the
+    /// snapshot, for the same reason the confirm exists: a reload may have landed in
+    /// between.
+    fn commit_retire(&self, base: &str, index: usize) -> Option<(String, &'static str)> {
+        let mut pools = self.pools();
+        let pool = pools.get_mut(base)?;
+        if !pool.retire_all && !matches!(pool.members.get(&index), Some(Member::Idle { .. })) {
+            return None;
+        }
+        pool.retiring = Some(index);
+        pool.members.insert(index, Member::Retiring);
+        let reason = if pool.retire_all {
+            "pool base changed"
+        } else {
+            "idle past the cool-down"
+        };
+        Some((pool.name(index), reason))
     }
 
     /// Snapshot `base`'s pool for this tick's decision, settling the one piece of
@@ -507,7 +544,7 @@ impl Autoscale {
             let mut pools = self.pools();
             match pools.get_mut(base) {
                 Some(pool) => {
-                    pool.in_flight = None;
+                    pool.minting = None;
                     pool.taken.remove(&index);
                     count_mint_crash(pool)
                 }
@@ -654,9 +691,9 @@ impl Autoscale {
         // without a mint of ours behind it — an `instances N → auto` copy the reload
         // adopted, or a copy an operator restarted — must still be off the spawn search.
         pool.taken.insert(index);
-        if matches!(state, Member::Idle { .. }) && pool.in_flight == Some(InFlight::Mint(index)) {
-            // The mint arrived: the pool is free to decide again, and the crash run is over.
-            pool.in_flight = None;
+        if matches!(state, Member::Idle { .. }) && pool.minting == Some(index) {
+            // The mint arrived: the pool is free to mint again, and the crash run is over.
+            pool.minting = None;
             pool.mint_crashes = 0;
         }
     }
@@ -774,8 +811,8 @@ impl Reporter for Autoscale {
             };
             pool.members.remove(&index);
             pool.taken.remove(&index);
-            if pool.in_flight == Some(InFlight::Retire(index)) {
-                pool.in_flight = None;
+            if pool.retiring == Some(index) {
+                pool.retiring = None;
             }
         }
         self.drop_member(service, "pool retired");
@@ -850,8 +887,8 @@ impl Reporter for Autoscale {
                 // spent — a mint that keeps crashing must stop the pool, not spin it.
                 pool.members.insert(index, Member::Crashed);
                 pool.taken.insert(index);
-                if pool.in_flight == Some(InFlight::Mint(index)) {
-                    pool.in_flight = None;
+                if pool.minting == Some(index) {
+                    pool.minting = None;
                     gave_up = count_mint_crash(pool);
                 }
             }
@@ -881,8 +918,8 @@ impl Reporter for Autoscale {
         let mut pools = self.pools();
         if let Some(pool) = pools.get_mut(&base) {
             pool.members.remove(&index);
-            if pool.in_flight == Some(InFlight::Retire(index)) {
-                pool.in_flight = None;
+            if pool.retiring == Some(index) {
+                pool.retiring = None;
             }
         }
     }
@@ -1170,23 +1207,110 @@ mod tests {
         let pool = pool_with(&members);
         assert_eq!(pool.members.len(), MAX_INSTANCES);
         assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+
+        // A mint may now pass a retire — but not past the ceiling. A draining member
+        // keeps both its slot in `members` and its index in `taken` until it drops, so a
+        // pool that is full *because* one copy is on its way out stays conservative at
+        // `MAX_INSTANCES` rather than overshooting the cap by the copy it is shedding.
+        let mut draining = pool_with(&members);
+        draining.members.insert(MAX_INSTANCES - 1, Member::Retiring);
+        draining.retiring = Some(MAX_INSTANCES - 1);
+        assert_eq!(draining.members.len(), MAX_INSTANCES);
+        assert_eq!(decide(&draining, now, TEST_COOL_DOWN), None);
     }
 
     #[test]
-    fn an_action_in_flight_decides_nothing() {
-        // One at a time, always — for a mint and for a retire alike, and even though
-        // each pool below is otherwise screaming for the other action.
+    fn a_mint_in_flight_blocks_a_second_mint_but_not_a_retire() {
+        // Two mints must never overlap: a second one before the first arms would take a
+        // second index for capacity nobody asked for.
         let now = Instant::now();
         let mut minting = pool_with(&[(0, Member::Busy)]);
-        minting.in_flight = Some(InFlight::Mint(1));
+        minting.minting = Some(1);
         assert_eq!(decide(&minting, now, TEST_COOL_DOWN), None);
 
-        let mut retiring = pool_with(&[
+        // A *retire* during a mint stays allowed, and is the sanctioned asymmetry: the
+        // retire arm demands two real spares, so shedding the coldest while a mint lands
+        // is the ordinary shrink, not churn.
+        let mut shrinking = pool_with(&[
             (0, idle_for(now, TEST_COOL_DOWN * 2)),
             (1, idle_for(now, TEST_COOL_DOWN * 2)),
         ]);
-        retiring.in_flight = Some(InFlight::Retire(1));
-        assert_eq!(decide(&retiring, now, TEST_COOL_DOWN), None);
+        shrinking.minting = Some(2);
+        assert_eq!(
+            decide(&shrinking, now, TEST_COOL_DOWN),
+            Some(Action::Retire(1)),
+        );
+    }
+
+    #[test]
+    fn a_retire_in_flight_blocks_a_second_retire() {
+        // Two retires must never overlap either. Three cooled members, deliberately: the
+        // retiring one is filtered out of `idle`, so with only two the arm's "more than
+        // one idle" test would decline on its own and the assertion would pass even with
+        // the gate deleted.
+        let now = Instant::now();
+        let mut pool = pool_with(&[
+            (0, idle_for(now, TEST_COOL_DOWN * 2)),
+            (1, idle_for(now, TEST_COOL_DOWN * 2)),
+            (2, idle_for(now, TEST_COOL_DOWN * 2)),
+        ]);
+        pool.retiring = Some(1);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+
+        // The same pool with a *reload-forced* drain: still one at a time.
+        pool.retire_all = true;
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), None);
+    }
+
+    #[test]
+    fn a_retire_in_flight_no_longer_blocks_a_mint() {
+        // The regression this change exists for. A cooled spare is only ever retired while
+        // a second member is idle — but nothing stops that one taking work a moment
+        // later. Then every live member is busy, no copy is idle, and the pool must grow
+        // even though a copy is still draining: a graceful stop runs its in-flight fire
+        // and its `cleanup` to completion, so the window is however long that takes.
+        let now = Instant::now();
+        let mut pool = pool_with(&[(0, Member::Busy), (1, Member::Retiring), (2, Member::Busy)]);
+        pool.retiring = Some(1);
+        assert_eq!(
+            decide(&pool, now, TEST_COOL_DOWN),
+            Some(Action::Spawn(3)),
+            "the mint takes a free index, never the retiring one",
+        );
+    }
+
+    #[test]
+    fn a_copy_with_its_stop_on_the_wire_is_never_the_spare() {
+        // A copy whose `Stop` is on the wire can report itself idle again: if its trigger
+        // wins a fire before the drive loop observes the token, `fire_started`/`fire_ok`
+        // fold it straight back to `Busy`/`Idle`. Counting that as the pool's warm spare
+        // would decline the mint for the whole drain — and forever if the stop wedges.
+        let now = Instant::now();
+        let mut pool = pool_with(&[
+            (0, Member::Busy),
+            (1, idle_for(now, Duration::ZERO)),
+            (2, Member::Busy),
+        ]);
+        pool.retiring = Some(1);
+        assert_eq!(
+            decide(&pool, now, TEST_COOL_DOWN),
+            Some(Action::Spawn(3)),
+            "a doomed copy is not capacity, whatever its last folded edge said",
+        );
+    }
+
+    #[test]
+    fn the_cooled_spare_goes_while_a_higher_indexed_copy_works() {
+        // Shrinking while another copy works: the coldest ephemeral is retired and the
+        // busy, higher-indexed copy keeps its name and its index — the pool does not
+        // renumber itself to close the gap.
+        let now = Instant::now();
+        let pool = pool_with(&[
+            (0, idle_for(now, Duration::ZERO)),
+            (1, idle_for(now, TEST_COOL_DOWN)),
+            (2, Member::Busy),
+        ]);
+        assert_eq!(decide(&pool, now, TEST_COOL_DOWN), Some(Action::Retire(1)));
     }
 
     #[test]
@@ -1325,6 +1449,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_retire_whose_target_went_busy_is_never_sent() {
+        // The tick decides on a snapshot and commits under the lock an instant later, and
+        // the fold runs in between: a copy that took work in that window must not be
+        // stopped for being idle. The commit re-reads the member and abandons the retire
+        // — no slot taken, no `Stop` sent, the member left exactly as the fold wrote it.
+        let h = Harness::new(POOLED);
+        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse_1");
+        h.clock.advance(TEST_COOL_DOWN);
+        let _ = h.drain();
+
+        h.autoscale.fire_started("bosse_1");
+        assert_eq!(
+            h.autoscale.commit_retire("bosse", 1),
+            None,
+            "it is busy now"
+        );
+        assert_eq!(h.drain(), Vec::<String>::new(), "and nothing was sent");
+        assert_eq!(h.members("bosse")[1], (1, Member::Busy), "not overwritten");
+        assert_eq!(h.autoscale.pools()["bosse"].retiring, None);
+
+        // The fire ends and the copy is idle again: now the very same commit goes
+        // through, taking the slot and marking the member.
+        h.autoscale.fire_ok("bosse_1", Duration::ZERO);
+        assert_eq!(
+            h.autoscale.commit_retire("bosse", 1),
+            Some(("bosse_1".to_string(), "idle past the cool-down")),
+        );
+        assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
+        assert_eq!(h.autoscale.pools()["bosse"].retiring, Some(1));
+    }
+
+    #[test]
+    fn a_reload_forced_drain_retires_a_busy_copy_without_confirming_it() {
+        // The confirm is the cool-down arm's business only: a copy whose recipe left the
+        // config is retired whatever it is doing (rule 2), so the forced drain skips the
+        // re-read — and narrates its own reason, read from the live pool.
+        let h = grown();
+        reload_onto(
+            &h,
+            r#"
+            service bosse {
+              instances auto
+              trigger interval { every "5m" }
+              run { run_cmd "true" }
+            }
+            "#,
+        );
+        h.autoscale.fire_started("bosse_1");
+        assert_eq!(
+            h.autoscale.commit_retire("bosse", 1),
+            Some(("bosse_1".to_string(), "pool base changed")),
+            "a forced drain retires a busy copy too",
+        );
+        assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
+    }
+
     // --- the fold: the drain gate, the abandon release, the drop edge -----------
 
     #[test]
@@ -1373,7 +1555,8 @@ mod tests {
         );
         let pools = h.autoscale.pools();
         let pool = pools.get("bosse").expect("pool");
-        assert_eq!(pool.in_flight, None, "the pool is released");
+        assert_eq!(pool.retiring, None, "the pool is released");
+        assert_eq!(pool.minting, None, "and nothing was minting to begin with");
         assert!(!pool.members.contains_key(&1), "the member is forgotten");
         assert!(pool.taken.contains(&1), "its index stays reserved");
         drop(pools);
@@ -2049,6 +2232,172 @@ mod tests {
             "the drop is narrated: {log}",
         );
 
+        run.inbox.raise();
+        let _ = run.handle.join();
+    }
+
+    /// Open `path` for writing and push one line through it, releasing whatever child is
+    /// parked on the read end. Blocks until that reader arrives, so it is a rendezvous
+    /// too — the write half of the FIFO handshake [`mkfifo`] sets up.
+    fn release(path: &std::path::Path) {
+        use std::io::Write;
+        let mut w = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let _ = w.write_all(b"go\n");
+    }
+
+    /// Read `handle` to EOF — which arrives exactly when the child holding the write end
+    /// exits — and drop it, so the FIFO is free for the next rendezvous.
+    fn drain_to_eof(mut handle: std::fs::File) {
+        use std::io::Read;
+        let mut drained = String::new();
+        let _ = handle.read_to_string(&mut drained);
+    }
+
+    /// The frozen-pool failure, on the real supervisor: a copy wedged mid-`cleanup` holds
+    /// its retire open indefinitely, and the pool must still grow while it drains.
+    ///
+    /// Master answers `None` for the whole drain — `in_flight` was one slot, so a retire
+    /// held the mint too — which for a stop that never settles is forever: the pool keeps
+    /// serving with the members it has and silently never grows again.
+    ///
+    /// Deterministic throughout. `every "1h"` plus [`ServiceControl::Fire`] instead of a
+    /// beat: [`afkd_engine::trigger::IntervalTrigger`] anchors its deadline *before* the
+    /// first wait, so nothing fires on its own and a forced fire inserts exactly one run
+    /// without shifting it. No spontaneous fire can flicker a member `Busy` at a tick, and
+    /// no `fire_ok` can reset an idle clock between an `advance` and a `tick`. Every wait
+    /// is a FIFO rendezvous or a bounded `wait_for`, so a regression fails rather than
+    /// wedging. The guards are per-instance (`hold-$AFKD_INSTANCE`), so only the copy the
+    /// test has made a FIFO for ever blocks.
+    #[test]
+    fn a_pool_grows_while_a_copy_is_wedged_in_its_cleanup() {
+        let home = tempfile::TempDir::new().unwrap();
+        let work = home.path().to_path_buf();
+        // The base's fire guard, and the copy's `cleanup` guard, each created only when
+        // the test wants that instance to park.
+        let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
+        let (cready, chold) = (work.join("cready-1"), work.join("chold-1"));
+        mkfifo(&ready);
+        mkfifo(&hold);
+        let run = PoolRun::start(
+            &format!(
+                r#"
+                runs_dir "{work}/runs"
+                service bosse {{
+                  instances auto
+                  work_dir "{work}"
+                  trigger interval {{ every "1h" }}
+                  init {{ run_cmd "touch init-$AFKD_INSTANCE.marker" }}
+                  run {{
+                    if run_cmd "test -p hold-$AFKD_INSTANCE" {{
+                      run_cmd "exec 3>ready-$AFKD_INSTANCE && read _ < hold-$AFKD_INSTANCE"
+                    }}
+                  }}
+                  cleanup {{
+                    if run_cmd "test -p chold-$AFKD_INSTANCE" {{
+                      run_cmd "exec 3>cready-$AFKD_INSTANCE && read _ < chold-$AFKD_INSTANCE"
+                    }}
+                  }}
+                }}
+                "#,
+                work = work.display(),
+            ),
+            home,
+        );
+        run.wait_for("armed:bosse");
+
+        // Round one: the base takes work, so the pool has no spare and grows.
+        run.control.send(ServiceControl::Fire {
+            name: "bosse".into(),
+        });
+        let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
+        run.autoscale.tick();
+        run.wait_for("armed:bosse_1");
+        assert!(
+            run.home.path().join("init-1.marker").exists(),
+            "the minted copy ran its init",
+        );
+
+        // Arm the wedge: `bosse_1`'s `cleanup` will now park on a FIFO, so the `Stop`
+        // below never settles until this test says so.
+        mkfifo(&cready);
+        mkfifo(&chold);
+
+        // Both copies fall idle and the spare cools, so the next tick retires it.
+        release(&hold);
+        run.wait_for("fire_ok:bosse");
+        drain_to_eof(ready_end);
+        run.clock.advance(TEST_COOL_DOWN);
+        run.autoscale.tick();
+        run.wait_for("stopping:bosse_1");
+        // Returns exactly when the `cleanup` child is live: the copy is provably wedged
+        // mid-drain, its stop unsettled and its slot held, when the tick below decides.
+        let cready_end = std::fs::File::open(&cready).expect("open the cleanup FIFO");
+
+        // Round two: the base takes work again. Every live member is now busy or
+        // draining, and no copy is idle — the exact load the invariant exists for.
+        run.control.send(ServiceControl::Fire {
+            name: "bosse".into(),
+        });
+        let ready_end = std::fs::File::open(&ready).expect("re-open the ready FIFO");
+
+        // The assertion: the pool mints **through** the unsettled retire.
+        run.autoscale.tick();
+        run.wait_for("armed:bosse_2");
+        assert!(
+            run.home.path().join("init-2.marker").exists(),
+            "the copy minted mid-drain ran its own init",
+        );
+        assert!(
+            run.status_names().contains(&"bosse_2".to_string()),
+            "`afkd status` lists the copy grown mid-drain: {:?}",
+            run.status_names(),
+        );
+        let armed_once = |name: &str| {
+            run.events
+                .snapshot()
+                .iter()
+                .filter(|e| *e == &format!("armed:{name}"))
+                .count()
+        };
+        assert_eq!(
+            armed_once("bosse_1"),
+            1,
+            "the mint took a free index, never the retiring one",
+        );
+
+        // And the draining copy still drops cleanly on its own edge, whenever it lands:
+        // its card pulled, its status row gone, its index freed.
+        release(&chold);
+        run.wait_for("paused:bosse_1:true");
+        drain_to_eof(cready_end);
+        run.wait_until("the drained copy to leave `afkd status`", |run| {
+            !run.status_names().contains(&"bosse_1".to_string())
+        });
+        run.wait_until("the drop to be narrated", |run| {
+            run.daemon_log().contains("service bosse_1: dropped")
+        });
+        let log = run.daemon_log();
+        assert!(
+            log.contains("service bosse_1: dropped (pool retired)"),
+            "the drop is narrated: {log}",
+        );
+        assert!(
+            log.contains("service bosse_2: spawned (no idle copy left in the pool)"),
+            "the mid-drain mint is narrated with its reason: {log}",
+        );
+        {
+            let pools = run.autoscale.pools();
+            let pool = pools.get("bosse").expect("the pool");
+            assert_eq!(
+                pool.retiring, None,
+                "the drain settled and released the slot"
+            );
+            assert!(!pool.taken.contains(&1), "its index came back");
+            assert_eq!(pool.minting, None, "and the mid-drain mint armed");
+        }
+
+        release(&hold);
+        drain_to_eof(ready_end);
         run.inbox.raise();
         let _ = run.handle.join();
     }
