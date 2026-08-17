@@ -598,7 +598,10 @@ const DEFAULT_WEBHOOK_LISTEN: &str = "127.0.0.1:8787";
 /// trigger on the same address shares **one** bound port (routed by id), and a cold
 /// reload reuses the already-bound server rather than rebinding it — so removed triggers
 /// just drop their registration (RAII-unregister) and new ones register against the
-/// retained server. Created lazily and **socket-free** (the bind is deferred to first
+/// retained server. A reload registers every id it rebuilds, including ids that are
+/// already live (this build runs before the reconcile decides which builds to keep), so
+/// the registry refcounts each id rather than replacing it (see `Route` there). Created
+/// lazily and **socket-free** (the bind is deferred to first
 /// arm, reached only under the supervisor's drive loop); entries live for the process, so
 /// the OS reclaims the port at exit.
 fn webhook_registries() -> &'static Mutex<HashMap<SocketAddr, Arc<WebhookRegistry>>> {

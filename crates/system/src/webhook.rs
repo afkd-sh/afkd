@@ -17,7 +17,9 @@
 //! cannot each bind the same port. So the [`WebhookRegistry`] owns the one socket and its
 //! accept thread; each trigger gets a channel-backed [`WebhookRegistration`] handle keyed
 //! by its id. New ids can register at any time (cold reload adds them to the shared
-//! routing table the running accept thread reads).
+//! routing table the running accept thread reads), and an id already registered is
+//! **joined, not replaced**: a reload rebuilds every trigger before it decides which
+//! builds to keep, so one id is briefly held twice (see [`Route`]).
 //!
 //! ## Authentication = capability URL, the id IS the secret
 //!
@@ -39,7 +41,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use std::thread::JoinHandle;
 
 use tiny_http::{Method, Request, Response, Server};
@@ -55,9 +57,30 @@ use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
 /// id is even matched.
 const MAX_BODY: usize = 64 * 1024;
 
-/// The shared id → doorbell-channel routing table, shared between the [`WebhookRegistry`]
+/// One id's doorbell: the channel the accept thread rings, plus how many live
+/// [`WebhookRegistration`]s hold the id.
+///
+/// The refcount exists because a cold reload rebuilds **every** service's trigger before it
+/// decides which of those builds to keep, so the same id is legitimately held twice for the
+/// length of a reload: once by the running instance and once by a fresh build that is about
+/// to be dropped (an unchanged service) or staged (a changed one). Keying the table on a
+/// single sender made that second `register` evict the first: the running trigger's
+/// receiver disconnected (it drained and stopped) and the throwaway build's `drop` then took
+/// the id out of the table altogether, so every request 404'd until the daemon restarted.
+/// The entry is therefore created once per id and removed only when the last holder drops,
+/// and the receiver is **shared** rather than re-minted: whichever registration is armed
+/// consumes the doorbell, and a delivery is never routed into a channel nobody reads.
+struct Route {
+    tx: Sender<()>,
+    /// Shared with every live registration of this id, so a reload's throwaway build
+    /// cannot orphan the queue the running trigger is blocked on.
+    rx: Arc<Mutex<Receiver<()>>>,
+    holders: usize,
+}
+
+/// The shared id → doorbell routing table, shared between the [`WebhookRegistry`]
 /// (which inserts/removes ids) and the accept thread (which reads it to dispatch).
-type Routes = Arc<RwLock<HashMap<String, Sender<()>>>>;
+type Routes = Arc<RwLock<HashMap<String, Route>>>;
 
 /// The process-shared webhook doorbell registry: an id→channel routing table plus the
 /// lazily-bound accept loop. Binds **one** server on first arm (ADR-0055).
@@ -101,24 +124,47 @@ impl WebhookRegistry {
         self.addr
     }
 
-    /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on. Mints a
-    /// doorbell channel, inserts its sender under `id` in the shared routing table (so the
-    /// accept thread — whether already running or bound later — can reach it), and hands
-    /// back a channel-backed handle that RAII-unregisters `id` on drop.
+    /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on. Mints
+    /// `id`'s doorbell [`Route`] on the first registration (so the accept thread, whether
+    /// already running or bound later, can reach it) or joins the existing one, and hands
+    /// back a handle that releases its hold on `id` on drop.
+    ///
+    /// Registering an id that is **already** registered joins its doorbell instead of
+    /// replacing it: a reload holds the same id twice (see [`Route`]), and evicting the live
+    /// sender there disconnected the running trigger.
     pub fn register(self: &Arc<Self>, id: &str) -> Box<dyn WebhookSource + Send + Sync> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        write_lock(&self.routes).insert(id.to_string(), tx);
+        let rx = {
+            let mut routes = write_lock(&self.routes);
+            let route = routes.entry(id.to_string()).or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                Route {
+                    tx,
+                    rx: Arc::new(Mutex::new(rx)),
+                    holders: 0,
+                }
+            });
+            route.holders += 1;
+            Arc::clone(&route.rx)
+        };
         Box::new(WebhookRegistration {
             id: id.to_string(),
-            rx: Mutex::new(rx),
+            rx,
             registry: Arc::clone(self),
         })
     }
 
-    /// Remove `id` from the routing table (a request for it then 404s). Called from
-    /// [`WebhookRegistration::drop`] so a reloaded-away trigger stops matching.
+    /// Release one hold on `id`, removing it from the routing table (a request for it then
+    /// 404s) only when the **last** holder drops. Called from
+    /// [`WebhookRegistration::drop`] so a reloaded-away trigger stops matching while a
+    /// reload's throwaway rebuild of a still-running one does not.
     fn unregister(&self, id: &str) {
-        write_lock(&self.routes).remove(id);
+        let mut routes = write_lock(&self.routes);
+        if let Some(route) = routes.get_mut(id) {
+            route.holders = route.holders.saturating_sub(1);
+            if route.holders == 0 {
+                routes.remove(id);
+            }
+        }
     }
 
     /// Build (once) and return the shared server, or `None` if the bind failed (reported
@@ -175,9 +221,21 @@ impl WebhookRegistry {
 pub(crate) struct WebhookRegistration {
     id: String,
     /// The receiving end of this id's doorbell channel, behind a `Mutex` so the handle is
-    /// `Sync` (the supervisor holds the trigger across a scoped thread).
-    rx: Mutex<Receiver<()>>,
+    /// `Sync` (the supervisor holds the trigger across a scoped thread) and `Arc`-shared
+    /// with any sibling registration of the same id (see [`Route`]).
+    rx: Arc<Mutex<Receiver<()>>>,
     registry: Arc<WebhookRegistry>,
+}
+
+/// The shared doorbell receiver, unless a sibling registration of the same id currently
+/// holds it. Poison-tolerant like [`lock`], but never *blocks*: a blocking wait here would
+/// park past the [`StopToken`] the caller polls.
+fn try_hold(rx: &Mutex<Receiver<()>>) -> Option<MutexGuard<'_, Receiver<()>>> {
+    match rx.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 impl WebhookSource for WebhookRegistration {
@@ -187,11 +245,17 @@ impl WebhookSource for WebhookRegistration {
         if self.registry.arm().is_none() {
             return DeliveryOutcome::Interrupted;
         }
-        let rx = lock(&self.rx);
         loop {
             if stop.is_stopped() {
                 return DeliveryOutcome::Interrupted;
             }
+            // Contended only when two *armed* triggers share one id (a config that declares
+            // the same id twice): a reload's second holder never reads. Back off rather than
+            // block, so stop stays responsive either way.
+            let Some(rx) = try_hold(&self.rx) else {
+                stop.wait_timeout(STOP_POLL);
+                continue;
+            };
             // Block until the next authenticated request rings this id's doorbell, waking
             // every STOP_POLL to re-check stop.
             match rx.recv_timeout(STOP_POLL) {
@@ -321,11 +385,11 @@ fn handle_request(request: Request, routes: &Routes) {
 /// near-miss cannot be recovered byte-by-byte through a timing oracle.
 fn dispatch(routes: &Routes, candidate: &str) -> bool {
     let map = read_lock(routes);
-    for (id, sender) in map.iter() {
+    for (id, route) in map.iter() {
         if ct_eq(id.as_bytes(), candidate.as_bytes()) {
             // A receiver gone (the trigger dropped) is harmless — the id would have been
             // unregistered; treat a send failure as "not delivered".
-            return sender.send(()).is_ok();
+            return route.tx.send(()).is_ok();
         }
     }
     false
@@ -336,7 +400,7 @@ mod tests {
     use super::*;
     use afkd_engine::log::stdio_sink;
     use afkd_engine::testutil::RecordingSink;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::time::Duration;
 
@@ -375,17 +439,19 @@ mod tests {
         )
     }
 
-    /// Send `raw` bytes and return the first line of the response.
+    /// Send `raw` bytes and return the first line of the response. Reads exactly that line,
+    /// not to EOF: the server keeps the connection open after responding, so reading to EOF
+    /// sat out the whole read timeout on every request (~2s each, the suite's critical path).
+    /// The timeout stays as the backstop for a response that never comes.
     fn raw_request(addr: SocketAddr, raw: &str) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream.write_all(raw.as_bytes()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
-        let text = String::from_utf8_lossy(&buf);
-        text.lines().next().unwrap_or("").to_string()
+        let mut status = String::new();
+        let _ = BufReader::new(stream).read_line(&mut status);
+        status.trim_end().to_string()
     }
 
     /// Wait for the next delivery, returning whether it fired. `next_delivery` blocks
@@ -437,6 +503,90 @@ mod tests {
 
         stop.stop();
         armer.join().unwrap();
+        registry.shutdown();
+    }
+
+    #[test]
+    fn a_reload_rebuild_of_a_live_id_keeps_its_route_and_its_doorbell() {
+        // The reload shape: `build_reload` constructs EVERY service's trigger (so the
+        // running service's id is registered a second time) and then drops the builds it
+        // does not hand the supervisor (an unchanged service). Neither half may disturb the
+        // running registration: not the second `register` (it used to evict the live sender,
+        // disconnecting the running trigger) and not the drop (it used to take the id out of
+        // the table, 404ing every later request).
+        let (registry, addr, mut sources) = bound(&["live-long-secret"]);
+        let live = sources.remove(0);
+        let stop = StopToken::new();
+
+        drop(registry.register("live-long-secret"));
+
+        let fired = std::thread::spawn({
+            let stop = stop.clone();
+            move || drain_for_fire(live.as_ref(), &stop)
+        });
+        let status = post(addr, "/hook/live-long-secret");
+        assert!(
+            status.contains("200"),
+            "the rebuilt-and-dropped id still routes, got {status:?}"
+        );
+        assert!(fired.join().unwrap(), "and its live source still fires");
+
+        stop.stop();
+        registry.shutdown();
+    }
+
+    #[test]
+    fn an_id_change_across_a_reload_hands_the_route_over_at_the_restart() {
+        // A reload that EDITS the id: the rebuild registers the new id while the running
+        // instance still holds the old one (its recipe is staged, not adopted, ADR-0028), so
+        // both route until the restart swaps the spec and drops the old registration.
+        let (registry, addr, mut sources) = bound(&["old-id-long-secret"]);
+        let old = sources.remove(0);
+        let staged = registry.register("new-id-long-secret");
+        let stop = StopToken::new();
+
+        // Before the restart the old id still fires the still-running instance.
+        let fired = std::thread::spawn({
+            let stop = stop.clone();
+            move || drain_for_fire(old.as_ref(), &stop)
+        });
+        assert!(post(addr, "/hook/old-id-long-secret").contains("200"));
+        assert!(fired.join().unwrap(), "the old id fires the live instance");
+        // `drain_for_fire` returned, so the old registration is dropped here: the restart's
+        // `rearm` swap, which drops the old spec and adopts the staged one.
+        assert!(
+            post(addr, "/hook/old-id-long-secret").contains("404"),
+            "the edited-away id stops matching once its instance is gone"
+        );
+
+        // And the new id, staged through the reload, fires once it arms.
+        let adopted = std::thread::spawn({
+            let stop = stop.clone();
+            move || drain_for_fire(staged.as_ref(), &stop)
+        });
+        assert!(post(addr, "/hook/new-id-long-secret").contains("200"));
+        assert!(adopted.join().unwrap(), "the new id fires the adopted spec");
+
+        stop.stop();
+        registry.shutdown();
+    }
+
+    #[test]
+    fn the_route_goes_only_when_the_last_holder_drops() {
+        // No armed source needed: the doorbell channel is unbounded and its receiver lives in
+        // the `Route`, so a delivery is accepted (`200`) whenever *any* holder is registered,
+        // read or not. That makes the refcount the only thing under test here.
+        let (registry, addr, sources) = bound(&["paired-long-secret"]);
+        let second = registry.register("paired-long-secret");
+
+        drop(sources); // one holder gone, the other still live: the id must still route
+        assert!(post(addr, "/hook/paired-long-secret").contains("200"));
+
+        drop(second); // the last holder: the id leaves the table
+        assert!(
+            post(addr, "/hook/paired-long-secret").contains("404"),
+            "an id with no holders is indistinguishable from an unknown one"
+        );
         registry.shutdown();
     }
 
