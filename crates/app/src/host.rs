@@ -3530,7 +3530,7 @@ mod tests {
             .find(|s| s.name == "older::chore_backup")
             .expect("the fixture defines the base");
         let copy = ServiceState {
-            name: "older::chore_backup_1".to_string(),
+            name: "older::chore_backup+1".to_string(),
             state: "starting".to_string(),
             ..base
         };
@@ -3538,7 +3538,7 @@ mod tests {
         let order: Vec<String> = vec![
             "older::chore",
             "older::chore_backup",
-            "older::chore_backup_1",
+            "older::chore_backup+1",
             "gamla::djup::清理",
             "gamlaste::rutin",
             "solo",

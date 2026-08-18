@@ -303,7 +303,7 @@ pub enum Step {
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo`, `foo_1`, … at the very end of validation (ADR-0047), and those
+    /// expands to `foo`, `foo+1`, … at the very end of validation (ADR-0047), and those
     /// suffixed names are ordinary bare `Word`s — writable — but they name no
     /// *authored* service, so an operand naming one is a hard `UnknownService` fault at
     /// load. So the copies above the base stay unaddressable from config; the base does
@@ -829,14 +829,16 @@ pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 /// pool, so the two can never drift (ADR-0047 decision #2, as amended by `auto`).
 ///
 /// Index `0` is the **base** and keeps the authored name unsuffixed; every copy above it
-/// is `<base>_<index>`. So `instances 5` gives `bosse, bosse_1 … bosse_4` and an `auto`
+/// is `<base>+<index>`. So `instances 5` gives `bosse, bosse+1 … bosse+4` and an `auto`
 /// pool grows through those same names — and growing a pool never renames the copy that
-/// is already running.
+/// is already running. The `+` says "one more of bosse" and reads as machine-made, where
+/// an underscore-suffixed copy was indistinguishable from an authored service (decision
+/// #2's third amendment).
 pub fn instance_name(base: &str, index: usize) -> String {
     if index == 0 {
         base.to_string()
     } else {
-        format!("{base}_{index}")
+        format!("{base}+{index}")
     }
 }
 

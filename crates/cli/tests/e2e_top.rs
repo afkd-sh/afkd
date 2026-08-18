@@ -5765,7 +5765,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     // The pool grows: a whole new card, not a husk — it carries the base's icon and the
     // base's trigger label, both of which only a full seed can supply.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("bosse_1")),
+        tui.wait_until(BUDGET, |s| s.contains("bosse+1")),
         "the grown copy never gained a card; last screen:\n{}",
         tui.screen()
     );
@@ -5778,7 +5778,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     };
     let copy_row = screen
         .lines()
-        .find(|l| l.contains("bosse_1"))
+        .find(|l| l.contains("bosse+1"))
         .unwrap_or_default();
     assert!(
         copy_row.contains('🈶'),
@@ -5790,7 +5790,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     );
     // Beside its base, and ahead of the sibling that sorts after it alphabetically.
     assert!(
-        row("bosse ") < row("bosse_1") && row("bosse_1") < row("zulu"),
+        row("bosse ") < row("bosse+1") && row("bosse+1") < row("zulu"),
         "the minted card must land beside its base, not appended past every service; \
          screen:\n{screen}"
     );
@@ -5803,7 +5803,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     tui.send(b"j");
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("bosse_1") && s.contains("zulu")),
+        tui.wait_until(BUDGET, |s| !s.contains("bosse+1") && s.contains("zulu")),
         "the stopped copy's card was never pulled; last screen:\n{}",
         tui.screen()
     );

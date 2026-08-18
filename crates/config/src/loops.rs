@@ -1311,7 +1311,7 @@ mod tests {
     fn instances_compose_with_foreach() {
         // `foreach` expands first, then `instances` — a two-entry map with `instances
         // 2` yields four services: each entry's base keeps its name and its one copy
-        // takes the ADR-0047 `_1` suffix.
+        // takes the ADR-0047 `+1` suffix.
         let cfg = load(
             "map repos {\n  blog x\n  api y\n}\n\
              foreach repo hook in repos {\n  \
@@ -1323,7 +1323,7 @@ mod tests {
              }",
         )
         .unwrap();
-        assert_eq!(service_names(&cfg), vec!["api", "api_1", "blog", "blog_1"]);
+        assert_eq!(service_names(&cfg), vec!["api", "api+1", "blog", "blog+1"]);
     }
 
     // --- §11 collecting parity: a loop fault and a semantic fault co-reported --

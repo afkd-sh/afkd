@@ -2840,14 +2840,14 @@ mod tests {
             names,
             [
                 "shard_worker",
-                "shard_worker_1",
-                "shard_worker_2",
+                "shard_worker+1",
+                "shard_worker+2",
                 "card_worker",
             ],
         );
         assert!(
-            !names.iter().any(|n| n.ends_with("_0")),
-            "no minted copy is ever named `_0`: {names:?}",
+            !names.iter().any(|n| n.ends_with("+0")),
+            "no minted copy is ever named `+0`: {names:?}",
         );
         // The pool base is the one service that carries a `pool`, and it carries
         // `AFKD_INSTANCE` without `AFKD_INSTANCE_COUNT`.

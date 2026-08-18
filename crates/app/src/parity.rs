@@ -1311,7 +1311,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
 }
 
 /// A minted `instances auto` copy of the fixture's `older::chore_backup` base: namespaced,
-/// `_1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
+/// `+1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
 /// builds through `service_state` and pushes on a spawn.
 fn minted_copy() -> ServiceState {
     let base = orphan_group_snapshot()
@@ -1319,7 +1319,7 @@ fn minted_copy() -> ServiceState {
         .find(|s| s.name == "older::chore_backup")
         .expect("the fixture defines the base");
     ServiceState {
-        name: "older::chore_backup_1".to_string(),
+        name: "older::chore_backup+1".to_string(),
         state: "starting".to_string(),
         ..base
     }
@@ -1393,7 +1393,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     );
 
     // Parity, half two: the group rollups, including the untouched neighbours — the copy
-    // joins its base's group rather than minting a group of its own off the `_1` suffix.
+    // joins its base's group rather than minting a group of its own off the `+1` suffix.
     for group in ["gamla", "gamla::djup", "gamlaste"] {
         assert_eq!(
             group_members(&spawn, group),

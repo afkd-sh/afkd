@@ -1298,10 +1298,10 @@ mod tests {
         // The out-of-band card **mint**: a whole `ServiceState` plus the pool-spliced order,
         // tagged `spawned`. Additive, so `PROTO_VERSION` does not move and a client that
         // never heard of the tag decodes it to `Meta::Unknown` and ignores it (§3 skew).
-        // The payload is a real minted copy — a namespaced base, so the `::` and the `_1`
+        // The payload is a real minted copy — a namespaced base, so the `::` and the `+1`
         // suffix both survive the tag, and a wide CJK icon so no field is silently ASCII.
         let bare: ServiceState =
-            from_line(r#"{"name":"媒体::ingest_1","state":"starting"}"#).unwrap();
+            from_line(r#"{"name":"媒体::ingest+1","state":"starting"}"#).unwrap();
         let service = ServiceState {
             trigger_label: "Trello".to_string(),
             trigger_detail: "poll 30s".to_string(),
@@ -1314,19 +1314,19 @@ mod tests {
             service: service.clone(),
             order: vec![
                 "媒体::ingest".to_string(),
-                "媒体::ingest_1".to_string(),
+                "媒体::ingest+1".to_string(),
                 "zulu".to_string(),
             ],
         });
         let line = to_line(&spawned);
         assert!(
             line.starts_with(
-                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体::ingest_1""#
+                r#"{"type":"meta","meta":"spawned","service":{"name":"媒体::ingest+1""#
             ),
             "the tag and the carried seed lead the frame: {line}"
         );
         assert!(
-            line.contains(r#""order":["媒体::ingest","媒体::ingest_1","zulu"]"#),
+            line.contains(r#""order":["媒体::ingest","媒体::ingest+1","zulu"]"#),
             "the spliced order rides the frame: {line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), spawned);

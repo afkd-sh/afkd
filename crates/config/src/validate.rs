@@ -54,7 +54,7 @@ pub(crate) const MAX_ICON_WIDTH: usize = 8;
 
 /// The two env vars baked onto each expanded instance copy's `env` baseline
 /// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
-/// is the 0-based index matching the visible `_<i>` name suffix; `AFKD_INSTANCE_COUNT`
+/// is the 0-based index matching the visible `+<i>` name suffix; `AFKD_INSTANCE_COUNT`
 /// is the total count.
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
@@ -170,7 +170,7 @@ fn collect_semantic(raw: RawConfig) -> (Option<Config>, Vec<Finding>, Vec<Config
     // counts above — `lower_services` moves the vec. Authored, not lowered: a
     // triggerless service is dropped from the lowered list, and naming it would then
     // mint a spurious `UnknownService` on top of its own `ServiceWithoutTrigger`.
-    // Authored, not expanded: `instances N` names its copies `foo`, `foo_1`, …
+    // Authored, not expanded: `instances N` names its copies `foo`, `foo+1`, …
     // only on the clean path, and the operator writes against the name in the
     // config (which is copy 0's name too, so that one operand does reach a service).
     // The namespace column feeds ADR-0072's qualified/local-first resolution.
@@ -1401,14 +1401,15 @@ fn reject_bad_instances(services: &[RawService], errors: &mut Vec<Finding>) {
 }
 
 /// The base a bare definition name would be a generated copy of — `Some("worker")` for
-/// `worker_07` — or `None` when the name is not instance-shaped.
+/// `worker+07` — or `None` when the name is not instance-shaped.
 ///
-/// The suffix is read off the **last** `_`, so a multi-underscore base keeps its shape
-/// (`a_b_0` ⇒ `a_b`); both halves must be non-empty and the tail must be all ASCII
-/// digits, so `worker_x`, `worker_`, `_0`, `worker_1x` and a non-ASCII digit tail are not
-/// instance-shaped.
+/// The suffix is read off the **last** `+`, the one [`instance_name`] would have minted,
+/// so a base that itself carries one keeps its shape (`a+b+0` ⇒ `a+b`); both halves must
+/// be non-empty and the tail must be all ASCII digits, so `worker+x`, `worker+`, `+0`,
+/// `worker+1x` and a non-ASCII digit tail are not instance-shaped. A base containing `_`
+/// (`shard_worker`) is no longer a shape this split has to reason about.
 fn instance_base(bare: &str) -> Option<&str> {
-    let (base, digits) = bare.rsplit_once('_')?;
+    let (base, digits) = bare.rsplit_once('+')?;
     let shaped =
         !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
     shaped.then_some(base)
@@ -1416,16 +1417,16 @@ fn instance_base(bare: &str) -> Option<&str> {
 
 /// Reject a definition whose name is one `instances N >= 2` — **or** `instances auto` —
 /// would mint (ADR-0047): a service asking for two or more copies, or for an elastic
-/// pool, **reserves** every `<base>_<digits>` name in its namespace, so a hand-written
-/// `worker_0` beside `service worker { instances 2 }` is a hard fault rather than a
+/// pool, **reserves** every `<base>+<digits>` name in its namespace, so a hand-written
+/// `worker+0` beside `service worker { instances 2 }` is a hard fault rather than a
 /// silent duplicate.
 ///
-/// Any digit suffix is reserved, not only an in-range one — `worker_5` beside
+/// Any digit suffix is reserved, not only an in-range one — `worker+5` beside
 /// `instances 2` collides with nothing today, but raising the count to 6 later would
 /// collide silently, and a count must always be safe to raise. `auto` reserves for the
 /// same reason with none of the "later": it mints its names while the daemon runs, and
-/// `_0` stays reserved though the base is never suffixed. The reservation spans the
-/// **whole** definition namespace (a `workflow worker_1` is the same collision), keyed on
+/// `+0` stays reserved though the base is never suffixed. The reservation spans the
+/// **whole** definition namespace (a `workflow worker+1` is the same collision), keyed on
 /// `(namespace, bare)` exactly like [`check_unique_names`] via the shared
 /// [`definition_names`]. `instances 1` mints no copies and so reserves nothing.
 ///
@@ -1482,8 +1483,8 @@ fn reject_reserved_instance_names(raw: &RawConfig, errors: &mut Vec<Finding>) {
 /// single authored block.
 ///
 /// `Fixed(1)` (or absent, the default) pushes the service unchanged; `Fixed(N >= 2)`
-/// pushes N byte-identical copies named by [`instance_name`] — `base, base_1 …
-/// base_(N-1)`, the base keeping the authored name (decision #2 as amended by `auto`),
+/// pushes N byte-identical copies named by [`instance_name`] — `base, base+1 …
+/// base+(N-1)`, the base keeping the authored name (decision #2 as amended by `auto`),
 /// so growing a count never renames a running service and an expanded name stays an
 /// ordinary identifier (a legal git ref and path segment where `base (1)` was neither).
 /// Each copy carries two extra `env` bindings baked onto its baseline: `AFKD_INSTANCE =
@@ -4825,7 +4826,7 @@ queue ops::heavy
     #[test]
     fn instances_expands_to_n_suffixed_copies_with_identical_bodies() {
         // Decisions #1 (pure expansion) + #2 (naming, as amended by `auto`):
-        // `instances 4` materializes exactly four services `bosse, bosse_1 … bosse_3` —
+        // `instances 4` materializes exactly four services `bosse, bosse+1 … bosse+3` —
         // the base keeping the authored name — and every body field is byte-identical
         // across the copies.
         let cfg = load(
@@ -4843,7 +4844,7 @@ queue ops::heavy
         )
         .unwrap();
         let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["bosse", "bosse_1", "bosse_2", "bosse_3"]);
+        assert_eq!(names, ["bosse", "bosse+1", "bosse+2", "bosse+3"]);
         // Bodies are byte-identical to the first copy (comparing everything but the
         // per-copy `name` and the injected `env` vars).
         let first = &cfg.services[0];
@@ -4894,15 +4895,15 @@ queue ops::heavy
         )
         .unwrap();
         let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["bosse", "bosse_1", "bosse_2"]);
+        assert_eq!(names, ["bosse", "bosse+1", "bosse+2"]);
         for (idx, svc) in cfg.services.iter().enumerate() {
             let zero_based = idx.to_string();
             assert_eq!(env_of(svc, "AFKD_INSTANCE"), Some(zero_based.as_str()));
             assert_eq!(env_of(svc, "AFKD_INSTANCE_COUNT"), Some("3"));
         }
         // The point of going 0-based: the suffix and the injected index can no longer
-        // disagree — copy `bosse_1` reads `AFKD_INSTANCE=1`, not `2`.
-        assert_eq!(cfg.services[1].name, "bosse_1");
+        // disagree — copy `bosse+1` reads `AFKD_INSTANCE=1`, not `2`.
+        assert_eq!(cfg.services[1].name, "bosse+1");
         assert_eq!(env_of(&cfg.services[1], "AFKD_INSTANCE"), Some("1"));
     }
 
@@ -4919,8 +4920,8 @@ queue ops::heavy
         assert_eq!(
             names,
             [
-                "bosse", "bosse_1", "bosse_2", "bosse_3", "bosse_4", "bosse_5", "bosse_6",
-                "bosse_7", "bosse_8", "bosse_9",
+                "bosse", "bosse+1", "bosse+2", "bosse+3", "bosse+4", "bosse+5", "bosse+6",
+                "bosse+7", "bosse+8", "bosse+9",
             ]
         );
         let mut sorted = names.clone();
@@ -5043,7 +5044,7 @@ queue ops::heavy
     #[test]
     fn a_digit_suffixed_sibling_of_an_instances_base_is_reserved() {
         // The reservation rule: a service asking for >= 2 copies reserves every
-        // `<base>_<digits>` name in its namespace, across the whole definition
+        // `<base>+<digits>` name in its namespace, across the whole definition
         // namespace. The fault is located at the offending definition — the one the
         // operator renames — and names the base's line, whichever comes first in the
         // file.
@@ -5053,20 +5054,20 @@ queue ops::heavy
         for (name, sibling, base_first) in [
             // In range, out of range (a later count bump must not collide silently),
             // multi-digit, and the cross-kind case — a workflow shares the namespace.
-            ("worker_0", format!("service worker_0 {{ {quiet} }}"), true),
-            ("worker_5", format!("service worker_5 {{ {quiet} }}"), true),
+            ("worker+0", format!("service worker+0 {{ {quiet} }}"), true),
+            ("worker+5", format!("service worker+5 {{ {quiet} }}"), true),
             (
-                "worker_007",
-                format!("service worker_007 {{ {quiet} }}"),
+                "worker+007",
+                format!("service worker+007 {{ {quiet} }}"),
                 true,
             ),
             (
-                "worker_1",
-                "workflow worker_1 { run_cmd \"go\" }".to_string(),
+                "worker+1",
+                "workflow worker+1 { run_cmd \"go\" }".to_string(),
                 true,
             ),
             // Declared *above* the base: the fault still lands on the sibling.
-            ("worker_2", format!("service worker_2 {{ {quiet} }}"), false),
+            ("worker+2", format!("service worker+2 {{ {quiet} }}"), false),
         ] {
             let src = if base_first {
                 format!("{base}\n{sibling}\n")
@@ -5093,17 +5094,17 @@ queue ops::heavy
     #[test]
     fn a_reserved_name_is_scoped_to_its_own_namespace() {
         // ADR-0072: the reservation keys on `(namespace, bare)` like every other name
-        // rule, so `ops::worker { instances 2 }` reserves `ops::worker_<digits>` and a
-        // global `worker_0` beside it is untouched.
+        // rule, so `ops::worker { instances 2 }` reserves `ops::worker+<digits>` and a
+        // global `worker+0` beside it is untouched.
         let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
         let base = format!("service ops::worker {{ instances 2; {quiet} }}");
         assert!(
-            load(&format!("{base}\nservice worker_0 {{ {quiet} }}\n")).is_ok(),
-            "a global `worker_0` does not collide with `ops::worker`'s copies"
+            load(&format!("{base}\nservice worker+0 {{ {quiet} }}\n")).is_ok(),
+            "a global `worker+0` does not collide with `ops::worker`'s copies"
         );
-        match load(&format!("{base}\nservice ops::worker_0 {{ {quiet} }}\n")).unwrap_err() {
+        match load(&format!("{base}\nservice ops::worker+0 {{ {quiet} }}\n")).unwrap_err() {
             ConfigError::ReservedInstanceName { name, base, .. } => {
-                assert_eq!(name, "ops::worker_0");
+                assert_eq!(name, "ops::worker+0");
                 assert_eq!(base, "ops::worker");
             }
             other => panic!("expected ReservedInstanceName, got {other:?}"),
@@ -5112,20 +5113,23 @@ queue ops::heavy
 
     #[test]
     fn a_non_digit_suffix_a_lone_copy_name_and_instances_one_all_load() {
-        // The three negatives that bound the rule: `_x` is not a digit suffix, a lone
-        // `worker_0` with no `worker` base beside it mints nothing to collide with, and
-        // `instances 1` reserves nothing (it makes no copies).
+        // The three negatives that bound the rule: `+x` is not a digit suffix, a lone
+        // `worker+0` with no `worker` base beside it mints nothing to collide with, and
+        // `instances 1` reserves nothing (it makes no copies). Plus the footgun the `+`
+        // separator retired: an underscore-suffixed sibling is an ordinary authored name
+        // now, so `report_2024` beside `service report { instances 2 }` loads clean.
         let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
         let two = "instances 2; trigger interval { every 1h } run { run_cmd \"go\" }";
         for src in [
-            format!("service worker {{ {two} }}\nservice worker_x {{ {quiet} }}\n"),
-            // A trailing `_`, a digit-led tail with a non-digit, and a non-ASCII digit
+            format!("service worker {{ {two} }}\nservice worker+x {{ {quiet} }}\n"),
+            // A trailing `+`, a digit-led tail with a non-digit, and a non-ASCII digit
             // are all names expansion cannot mint.
-            format!("service worker {{ {two} }}\nservice worker_ {{ {quiet} }}\n"),
-            format!("service worker {{ {two} }}\nservice worker_1x {{ {quiet} }}\n"),
-            format!("service worker {{ {two} }}\nservice \"worker_١\" {{ {quiet} }}\n"),
-            format!("service worker_0 {{ {quiet} }}\n"),
-            format!("service worker {{ instances 1; {quiet} }}\nservice worker_0 {{ {quiet} }}\n"),
+            format!("service worker {{ {two} }}\nservice worker+ {{ {quiet} }}\n"),
+            format!("service worker {{ {two} }}\nservice worker+1x {{ {quiet} }}\n"),
+            format!("service worker {{ {two} }}\nservice \"worker+١\" {{ {quiet} }}\n"),
+            format!("service worker+0 {{ {quiet} }}\n"),
+            format!("service worker {{ instances 1; {quiet} }}\nservice worker+0 {{ {quiet} }}\n"),
+            format!("service report {{ {two} }}\nservice report_2024 {{ {quiet} }}\n"),
         ] {
             assert!(load(&src).is_ok(), "should load: {src:?}");
         }
@@ -5181,8 +5185,8 @@ queue ops::heavy
                 let minted: Vec<String> = (0..n).map(|k| instance_name(base, k)).collect();
                 assert_eq!(names, minted, "for {base} × {n}");
                 assert!(
-                    !names.iter().any(|n| n.ends_with("_0")),
-                    "no copy is ever named `_0`: {names:?}"
+                    !names.iter().any(|n| n.ends_with("+0")),
+                    "no copy is ever named `+0`: {names:?}"
                 );
             }
         }
@@ -5206,11 +5210,11 @@ queue ops::heavy
     #[test]
     fn an_auto_base_reserves_its_pools_names() {
         // The reservation is inherited unchanged and covers `auto`, because the pool
-        // mints `<base>_<digits>` while the daemon runs. `_0` is reserved too, though
+        // mints `<base>+<digits>` while the daemon runs. `+0` is reserved too, though
         // the base is never suffixed.
         let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
         let base = format!("service worker {{ instances auto; {quiet} }}");
-        for name in ["worker_0", "worker_1", "worker_42"] {
+        for name in ["worker+0", "worker+1", "worker+42"] {
             let src = format!(
                 "{base}
 service {name} {{ {quiet} }}
@@ -5233,7 +5237,7 @@ service {name} {{ {quiet} }}
         // The one-scheme rule's consequence (documented on `Step::AfkdLifecycle`): copy
         // 0 keeps the authored name, so `afkd_stop bosse` validates AND names a real
         // runtime service. The copies above it stay unaddressable from config — operands
-        // resolve against **authored** names, before expansion — so `afkd_stop bosse_1`
+        // resolve against **authored** names, before expansion — so `afkd_stop bosse+1`
         // is still the `UnknownService` hard fault it was.
         let quiet = "trigger interval { every 1h } run { run_cmd \"go\" }";
         for sizing in ["instances 3", "instances auto"] {
@@ -5250,11 +5254,11 @@ service {name} {{ {quiet} }}
             );
             let bad = format!(
                 "service bosse {{ {sizing}; {quiet} }}
-                 service ops {{ trigger interval {{ every 1h }} run {{ afkd_stop bosse_1 }} }}
+                 service ops {{ trigger interval {{ every 1h }} run {{ afkd_stop bosse+1 }} }}
 "
             );
             match load(&bad).unwrap_err() {
-                ConfigError::UnknownService { name, .. } => assert_eq!(name, "bosse_1"),
+                ConfigError::UnknownService { name, .. } => assert_eq!(name, "bosse+1"),
                 other => panic!("expected UnknownService for {bad:?}, got {other:?}"),
             }
         }

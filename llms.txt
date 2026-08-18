@@ -533,7 +533,7 @@ bounce leaves nothing behind. Once the last run dir under a temp `<service>/` ro
 gone that root is removed too. Default `true` keeps every run on the runs tree.
 
 `instances N` materializes N independent copies. The first keeps the authored name
-and the rest take an underscore suffix (`name, name_1 … name_(N-1)`), and each copy
+and the rest take a `+` suffix (`name, name+1 … name+(N-1)`), and each copy
 gets `AFKD_INSTANCE` (matching its own suffix,
 `0` on the unsuffixed one) and `AFKD_INSTANCE_COUNT` added to its `env`.
 
@@ -549,7 +549,7 @@ extra copy claims the next unit off the shared queue; on `interval`/`daily`/`hou
 rather than capacity — a non-fatal load warning, as is `instances auto` beside a
 `queue` (the lane serializes the copies, so they claim work and then wait).
 
-A service with `N >= 2`, or with `auto`, reserves every `name_<digits>` name in its
+A service with `N >= 2`, or with `auto`, reserves every `name+<digits>` name in its
 namespace: another definition with such a name is a hard config error.
 
 `sandbox NAME` on a service is sugar: each of `init`, `run`, and `cleanup` is

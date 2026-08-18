@@ -1093,7 +1093,7 @@ impl<'t> Productions<'t> {
         // today's service, whose faulted fires are cosmetic and whose next fire comes
         // anyway.
         let mut stop_on_error = false;
-        // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `_<i>` suffix.
+        // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `+<i>` suffix.
         let mut instances = RawInstances::Fixed(1);
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`. A
         // second `sandbox` line is an unambiguous duplicate service key, recorded

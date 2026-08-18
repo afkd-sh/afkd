@@ -698,7 +698,7 @@ mod tests {
         // the invalid string.
         //
         // The name comes from the config crate's own expansion rather than a hardcoded
-        // `bosse_9`, so the test tracks the naming rule instead of re-encoding it — it
+        // `bosse+9`, so the test tracks the naming rule instead of re-encoding it — it
         // is red on the pre-rename naming, not vacuously green.
         let cfg = afkd_config::ConfigLoader::builder()
             .loader(afkd_config::MemoryLoader::new().with(
@@ -724,10 +724,10 @@ mod tests {
         assert_eq!(wt.branch(), format!("afkd/run/{name}/{raw}"));
         // Git's own read-back, not just the string afkd built: the ref exists and HEAD
         // resolves to it.
-        assert_eq!(head_branch(wt.path()), format!("afkd/run/bosse_9/{raw}"));
+        assert_eq!(head_branch(wt.path()), format!("afkd/run/bosse+9/{raw}"));
         assert!(branch_exists(
             repo.path(),
-            &format!("afkd/run/bosse_9/{raw}")
+            &format!("afkd/run/bosse+9/{raw}")
         ));
 
         let branch = wt.branch().to_string();

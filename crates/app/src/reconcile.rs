@@ -625,10 +625,10 @@ mod tests {
         // same name **in** the new config (the `auto → instances 2` edit) and it does land
         // — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as `added`.
         // A subtraction would convert that honest verdict into a bogus `added`, which then
-        // narrates "added service `bosse_1` (parked; start to arm)" about a running one.
+        // narrates "added service `bosse+1` (parked; start to arm)" about a running one.
         let auto = r#"service bosse { instances auto; trigger interval { every 1h } run { run_cmd "x" } }"#;
         let old = cor(auto);
-        let live = running(&["bosse", "bosse_1"]);
+        let live = running(&["bosse", "bosse+1"]);
 
         let unrelated = load_src(&format!(
             "{auto}
@@ -646,7 +646,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
             ("replaced", &r.replaced),
         ] {
             assert!(
-                !names.iter().any(|n| n == "bosse_1"),
+                !names.iter().any(|n| n == "bosse+1"),
                 "a live ephemeral must be in no bucket, found it in `{bucket}`: {names:?}",
             );
         }
@@ -658,18 +658,18 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         );
         let r = reconcile(&fixed, &two, &live);
         assert!(
-            r.adopted.contains(&"bosse_1".to_string()),
+            r.adopted.contains(&"bosse+1".to_string()),
             "{:?}",
             r.adopted
         );
-        assert!(r.stale.contains(&"bosse_1".to_string()), "{:?}", r.stale);
+        assert!(r.stale.contains(&"bosse+1".to_string()), "{:?}", r.stale);
         assert!(
-            r.changed.contains(&"bosse_1".to_string()),
+            r.changed.contains(&"bosse+1".to_string()),
             "{:?}",
             r.changed
         );
         assert!(
-            !r.added.contains(&"bosse_1".to_string()),
+            !r.added.contains(&"bosse+1".to_string()),
             "a running copy is never `added`: {:?}",
             r.added,
         );
@@ -679,7 +679,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     fn reconcile_instance_count_change_is_ordinary_add_remove() {
         // ADR-0047: a changed `instances` count maps onto reconcile as plain
         // add/remove of the suffixed copies — no reconcile code knows `instances`.
-        // `4→6` adds `bosse_4`, `bosse_5`; `6→3` drops `bosse_3`, `bosse_4`, `bosse_5`.
+        // `4→6` adds `bosse+4`, `bosse+5`; `6→3` drops `bosse+3`, `bosse+4`, `bosse+5`.
         let svc = |n: usize| {
             format!(
                 r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
@@ -689,13 +689,13 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         let six = load_src(&svc(6));
         let mut r = reconcile(&four, &six, &running(&[]));
         r.added.sort();
-        assert_eq!(r.added, vec!["bosse_4", "bosse_5"]);
+        assert_eq!(r.added, vec!["bosse+4", "bosse+5"]);
 
         let six = cor(&svc(6));
         let three = load_src(&svc(3));
         let mut r = reconcile(&six, &three, &running(&[]));
         r.dropped.sort();
-        assert_eq!(r.dropped, vec!["bosse_3", "bosse_4", "bosse_5"]);
+        assert_eq!(r.dropped, vec!["bosse+3", "bosse+4", "bosse+5"]);
     }
 
     #[test]

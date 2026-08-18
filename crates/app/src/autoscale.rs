@@ -8,7 +8,7 @@
 //! > stopped, and dropped once it is stopped.
 //!
 //! The authored service is the **base** — index 0, unsuffixed, never minted and never
-//! retired. Everything above it is ephemeral: `<base>_1 … <base>_9`, named through the
+//! retired. Everything above it is ephemeral: `<base>+1 … <base>+9`, named through the
 //! one [`instance_name`] rule a fixed `instances N` expands with, so a grown pool and a
 //! declared one agree name for name.
 //!
@@ -157,17 +157,17 @@ impl Pool {
 }
 
 /// The index of `name` within the pool based at `base` — `Some(0)` for the base itself,
-/// `Some(k)` for `<base>_<k>`, `None` when the name belongs to another service entirely.
+/// `Some(k)` for `<base>+<k>`, `None` when the name belongs to another service entirely.
 ///
 /// The exact inverse of [`instance_name`], and the reason a pool never has to be told its
 /// members' names: the reservation check (`validate`) guarantees no *other* definition can
-/// take a `<base>_<digits>` name, so this mapping is unambiguous.
+/// take a `<base>+<digits>` name, so this mapping is unambiguous.
 fn instance_index(base: &str, name: &str) -> Option<usize> {
     if name == base {
         return Some(0);
     }
-    let digits = name.strip_prefix(base)?.strip_prefix('_')?;
-    // Reject an empty tail and a non-digit one; `_01` would not round-trip through
+    let digits = name.strip_prefix(base)?.strip_prefix('+')?;
+    // Reject an empty tail and a non-digit one; `+01` would not round-trip through
     // `instance_name`, so it is not this pool's copy either.
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -591,7 +591,7 @@ impl Autoscale {
     /// - otherwise ⇒ leave it alone. An unrelated reload must not touch a live pool.
     ///
     /// A newly-`auto` service gets a fresh pool whose `taken` is pre-loaded with any
-    /// live `<base>_<k>` the previous config declared, so the first mint cannot collide
+    /// live `<base>+<k>` the previous config declared, so the first mint cannot collide
     /// with a service the reload left running.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
         *self.config.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(new.clone());
@@ -1382,20 +1382,23 @@ mod tests {
 
     #[test]
     fn instance_index_inverts_the_naming_rule_and_rejects_everything_else() {
-        // The fold's whole addressing scheme. Round-trip every in-range index, then the
-        // shapes that are *not* this pool's copies: another service, a non-digit tail, a
-        // non-canonical `_01`, and a deeper suffix that belongs to another base.
-        for base in ["bosse", "ops::bosse", "shard_worker2"] {
+        // The fold's whole addressing scheme. Round-trip every in-range index — over a
+        // base that itself contains an underscore too, a shape the `+` rule no longer has
+        // to reason about — then the shapes that are *not* this pool's copies: another
+        // service, a non-digit tail, a non-canonical `+01`, a deeper suffix that belongs
+        // to another base, and the retired `_1` spelling, now an ordinary foreign name.
+        for base in ["bosse", "ops::bosse", "shard_worker", "shard_worker2"] {
             for k in 0..MAX_INSTANCES {
                 assert_eq!(instance_index(base, &instance_name(base, k)), Some(k));
             }
             for other in [
                 "other",
                 "bosse",
-                "bosse_x",
-                "bosse_",
-                "bosse_01",
-                "bosse_1_2",
+                "bosse+x",
+                "bosse+",
+                "bosse+01",
+                "bosse+1+2",
+                "bosse_1",
             ] {
                 if other == instance_name(base, 0) {
                     continue;
@@ -1432,11 +1435,11 @@ mod tests {
         // spare, poll it across the whole cool-down, and assert it still retires.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         for _ in 0..10 {
             h.clock.advance(TEST_COOL_DOWN / 5);
-            h.autoscale.check_started("bosse_1");
-            h.autoscale.check_finished("bosse_1");
+            h.autoscale.check_started("bosse+1");
+            h.autoscale.check_finished("bosse+1");
             h.autoscale.check_started("bosse");
             h.autoscale.check_finished("bosse");
         }
@@ -1444,7 +1447,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse_1".to_string()],
+            vec!["Stop:bosse+1".to_string()],
             "the spare cooled down under its own beats",
         );
     }
@@ -1457,11 +1460,11 @@ mod tests {
         // — no slot taken, no `Stop` sent, the member left exactly as the fold wrote it.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         h.clock.advance(TEST_COOL_DOWN);
         let _ = h.drain();
 
-        h.autoscale.fire_started("bosse_1");
+        h.autoscale.fire_started("bosse+1");
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
             None,
@@ -1473,10 +1476,10 @@ mod tests {
 
         // The fire ends and the copy is idle again: now the very same commit goes
         // through, taking the slot and marking the member.
-        h.autoscale.fire_ok("bosse_1", Duration::ZERO);
+        h.autoscale.fire_ok("bosse+1", Duration::ZERO);
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
-            Some(("bosse_1".to_string(), "idle past the cool-down")),
+            Some(("bosse+1".to_string(), "idle past the cool-down")),
         );
         assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
         assert_eq!(h.autoscale.pools()["bosse"].retiring, Some(1));
@@ -1498,10 +1501,10 @@ mod tests {
             }
             "#,
         );
-        h.autoscale.fire_started("bosse_1");
+        h.autoscale.fire_started("bosse+1");
         assert_eq!(
             h.autoscale.commit_retire("bosse", 1),
-            Some(("bosse_1".to_string(), "pool base changed")),
+            Some(("bosse+1".to_string(), "pool base changed")),
             "a forced drain retires a busy copy too",
         );
         assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
@@ -1517,11 +1520,11 @@ mod tests {
         // already joining threads, and a watching dashboard keeps its cards.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let _ = h.drain();
 
         h.autoscale.draining();
-        h.autoscale.service_paused("bosse_1", true);
+        h.autoscale.service_paused("bosse+1", true);
         h.autoscale.service_paused("bosse", true);
         assert_eq!(
             h.drain(),
@@ -1542,12 +1545,12 @@ mod tests {
         // taken, and sends **no** `Remove` — but is free to act again.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
 
-        h.autoscale.service_abandoned("bosse_1", "wedged");
+        h.autoscale.service_abandoned("bosse+1", "wedged");
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
@@ -1567,7 +1570,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse_2".to_string(), "Start:bosse_2".to_string()]
+            vec!["Insert:bosse+2".to_string(), "Start:bosse+2".to_string()]
         );
     }
 
@@ -1577,7 +1580,7 @@ mod tests {
         // card pull for the base itself, and the ephemerals retire on their own clocks.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let _ = h.drain();
         h.autoscale.service_paused("bosse", true);
         assert_eq!(
@@ -1585,7 +1588,7 @@ mod tests {
             Vec::<String>::new(),
             "the base is never removed or un-carded",
         );
-        h.autoscale.fire_started("bosse_1");
+        h.autoscale.fire_started("bosse+1");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
     }
@@ -1596,10 +1599,10 @@ mod tests {
         // whoever stopped the copy, a stopped ephemeral is dropped and its index freed.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let _ = h.drain();
-        h.autoscale.service_paused("bosse_1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+        h.autoscale.service_paused("bosse+1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
         assert_eq!(h.members("bosse"), vec![(0, h.members("bosse")[0].1)]);
 
         // The index came back: the next mint reuses it rather than skipping to 2.
@@ -1607,7 +1610,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
         );
     }
 
@@ -1624,12 +1627,12 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
         );
 
         // Edge one: the crash itself. Nothing is removed; the member is `Crashed`, which
         // is not capacity, and the pool is released for its next decision.
-        h.autoscale.service_crashed("bosse_1", "init failed");
+        h.autoscale.service_crashed("bosse+1", "init failed");
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
@@ -1638,8 +1641,8 @@ mod tests {
         assert_eq!(h.members("bosse")[1], (1, Member::Crashed));
 
         // Edge two: the settle, once the entry is parked `Stopped`. Now it drops.
-        h.autoscale.service_crashed("bosse_1", "init failed");
-        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+        h.autoscale.service_crashed("bosse+1", "init failed");
+        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
         assert_eq!(h.members("bosse").len(), 1, "the crashed copy is gone");
     }
 
@@ -1655,12 +1658,12 @@ mod tests {
             h.autoscale.tick();
             assert_eq!(
                 h.drain(),
-                vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+                vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
                 "attempt {attempt} must still mint",
             );
             // Both edges, so the crashed copy is fully dropped and its index freed.
-            h.autoscale.service_crashed("bosse_1", "init failed");
-            h.autoscale.service_crashed("bosse_1", "init failed");
+            h.autoscale.service_crashed("bosse+1", "init failed");
+            h.autoscale.service_crashed("bosse+1", "init failed");
             let _ = h.drain();
         }
         h.autoscale.tick();
@@ -1690,7 +1693,7 @@ mod tests {
         live.insert("bosse".to_string(), BTreeSet::from([1, 2]));
         assert_eq!(
             pool_order(&config, &live),
-            ["alpha", "bosse", "bosse_1", "bosse_2", "zulu"],
+            ["alpha", "bosse", "bosse+1", "bosse+2", "zulu"],
         );
         // With no live copy the order is exactly config order — the pre-pool behaviour.
         assert_eq!(
@@ -1703,16 +1706,16 @@ mod tests {
     fn the_live_order_reads_the_pool_table_and_the_mint_counts_itself() {
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let config = h.autoscale.config();
-        assert_eq!(h.autoscale.live_order(&config), ["bosse", "bosse_1"]);
+        assert_eq!(h.autoscale.live_order(&config), ["bosse", "bosse+1"]);
         // A minted copy joins the table only when it **arms**, so the order its own
         // `Meta::Spawned` ships has to count it explicitly — otherwise the brand-new card
         // is the one name the order omits, and `config_order_rank` sweeps it to the
         // bottom of the dashboard: exactly what the splice exists to prevent.
         assert_eq!(
             h.autoscale.minting_order(&config, "bosse", 2),
-            ["bosse", "bosse_1", "bosse_2"],
+            ["bosse", "bosse+1", "bosse+2"],
         );
     }
 
@@ -1726,7 +1729,7 @@ mod tests {
         let config = load_src(POOLED);
         let base = &config.services[0];
         let copy = instance_copy(base, 3);
-        assert_eq!(copy.name, "bosse_3");
+        assert_eq!(copy.name, "bosse+3");
         assert_eq!(copy.pool, None);
         assert_eq!(base.pool, Some(PoolSpec::Auto));
         let env = |svc: &Service, key: &str| {
@@ -1771,10 +1774,10 @@ mod tests {
     }
 
     /// Hand `h`'s controller a reload of `POOLED` onto `new_src`, with `bosse` and
-    /// `bosse_1` running.
+    /// `bosse+1` running.
     fn reload_onto(h: &Harness, new_src: &str) -> Config {
         let new = load_src(new_src);
-        let running: HashSet<String> = ["bosse", "bosse_1"].iter().map(|s| s.to_string()).collect();
+        let running: HashSet<String> = ["bosse", "bosse+1"].iter().map(|s| s.to_string()).collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
         new
@@ -1784,7 +1787,7 @@ mod tests {
     fn grown() -> Harness {
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let _ = h.drain();
         h
     }
@@ -1807,7 +1810,7 @@ mod tests {
             "#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
     }
 
     #[test]
@@ -1853,11 +1856,11 @@ mod tests {
         h.clock.advance(TEST_COOL_DOWN * 10);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
-        // …and `bosse_1` is a configured service now, so its card is no longer spliced —
+        // …and `bosse+1` is a configured service now, so its card is no longer spliced —
         // named once, by the config that declares it. This is why `headless_reload` reads
         // `live_order` *after* the hand-off: read before it, the forgotten pool would still
         // splice the copy and the broadcast order would carry the name twice.
-        assert_eq!(h.autoscale.live_order(&new), ["bosse", "bosse_1"]);
+        assert_eq!(h.autoscale.live_order(&new), ["bosse", "bosse+1"]);
     }
 
     #[test]
@@ -1877,9 +1880,9 @@ mod tests {
             "#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
-        h.autoscale.service_paused("bosse_1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse_1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        h.autoscale.service_paused("bosse+1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
 
         // The base goes busy again: a new copy is minted, and it carries the **new**
         // recipe (the reloaded 5m cadence), because the mint reads the config-of-record
@@ -1888,7 +1891,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse_1".to_string(), "Start:bosse_1".to_string()],
+            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
             "a drained pool must grow again",
         );
         // …and it mints from the config the hand-off swapped in, not the boot one: the
@@ -1917,11 +1920,11 @@ mod tests {
             r#"service other { trigger interval { every "9m" } run { run_cmd "true" } }"#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse_1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
         // The base is never a retire target, however the reload went — and unlike a
         // base-*edit* drain, this pool stays inert once emptied: there is no base left to
         // mint from, so it never grows again.
-        h.autoscale.service_paused("bosse_1", true);
+        h.autoscale.service_paused("bosse+1", true);
         let _ = h.drain();
         h.autoscale.fire_started("bosse");
         h.autoscale.tick();
@@ -1940,18 +1943,18 @@ mod tests {
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
         let new = load_src(POOLED);
-        let running: HashSet<String> = ["bosse", "bosse_1"].iter().map(|s| s.to_string()).collect();
+        let running: HashSet<String> = ["bosse", "bosse+1"].iter().map(|s| s.to_string()).collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
 
-        // `bosse_1` is live but is not the pool's member — the pool steps over it.
+        // `bosse+1` is live but is not the pool's member — the pool steps over it.
         h.autoscale.service_armed("bosse");
         h.autoscale.fire_started("bosse");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse_2".to_string(), "Start:bosse_2".to_string()],
-            "the mint skips the live `bosse_1`",
+            vec!["Insert:bosse+2".to_string(), "Start:bosse+2".to_string()],
+            "the mint skips the live `bosse+1`",
         );
     }
 
@@ -2098,7 +2101,7 @@ mod tests {
     }
 
     /// The whole life of one grown copy, over a real supervisor: a base held busy grows
-    /// `bosse_1`, which **arms and runs its `init`**; it is listed in `afkd status`; both
+    /// `bosse+1`, which **arms and runs its `init`**; it is listed in `afkd status`; both
     /// fall idle, the cool-down passes, and it is stopped — running its `cleanup` — and
     /// then dropped from the status snapshot and from the supervisor's table. Every spawn
     /// and retire is narrated with its reason.
@@ -2150,13 +2153,13 @@ mod tests {
         run.autoscale.tick();
 
         // The mint armed and ran **its own** `init`, under its own instance index.
-        run.wait_for("armed:bosse_1");
+        run.wait_for("armed:bosse+1");
         assert!(
             run.home.path().join("init-1.marker").exists(),
             "the minted copy ran its init with AFKD_INSTANCE=1",
         );
         assert!(
-            run.status_names().contains(&"bosse_1".to_string()),
+            run.status_names().contains(&"bosse+1".to_string()),
             "`afkd status` lists the grown copy: {:?}",
             run.status_names(),
         );
@@ -2186,20 +2189,20 @@ mod tests {
 
         // Stopped cooperatively — so its `cleanup` ran — then dropped: out of the status
         // snapshot, and out of the supervisor's table.
-        run.wait_for("paused:bosse_1:true");
+        run.wait_for("paused:bosse+1:true");
         assert!(
             run.home.path().join("cleanup-1.marker").exists(),
             "the retiring copy ran its cleanup before it parked",
         );
         run.wait_until("the retired copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse_1".to_string())
+            !run.status_names().contains(&"bosse+1".to_string())
         });
 
         // The `Remove` really emptied the table: a `Start` on the name arms nothing. The
         // base's own stop is the FIFO barrier that proves the `Start` was dispatched
         // first — one supervisor loop dispatches the control stream in order.
         run.control.send(ServiceControl::Start {
-            name: "bosse_1".into(),
+            name: "bosse+1".into(),
             recipe: None,
         });
         run.control.send(ServiceControl::Stop("bosse".into()));
@@ -2208,7 +2211,7 @@ mod tests {
             run.events
                 .snapshot()
                 .iter()
-                .filter(|e| *e == "armed:bosse_1")
+                .filter(|e| *e == "armed:bosse+1")
                 .count(),
             1,
             "the removed copy never armed again",
@@ -2216,19 +2219,19 @@ mod tests {
 
         // Both halves are narrated with their reasons (ADR-0065).
         run.wait_until("the drop to be narrated", |run| {
-            run.daemon_log().contains("service bosse_1: dropped")
+            run.daemon_log().contains("service bosse+1: dropped")
         });
         let log = run.daemon_log();
         assert!(
-            log.contains("service bosse_1: spawned (no idle copy left in the pool)"),
+            log.contains("service bosse+1: spawned (no idle copy left in the pool)"),
             "the spawn is narrated with its reason: {log}",
         );
         assert!(
-            log.contains("service bosse_1: retiring (idle past the cool-down)"),
+            log.contains("service bosse+1: retiring (idle past the cool-down)"),
             "the retire is narrated with its reason: {log}",
         );
         assert!(
-            log.contains("service bosse_1: dropped (pool retired)"),
+            log.contains("service bosse+1: dropped (pool retired)"),
             "the drop is narrated: {log}",
         );
 
@@ -2311,13 +2314,13 @@ mod tests {
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
         run.autoscale.tick();
-        run.wait_for("armed:bosse_1");
+        run.wait_for("armed:bosse+1");
         assert!(
             run.home.path().join("init-1.marker").exists(),
             "the minted copy ran its init",
         );
 
-        // Arm the wedge: `bosse_1`'s `cleanup` will now park on a FIFO, so the `Stop`
+        // Arm the wedge: `bosse+1`'s `cleanup` will now park on a FIFO, so the `Stop`
         // below never settles until this test says so.
         mkfifo(&cready);
         mkfifo(&chold);
@@ -2328,7 +2331,7 @@ mod tests {
         drain_to_eof(ready_end);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
-        run.wait_for("stopping:bosse_1");
+        run.wait_for("stopping:bosse+1");
         // Returns exactly when the `cleanup` child is live: the copy is provably wedged
         // mid-drain, its stop unsettled and its slot held, when the tick below decides.
         let cready_end = std::fs::File::open(&cready).expect("open the cleanup FIFO");
@@ -2342,13 +2345,13 @@ mod tests {
 
         // The assertion: the pool mints **through** the unsettled retire.
         run.autoscale.tick();
-        run.wait_for("armed:bosse_2");
+        run.wait_for("armed:bosse+2");
         assert!(
             run.home.path().join("init-2.marker").exists(),
             "the copy minted mid-drain ran its own init",
         );
         assert!(
-            run.status_names().contains(&"bosse_2".to_string()),
+            run.status_names().contains(&"bosse+2".to_string()),
             "`afkd status` lists the copy grown mid-drain: {:?}",
             run.status_names(),
         );
@@ -2360,7 +2363,7 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            armed_once("bosse_1"),
+            armed_once("bosse+1"),
             1,
             "the mint took a free index, never the retiring one",
         );
@@ -2368,21 +2371,21 @@ mod tests {
         // And the draining copy still drops cleanly on its own edge, whenever it lands:
         // its card pulled, its status row gone, its index freed.
         release(&chold);
-        run.wait_for("paused:bosse_1:true");
+        run.wait_for("paused:bosse+1:true");
         drain_to_eof(cready_end);
         run.wait_until("the drained copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse_1".to_string())
+            !run.status_names().contains(&"bosse+1".to_string())
         });
         run.wait_until("the drop to be narrated", |run| {
-            run.daemon_log().contains("service bosse_1: dropped")
+            run.daemon_log().contains("service bosse+1: dropped")
         });
         let log = run.daemon_log();
         assert!(
-            log.contains("service bosse_1: dropped (pool retired)"),
+            log.contains("service bosse+1: dropped (pool retired)"),
             "the drop is narrated: {log}",
         );
         assert!(
-            log.contains("service bosse_2: spawned (no idle copy left in the pool)"),
+            log.contains("service bosse+2: spawned (no idle copy left in the pool)"),
             "the mid-drain mint is narrated with its reason: {log}",
         );
         {
@@ -2418,15 +2421,15 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let h = Harness::new(POOLED);
         with_status(&h, dir.path(), &["bosse".to_string()]);
-        h.autoscale.status.seed_status("bosse_1");
+        h.autoscale.status.seed_status("bosse+1");
         h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse_1");
+        h.autoscale.service_armed("bosse+1");
         let listed = || {
             let raw = std::fs::read_to_string(dir.path().join("status.json")).unwrap();
-            raw.contains("bosse_1")
+            raw.contains("bosse+1")
         };
         assert!(listed(), "the seeded copy is listed");
-        h.autoscale.service_paused("bosse_1", true);
+        h.autoscale.service_paused("bosse+1", true);
         assert!(!listed(), "the retired copy left the snapshot");
     }
 }
