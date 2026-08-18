@@ -31,7 +31,7 @@ use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
 use afkd_forge::claim::is_claim;
-use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
@@ -112,7 +112,7 @@ impl ForgeUnits for GitlabMrUnits {
         diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Unit>, GitlabError> {
+    ) -> Result<Option<Unit>, ClaimFault<GitlabError>> {
         for mr in self.client.list_open_mrs(&self.project)? {
             if self.author_me && mr.author.username != me.username {
                 continue;
@@ -648,6 +648,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
@@ -670,6 +671,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -681,6 +683,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -772,6 +775,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             h.client.actions().is_empty(),
@@ -795,6 +799,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert_eq!(
             claim_markers_on(&h, 7),
@@ -822,6 +827,7 @@ mod tests {
             let unit = h
                 .trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .expect("claimed");
             assert_eq!(claim_markers_on(&h, 7).len(), 1, "the claim is held");
 
@@ -853,6 +859,7 @@ mod tests {
         let first = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         // Wind the round down as a finished run does (marker released), then let the
         // human speak again so the MR is eligible for a second round.
@@ -867,6 +874,7 @@ mod tests {
         let second = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("re-claimed");
 
         let units = h.trigger.units();
@@ -972,6 +980,7 @@ mod tests {
         assert!(
             h.trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .is_none(),
             "the marker is not an answer to the bot's last word"
         );
@@ -998,6 +1007,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed anyway");
         assert_eq!(unit.iid, 7);
         assert!(
@@ -1021,6 +1031,7 @@ mod tests {
         assert!(
             h.trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .is_none(),
             "a claim fault claims nothing"
         );
@@ -1039,6 +1050,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             sink.text().contains("list merge requests"),

@@ -39,7 +39,7 @@ use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::trace::TraceHandle;
-use crate::trigger::Trigger;
+use crate::trigger::{DriveOutcome, Trigger};
 
 /// One service the supervisor drives: a trigger loop, the runner it fires, the
 /// clock it waits on, and the once-per-lifetime `init`/`cleanup` bodies the
@@ -1668,9 +1668,10 @@ fn run_service_lifecycle(
 
     // init → only drive if it succeeded (§5: an init fault skips the drive loop
     // entirely; an empty init is success and gates nothing).
-    // `Some(reason)` iff `init` faulted — the reason is retained past the drive/cleanup so
-    // the terminal `Crashed` notice can re-announce it on the park.
-    let init_fault = match runner.run_body(&lifecycle_base, init) {
+    // `Some(reason)` iff this service faulted — from `init` here, or from the drive loop
+    // below. The reason is retained past the drive/cleanup so the terminal `Crashed`
+    // notice can re-announce it on the park: one terminal path, two entry points.
+    let mut fault = match runner.run_body(&lifecycle_base, init) {
         Signal::Fault(reason) => {
             // Logged, not fatal: this service goes down, others keep running. Routed
             // through the sink (ADR-0027) so the default StdioSink prints it to stderr
@@ -1696,14 +1697,28 @@ fn run_service_lifecycle(
         Signal::Proceed | Signal::Break => None,
     };
 
-    if init_fault.is_none() {
+    if fault.is_none() {
         // The service armed: `init` succeeded and the trigger is about to drive
         // (ADR-0024). Emitted directly here — arming is a lifecycle event between
         // `init` and `drive`, not a fire boundary — and *only* on this arm, so a
         // service whose `init` faults never emits `service_armed` (its card stays
         // dimmed/down rather than transitioning to armed/RUN).
         report.service_armed();
-        trigger.drive(runner, clock, stop);
+        // A drive that gives up on something unrecoverable fails its own service, taking
+        // the identical terminal path an `init` fault takes below — the alternative is a
+        // trigger that looks healthy while doing nothing, or one that returns into a
+        // `Running` entry nothing will ever join. The one asymmetry is deliberate: this
+        // service *did* arm (it failed after arming), so unlike an init fault it has
+        // already emitted `service_armed`.
+        if let DriveOutcome::Faulted(reason) = trigger.drive(runner, clock, stop) {
+            fault_line(
+                sink,
+                name,
+                &format!("trigger failed, stopping this service: {reason}"),
+            );
+            report.service_crashed(&reason);
+            fault = Some(reason);
+        }
     }
 
     // cleanup ALWAYS runs (clean return, faulted drive, AND faulted/partial init),
@@ -1720,7 +1735,7 @@ fn run_service_lifecycle(
         );
     }
 
-    if let Some(reason) = init_fault {
+    if let Some(reason) = fault {
         // This arm is over and nothing else would ever join this thread, so the supervisor
         // would keep a `Running` entry over a dead handle and refuse every later `Start`.
         // Announce the crash exit so the dispatch joins *this* thread (named by id, so a
@@ -1728,10 +1743,10 @@ fn run_service_lifecycle(
         // the entry `Stopped`, re-announcing `reason` on that edge — which is also what
         // un-strands a `[s]` the operator pressed while this `cleanup` was still running,
         // whose `Start` met the still-`Running` entry and was silently refused. Posted
-        // **after** `cleanup`, deliberately: the token is never flipped on this path, so an
-        // init-fault `cleanup` still runs in full, and by the time the joiner picks the
-        // thread up it is one statement from exiting. Best-effort like every other send on
-        // this seam — a closed channel (the run wound down) is inert.
+        // **after** `cleanup`, deliberately: the token is never flipped on either fault
+        // path, so an init- or drive-faulted `cleanup` still runs in full, and by the time
+        // the joiner picks the thread up it is one statement from exiting. Best-effort like
+        // every other send on this seam — a closed channel (the run wound down) is inert.
         control.send(ServiceControl::Crashed {
             name: name.to_string(),
             reason,
@@ -6152,6 +6167,353 @@ mod tests {
                 "init".to_string(),
                 "cleanup".to_string()
             ],
+        );
+    }
+
+    // ---- a trigger that fails its own service: the crash park's second entry point ----
+
+    /// The condition a fatal claim verdict reports, verbatim in shape — an
+    /// operator-facing sentence naming the forge's *definite* answer, with the label's
+    /// own curly quotes and a status in it, not `boom`.
+    const DRIVE_FAULT: &str =
+        "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
+
+    /// A trigger that gives up on its own service: its first `faults` drives return
+    /// [`DriveOutcome::Faulted`], and every later one parks on the clock until the stop
+    /// and drains — so a re-arm *after* the crash is expressible on the one retained
+    /// trigger (a spec is retained across arms, so the counter must live here).
+    struct FaultingTrigger {
+        reason: String,
+        remaining: AtomicUsize,
+    }
+
+    impl FaultingTrigger {
+        fn new(reason: &str, faults: usize) -> Self {
+            Self {
+                reason: reason.to_string(),
+                remaining: AtomicUsize::new(faults),
+            }
+        }
+    }
+
+    impl Trigger for FaultingTrigger {
+        fn drive(
+            &self,
+            _runner: &(dyn StepsRunner + Sync),
+            clock: &dyn Clock,
+            stop: &StopToken,
+        ) -> DriveOutcome {
+            if self
+                .remaining
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return DriveOutcome::Faulted(self.reason.clone());
+            }
+            // Armed and healthy: park until the graceful drain, like any other trigger.
+            clock.wait(Duration::from_secs(3600), stop);
+            DriveOutcome::Drained
+        }
+    }
+
+    /// A runner that records **every step** of every lifecycle body it is handed (plus
+    /// each fire), so "`cleanup` ran in full" is read off the log rather than inferred
+    /// from its first step — which is all [`RecordingRunner`]'s one-tag-per-body log can
+    /// say. A step that ran under an already-flipped `stop` is recorded `<step>
+    /// (stopped)`: the fault path must not flip the token (only the graceful drain does),
+    /// or a `sleep` in `cleanup` would wake early on a path that is not a shutdown.
+    struct StepLogRunner {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StepLogRunner {
+        fn new() -> Self {
+            Self {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        /// A handle to the ordered step log, shared with the runner the supervisor
+        /// consumed.
+        fn log(&self) -> Arc<Mutex<Vec<String>>> {
+            Arc::clone(&self.seen)
+        }
+
+        /// A body whose steps are tagged `tags`, in order — the multi-step sibling of
+        /// [`RecordingRunner::body`].
+        fn body(tags: &[&str]) -> Vec<Step> {
+            tags.iter()
+                .map(|tag| Step::RunCmd {
+                    cmd: (*tag).to_string(),
+                    timeout: None,
+                    detached: false,
+                })
+                .collect()
+        }
+
+        /// The recorded steps with the `(stopped)` annotations dropped — for a run whose
+        /// interrupt lands at an unscripted moment, where whether a given step observed the
+        /// flip is a race rather than a property. The park test reads the raw log instead.
+        fn plain(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+            log.lock()
+                .unwrap()
+                .iter()
+                .map(|step| step.replace(" (stopped)", ""))
+                .collect()
+        }
+
+        fn record(&self, base: &RunContext, tag: &str) {
+            let stopped = if base.stop.is_stopped() {
+                " (stopped)"
+            } else {
+                ""
+            };
+            self.seen.lock().unwrap().push(format!("{tag}{stopped}"));
+        }
+    }
+
+    impl StepsRunner for StepLogRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.record(base, "fire");
+            Signal::Proceed
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+            for step in body {
+                if let Step::RunCmd { cmd, .. } = step {
+                    self.record(base, cmd);
+                }
+            }
+            Signal::Proceed
+        }
+    }
+
+    /// A service whose trigger fails itself `faults` times, with a **two-step** `cleanup`
+    /// so "cleanup ran in full" is a reading of the log. Its clock has no script, so a
+    /// non-faulting drive parks on the exhausted-script `UntilStop` until the drain.
+    fn drive_faulting_service(
+        name: &str,
+        runner: StepLogRunner,
+        faults: usize,
+        sink: Arc<dyn LogSink>,
+    ) -> SupervisedService {
+        SupervisedService {
+            name: name.to_string(),
+            autostart: true,
+            stop_on_error: false,
+            trigger: Arc::new(FaultingTrigger::new(DRIVE_FAULT, faults)),
+            runner: Arc::new(runner),
+            clock: Arc::new(FakeClock::new(Vec::new())),
+            init: StepLogRunner::body(&["init"]),
+            cleanup: StepLogRunner::body(&["cleanup", "cleanup-2"]),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink,
+            trace: SupervisedService::noop_trace(),
+            queue: None,
+        }
+    }
+
+    #[test]
+    fn a_drive_fault_emits_service_crashed_and_the_reason_reaches_the_sink() {
+        // The init fault's twin (`init_fault_emits_service_crashed_and_never_armed`), from
+        // the other entry point: the reason reaches the operator twice over — the service's
+        // own scrollback and the `crashed` alarm the front-end renders — and `cleanup` runs
+        // in full afterwards. The one asymmetry is deliberate and asserted: this service
+        // genuinely *armed* before it failed, so unlike an init fault it emits `armed`.
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let sink = RecordingSink::shared();
+        let runner = StepLogRunner::new();
+        let log = runner.log();
+        let svc = drive_faulting_service("svc", runner, 1, Arc::clone(&sink) as Arc<dyn LogSink>);
+        let supervisor = Supervisor::new(vec![svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        let outcome = supervisor.run(signals, &groups, &|_: &str| {});
+
+        assert_eq!(outcome, Shutdown::Graceful, "a failed trigger is not fatal");
+        let seen = events.lock().unwrap();
+        assert!(
+            seen.iter().any(|e| e == "armed:svc"),
+            "the service armed before it failed, got {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|e| *e == format!("crashed:svc:{DRIVE_FAULT}")),
+            "the drive fault is surfaced as a crash carrying its reason, got {seen:?}"
+        );
+        // The operator's copy, byte for byte — the `[name] …\n` shape every supervisor
+        // fault diagnostic writes, with the vendor's sentence carried through untouched.
+        assert_eq!(
+            sink.texts(),
+            vec![format!(
+                "[svc] trigger failed, stopping this service: {DRIVE_FAULT}\n"
+            )],
+        );
+        // `cleanup` still ran, to its last step, after the fault.
+        assert_eq!(
+            StepLogRunner::plain(&log),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "cleanup-2".to_string()
+            ],
+        );
+    }
+
+    #[test]
+    fn a_drive_fault_parks_the_service_so_a_start_re_arms_it() {
+        // Now the faulted arm announces itself, the supervisor joins it and parks the
+        // entry `Stopped`, and a `Start` genuinely re-arms: the operator fixes the forge
+        // permission and starts the service again.
+        let runner = StepLogRunner::new();
+        let log = runner.log();
+        let sink = RecordingSink::shared();
+        // Only the FIRST drive faults; the second arm parks until the shutdown.
+        let svc = drive_faulting_service("svc", runner, 1, Arc::clone(&sink) as Arc<dyn LogSink>);
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![svc])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        // The alarm the operator sees, emitted the instant the drive gives up — while the
+        // crashed thread is still in its `cleanup`.
+        let crash = format!("crashed:svc:{DRIVE_FAULT}");
+        wait_for(&events, &crash);
+        // The **park** re-announces that same crash once the thread is joined, and only
+        // after the entry is `Stopped` — so the `Start` sent in response is deterministically
+        // admitted. Pre-fix this wait never returns, because a trigger could not fault at
+        // all; with a fault that skipped the notice it would hang here forever.
+        wait_for_count(&events, &crash, 2);
+        sender.send(ServiceControl::Start {
+            name: "svc".into(),
+            recipe: None,
+        });
+        // The **second** arm's `armed` — the first one emitted it too, before it failed.
+        wait_for_count(&events, "armed:svc", 2);
+
+        // The second `init` can only follow the first `cleanup`'s **last** step: the re-arm
+        // rode a genuine join of the faulted thread, and that thread's `cleanup` ran in full
+        // with its token untouched (no `(stopped)`) before the notice landed.
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "cleanup-2".to_string(),
+                "init".to_string()
+            ],
+        );
+        // The crash alarm is never folded to a merely-paused service, so the card keeps its
+        // `Crashed` badge right up to the re-arm.
+        assert!(count_of(&events, "paused:svc:false") >= 1);
+        assert_eq!(
+            count_of(&events, "paused:svc:true"),
+            0,
+            "the crash park must not fold the alarm to stopped; saw {:?}",
+            *events.lock().unwrap()
+        );
+
+        // A crashed-then-restarted service does not wedge the drain, and the second arm's
+        // `cleanup` runs on the graceful path — under the flipped token this time (§6).
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "cleanup-2".to_string(),
+                "init".to_string(),
+                "cleanup (stopped)".to_string(),
+                "cleanup-2 (stopped)".to_string()
+            ],
+        );
+        // One fault, one line: the healthy second arm says nothing.
+        assert_eq!(
+            sink.texts(),
+            vec![format!(
+                "[svc] trigger failed, stopping this service: {DRIVE_FAULT}\n"
+            )],
+        );
+    }
+
+    #[test]
+    fn a_drive_fault_downs_only_that_service_others_keep_running() {
+        // Thread-per-service isolation, from the drive side: a trigger that fails itself
+        // downs ONE service and is not process-fatal — a second, healthy service still
+        // inits, fires, and cleans up normally, and the supervisor drains gracefully.
+        let bad_runner = StepLogRunner::new();
+        let bad_log = bad_runner.log();
+        let bad = drive_faulting_service("bad", bad_runner, 1, SupervisedService::stdio_sink());
+
+        let good = RecordingRunner::new();
+        let good_log = good.log();
+        let good_svc = recording_service(
+            "good",
+            good,
+            vec![Tick::Elapsed, Tick::UntilStop],
+            RecordingRunner::body("init"),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(vec![bad, good_svc]).with_reporter(reporter);
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        let outcome = supervisor.run(signals, &groups, &|_: &str| {});
+
+        assert_eq!(
+            outcome,
+            Shutdown::Graceful,
+            "one failed trigger is not fatal"
+        );
+        // The premise: the bad service really did crash, and only it — without this the
+        // assertions below would pass on a build where a trigger cannot fault at all.
+        let seen = events.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .any(|e| *e == format!("crashed:bad:{DRIVE_FAULT}")),
+            "the failing trigger crashed its own service, got {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| e.starts_with("crashed:good")),
+            "and took no other service with it, got {seen:?}"
+        );
+        assert!(!groups.killed(), "no forced kill: this is graceful");
+        assert_eq!(
+            StepLogRunner::plain(&bad_log),
+            vec![
+                "init".to_string(),
+                "cleanup".to_string(),
+                "cleanup-2".to_string()
+            ],
+            "the failed service ran its cleanup in full and stopped there",
+        );
+        assert_eq!(
+            *good_log.lock().unwrap(),
+            vec![
+                "init".to_string(),
+                "fire".to_string(),
+                "cleanup".to_string()
+            ],
+            "the healthy service is entirely unaffected",
         );
     }
 

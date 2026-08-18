@@ -29,7 +29,9 @@ use std::path::PathBuf;
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_forge::{feedback, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{
+    feedback, ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger,
+};
 
 use crate::client::{GithubClient, GithubError, Repo};
 use crate::common::{
@@ -118,7 +120,7 @@ impl ForgeUnits for GithubPrUnits {
         diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Unit>, GithubError> {
+    ) -> Result<Option<Unit>, ClaimFault<GithubError>> {
         for repo in self.repos() {
             for pr in self.client.list_open_pulls(&repo)? {
                 if self.author_me && pr.user.login != *me {
@@ -412,6 +414,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.number, 7);
         assert_eq!(unit.head_branch, "feature/x");
@@ -433,6 +436,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -444,6 +448,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -534,6 +539,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             h.client.actions().is_empty(),
@@ -555,6 +561,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             h.client
@@ -592,6 +599,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling_n(2), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("the second PR is claimed");
         assert_eq!(unit.number, 8);
         assert!(!h.client.has_label(7, "afkd/claimed"), "#7 was left alone");
@@ -611,6 +619,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         let posts = h
             .client
@@ -642,6 +651,7 @@ mod tests {
             let unit = h
                 .trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .expect("claimed");
             assert_eq!(claim_markers_on(&h, 7).len(), 1, "the claim is held");
 
@@ -708,7 +718,10 @@ mod tests {
                     500,
                 );
             }
-            let unit = h.trigger.poll(&me(), &settling(), &StopToken::new())?;
+            let unit = h
+                .trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")?;
             let runner = ScriptRunner::new([Signal::Proceed]);
             h.trigger
                 .run_one_attempt(&runner, &StopToken::new(), &unit, 1);
@@ -754,6 +767,7 @@ mod tests {
         assert!(
             h.trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .is_none(),
             "the marker is not an answer to the bot's last word"
         );
@@ -777,6 +791,7 @@ mod tests {
         let first = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         // Wind the round down as a finished run does (releasing the marker), leaving
         // the human's word still newer than the bot's — so the PR is claimable again.
@@ -789,6 +804,7 @@ mod tests {
         let second = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("re-claimed");
 
         let units = h.trigger.units();
@@ -823,6 +839,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed anyway");
         assert_eq!(unit.number, 7);
         assert!(
@@ -839,6 +856,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             sink.text().contains("list pulls"),
@@ -856,6 +874,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 

@@ -52,7 +52,7 @@ use afkd_engine::sync::StopToken;
 use afkd_forge::claim::{
     claim_text, is_claim, won_claim, ClaimMarker, CLAIM_LIFETIME, CLAIM_SETTLE,
 };
-use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::board::{BoardClient, BoardError, Card, Checklist, Comment};
 use crate::settings::{BoardConfig, DiscussWith, LifecycleAction, ListPosition, MemberRef};
@@ -428,7 +428,7 @@ impl ForgeUnits for TrelloCardUnits {
         diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Unit>, BoardError> {
+    ) -> Result<Option<Unit>, ClaimFault<BoardError>> {
         let list_id = self.board.resolve_list(&self.board_id, &self.pick_from)?;
         let cards = self.board.list_cards(&list_id)?;
         // Resolve each gate's identities once per poll (never per card), exactly as
@@ -516,7 +516,7 @@ impl ForgeUnits for TrelloCardUnits {
                 if let Err(e) = self.board.delete_comment(&card.id, &claim.id) {
                     diag.err(&e);
                 }
-                return Err(e);
+                return Err(e.into());
             }
         };
         if won_claim(&claim_markers(&comments), &claim.id, self.claim_lifetime) {
@@ -1906,7 +1906,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]); // the settle wait
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(!unit.claim_id.is_empty());
         // on_claim moved the card into In Progress.
@@ -1947,6 +1951,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         // The gate runs strictly before the claim is posted, so the skipped card
@@ -1986,6 +1991,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.resolve_count(), 0);
@@ -2004,7 +2010,10 @@ mod tests {
         let stop = StopToken::new();
 
         for _ in 0..3 {
-            let _ = h.trigger.poll(&(), &clock, &stop);
+            let _ = h
+                .trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict");
         }
         assert_eq!(h.board.resolve_count(), 3);
     }
@@ -2021,8 +2030,16 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed; 2]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
 
         assert_eq!(
             stderr_lines(&h),
@@ -2318,6 +2335,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         // The gate runs strictly before the claim is posted, so the skipped card
@@ -2368,6 +2386,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "both");
         assert!(h.board.comments_on("label-only").is_empty());
@@ -2394,6 +2413,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(
@@ -2437,6 +2457,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card2");
         assert!(h.board.comments_on("card1").is_empty());
@@ -2461,6 +2482,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "redo-only");
         assert!(h.board.comments_on("both").is_empty());
@@ -2484,6 +2506,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "clean");
         assert!(h.board.comments_on("wip").is_empty());
@@ -2527,6 +2550,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.created_at_calls(), 0);
@@ -2564,6 +2588,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert!(h
@@ -2611,6 +2636,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "settled");
         assert!(h.board.comments_on("fresh").is_empty());
@@ -2646,6 +2672,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
@@ -2686,6 +2713,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "eligible");
         for skipped in ["young", "unlabelled", "denied", "unassigned"] {
@@ -2759,15 +2787,19 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let Err(err) = h
-            .trigger
-            .units()
-            .try_claim_next(&(), &h.diag, &clock, &stop)
+        let Err(ClaimFault::Transient(err)) =
+            h.trigger
+                .units()
+                .try_claim_next(&(), &h.diag, &clock, &stop)
         else {
-            panic!("a board fault is an error, not an eligible card");
+            panic!("a board fault is a transient error, not an eligible card");
         };
         assert_eq!(err.stage(), "read card created");
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
         assert_eq!(
             stderr_lines(&h),
             ["afkd: trello read card created: no response (mock failure)"]
@@ -2799,6 +2831,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
@@ -2819,12 +2852,28 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none(), "quiet poll 1");
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none(), "quiet poll 2");
+        assert!(
+            h.trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "quiet poll 1"
+        );
+        assert!(
+            h.trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "quiet poll 2"
+        );
         // A newer allowed comment lands, after afkd's last word.
         h.board
             .seed_comment_by("card1", "h2", "one more thing", "human", 300);
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("refires");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("refires");
         assert_eq!(unit.card.id, "card1");
     }
 
@@ -2843,12 +2892,19 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claims once");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claims once");
         assert_eq!(unit.card.id, "card1");
         // The claim afkd just posted (author self, t=1000) now bounds the tail, so a
         // second poll collapses the two humans into the one turn already taken.
         assert!(
-            h.trigger.poll(&(), &clock, &stop).is_none(),
+            h.trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict")
+                .is_none(),
             "both human comments were the one turn"
         );
     }
@@ -2880,7 +2936,10 @@ mod tests {
         bob.board
             .seed_comment_by("card1", "b1", "bob says", "mb", 100);
         assert!(
-            bob.trigger.poll(&(), &clock(), &StopToken::new()).is_none(),
+            bob.trigger
+                .poll(&(), &clock(), &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
             "a disallowed author does not fire the gate"
         );
 
@@ -2893,6 +2952,7 @@ mod tests {
             alice
                 .trigger
                 .poll(&(), &clock(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .expect("alice fires")
                 .card
                 .id,
@@ -2909,6 +2969,7 @@ mod tests {
         assert_eq!(
             both.trigger
                 .poll(&(), &clock(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .expect("bob-after-alice still fires")
                 .card
                 .id,
@@ -2928,6 +2989,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
@@ -2947,6 +3009,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
@@ -2970,6 +3033,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
     }
@@ -2989,7 +3053,10 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
 
         assert!(
-            h.trigger.poll(&(), &clock, &StopToken::new()).is_none(),
+            h.trigger
+                .poll(&(), &clock, &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
             "a self-authored comment bounds the tail even without a marker"
         );
     }
@@ -3007,6 +3074,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&(), &clock, &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.card.id, "card1");
         assert_eq!(h.board.resolve_count(), 0);
@@ -3143,7 +3211,10 @@ mod tests {
         let stop = StopToken::new();
 
         assert!(
-            h.trigger.poll(&(), &clock, &stop).is_none(),
+            h.trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict")
+                .is_none(),
             "an interrupted settle claims nothing"
         );
         let acts = h.board.actions();
@@ -3175,7 +3246,10 @@ mod tests {
         stop.stop(); // but a stop was observed after the win
 
         assert!(
-            h.trigger.poll(&(), &clock, &stop).is_none(),
+            h.trigger
+                .poll(&(), &clock, &stop)
+                .expect("no fatal claim verdict")
+                .is_none(),
             "a stop observed at the commit point claims nothing"
         );
         let acts = h.board.actions();
@@ -3203,7 +3277,11 @@ mod tests {
         let stop = StopToken::new();
         stop.stop();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
         assert!(
             stderr_lines(&h)
                 .iter()
@@ -3225,7 +3303,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed");
         // The unit carries the full claim-read set; the delta is derived from it.
         let delta = feedback_comments(&unit.comments, &unit.self_author);
         let texts: Vec<&str> = delta.iter().map(|c| c.text.as_str()).collect();
@@ -3249,7 +3331,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
         // Our own claim comment was deleted; the rival's remains.
         let ids: Vec<String> = h
             .board
@@ -3270,7 +3356,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_some());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_some());
     }
 
     // --- A card already in progress is never picked up ---
@@ -3290,7 +3380,11 @@ mod tests {
 
         // Nothing to claim from the source list, so the poll yields no unit and
         // the in-progress card stays put and unclaimed.
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
         assert!(h.board.comments_on("card1").is_empty());
     }
 
@@ -3917,7 +4011,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed");
         let runner = ScriptRunner::new([Signal::Proceed]);
         h.trigger.run_one_attempt(&runner, &stop, &unit, 1);
 
@@ -3959,10 +4057,18 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
         // No panic, no card.
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
         // After the transient failure clears, a later poll claims as normal.
         h.board.clear_failure();
-        assert!(h.trigger.poll(&(), &clock, &stop).is_some());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_some());
     }
 
     // --- The trigger's own diagnostics route to the sink + status signal -------
@@ -4048,7 +4154,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        assert!(h.trigger.poll(&(), &clock, &stop).is_none());
+        assert!(h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .is_none());
 
         let lines = h.captured();
         assert_eq!(lines.len(), 1);
@@ -4360,7 +4470,10 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed]);
         let stop = StopToken::new();
 
-        h.trigger.poll(&(), &clock, &stop).expect("claimed");
+        h.trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed");
 
         let outs = stdout_lines(&h);
         assert_eq!(outs, vec![format!("{ACTION_TAG} claimed card \"Title\"")]);
@@ -4421,7 +4534,11 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card1");
         assert_eq!(unit.card.id, "card1");
 
         // A board call panics mid-wind-down, after the claim.
@@ -4429,7 +4546,11 @@ mod tests {
         // `run_unit` catches the panic; it must not propagate out here.
         h.trigger.run_unit(&runner, &stop, &unit, &());
 
-        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
+        let next = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Exactly one Stderr diagnostic + one non-fire `service_error` carrying the
@@ -4456,10 +4577,18 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card1");
         h.trigger.run_unit(&runner, &stop, &unit, &());
 
-        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
+        let next = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card2");
         assert_eq!(next.card.id, "card2");
         // The clean path raises no diagnostics.
         assert!(h.events().is_empty());
@@ -4475,12 +4604,20 @@ mod tests {
         let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
-        let unit = h.trigger.poll(&(), &clock, &stop).expect("claimed card1");
+        let unit = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card1");
         h.board.fail("delete comment");
         h.trigger.run_unit(&runner, &stop, &unit, &());
         h.board.clear_failure();
 
-        let next = h.trigger.poll(&(), &clock, &stop).expect("claimed card2");
+        let next = h
+            .trigger
+            .poll(&(), &clock, &stop)
+            .expect("no fatal claim verdict")
+            .expect("claimed card2");
         assert_eq!(next.card.id, "card2");
 
         // Filter to the diagnostic stream this test is about: the claimed/on_claim

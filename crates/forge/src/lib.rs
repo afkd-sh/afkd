@@ -69,7 +69,7 @@ pub mod http;
 pub mod rfc3339;
 pub mod units;
 
-pub use drive::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+pub use drive::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 pub use feedback::{render_feedback_section, FeedbackItem};
 
 /// The Markdown brief written at the scratch directory's root (becomes the agent's

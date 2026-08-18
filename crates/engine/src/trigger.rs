@@ -23,11 +23,42 @@ use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::wallclock::WallClock;
 
+/// How a [`Trigger::drive`] loop ended.
+///
+/// The two are not interchangeable: `Drained` is the ordinary shutdown return the
+/// supervisor treats as a clean exit, `Faulted` says the trigger hit a condition it can
+/// never recover from and asks the supervisor to park the service `Crashed` — the same
+/// terminal edge an `init` fault takes (ADR-0024), reason and all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriveOutcome {
+    /// The loop drained on its stop: the ordinary return, nothing to announce.
+    Drained,
+    /// The loop hit an **unrecoverable** condition and gave up. The `String` is the
+    /// operator-facing sentence: it reaches the service sink and the `crashed` alarm
+    /// verbatim, so it reads as one, on its own, with no context around it.
+    Faulted(String),
+}
+
 /// Drives one service's loop until stop is signalled.
 pub trait Trigger {
     /// Run this service's loop, firing `runner` on the trigger's schedule and
-    /// waiting via `clock`, until `stop` is flipped — then return once drained.
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken);
+    /// waiting via `clock`, until `stop` is flipped — then return
+    /// [`DriveOutcome::Drained`] once drained.
+    ///
+    /// A trigger that hits a condition it can never recover from returns
+    /// [`DriveOutcome::Faulted`] instead, which parks its service `Crashed` with that
+    /// reason (see [`DriveOutcome`]). It must **not** simply return `Drained` on such a
+    /// condition: that leaves the service looking healthy while it does nothing.
+    ///
+    /// The supervisor's `run_service_lifecycle` is the only production caller — it owns
+    /// service lifecycle — and it is what acts on the outcome; every other call site is a
+    /// test driving a trigger directly.
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome;
 
     /// Deliver an **operator fire signal** (the `[t]` key) to force one immediate run
     /// of this service, whatever its trigger kind. Every concrete trigger overrides
@@ -143,7 +174,12 @@ impl IntervalTrigger {
 }
 
 impl Trigger for IntervalTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         // Anchor the next run on an absolute deadline so a forced fire can insert a run
         // without shifting it: `Elapsed` re-anchors from the run (the "gap between runs"
         // contract), `Fired` leaves the deadline where it was. Each anchor re-samples
@@ -157,7 +193,7 @@ impl Trigger for IntervalTrigger {
             self.report.next_fire(Some(gap));
             match wait_or_fire(&self.gate, clock, gap, stop) {
                 // Stop arrived during the wait: end the loop, no further run.
-                FireWait::Interrupted => return,
+                FireWait::Interrupted => return DriveOutcome::Drained,
                 // The gap elapsed: run exactly once, then re-anchor the deadline. The
                 // call is synchronous, so the next wait cannot overlap this run.
                 //
@@ -229,7 +265,12 @@ impl DailyTrigger {
 }
 
 impl Trigger for DailyTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         drive_wall_clock(
             runner,
             clock,
@@ -247,6 +288,7 @@ impl Trigger for DailyTrigger {
                 )
             },
         );
+        DriveOutcome::Drained
     }
 
     fn fire(&self) {
@@ -293,7 +335,12 @@ impl HourlyTrigger {
 }
 
 impl Trigger for HourlyTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         drive_wall_clock(
             runner,
             clock,
@@ -311,6 +358,7 @@ impl Trigger for HourlyTrigger {
                 )
             },
         );
+        DriveOutcome::Drained
     }
 
     fn fire(&self) {
@@ -359,7 +407,12 @@ impl MonthlyTrigger {
 }
 
 impl Trigger for MonthlyTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         drive_wall_clock(
             runner,
             clock,
@@ -377,6 +430,7 @@ impl Trigger for MonthlyTrigger {
                 )
             },
         );
+        DriveOutcome::Drained
     }
 
     fn fire(&self) {
@@ -473,12 +527,29 @@ fn drive_wall_clock(
     }
 }
 
+/// How one [`drive_poll_loop`] beat ended — the closure's answer to "what next?".
+///
+/// A closure cannot `break` the loop that calls it, and flipping `stop` would wrongly
+/// mean "graceful drain", so [`PollBeat::Faulted`] is how a beat asks its loop to end
+/// unrecoverably; it becomes the loop's [`DriveOutcome::Faulted`] verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollBeat {
+    /// The beat **did work**: it claimed a unit and ran it to a *non-failing* finish.
+    Worked,
+    /// The beat found nothing to do (or gave up on this beat): take the interval.
+    Idle,
+    /// The beat hit an **unrecoverable** condition: end the loop and fail the service
+    /// with this operator-facing sentence.
+    Faulted(String),
+}
+
 /// The shared claim-and-run poll loop every provider trigger drives.
 ///
 /// Each beat waits the (jittered) `interval` on `clock` through the shared
 /// [`wait_or_fire`] seam — so an operator `[t]` force-fire and a real stop are both
 /// honoured — then runs `tick`, the per-trigger poll/claim/run closure. `tick` returns
-/// whether the beat **did work**: it claimed a unit and ran it to a *non-failing* finish.
+/// how the beat ended ([`PollBeat`]): whether it **did work** — claimed a unit and ran
+/// it to a *non-failing* finish — was idle, or hit something unrecoverable.
 ///
 /// A working beat re-polls **immediately** ([`Duration::ZERO`]) instead of sleeping the
 /// interval, so draining a backlog of N units no longer costs N × interval in dead time
@@ -503,14 +574,19 @@ fn drive_wall_clock(
 /// `tick` is synchronous, so the next wait cannot overlap it). A `Fired` beat runs `tick`
 /// like any other — a forced fire that did work re-polls too, consistent with `[t]`
 /// meaning "poll now".
+///
+/// A [`PollBeat::Faulted`] beat ends the loop with that reason as
+/// [`DriveOutcome::Faulted`], which parks the service `Crashed`: no further poll, and no
+/// pretence that the trigger is still working. Every other exit is
+/// [`DriveOutcome::Drained`].
 pub fn drive_poll_loop(
     gate: &FireGate,
     clock: &dyn Clock,
     stop: &StopToken,
     interval: &DurationSpec,
     report: &ReportHandle,
-    mut tick: impl FnMut() -> bool,
-) {
+    mut tick: impl FnMut() -> PollBeat,
+) -> DriveOutcome {
     // A poller checks the moment it arms: the wait is the gap *between* checks, never a
     // delay before the first one. An idle beat re-samples (unchanged jitter); a working
     // beat collapses to zero.
@@ -523,17 +599,19 @@ pub fn drive_poll_loop(
         report.next_fire(Some(next));
         match wait_or_fire(gate, clock, next, stop) {
             // Stop arrived during the wait: end the loop, no further poll.
-            FireWait::Interrupted => return,
+            FireWait::Interrupted => return DriveOutcome::Drained,
             // A native poll tick or an operator `[t]` force-fire both poll now.
             FireWait::Elapsed | FireWait::Fired => {
                 // The wait's deadline is consumed: clear the dashboard countdown while the
                 // poll/claim runs (seconds-to-tens for a vendor trigger). An Idle badge with
                 // a dead countdown is a lie (ADR-0070 §5); the loop head re-arms fresh.
                 report.next_fire(None);
-                next = if tick() {
-                    Duration::ZERO
-                } else {
-                    crate::jitter::sample(interval)
+                next = match tick() {
+                    PollBeat::Worked => Duration::ZERO,
+                    PollBeat::Idle => crate::jitter::sample(interval),
+                    // Unrecoverable: end the loop here, carrying the reason out to the
+                    // supervisor, which parks the service `Crashed`.
+                    PollBeat::Faulted(reason) => return DriveOutcome::Faulted(reason),
                 };
             }
         }
@@ -572,13 +650,18 @@ impl NoneTrigger {
 }
 
 impl Trigger for NoneTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         // Park on the gate over the idle cap: a fire runs once, a stop drains, an elapsed
         // cap simply re-arms (a `none` service never fires on the clock).
         loop {
             match wait_or_fire(&self.gate, clock, Self::IDLE_CAP, stop) {
                 // Stop arrived: end the loop, no further run.
-                FireWait::Interrupted => return,
+                FireWait::Interrupted => return DriveOutcome::Drained,
                 // An operator fired: run exactly once, stamping this loop's stop so the
                 // run observes a graceful-shutdown flip (ADR-0009 §8), then park again.
                 FireWait::Fired => {
@@ -1273,7 +1356,8 @@ mod tests {
         ]);
         let stop = StopToken::new();
         let interval = DurationSpec::Fixed(Duration::from_secs(180));
-        let mut did = std::collections::VecDeque::from([true, false, true]);
+        let mut did =
+            std::collections::VecDeque::from([PollBeat::Worked, PollBeat::Idle, PollBeat::Worked]);
 
         drive_poll_loop(
             &gate,
@@ -1281,7 +1365,7 @@ mod tests {
             &stop,
             &interval,
             &ReportHandle::noop(),
-            || did.pop_front().unwrap_or(false),
+            || did.pop_front().unwrap_or(PollBeat::Idle),
         );
 
         // First wait is the arm-time ZERO (the poller checks the moment it arms); then
@@ -1318,7 +1402,7 @@ mod tests {
             || {
                 ticks += 1;
                 stop.stop();
-                true
+                PollBeat::Worked
             },
         );
 
@@ -1346,7 +1430,7 @@ mod tests {
             &ReportHandle::noop(),
             || {
                 ticks += 1;
-                false // the board was empty
+                PollBeat::Idle // the board was empty
             },
         );
 
@@ -1379,7 +1463,7 @@ mod tests {
             &ReportHandle::noop(),
             || {
                 ticks += 1;
-                true
+                PollBeat::Worked
             },
         );
 
@@ -1407,7 +1491,7 @@ mod tests {
             &ReportHandle::noop(),
             || {
                 ticks += 1;
-                false
+                PollBeat::Idle
             },
         );
 
@@ -1416,6 +1500,48 @@ mod tests {
             clock.waits(),
             vec![Duration::ZERO, Duration::from_secs(180)]
         );
+    }
+
+    #[test]
+    fn a_faulted_beat_ends_the_poll_loop_carrying_its_reason() {
+        // A beat that hits something unrecoverable ends the loop then and there — the
+        // remaining ticks are never polled, so the trigger stops pretending to work — and
+        // the reason travels out verbatim for the supervisor to crash the service with.
+        // The contrast is the point: the same script with an idle beat keeps polling.
+        let reason = "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
+        let script = || FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
+        let interval = DurationSpec::Fixed(Duration::from_secs(180));
+
+        let mut faulted_beats = 0u32;
+        let outcome = drive_poll_loop(
+            &FireGate::new(),
+            &script(),
+            &StopToken::new(),
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                faulted_beats += 1;
+                PollBeat::Faulted(reason.to_string())
+            },
+        );
+        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_string()));
+        assert_eq!(faulted_beats, 1, "the fault ended the loop on its own beat");
+
+        // The same script, idling instead: every beat runs and the loop drains on the stop.
+        let mut idle_beats = 0u32;
+        let outcome = drive_poll_loop(
+            &FireGate::new(),
+            &script(),
+            &StopToken::new(),
+            &interval,
+            &ReportHandle::noop(),
+            || {
+                idle_beats += 1;
+                PollBeat::Idle
+            },
+        );
+        assert_eq!(outcome, DriveOutcome::Drained);
+        assert_eq!(idle_beats, 2, "an idle beat is not a fault");
     }
 
     // --- the next-fire countdown export (ADR-0070) -------------------------
@@ -1504,14 +1630,14 @@ mod tests {
         let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
         let interval = DurationSpec::Fixed(Duration::from_secs(180));
-        let mut did = std::collections::VecDeque::from([true, false]);
+        let mut did = std::collections::VecDeque::from([PollBeat::Worked, PollBeat::Idle]);
         drive_poll_loop(
             &gate,
             &clock,
             &stop,
             &interval,
             &recorder.handle("svc"),
-            || did.pop_front().unwrap_or(false),
+            || did.pop_front().unwrap_or(PollBeat::Idle),
         );
         // ZERO (arm) → (fire) None → ZERO (worked) → (fire) None → interval (idle, pre-stop).
         assert_eq!(
@@ -1545,7 +1671,7 @@ mod tests {
             &stop,
             &interval,
             &recorder.handle("svc"),
-            || false, // empty poll: the claimed unit did no work
+            || PollBeat::Idle, // empty poll: the claimed unit did no work
         );
         // Some(ZERO) (arm) → (forced fire) None → Some(interval): the `[t]` beat's blank
         // sits between the two loop-head reports, and the empty poll re-arms fresh.
@@ -1672,6 +1798,37 @@ mod tests {
             ],
             "each beat reports the uncapped remaining, and the forced run does not move it",
         );
+    }
+
+    #[test]
+    fn every_engine_trigger_drains_without_faulting() {
+        // The fault return is *opt-in*: none of the engine's own triggers ever takes it,
+        // so a stop drains each of the five kinds to `Drained` exactly as before. The
+        // guard is the one that would catch a copy-paste `Faulted` on a shutdown path —
+        // which would park a healthy service `Crashed` on every graceful quit.
+        let mut kinds: Vec<(&str, Box<dyn Trigger>)> = vec![
+            (
+                "interval",
+                Box::new(IntervalTrigger::with_default_interval(base())),
+            ),
+            ("none", Box::new(NoneTrigger::new(base()))),
+        ];
+        kinds.extend(wall_clock_triggers(&ReportHandle::noop()));
+
+        for (kind, trigger) in kinds {
+            // A stop already flipped: the first beat drains, whatever the schedule says.
+            let stop = StopToken::new();
+            stop.stop();
+            assert_eq!(
+                trigger.drive(
+                    &CountingRunner::new(),
+                    &FakeClock::new([Tick::Interrupted]),
+                    &stop
+                ),
+                DriveOutcome::Drained,
+                "{kind} must drain, not fault",
+            );
+        }
     }
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect

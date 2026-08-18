@@ -22,7 +22,7 @@ use crate::context::RunContext;
 use crate::fire::{FireGate, FireSlot};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
-use crate::trigger::Trigger;
+use crate::trigger::{DriveOutcome, Trigger};
 use crate::webhooksource::{DeliveryOutcome, WebhookSource};
 
 /// Fires a service when an authenticated inbound request arrives (ADR-0055): *block on
@@ -98,10 +98,16 @@ impl WebhookTrigger {
 }
 
 impl Trigger for WebhookTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), _clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        _clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         // No clock: a webhook has no debounce timer, so the supervisor's `&dyn Clock`
         // is unused (the doorbell fires on delivery, not on elapsed time).
         self.run(runner, stop);
+        DriveOutcome::Drained
     }
 
     fn fire(&self) {
@@ -160,7 +166,11 @@ mod tests {
         let script = DeliveryScript::new().interrupted();
         let (trigger, runner, stop) = trigger_with(script);
         stop.stop();
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        // A drain is a drain, never a fault: this kind never fails its own service.
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Drained
+        );
         assert_eq!(runner.runs(), 0);
     }
 

@@ -55,6 +55,7 @@ use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use crate::glob::glob_matches;
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
+use crate::trigger::DriveOutcome;
 
 /// A validated `watch` filter: which event kinds fire, which path globs match, and
 /// which globs are ignored (ADR-0016 §3). All matching is pure and host-independent.
@@ -326,12 +327,18 @@ impl Drop for DebounceTimer {
 }
 
 impl crate::trigger::Trigger for WatchTrigger {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), _clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        _clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         // `watch` waits on its own (owned) `Arc<Clock>` for the debounce timer
         // thread (which needs a `Send` clock), so the supervisor's `&dyn Clock` is
         // unused here. They are the same real `SystemClock` in production; tests wire
         // a deterministic `FakeClock` into the trigger directly.
         self.run(runner, stop);
+        DriveOutcome::Drained
     }
 
     fn fire(&self) {
@@ -529,7 +536,11 @@ mod tests {
         let (trigger, runner, stop) =
             trigger_with(script, filter(vec![], &[], &[]), [Tick::Elapsed]);
         stop.stop();
-        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        // A drain is a drain, never a fault: this kind never fails its own service.
+        assert_eq!(
+            trigger.drive(&runner, &FakeClock::new([]), &stop),
+            DriveOutcome::Drained
+        );
         assert_eq!(runner.runs(), 0);
     }
 

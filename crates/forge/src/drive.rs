@@ -32,7 +32,7 @@ use afkd_engine::report::ReportHandle;
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{RunFacts, StepsRunner};
 use afkd_engine::sync::StopToken;
-use afkd_engine::trigger::{drive_poll_loop, Trigger};
+use afkd_engine::trigger::{drive_poll_loop, DriveOutcome, PollBeat, Trigger};
 
 use crate::{panic_message, unit_run_name, RunFileLog};
 
@@ -139,6 +139,34 @@ pub struct SpineSettings {
     pub creds_env: BTreeMap<String, String>,
 }
 
+/// Why a claim attempt did not produce a unit: the fatal/transient verdict the spine
+/// paces the next beat on.
+///
+/// The distinction is the spine's, not a vendor error type's: the *same* error can be
+/// either, and only the claim site knows which. A **definite** verdict from the forge —
+/// it answered, and the answer says this trigger can never claim anything (it cannot
+/// create the label it holds its claim in, say) — is [`Fatal`](Self::Fatal) and takes the
+/// service down with that sentence. Anything **transient** — a timeout, a 5xx, a
+/// connection reset — is [`Transient`](Self::Transient), logged and retried on the next
+/// beat exactly as before, because a flaky network must never take a service down.
+///
+/// The blanket `From` makes `?` in a vendor body classify as `Transient`, which is the
+/// right default: a vendor raises a `Fatal` deliberately or not at all.
+#[derive(Debug)]
+pub enum ClaimFault<E> {
+    /// A retryable failure: swallowed into the service's diagnostics, retried next beat.
+    Transient(E),
+    /// An unrecoverable condition. The `String` is the operator-facing sentence; it
+    /// reaches the service sink and the `crashed` alarm verbatim.
+    Fatal(String),
+}
+
+impl<E> From<E> for ClaimFault<E> {
+    fn from(e: E) -> Self {
+        Self::Transient(e)
+    }
+}
+
 /// The vendor half of a unit-driven forge trigger: everything [`UnitTrigger`] cannot
 /// know — the client seam, the error type, the unit payload, the claim strategy, the
 /// brief, and the endpoint/env vocabulary.
@@ -186,13 +214,18 @@ pub trait ForgeUnits: Send + Sync {
     /// it is decided: an optimistic claim posts its marker, waits on `clock`, re-reads,
     /// and re-checks `stop` at the commit point. A claim decided in one round-trip
     /// ignores both.
+    ///
+    /// A failure is either [`ClaimFault::Transient`] — logged and retried on the next
+    /// beat, which is what a bare `?` on a [`Self::Error`] gives — or
+    /// [`ClaimFault::Fatal`], which **fails the whole service** with that sentence. Only
+    /// a *definite* verdict from the forge earns a `Fatal`; see [`ClaimFault`].
     fn try_claim_next(
         &self,
         me: &Self::Identity,
         diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Self::Unit>, Self::Error>;
+    ) -> Result<Option<Self::Unit>, ClaimFault<Self::Error>>;
 
     /// Release one stale claim named by a journal key already split into its halves
     /// (ADR-0059). Returns whether it was released — `false` leaves the journal entry
@@ -402,22 +435,37 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
-    /// Forge failures are logged with their stage and swallowed (no fire). `clock` and
-    /// `stop` are the beat's own, for a claim that settles before it is decided.
-    pub fn poll(&self, me: &U::Identity, clock: &dyn Clock, stop: &StopToken) -> Option<U::Unit> {
+    /// Transient forge failures are logged with their stage and swallowed (no fire);
+    /// `clock` and `stop` are the beat's own, for a claim that settles before it is
+    /// decided.
+    ///
+    /// `Err(reason)` is the vendor's [`ClaimFault::Fatal`] sentence, passed out
+    /// untouched: the beat cannot recover, so the caller ends the drive and the
+    /// supervisor parks the service `Crashed`. It is deliberately *not* run through
+    /// [`Diagnostics::err`] — that raises a transient `service_error` signal, and a
+    /// second, softer edge next to a terminal crash would only misreport it; the
+    /// supervisor makes the single announcement.
+    pub fn poll(
+        &self,
+        me: &U::Identity,
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> Result<Option<U::Unit>, String> {
         let unit = match self.units.try_claim_next(me, &self.diag, clock, stop) {
-            Ok(unit) => unit?,
-            Err(e) => {
+            Ok(None) => return Ok(None),
+            Ok(Some(unit)) => unit,
+            Err(ClaimFault::Transient(e)) => {
                 self.diag.err(&e);
-                return None;
+                return Ok(None);
             }
+            Err(ClaimFault::Fatal(reason)) => return Err(reason),
         };
         // Record the claim in-flight (ADR-0059) BEFORE running, so a crash mid-fire
         // leaves a journal entry the next start releases + retries.
         if let Some(tracker) = &self.claim_journal {
             tracker.claim(&self.units.unit_key(&unit));
         }
-        Some(unit)
+        Ok(Some(unit))
     }
 
     /// Release a crashed previous run's leftover claims (ADR-0059): for each in-flight
@@ -637,7 +685,12 @@ impl Drop for CheckWindow<'_> {
 }
 
 impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
-    fn drive(&self, runner: &(dyn StepsRunner + Sync), clock: &dyn Clock, stop: &StopToken) {
+    fn drive(
+        &self,
+        runner: &(dyn StepsRunner + Sync),
+        clock: &dyn Clock,
+        stop: &StopToken,
+    ) -> DriveOutcome {
         // The claim identity, resolved lazily once (so the factory stays network-free
         // and hermetic `validate` is preserved).
         let mut me: Option<U::Identity> = None;
@@ -682,7 +735,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                         // check window is opened — the drain's own `stopping`/`stopped`
                         // edges settle the card, and a window opened here could not be
                         // honestly closed.
-                        None => return false,
+                        None => return PollBeat::Idle,
                     },
                 };
                 // Everything from here on is remote — the identity resolve, the
@@ -704,7 +757,7 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 }
                 // Claim identity not resolved yet: take the interval and retry next beat.
                 let Some(me) = me.clone() else {
-                    return false;
+                    return PollBeat::Idle;
                 };
                 // Release a crashed previous run's leftover claims once, before the first
                 // real poll, so they are retried (ADR-0059). The journal's frozen victim
@@ -714,11 +767,22 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                     reaped = true;
                 }
                 match self.poll(&me, clock, stop) {
-                    Some(unit) => self.run_unit(runner, stop, &unit, &me),
-                    None => false,
+                    Ok(Some(unit)) => {
+                        if self.run_unit(runner, stop, &unit, &me) {
+                            PollBeat::Worked
+                        } else {
+                            PollBeat::Idle
+                        }
+                    }
+                    Ok(None) => PollBeat::Idle,
+                    // The vendor returned a definite verdict this trigger can never
+                    // recover from: end the poll loop and fail this service with it,
+                    // rather than polling forever against a forge that has already
+                    // answered.
+                    Err(reason) => PollBeat::Faulted(reason),
                 }
             },
-        );
+        )
     }
 
     fn fire(&self) {
@@ -797,6 +861,9 @@ mod tests {
         no_identity: AtomicBool,
         /// `try_claim_next` fails while set.
         poll_error: AtomicBool,
+        /// `try_claim_next` returns this **fatal** verdict while set — the forge has
+        /// answered definitively and no later beat can do better.
+        claim_fatal: Mutex<Option<String>>,
         /// Locations whose stale claim the vendor can reconstruct and release.
         releasable: Mutex<Vec<String>>,
         /// Every `release_stale_claim(location, number)` asked for, in order.
@@ -896,12 +963,15 @@ mod tests {
             diag: &Diagnostics,
             _clock: &dyn Clock,
             _stop: &StopToken,
-        ) -> Result<Option<ScriptUnit>, String> {
+        ) -> Result<Option<ScriptUnit>, ClaimFault<String>> {
             // The poll witness, first thing: a beat that reaches the vendor at all is
             // recorded here, whether or not anything is eligible.
             lock(&self.script.polls).push(self.script.tag.clone());
             if self.script.poll_error.load(Ordering::SeqCst) {
-                return Err("list issues: 502 bad gateway".into());
+                return Err(ClaimFault::Transient("list issues: 502 bad gateway".into()));
+            }
+            if let Some(reason) = lock(&self.script.claim_fatal).clone() {
+                return Err(ClaimFault::Fatal(reason));
             }
             let unit = lock(&self.script.queue).pop_front();
             if unit.is_some() {
@@ -1224,6 +1294,7 @@ mod tests {
 
         let unit = trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(
             journal.in_flight("svc"),
@@ -1255,6 +1326,7 @@ mod tests {
 
         let unit = trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         trigger.run_unit(
             &ScriptRunner::panicking("boom in the unit body"),
@@ -1466,6 +1538,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         assert!(
             h.capture.saw("afkd: list issues: 502 bad gateway"),
@@ -1478,10 +1551,61 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_some());
     }
 
     // --- The drive loop: forced fire + the cadence contract ---
+
+    #[test]
+    fn a_transient_claim_error_keeps_polling_but_a_fatal_ends_the_drive() {
+        // The distinction the spine exists to draw, both legs over the SAME tick script so
+        // the contrast is asserted rather than assumed: a flaky network must never take a
+        // service down, but a forge that has answered *definitely* must not be polled
+        // forever behind a healthy-looking card.
+        let reason = "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
+        let ticks = || FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
+
+        // (a) transient — today's behaviour, unchanged: swallowed into the service's
+        // diagnostics with its stage, retried on the next beat, and the drive still drains.
+        let script = Script::shared();
+        script.poll_error.store(true, Ordering::SeqCst);
+        let h = Harness::new(Arc::clone(&script));
+        let outcome = h
+            .trigger
+            .drive(&ScriptRunner::new([]), &ticks(), &StopToken::new());
+        assert_eq!(outcome, DriveOutcome::Drained, "a 502 is not a crash");
+        assert_eq!(
+            lock(&script.polls).len(),
+            2,
+            "every scripted beat still reached the forge"
+        );
+        assert!(
+            h.capture.saw("afkd: list issues: 502 bad gateway"),
+            "the transient error is logged with its stage: {:?}",
+            h.capture.texts()
+        );
+        assert!(h.recorder.saw("service_error:svc:"), "{:?}", h.events());
+
+        // (b) fatal — the same script, one beat: the verdict ends the drive and travels out
+        // verbatim for the supervisor to crash the service with.
+        let script = Script::shared();
+        *lock(&script.claim_fatal) = Some(reason.to_string());
+        let h = Harness::new(Arc::clone(&script));
+        let outcome = h
+            .trigger
+            .drive(&ScriptRunner::new([]), &ticks(), &StopToken::new());
+        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_string()));
+        assert_eq!(
+            lock(&script.polls).len(),
+            1,
+            "the fatal verdict ended the drive on its own beat"
+        );
+        // And it is announced ONCE, by the supervisor: the spine neither logs it to the
+        // service sink nor raises the transient `service_error` signal next to it.
+        assert_eq!(h.capture.texts(), Vec::<String>::new());
+        assert!(!h.recorder.saw("service_error:svc:"), "{:?}", h.events());
+    }
 
     #[test]
     fn a_forced_fire_polls_immediately() {

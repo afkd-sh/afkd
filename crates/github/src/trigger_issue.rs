@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
-use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
+use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GithubClient, GithubError, Issue, Repo};
 use crate::common::{
@@ -122,7 +122,7 @@ impl ForgeUnits for GithubIssueUnits {
         diag: &Diagnostics,
         clock: &dyn Clock,
         stop: &StopToken,
-    ) -> Result<Option<Unit>, GithubError> {
+    ) -> Result<Option<Unit>, ClaimFault<GithubError>> {
         for repo in self.repos() {
             let issues = self.client.list_issues(&repo, "open", &self.source_label)?;
             for issue in issues {
@@ -415,12 +415,14 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert_eq!(unit.number, 1);
         // The claimed issue (2) is never picked even on a second poll.
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -443,6 +445,7 @@ mod tests {
 
         h.trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         // `on_claim` assigned us and added the claimed label (recorded actions).
         assert!(h
@@ -467,6 +470,7 @@ mod tests {
 
         h.trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         assert!(h.client.has_label(1, "afkd/claimed"));
     }
@@ -494,6 +498,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("an issue a human is on is still claimable");
         assert_eq!(unit.number, 1);
         // `alice` survived the claim's status write (GitHub's assign is additive).
@@ -529,6 +534,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         // The status label was never applied, and our marker went with the loss.
         assert!(!h.client.has_label(1, "afkd/claimed"));
@@ -554,6 +560,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling_n(2), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("the second issue is claimed");
         assert_eq!(unit.number, 2);
         assert_eq!(
@@ -580,6 +587,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
 
         let posted: Vec<u64> = h
@@ -632,6 +640,7 @@ mod tests {
             let unit = h
                 .trigger
                 .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
                 .expect("claimed");
             assert_eq!(claim_markers_on(&h, 1).len(), 1, "the claim is held");
 
@@ -792,6 +801,7 @@ mod tests {
         let first = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed");
         // Wind the claim down as a finished run does, so the issue is claimable
         // again (the marker released, the status label dropped).
@@ -807,6 +817,7 @@ mod tests {
         let second = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("re-claimed");
 
         let units = h.trigger.units();
@@ -838,11 +849,13 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
         h.client.clear_failure();
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_some());
         assert!(h
             .events()
@@ -891,6 +904,7 @@ mod tests {
         assert!(h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .is_none());
     }
 
@@ -915,6 +929,7 @@ mod tests {
         let unit = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
             .expect("claimed anyway");
         assert_eq!(unit.number, 1);
         assert!(h
