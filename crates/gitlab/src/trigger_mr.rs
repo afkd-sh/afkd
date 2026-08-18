@@ -4,10 +4,10 @@
 //!
 //! It polls the bot's own open merge requests through the mockable [`GitlabClient`]
 //! seam, treats an MR as eligible when it carries a **note newer than the bot's
-//! last word** (the watermark is the newest of the bot's own notes — the trigger
-//! posts no separate marker; the agent's reply is what advances it), claims one with
-//! the same native assignee + `afkd::claimed` claim as the issue trigger, and drives
-//! an address/respond/push run, looping across polls until a human merges/closes the
+//! last word** (the watermark is the newest of the bot's own notes, claim markers
+//! excepted — the agent's reply is what advances it), claims one with the same
+//! `[afkd-claim]` marker note as the issue trigger, and drives an
+//! address/respond/push run, looping across polls until a human merges/closes the
 //! MR (a closed MR leaves the `state=opened` set and drops out — no special "until
 //! closed" case). There is **no `on_done close`** — the human's merge ends the
 //! loop.
@@ -30,18 +30,24 @@ use std::time::SystemTime;
 use afkd_engine::clock::Clock;
 use afkd_engine::step::RunFacts;
 use afkd_engine::sync::StopToken;
+use afkd_forge::claim::is_claim;
 use afkd_forge::{Diagnostics, ForgeUnits, SpineSettings, UnitOutcome, UnitTrigger};
 
 use crate::client::{GitlabClient, GitlabError, ItemKind, Note, Project, User};
 use crate::common::{
-    apply_actions, claim_item, creds_env, release_claim, render_feedback_section, unit_key,
-    FeedbackItem, ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT, MR_DIR, NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_item, claim_key_for, creds_env, release_stale, render_feedback_section,
+    unit_key, Claimed, FeedbackItem, CLAIMED_LABEL, ENV_MR_BRANCH, ENV_MR_NUMBER, ENV_PROJECT,
+    MR_DIR, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{GitlabConfig, LifecycleAction};
 
 /// One MR taken on as a unit of work.
 pub struct Unit {
     iid: u64,
+    /// The note id of the `[afkd-claim]` marker this claim holds the MR with —
+    /// released at run end, and named by the journal key so a crashed run's marker
+    /// can be reaped.
+    claim_id: u64,
     source_branch: String,
     /// The human-feedback delta delivered in this run's brief (oldest-first),
     /// each item carrying its author so the brief reads as a thread with speakers.
@@ -104,56 +110,98 @@ impl ForgeUnits for GitlabMrUnits {
         &self,
         me: &User,
         diag: &Diagnostics,
-        _clock: &dyn Clock,
-        _stop: &StopToken,
+        clock: &dyn Clock,
+        stop: &StopToken,
     ) -> Result<Option<Unit>, GitlabError> {
         for mr in self.client.list_open_mrs(&self.project)? {
             if self.author_me && mr.author.username != me.username {
                 continue;
             }
-            let notes = self.client.list_mr_notes(&self.project, mr.iid)?;
+            let notes = self
+                .client
+                .list_notes(&self.project, ItemKind::MergeRequest, mr.iid)?;
             if !mr_has_new_feedback(&notes, &me.username) {
                 continue;
             }
-            if claim_item(
+            match claim_item(
                 &*self.client,
                 &self.project,
                 ItemKind::MergeRequest,
                 mr.iid,
                 me,
+                clock,
+                stop,
+                diag,
             )? {
-                // on_claim runs before any fire, so neutral facts.
-                if let Err(e) = apply_actions(
-                    &*self.client,
-                    &self.project,
-                    ItemKind::MergeRequest,
-                    mr.iid,
-                    &self.on_claim,
-                    me,
-                    &RunFacts::none(),
-                ) {
-                    diag.err(&e);
+                Claimed::Won(claim_id) => {
+                    // The claim is the marker; the label is the status it shows.
+                    if let Err(e) = self.client.add_label(
+                        &self.project,
+                        ItemKind::MergeRequest,
+                        mr.iid,
+                        CLAIMED_LABEL,
+                    ) {
+                        diag.err(&e);
+                    }
+                    // on_claim runs before any fire, so neutral facts.
+                    if let Err(e) = apply_actions(
+                        &*self.client,
+                        &self.project,
+                        ItemKind::MergeRequest,
+                        mr.iid,
+                        &self.on_claim,
+                        me,
+                        &RunFacts::none(),
+                    ) {
+                        diag.err(&e);
+                    }
+                    return Ok(Some(Unit {
+                        iid: mr.iid,
+                        claim_id,
+                        source_branch: mr.source_branch,
+                        feedback: mr_feedback_delta(&notes, &me.username),
+                    }));
                 }
-                return Ok(Some(Unit {
-                    iid: mr.iid,
-                    source_branch: mr.source_branch,
-                    feedback: mr_feedback_delta(&notes, &me.username),
-                }));
+                // Lost the race for this MR; try the next one.
+                Claimed::Lost => continue,
+                // A stop landed before the claim committed: claim nothing at all, so
+                // no further candidate is even posted to.
+                Claimed::Abandoned => return Ok(None),
             }
         }
         Ok(None)
     }
 
-    /// Remove the `afkd::claimed` label + clear the assignees on the remote so the
-    /// unit is retried from the top. GitLab is single-project: the release targets this
-    /// trigger's own project and fixed kind, so the key's project half is not
-    /// reconstructed and the release always lands.
-    fn release_stale_claim(&self, _location: &str, iid: u64, _me: &User) -> bool {
-        release_claim(&*self.client, &self.project, ItemKind::MergeRequest, iid);
-        true
+    /// Release one stale claim named by the whole journal key (ADR-0059): remove the
+    /// `afkd::claimed` status label, take back only the bot's own assignee row, and
+    /// delete the crashed run's claim marker. GitLab is single-project, so the
+    /// release targets this trigger's own project and fixed kind.
+    fn release_stale(&self, key: &str, me: &User, diag: &Diagnostics) -> Option<bool> {
+        release_stale(
+            &*self.client,
+            &self.project,
+            ItemKind::MergeRequest,
+            key,
+            me,
+            diag,
+        )
+    }
+
+    /// Never called: [`release_stale`](Self::release_stale) is overridden, because
+    /// the journal key's third component has no place in this seam's two halves.
+    fn release_stale_claim(&self, _location: &str, _iid: u64, _me: &User) -> bool {
+        false
     }
 
     fn unit_key(&self, unit: &Unit) -> String {
+        claim_key_for(&self.project, unit.iid, unit.claim_id)
+    }
+
+    /// The MR's stable coordinate, `<project>#<iid>` (ADR-0067): the same across
+    /// every claim of the same MR, so an agent session resumes per MR across review
+    /// rounds rather than restarting on each claim. Deliberately **not** the
+    /// [`unit_key`](Self::unit_key), which carries the per-claim marker id.
+    fn unit_thread(&self, unit: &Unit) -> String {
         unit_key(&self.project, unit.iid)
     }
 
@@ -211,6 +259,18 @@ impl ForgeUnits for GitlabMrUnits {
         ) {
             diag.err(&e);
         }
+        // The claim is over however this round ended, so its marker goes — a
+        // finished round must leave no marker to out-order the next claim (nor one
+        // for its own watermark to trip over). Best-effort: a leaked marker ages out
+        // after `CLAIM_LIFETIME`.
+        if let Err(e) = self.client.delete_comment(
+            &self.project,
+            ItemKind::MergeRequest,
+            unit.iid,
+            unit.claim_id,
+        ) {
+            diag.err(&e);
+        }
     }
 }
 
@@ -219,23 +279,31 @@ impl ForgeUnits for GitlabMrUnits {
 /// The watermark: the newest `updated_at` among the bot's **own** notes (matched by
 /// username). `None` when the bot has said nothing yet — every human note then
 /// counts as new feedback (first round).
+///
+/// A claim marker ([`is_claim`]) is skipped whatever its author: ours is
+/// bookkeeping, not a word to measure a reply against, and a *rival's* — authored by
+/// a different username — must not read as feedback and re-fire the MR forever. The
+/// same skip the shared `afkd_forge::feedback` watermark makes for the two forges
+/// whose review threads it folds.
 pub(crate) fn mr_watermark(notes: &[Note], me: &str) -> Option<SystemTime> {
     notes
         .iter()
-        .filter(|n| n.author.username == me)
+        .filter(|n| n.author.username == me && !is_claim(&n.body))
         .map(|n| n.updated_at)
         .max()
 }
 
 /// The human-feedback delta to deliver this run: others' notes with a timestamp
 /// strictly after the watermark (or all of them, first round), each carrying its
-/// author, **oldest-first** so a review thread reads chronologically.
+/// author, **oldest-first** so a review thread reads chronologically. Claim markers
+/// are dropped on the same grounds as in [`mr_watermark`]: they are the lock's
+/// bookkeeping, never conversation.
 pub(crate) fn mr_feedback_delta(notes: &[Note], me: &str) -> Vec<FeedbackItem> {
     let watermark = mr_watermark(notes, me);
     let after = |t: SystemTime| watermark.is_none_or(|w| t > w);
     let mut items: Vec<(SystemTime, FeedbackItem)> = Vec::new();
     for n in notes {
-        if n.author.username != me && after(n.updated_at) {
+        if n.author.username != me && !is_claim(&n.body) && after(n.updated_at) {
             items.push((
                 n.updated_at,
                 FeedbackItem {
@@ -281,6 +349,7 @@ mod tests {
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingSink, ScriptRunner, Tick};
     use afkd_engine::trigger::Trigger;
+    use afkd_forge::claim::claim_text;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
     use tempfile::TempDir;
@@ -362,9 +431,15 @@ mod tests {
     /// A note written at `created` and last edited at `updated` — the shape that
     /// tells the watermark's two times apart.
     fn edited_note(id: u64, author: &str, created: u64, updated: u64) -> Note {
+        body_note(id, author, &format!("note {id}"), created, updated)
+    }
+
+    /// A note with an explicit body — the shape a claim marker and a real,
+    /// multi-line review comment both need.
+    fn body_note(id: u64, author: &str, body: &str, created: u64, updated: u64) -> Note {
         Note {
             id,
-            body: format!("note {id}"),
+            body: body.into(),
             author: User {
                 id: if author == "me" { 1 } else { 99 },
                 username: author.into(),
@@ -372,6 +447,30 @@ mod tests {
             created_at: UNIX_EPOCH + Duration::from_secs(created),
             updated_at: UNIX_EPOCH + Duration::from_secs(updated),
         }
+    }
+
+    /// The second a claim race is staged in, frozen on the mock's post clock so a
+    /// rival marker can be placed a known distance either side of our own.
+    const T: u64 = 1_700_000_000;
+
+    /// The clock a poll that makes **one** claim attempt needs: one `Elapsed` for the
+    /// claim's settle, then interrupted forever. A poll that claims nothing (nothing
+    /// eligible) needs none, so those tests keep the all-interrupting clock.
+    fn settling() -> FakeClock {
+        FakeClock::interrupting([Tick::Elapsed])
+    }
+
+    /// The `[afkd-claim]` marker bodies on MR `iid`, read through the trait's own
+    /// list call — the same thing the claim reads, so no test-only accessor can
+    /// disagree with production about what is on the thread.
+    fn claim_markers_on(h: &Harness, iid: u64) -> Vec<String> {
+        h.client
+            .list_notes(&Project::new("group/widgets"), ItemKind::MergeRequest, iid)
+            .expect("read the thread")
+            .into_iter()
+            .filter(|n| is_claim(&n.body))
+            .map(|n| n.body)
+            .collect()
     }
 
     // --- Pure helpers ---
@@ -506,6 +605,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let unit = Unit {
             iid: 7,
+            claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![
                 FeedbackItem {
@@ -538,14 +638,16 @@ mod tests {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         // Mine, with new human feedback → eligible.
         h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
         // Someone else's MR → filtered out by author_me.
         h.client.add_mr(8, 2, "other", "feature/y");
-        h.client.add_note(8, 2, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 8, 2, 99, "human", 100);
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed");
         assert_eq!(unit.iid, 7);
         assert_eq!(unit.source_branch, "feature/x");
@@ -561,8 +663,10 @@ mod tests {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         // The bot already replied last (t=200) and nothing newer arrived.
-        h.client.add_note(7, 1, 99, "human", 100);
-        h.client.add_note(7, 2, 1, "me", 200);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 2, 1, "me", 200);
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
@@ -588,6 +692,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let unit = Unit {
             iid: 7,
+            claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![FeedbackItem {
                 author: "alice".into(),
@@ -626,6 +731,7 @@ mod tests {
         let runner = ScriptRunner::new([Signal::Proceed]);
         let unit = Unit {
             iid: 7,
+            claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![],
         };
@@ -643,9 +749,12 @@ mod tests {
     fn drive_claims_and_runs_one_mr_end_to_end() {
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
         let runner = ScriptRunner::new([Signal::Proceed]);
-        let clock = FakeClock::interrupting([Tick::Elapsed]);
+        // poll (Elapsed) -> the claim's settle (Elapsed) -> claim + run; next poll
+        // Interrupt.
+        let clock = FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
         let stop = StopToken::new();
 
         h.trigger.drive(&runner, &clock, &stop);
@@ -658,7 +767,8 @@ mod tests {
         // poll walks the whole list and claims nothing (no assign/label posted).
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(8, 2, "other", "feature/y");
-        h.client.add_note(8, 2, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 8, 2, 99, "human", 100);
         assert!(h
             .trigger
             .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
@@ -670,25 +780,205 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_claim_releases_and_claims_no_unit() {
-        // A rival overwrites our assignee between the claim and the re-read, so
-        // `claim_item` loses the race: the poll returns no unit and the claim is
-        // released (the `afkd::claimed` label is removed — the Unlabel action).
+    fn a_lost_claim_releases_the_marker_and_claims_no_unit() {
+        // A rival's marker lands between our post and our re-read, one second ahead
+        // of ours in the order and well inside the claim lifetime, so `claim_item`
+        // loses the race: the poll returns no unit, our marker is taken back, and the
+        // status label is never applied.
         let h = Harness::new(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
-        h.client.rival_claims_next(99);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+        h.client.set_clock(T);
+        h.client.rival_claims_next(99, "rival", 42, T - 1);
 
         assert!(h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .is_none());
+        assert_eq!(
+            claim_markers_on(&h, 7),
+            vec![afkd_forge::claim::claim_text("rival")],
+            "only the winner's marker is left"
+        );
         assert!(
+            !h.client
+                .has_label(ItemKind::MergeRequest, 7, "afkd::claimed"),
+            "a lost claim shows no status"
+        );
+    }
+
+    /// The run-end release runs whatever the
+    /// terminal moment did, so the next round's claim is not out-ordered by a marker
+    /// nobody is acting on (and the MR's own watermark never meets one).
+    #[test]
+    fn a_finished_round_leaves_no_claim_marker() {
+        for outcome in [Signal::Proceed, Signal::Fault("boom".into())] {
+            let h = Harness::new(cfg("group/widgets"), 1, "me");
+            h.client.add_mr(7, 1, "me", "feature/x");
             h.client
-                .actions()
-                .iter()
-                .any(|a| matches!(a, Action::Unlabel { .. })),
-            "a lost claim releases the claimed label"
+                .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+
+            let unit = h
+                .trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .expect("claimed");
+            assert_eq!(claim_markers_on(&h, 7).len(), 1, "the claim is held");
+
+            h.trigger.run_unit(
+                &ScriptRunner::new([outcome.clone()]),
+                &StopToken::new(),
+                &unit,
+                &me(),
+            );
+            assert!(
+                claim_markers_on(&h, 7).is_empty(),
+                "a run ending in {outcome:?} released its marker: {:?}",
+                claim_markers_on(&h, 7)
+            );
+        }
+    }
+
+    /// The journal key carries the claim, the session thread does not: two
+    /// successive claims of the same MR give two different `unit_key`s (each naming
+    /// its own marker) and one identical `unit_thread`, so an ADR-0067 agent session
+    /// resumes per MR across review rounds.
+    #[test]
+    fn the_journal_key_carries_the_claim_but_the_thread_does_not() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+
+        let first = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("claimed");
+        // Wind the round down as a finished run does (marker released), then let the
+        // human speak again so the MR is eligible for a second round.
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &first,
+            &me(),
+        );
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 2, 99, "human", 300);
+        let second = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("re-claimed");
+
+        let units = h.trigger.units();
+        let (key_a, key_b) = (units.unit_key(&first), units.unit_key(&second));
+        assert_ne!(key_a, key_b, "a fresh claim is a fresh journal key");
+        assert_eq!(
+            units.unit_thread(&first),
+            units.unit_thread(&second),
+            "the session thread is the MR, not the claim"
+        );
+        assert_eq!(units.unit_thread(&first), "group/widgets#7");
+        // Each key round-trips to the coordinate + the marker the reaper deletes.
+        for (key, unit) in [(&key_a, &first), (&key_b, &second)] {
+            assert_eq!(
+                afkd_forge::claim::split_claim_key(key),
+                Some(("group/widgets", 7, unit.claim_id))
+            );
+        }
+    }
+
+    /// A claim marker is never read as conversation, asserted as **parity**:
+    /// the same thread read with and without a pair of markers interleaved must give
+    /// the *same* watermark, the *same* delta and the *same* `has_new` — one fixture
+    /// through the shared helpers, not two hand-written expectations that could
+    /// drift. The markers sit exactly where they would do damage if counted: **ours**
+    /// newest after the bot's last word (it would push the watermark past the human's
+    /// reply and leave the MR idle forever) and a **rival's** newest of all, authored
+    /// by a different username (it would be delivered to the agent as fresh feedback
+    /// and re-fire the MR every poll).
+    ///
+    /// The thread underneath is the adversarial one: an edited note, multi-line prose
+    /// with a code block, non-ASCII and wide handles, a bot reply.
+    ///
+    /// *The reduced surface:* this vendor has no `discuss_with`, no awaiting-reply
+    /// re-arm and no last-speaker backstop — its only "counts afkd's own comments"
+    /// surface is this watermark/delta pair, so that is where the criterion lands.
+    #[test]
+    fn a_claim_marker_is_not_feedback() {
+        let conversation = [
+            edited_note(1, "me", 100, 500),
+            body_note(2, "bob-döner", "still broken\n\n    retry(1);\n", 510, 600),
+            body_note(3, "陳大文", "看起来不对 🚨 — §2 的说法是错的", 700, 700),
+        ];
+
+        let mut with_markers = conversation.to_vec();
+        // Ours, newest of the bot's own words…
+        with_markers.push(body_note(4, "me", &claim_text("me"), 900, 900));
+        // …and a rival's, newest of all.
+        with_markers.push(body_note(
+            5,
+            "björn-öst[bot]",
+            &claim_text("björn-öst[bot]"),
+            1000,
+            1000,
+        ));
+
+        assert_eq!(
+            mr_watermark(&with_markers, "me"),
+            mr_watermark(&conversation, "me"),
+            "a marker is not the bot's last word"
+        );
+        assert_eq!(
+            mr_feedback_delta(&with_markers, "me"),
+            mr_feedback_delta(&conversation, "me"),
+            "a marker is neither delivered nor a boundary"
+        );
+        assert_eq!(
+            mr_has_new_feedback(&with_markers, "me"),
+            mr_has_new_feedback(&conversation, "me")
+        );
+        // Not vacuous: the marker-free read really does carry the thread, and no
+        // marker text reaches the delta.
+        assert_eq!(
+            authors(&mr_feedback_delta(&with_markers, "me")),
+            vec!["bob-döner", "陳大文"]
+        );
+        assert!(!bodies(&mr_feedback_delta(&with_markers, "me"))
+            .iter()
+            .any(|b| b.contains(afkd_forge::claim::CLAIM_MARKER)));
+    }
+
+    /// An MR whose only note newer than the bot's
+    /// last word is a **rival's** claim marker stays idle. A marker is bookkeeping,
+    /// not feedback, so it must not re-fire a review round on every poll.
+    #[test]
+    fn an_mr_whose_only_new_note_is_a_claim_marker_is_idle() {
+        let h = Harness::new(cfg("group/widgets"), 1, "me");
+        h.client.add_mr(7, 1, "me", "feature/x");
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 2, 1, "me", 200);
+        h.client.add_note_body(
+            ItemKind::MergeRequest,
+            7,
+            3,
+            99,
+            "björn-öst[bot]",
+            &claim_text("björn-öst[bot]"),
+            300,
+        );
+
+        assert!(
+            h.trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .is_none(),
+            "the marker is not an answer to the bot's last word"
+        );
+        assert!(
+            h.client.actions().is_empty(),
+            "an idle MR is never claimed: {:?}",
+            h.client.actions()
         );
     }
 
@@ -701,12 +991,13 @@ mod tests {
         cfg.on_claim = vec![LifecycleAction::Close];
         let (h, sink) = Harness::recording(cfg, 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
         h.client.fail("set state");
 
         let unit = h
             .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .poll(&me(), &settling(), &StopToken::new())
             .expect("claimed anyway");
         assert_eq!(unit.iid, 7);
         assert!(
@@ -717,22 +1008,24 @@ mod tests {
 
     #[test]
     fn a_claim_forge_error_propagates_out_of_the_poll() {
-        // A forge failure *during the claim itself* (the assignee PUT errors) is not a lost
-        // race but a transport fault: it propagates out of `try_claim_next` (the `?` on
-        // `claim_item`) and is logged and swallowed by `poll`, which claims nothing.
+        // A forge failure *during the claim itself* (the marker post errors) is not a
+        // lost race but a transport fault: it propagates out of `try_claim_next` (the
+        // `?` on `claim_item`) and is logged and swallowed by `poll`, which claims
+        // nothing.
         let (h, sink) = Harness::recording(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
-        h.client.add_note(7, 1, 99, "human", 100);
-        h.client.fail("set assignees");
+        h.client
+            .add_note(ItemKind::MergeRequest, 7, 1, 99, "human", 100);
+        h.client.fail("post comment");
 
         assert!(
             h.trigger
-                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .poll(&me(), &settling(), &StopToken::new())
                 .is_none(),
             "a claim fault claims nothing"
         );
         assert!(
-            sink.text().contains("set assignees"),
+            sink.text().contains("post comment"),
             "the claim transport error names its stage, got {:?}",
             sink.text(),
         );
@@ -761,17 +1054,21 @@ mod tests {
         let (h, sink) = Harness::recording(cfg("group/widgets"), 1, "me");
         h.client.add_mr(7, 1, "me", "feature/x");
         let runner = ScriptRunner::new([Signal::Fault("nope".into())]);
-        h.client.fail("set assignees");
+        // `unassign` reads the set before replacing it, so the read is where a
+        // transport fault strikes first.
+        h.client.fail("get item");
         let unit = Unit {
             iid: 7,
+            claim_id: 1,
             source_branch: "feature/x".into(),
             feedback: vec![],
         };
 
         h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
         assert!(
-            sink.text().contains("set assignees"),
-            "the on_fail failure names its stage"
+            sink.text().contains("get item"),
+            "the on_fail failure names its stage, got {:?}",
+            sink.text()
         );
     }
 }

@@ -78,8 +78,10 @@ pub struct User {
 
 /// Which resource an item is: an issue or a merge request. Threaded through the
 /// claim/lifecycle so one set of methods drives both of GitLab's distinct
-/// `/issues/:iid` and `/merge_requests/:iid` paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `/issues/:iid` and `/merge_requests/:iid` paths. [`Hash`] because the mock keys
+/// its note threads on `(kind, iid)` — an issue and an MR sharing one iid are two
+/// distinct threads on the forge, and must be here too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
     /// An issue (`/projects/:id/issues/:iid`).
     Issue,
@@ -293,8 +295,15 @@ pub trait GitlabClient: Send + Sync {
         event: &str,
     ) -> Result<(), GitlabError>;
 
-    /// List an MR's notes — `GET /projects/:id/merge_requests/:iid/notes`.
-    fn list_mr_notes(&self, project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError>;
+    /// List an item's notes — `GET /projects/:id/{issues|merge_requests}/:iid/notes`.
+    /// The MR-review trigger reads them as review feedback; the claim re-reads them
+    /// to decide who holds the item, so both of GitLab's paths are routed by `kind`.
+    fn list_notes(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+    ) -> Result<Vec<Note>, GitlabError>;
 
     /// Post a literal comment (note) on an item, returning the created note (its id
     /// and creation time, which a claim marker needs to recognise and order its own
@@ -380,8 +389,13 @@ impl<T: GitlabClient> GitlabClient for std::sync::Arc<T> {
     ) -> Result<(), GitlabError> {
         (**self).set_state(project, kind, iid, event)
     }
-    fn list_mr_notes(&self, project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError> {
-        (**self).list_mr_notes(project, iid)
+    fn list_notes(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+    ) -> Result<Vec<Note>, GitlabError> {
+        (**self).list_notes(project, kind, iid)
     }
     fn post_comment(
         &self,
@@ -590,14 +604,20 @@ impl GitlabClient for Gitlab {
         self.put_item(stage, project, kind, iid, &json!({ "state_event": event }))
     }
 
-    fn list_mr_notes(&self, project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError> {
+    fn list_notes(
+        &self,
+        project: &Project,
+        kind: ItemKind,
+        iid: u64,
+    ) -> Result<Vec<Note>, GitlabError> {
         let stage = "list notes";
-        // GET /api/v4/projects/:id/merge_requests/:iid/notes → the MR's notes (the
-        // review feedback; GitLab has no separate review list).
-        let body = self.http.get(
-            stage,
-            &format!("/projects/{}/merge_requests/{iid}/notes", project.encoded()),
-        )?;
+        // GET /api/v4/projects/:id/{issues|merge_requests}/:iid/notes → the item's
+        // notes (an MR's review feedback — GitLab has no separate review list — and
+        // the claim's re-read). Off the same `item_path` the note post and delete
+        // build from, so the kind routing cannot drift.
+        let body = self
+            .http
+            .get(stage, &format!("{}/notes", item_path(project, kind, iid)))?;
         parse_notes(stage, &body)
     }
 
@@ -893,14 +913,18 @@ mod mock {
 
     /// An in-memory forge: tests seed issues/MRs/notes (each with an explicit
     /// timestamp), drive a trigger against it, and inspect the recorded [`Action`]s.
-    /// A stage can be made to fail or panic, and a rival assignee id can be injected
-    /// on the next `set_assignees` to exercise the lost-race path.
+    /// A stage can be made to fail or panic, the second a posted note is stamped with
+    /// can be frozen ([`MockClient::set_clock`], which is what makes a *same-second*
+    /// claim race expressible), and a rival claim marker can be injected into the
+    /// next note read to exercise the lost-race path.
     #[derive(Default)]
     pub struct MockClient {
         me: Mutex<User>,
         issues: Mutex<Vec<Issue>>,
         mrs: Mutex<Vec<MergeRequest>>,
-        notes: Mutex<HashMap<u64, Vec<Note>>>,
+        /// Note threads, keyed by `(kind, iid)`: an issue #7 and an MR #7 are two
+        /// distinct threads on the forge, so they must not share one here.
+        notes: Mutex<HashMap<(ItemKind, u64), Vec<Note>>>,
         actions: Mutex<Vec<Action>>,
         fail_stage: Mutex<Option<&'static str>>,
         panic_stage: Mutex<Option<&'static str>>,
@@ -908,9 +932,15 @@ mod mock {
         /// note gets a distinct id and a strictly newer timestamp than any seeded
         /// one.
         posted: Mutex<u64>,
-        /// When set, the next `set_assignees` is overwritten by this rival id (the
-        /// concurrent-claim race).
-        rival_on_set: Mutex<Option<u64>>,
+        /// When set, every posted note is stamped this many seconds after the epoch
+        /// instead of the minted per-post one — so two posts land in the *same
+        /// second* with distinct, increasing ids and the claim's tie-break is the
+        /// only thing that can decide.
+        post_clock: Mutex<Option<u64>>,
+        /// When set, the next `list_notes` first drops this rival claim marker into
+        /// the thread: a marker that landed between our post and our re-read, with
+        /// the test choosing its side of the `(created_at, id)` order.
+        rival_on_read: Mutex<Option<Note>>,
     }
 
     /// The id/timestamp base a `post_comment` mints from: far above the small ids and
@@ -930,13 +960,34 @@ mod mock {
 
         /// Seed an issue (open, with the given labels and no assignees).
         pub fn add_issue(&self, iid: u64, title: &str, body: &str, labels: &[&str]) {
+            self.add_issue_assigned(iid, title, body, labels, &[]);
+        }
+
+        /// Seed an open issue with the given labels **and** assignees (`(id,
+        /// username)` each). Unlike driving `set_assignees`, this records no
+        /// `Action`, so it seeds a starting state without polluting the
+        /// recorded-mutation assertions.
+        pub(crate) fn add_issue_assigned(
+            &self,
+            iid: u64,
+            title: &str,
+            body: &str,
+            labels: &[&str],
+            assignees: &[(u64, &str)],
+        ) {
             lock(&self.issues).push(Issue {
                 iid,
                 title: title.to_string(),
                 body: body.to_string(),
                 state: "opened".to_string(),
                 labels: labels.iter().map(|s| s.to_string()).collect(),
-                assignees: Vec::new(),
+                assignees: assignees
+                    .iter()
+                    .map(|(id, username)| User {
+                        id: *id,
+                        username: (*username).to_string(),
+                    })
+                    .collect(),
             });
         }
 
@@ -963,27 +1014,75 @@ mod mock {
             });
         }
 
-        /// Seed a note on an MR by `(author_id, author_name)`, updated `secs` after
-        /// epoch.
+        /// Seed a note on item `(kind, iid)` by `(author_id, author_name)`, updated
+        /// `secs` after epoch, with a synthesized `note {id}` body.
         pub(crate) fn add_note(
             &self,
+            kind: ItemKind,
             iid: u64,
             id: u64,
             author_id: u64,
             author_name: &str,
             secs: u64,
         ) {
-            lock(&self.notes).entry(iid).or_default().push(Note {
+            self.add_note_body(
+                kind,
+                iid,
                 id,
-                body: format!("note {id}"),
-                author: User {
-                    id: author_id,
-                    username: author_name.to_string(),
-                },
-                // A seeded note is unedited: written when it was last touched.
-                created_at: UNIX_EPOCH + Duration::from_secs(secs),
-                updated_at: UNIX_EPOCH + Duration::from_secs(secs),
-            });
+                author_id,
+                author_name,
+                &format!("note {id}"),
+                secs,
+            );
+        }
+
+        /// Seed a note with an explicit body — what the brief actually renders, and
+        /// what seeds a stale or crashed claim marker.
+        // A seeding helper: every field is one column of the note it writes, and the
+        // `(kind, iid)` head is GitLab's item coordinate.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn add_note_body(
+            &self,
+            kind: ItemKind,
+            iid: u64,
+            id: u64,
+            author_id: u64,
+            author_name: &str,
+            body: &str,
+            secs: u64,
+        ) {
+            // A seeded note is unedited: written when it was last touched.
+            self.add_note_edited(kind, iid, id, author_id, author_name, body, secs, secs);
+        }
+
+        /// Seed a note written at `created` and last edited at `updated` — the shape
+        /// that tells the claim's order key (creation) apart from the MR watermark's
+        /// (the edit).
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn add_note_edited(
+            &self,
+            kind: ItemKind,
+            iid: u64,
+            id: u64,
+            author_id: u64,
+            author_name: &str,
+            body: &str,
+            created: u64,
+            updated: u64,
+        ) {
+            lock(&self.notes)
+                .entry((kind, iid))
+                .or_default()
+                .push(Note {
+                    id,
+                    body: body.to_string(),
+                    author: User {
+                        id: author_id,
+                        username: author_name.to_string(),
+                    },
+                    created_at: UNIX_EPOCH + Duration::from_secs(created),
+                    updated_at: UNIX_EPOCH + Duration::from_secs(updated),
+                });
         }
 
         /// Make every call belonging to `stage` fail with a transport error.
@@ -1001,10 +1100,32 @@ mod mock {
             *lock(&self.panic_stage) = Some(stage);
         }
 
-        /// Arm a concurrent rival: the next `set_assignees` is overwritten by
-        /// `rival_id`, so the claim re-read loses the race.
-        pub fn rival_claims_next(&self, rival_id: u64) {
-            *lock(&self.rival_on_set) = Some(rival_id);
+        /// Freeze the second every subsequent `post_comment` is stamped with, leaving
+        /// the id counter alone. Two claims posted under one frozen clock therefore
+        /// carry **equal** `created_at` and distinct, increasing ids — the
+        /// same-second race, where the id tie-break is the only thing that can decide
+        /// the winner. Unset (the default) keeps the minted, strictly-increasing
+        /// stamp.
+        pub(crate) fn set_clock(&self, secs: u64) {
+            *lock(&self.post_clock) = Some(secs);
+        }
+
+        /// Arm a concurrent rival: the next `list_notes` finds a rival `[afkd-claim]`
+        /// marker in the thread — one that landed between our post and our re-read —
+        /// authored by `(owner_id, owner)` and owned by `owner`, with note id `id`
+        /// and created `secs` after the epoch. The test picks `id`/`secs` to place
+        /// the rival either side of our marker in the `(created_at, id)` order.
+        pub(crate) fn rival_claims_next(&self, owner_id: u64, owner: &str, id: u64, secs: u64) {
+            *lock(&self.rival_on_read) = Some(Note {
+                id,
+                body: afkd_forge::claim::claim_text(owner),
+                author: User {
+                    id: owner_id,
+                    username: owner.to_string(),
+                },
+                created_at: UNIX_EPOCH + Duration::from_secs(secs),
+                updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+            });
         }
 
         /// The recorded mutations, in order.
@@ -1137,7 +1258,6 @@ mod mock {
             ids: &[u64],
         ) -> Result<(), GitlabError> {
             self.guard("set assignees")?;
-            let rival = lock(&self.rival_on_set).take();
             self.mutate_item(kind, iid, |assignees, _labels, _state| {
                 *assignees = ids
                     .iter()
@@ -1146,14 +1266,6 @@ mod mock {
                         username: String::new(),
                     })
                     .collect();
-                // A concurrent rival overwrites our write — the lost race the claim
-                // re-read must detect.
-                if let Some(rival) = rival {
-                    *assignees = vec![User {
-                        id: rival,
-                        username: String::new(),
-                    }];
-                }
             });
             lock(&self.actions).push(Action::Assign {
                 kind,
@@ -1224,9 +1336,26 @@ mod mock {
             Ok(())
         }
 
-        fn list_mr_notes(&self, _project: &Project, iid: u64) -> Result<Vec<Note>, GitlabError> {
+        fn list_notes(
+            &self,
+            _project: &Project,
+            kind: ItemKind,
+            iid: u64,
+        ) -> Result<Vec<Note>, GitlabError> {
             self.guard("list notes")?;
-            Ok(lock(&self.notes).get(&iid).cloned().unwrap_or_default())
+            // An armed rival's marker lands in the thread just before this read —
+            // the concurrent claim that was posted while we were settling. It joins
+            // the thread for good, as a real one would.
+            if let Some(rival) = lock(&self.rival_on_read).take() {
+                lock(&self.notes)
+                    .entry((kind, iid))
+                    .or_default()
+                    .push(rival);
+            }
+            Ok(lock(&self.notes)
+                .get(&(kind, iid))
+                .cloned()
+                .unwrap_or_default())
         }
 
         fn post_comment(
@@ -1237,29 +1366,36 @@ mod mock {
             text: &str,
         ) -> Result<Note, GitlabError> {
             self.guard("post comment")?;
-            // The posted note is minted and handed back, but deliberately NOT
-            // appended to the thread: every trigger fixture here seeds its own
-            // notes, and a bot note joining them would move the feedback watermark
-            // and change what those tests observe. The posted body is recorded as
-            // an `Action`, which is their observable.
+            // A posted note joins the item's thread, authored by the authenticated
+            // user and newest — as the forge does. A later read must see it, or the
+            // claim could never find the marker it just wrote.
             let me = lock(&self.me).clone();
             let n = {
                 let mut posted = lock(&self.posted);
                 *posted += 1;
                 *posted
             };
+            // The stamp is the frozen clock when one is set (so successive posts tie
+            // in the same second), else the minted, strictly-increasing one.
+            let at = UNIX_EPOCH
+                + Duration::from_secs(lock(&self.post_clock).unwrap_or(POSTED_ID_BASE + n));
+            let posted = Note {
+                id: POSTED_ID_BASE + n,
+                body: text.to_string(),
+                author: me,
+                created_at: at,
+                updated_at: at,
+            };
+            lock(&self.notes)
+                .entry((kind, iid))
+                .or_default()
+                .push(posted.clone());
             lock(&self.actions).push(Action::Comment {
                 kind,
                 iid,
                 body: text.to_string(),
             });
-            Ok(Note {
-                id: POSTED_ID_BASE + n,
-                body: text.to_string(),
-                author: me,
-                created_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
-                updated_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
-            })
+            Ok(posted)
         }
 
         fn delete_comment(
@@ -1270,7 +1406,7 @@ mod mock {
             note_id: u64,
         ) -> Result<(), GitlabError> {
             self.guard("delete comment")?;
-            if let Some(thread) = lock(&self.notes).get_mut(&iid) {
+            if let Some(thread) = lock(&self.notes).get_mut(&(kind, iid)) {
                 thread.retain(|n| n.id != note_id);
             }
             lock(&self.actions).push(Action::DeleteComment {
@@ -1295,14 +1431,62 @@ mod mock {
         assert_eq!(c.assignee_ids(ItemKind::Issue, 7), vec![1]);
     }
 
+    /// An armed rival's marker joins the thread on the **next read**, not on a
+    /// write: that is where a concurrent claim becomes visible to us, and it stays
+    /// there afterwards (a real rival's marker does not evaporate).
     #[test]
-    fn rival_injection_overwrites_our_set() {
+    fn rival_injection_lands_in_the_next_note_read() {
         let c = MockClient::new(1, "me");
         c.add_issue(7, "T", "B", &["afkd::ready"]);
-        c.rival_claims_next(99);
-        c.set_assignees(&project(), ItemKind::Issue, 7, &[1])
+        c.rival_claims_next(99, "rival", 42, 100);
+
+        let first = c.list_notes(&project(), ItemKind::Issue, 7).unwrap();
+        assert_eq!(
+            first
+                .iter()
+                .map(|n| (n.id, n.body.clone()))
+                .collect::<Vec<_>>(),
+            vec![(42, "[afkd-claim] owner=rival".to_string())]
+        );
+        // Armed once; the marker persists, but no second rival appears.
+        assert_eq!(
+            c.list_notes(&project(), ItemKind::Issue, 7).unwrap().len(),
+            1
+        );
+        // And it is scoped to the item read: MR #7 is a different thread.
+        assert!(c
+            .list_notes(&project(), ItemKind::MergeRequest, 7)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// The same-second race is only expressible because the frozen post clock stamps
+    /// every posted note alike while the ids keep climbing — exactly the shape
+    /// `won_claim`'s `(created_at, id)` tie-break exists for.
+    #[test]
+    fn a_frozen_post_clock_ties_the_second_but_not_the_ids() {
+        let c = MockClient::new(1, "me");
+        c.add_issue(7, "T", "B", &[]);
+        c.set_clock(1_700_000_000);
+
+        let a = c
+            .post_comment(&project(), ItemKind::Issue, 7, "[afkd-claim] owner=a")
             .unwrap();
-        assert_eq!(c.assignee_ids(ItemKind::Issue, 7), vec![99]);
+        let b = c
+            .post_comment(&project(), ItemKind::Issue, 7, "[afkd-claim] owner=b")
+            .unwrap();
+
+        assert_eq!(a.created_at, b.created_at, "one frozen second");
+        assert!(a.id < b.id, "distinct, increasing ids: {} {}", a.id, b.id);
+        // Both joined the thread, in post order.
+        assert_eq!(
+            c.list_notes(&project(), ItemKind::Issue, 7)
+                .unwrap()
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![a.id, b.id]
+        );
     }
 
     #[test]
@@ -1331,13 +1515,14 @@ mod mock {
     }
 
     /// The claim-marker round trip through the mock: the posted note comes back
-    /// identified (a minted id above every seeded one, and a creation time) without
-    /// joining the seeded thread, and deleting a seeded note by id takes it out —
-    /// with the `kind` recorded, as every other mutation is.
+    /// identified (a minted id above every seeded one, and a creation time) **and**
+    /// joins the item's thread — the claim's re-read has to find the marker it just
+    /// wrote — and deleting a note by id takes it back out, with the `kind`
+    /// recorded, as every other mutation is.
     #[test]
     fn post_then_delete_comment_round_trips_by_id() {
         let c = MockClient::new(7, "björn-öst[bot]");
-        c.add_note(3, 42, 99, "robertreviewer", 100);
+        c.add_note(ItemKind::MergeRequest, 3, 42, 99, "robertreviewer", 100);
         let posted = c
             .post_comment(
                 &project(),
@@ -1356,25 +1541,35 @@ mod mock {
         assert_eq!(posted.created_at, posted.updated_at);
         assert!(posted.created_at > UNIX_EPOCH + Duration::from_secs(100));
         assert_eq!(
-            c.list_mr_notes(&project(), 3)
+            c.list_notes(&project(), ItemKind::MergeRequest, 3)
+                .unwrap()
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![42, posted.id],
+            "the posted note joined the thread the claim re-reads"
+        );
+        // It joined *that item's* thread: issue #3 is a separate one.
+        assert!(c
+            .list_notes(&project(), ItemKind::Issue, 3)
+            .unwrap()
+            .is_empty());
+
+        c.delete_comment(&project(), ItemKind::MergeRequest, 3, posted.id)
+            .unwrap();
+        assert_eq!(
+            c.list_notes(&project(), ItemKind::MergeRequest, 3)
                 .unwrap()
                 .iter()
                 .map(|n| n.id)
                 .collect::<Vec<_>>(),
             vec![42],
-            "the posted note does not join the seeded thread (it would move the watermark)"
-        );
-
-        c.delete_comment(&project(), ItemKind::MergeRequest, 3, 42)
-            .unwrap();
-        assert!(
-            c.list_mr_notes(&project(), 3).unwrap().is_empty(),
             "the deleted note left the thread"
         );
         assert!(c.actions().contains(&Action::DeleteComment {
             kind: ItemKind::MergeRequest,
             iid: 3,
-            id: 42,
+            id: posted.id,
         }));
     }
 }
@@ -1884,17 +2079,29 @@ mod http_tests {
         assert!(req.body.contains("close"));
     }
 
+    /// The notes list is `kind`-routed like every other item call: the MR-review
+    /// trigger reads the `merge_requests` thread, the issue claim's re-read the
+    /// `issues` one. A single hard-coded path would silently read the wrong thread
+    /// for one of them.
     #[test]
-    fn list_mr_notes_reads_the_notes_path() {
-        let stub = Stub::serve(ok_json("[]"));
-        let client = stub.client("t");
-        client.list_mr_notes(&project(), 5).unwrap();
-        let req = stub.captured();
-        assert_eq!(req.method, "GET");
-        assert_eq!(
-            req.path(),
-            "/api/v4/projects/acme%2Fwidgets/merge_requests/5/notes"
-        );
+    fn list_notes_reads_the_notes_path_of_each_kind() {
+        for (kind, path) in [
+            (
+                ItemKind::MergeRequest,
+                "/api/v4/projects/acme%2Fwidgets/merge_requests/5/notes",
+            ),
+            (
+                ItemKind::Issue,
+                "/api/v4/projects/acme%2Fwidgets/issues/5/notes",
+            ),
+        ] {
+            let stub = Stub::serve(ok_json("[]"));
+            let client = stub.client("t");
+            client.list_notes(&project(), kind, 5).unwrap();
+            let req = stub.captured();
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path(), path, "{kind:?}");
+        }
     }
 
     /// The wire contract *and* the read-back. Issue routes to `issues`; MR routes to

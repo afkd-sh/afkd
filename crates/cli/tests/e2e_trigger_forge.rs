@@ -1428,10 +1428,16 @@ fn github_reaps_a_crashed_runs_stale_claim_on_startup() {
 //
 // The gitlab factory builds `Gitlab::new(cfg.base_url, token)`; paths hang off
 // `/api/v4/` with the project **percent-encoded** (`acme/widgets` →
-// `acme%2Fwidgets`). The user lookup returns a numeric **id**; the whole
-// lifecycle (assign / add_labels / remove_labels / state_event / release) lands on
-// a single **`PUT …/issues/1`**, discriminated by body. Labels are `afkd::ready` /
+// `acme%2Fwidgets`). The user lookup returns a numeric **id**; the whole status
+// lifecycle (assign / add_labels / remove_labels / state_event) lands on a single
+// **`PUT …/issues/1`**, discriminated by body. Labels are `afkd::ready` /
 // `afkd::claimed`; eligibility state is `"opened"`.
+//
+// The claim is a `[afkd-claim]` **marker note** (`POST …/issues/1/notes`, decided by
+// the `GET …/notes` re-read, released by the **item-scoped**
+// `DELETE …/issues/1/notes/{id}` — GitLab scopes a note delete to its item, unlike
+// the repo-scoped comment paths at gitea and github); the assignee and the labels
+// are what it shows afterwards.
 
 /// The base config for a gitlab-triggered service rooted at `dir`, pointing the
 /// factory's client at the loopback `forge` via the `base_url` key.
@@ -1470,53 +1476,73 @@ fn dir_for_gitlab(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfi
 
 /// One eligible opened issue (source label, no claimed label, unassigned).
 const GL_ELIGIBLE: &str = r#"[{"iid":1,"title":"Fix","description":"do it","state":"opened","labels":["afkd::ready"],"assignees":[]}]"#;
-/// The claim re-read that shows the issue assigned to **us** (id 7): the claim is **won**.
-const GL_WON_REREAD: &str = r#"{"iid":1,"title":"Fix","description":"do it","state":"opened","labels":[],"assignees":[{"id":7,"username":"bot"}]}"#;
-/// The claim re-read that shows a **rival** assignee (id 99): the claim is **lost** and released.
-const GL_RIVAL_REREAD: &str = r#"{"iid":1,"title":"Fix","description":"do it","state":"opened","labels":[],"assignees":[{"id":99,"username":"rival"}]}"#;
+/// The single-issue read the assignee verbs make; the claim itself never reads it.
+const GL_ISSUE: &str =
+    r#"{"iid":1,"title":"Fix","description":"do it","state":"opened","labels":[],"assignees":[]}"#;
+
+/// The id the claim's `POST …/notes` hands back — so the id the re-read must carry
+/// our marker under, and the one the release `DELETE`s.
+const GL_CLAIM_ID: u64 = 6744;
+/// Our own claim marker, as the `POST` answers it and as the re-read carries it.
+/// GitLab needs its **own** marker constants: a note's author is
+/// `"author":{"id":…,"username":…}`, not the forges' `"user":{"login":…}`.
+/// **The stamps are the fixture:** an omitted `created_at` decodes as the epoch, so
+/// the marker would read as aged out; and the re-read must hold our marker under the
+/// id the `POST` returned or `won_claim` cannot find us and every claim is lost.
+const GL_OUR_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","author":{"id":7,"username":"bot"},
+     "created_at":"2026-07-20T09:06:00Z","updated_at":"2026-07-20T09:06:00Z"}"#;
+/// A rival's marker, posted a minute before ours — live (well inside the 1 h claim
+/// lifetime) and strictly earlier in the `(created_at, id)` order, so we lose.
+const GL_RIVAL_MARKER: &str = r#"{"id":6700,"body":"[afkd-claim] owner=other-bot","author":{"id":99,"username":"other-bot"},
+     "created_at":"2026-07-20T09:05:00Z","updated_at":"2026-07-20T09:05:00Z"}"#;
+
+/// The claim's re-read holding our marker alone: the claim is **won**.
+fn gl_won_thread() -> String {
+    comment_thread(&[GL_OUR_MARKER])
+}
+/// The re-read holding an earlier, still-live **rival** marker beside ours: the
+/// claim is **lost** and our marker released.
+fn gl_rival_thread() -> String {
+    comment_thread(&[GL_RIVAL_MARKER, GL_OUR_MARKER])
+}
 
 /// A gitlab loopback forge whose authenticated user has id `7`, listing one opened,
-/// unclaimed, source-labelled issue #1, and answering the claim's re-read
-/// (`GET …/issues/1`) with `reread_body` — the sole knob that decides won vs lost.
-/// The whole single-`PUT` lifecycle (assign / add_labels / remove_labels /
-/// state_event / release) lands on `PUT …/issues/1`.
-fn gitlab_forge_reread(issue_list: &str, reread_body: &str) -> Loopback {
+/// unclaimed, source-labelled issue #1, and answering the claim's marker `POST` and
+/// its re-read (`GET …/issues/1/notes`) with `notes` — the sole knob that decides won
+/// vs lost. The whole single-`PUT` status lifecycle (assign / add_labels /
+/// remove_labels / state_event) lands on `PUT …/issues/1`.
+fn gitlab_forge_thread(issue_list: &str, notes: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v4/user", r#"{"id":7,"username":"bot"}"#)
         .get("/api/v4/projects/acme%2Fwidgets/issues", issue_list)
-        .get("/api/v4/projects/acme%2Fwidgets/issues/1", reread_body)
+        // Read by `assign_me`/`unassign` only — the claim is a marker now.
+        .get("/api/v4/projects/acme%2Fwidgets/issues/1", GL_ISSUE)
+        // The claim: post the marker (answered with the created note, whose id the
+        // claim recognises itself by), then re-read the log it decides from.
+        .post(
+            "/api/v4/projects/acme%2Fwidgets/issues/1/notes",
+            GL_OUR_MARKER,
+        )
+        .get("/api/v4/projects/acme%2Fwidgets/issues/1/notes", notes)
+        // The marker release — a lost race, an abandoned claim, or the run end.
+        // **Item-scoped**, per GitLab's own path shape.
+        .delete(
+            &format!("/api/v4/projects/acme%2Fwidgets/issues/1/notes/{GL_CLAIM_ID}"),
+            "{}",
+        )
         .put("/api/v4/projects/acme%2Fwidgets/issues/1", "{}")
         .start()
 }
 
 /// A gitlab loopback forge whose claim re-read shows us the winner (happy path).
 fn gitlab_forge_with(issue_list: &str) -> Loopback {
-    gitlab_forge_reread(issue_list, GL_WON_REREAD)
+    gitlab_forge_thread(issue_list, &gl_won_thread())
 }
 
-/// Poll until [`Loopback::saw_body`] holds for `(method, path, body)` or `budget`
-/// elapses. GitLab's lost-race release reuses the same `PUT …/issues/1` path as the
-/// claim, differing only in **body** (`"assignee_ids":[]` vs `[7]`), so `wait_saw`
-/// (which ignores the body) cannot discriminate it — this body-aware wait can.
-/// Kept test-local (the interp scopes harness changes out); it loops `saw_body`
-/// exactly as `wait_saw` loops `saw`.
-fn wait_saw_body(forge: &Loopback, method: &str, path: &str, body: &str, budget: Duration) -> bool {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        if forge.saw_body(method, path, body) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Poll → claim: an eligible gitlab issue is claimed (id-based `PUT …/issues/1`
-/// carrying `"assignee_ids":[7]`) and its `on_trigger` body runs, producing the
-/// marker — all through the real binary against the loopback forge. The poll hits
-/// the percent-encoded project path.
+/// Poll → claim: an eligible gitlab issue is claimed (the `[afkd-claim]` marker
+/// posted on its note log, then re-read and decided) and its `on_trigger` body runs,
+/// producing the marker file — all through the real binary against the loopback
+/// forge. The poll hits the percent-encoded project path.
 #[test]
 fn gitlab_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = gitlab_forge_with(GL_ELIGIBLE);
@@ -1531,43 +1557,129 @@ fn gitlab_poll_claims_an_eligible_issue_and_runs_it() {
         "the forge was polled on the encoded project path"
     );
     assert!(
+        forge.saw_body("POST", "/issues/1/notes", "[afkd-claim] owner=bot"),
+        "the eligible issue was claimed with a marker note; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw("GET", "/issues/1/notes"),
+        "the claim re-read the note log it decides from"
+    );
+    assert!(
         forge.saw_body("PUT", "/issues/1", r#""assignee_ids":[7]"#),
-        "the eligible issue was claimed by assigning our id"
+        "and the on_claim assign_me showed the status (id-based, unioned in)"
     );
 }
 
-/// Claim lost → no fire, claim released: an eligible gitlab issue is claimed
-/// (`PUT "assignee_ids":[7]`), but the claim re-read shows a **rival** assignee, so
-/// `claim_issue` loses the race, releases the claim (`PUT "assignee_ids":[]`), and
-/// never fires. The release reuses the claim's path, so it is discriminated by body
-/// via [`wait_saw_body`] — `"assignee_ids":[]` is substring-distinct from `[7]`.
+/// Claim lost → no fire, claim released: an eligible gitlab issue is claimed (the
+/// marker is posted), but the re-read shows an **earlier, still-live rival marker**,
+/// so `claim_item` loses the race, deletes its own marker, and never fires.
+///
+/// **The window must not be vacuous.** The claim now takes ≥ 1 s (the settle), which
+/// is longer than `expect_no_fire`'s 800 ms budget — so "the marker never appeared"
+/// would pass for the wrong reason. The proof therefore *waits* for the release
+/// `DELETE …/issues/1/notes/<id>` — the positive evidence that the claim ran and lost
+/// — and only then asserts no fire. That DELETE is the unique lost-race signature
+/// here: a **won** claim releases the same marker, but only at run end, having
+/// written `DONE` first.
 #[test]
 fn gitlab_lost_claim_releases_and_does_not_fire() {
-    let forge = gitlab_forge_reread(GL_ELIGIBLE, GL_RIVAL_REREAD);
+    let forge = gitlab_forge_thread(GL_ELIGIBLE, &gl_rival_thread());
     let dir = dir_for_gitlab(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    // A lost claim never fires, so the guarded marker stays absent through the window.
-    let out = expect_no_fire(dir.path(), DONE);
+    let child = spawn_headless(dir.path(), &[]);
+    // Past the settle: the release only happens after the losing re-read.
+    let released = forge.wait_saw(
+        "DELETE",
+        &format!("/issues/1/notes/{GL_CLAIM_ID}"),
+        Duration::from_secs(10),
+    );
+    let fired = dir.path().join(DONE).exists();
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    // The positive lost-race discriminator: the assignment is released (assignee_ids:[]).
     assert!(
-        wait_saw_body(
-            &forge,
-            "PUT",
-            "/issues/1",
-            r#""assignee_ids":[]"#,
-            Duration::from_secs(2),
-        ),
-        "the lost claim released its assignment (the PUT clearing assignee_ids)"
+        released,
+        "the lost claim released its own marker; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    // It reached and lost the race: the claim PUT and the re-read fired.
+    assert!(!fired, "a lost claim never fires");
+    // It reached and lost the race: the marker was posted and the log re-read.
     assert!(
-        forge.saw_body("PUT", "/issues/1", r#""assignee_ids":[7]"#),
-        "the claim was attempted (assigned our id) before losing"
+        forge.saw_body("POST", "/issues/1/notes", "[afkd-claim] owner=bot"),
+        "the claim was attempted before losing"
     );
     assert!(
-        forge.saw("GET", "/issues/1"),
+        forge.saw("GET", "/issues/1/notes"),
         "the claim re-read happened (the race was actually run)"
+    );
+    // …and nothing of the won path ran: no status label, no `on_claim` assignment.
+    assert!(
+        !forge.saw_body("PUT", "/issues/1", r#""add_labels":"afkd::claimed""#),
+        "a lost claim shows no status; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        !forge.saw_body("PUT", "/issues/1", r#""assignee_ids""#),
+        "and assigns nobody"
+    );
+}
+
+/// ADR-0059 — the stale-claim reaper for gitlab, end-to-end through the headless
+/// binary. A previous run's crash left issue #7 claimed; on startup the daemon reads
+/// its persisted journal — the frozen crash-victim set — and the gitlab trigger
+/// releases that claim on the forge: remove `afkd::claimed` by name, take back
+/// **only the bot's** assignee row, and **delete the stranded claim marker**, whose
+/// id the three-part journal key carries. The poll returns no new eligible issue, so
+/// the only forge writes are the reap's.
+#[test]
+fn gitlab_reaps_a_crashed_runs_stale_claim_on_startup() {
+    // Issue #7 as the reaper's `unassign` reads it: the bot plus a human, so the
+    // write it makes is the human alone.
+    let claimed_issue = r#"{"iid":7,"title":"Fix","description":"","state":"opened","labels":["afkd::claimed"],"assignees":[{"id":42,"username":"robertreviewer"},{"id":7,"username":"bot"}]}"#;
+    let forge = Loopback::builder()
+        .get("/api/v4/user", r#"{"id":7,"username":"bot"}"#)
+        .get("/api/v4/projects/acme%2Fwidgets/issues", "[]")
+        .get("/api/v4/projects/acme%2Fwidgets/issues/7", claimed_issue)
+        .put("/api/v4/projects/acme%2Fwidgets/issues/7", "{}")
+        .delete("/api/v4/projects/acme%2Fwidgets/issues/7/notes/4242", "{}")
+        .default_body("{}")
+        .start();
+    let dir = dir_for_gitlab(&forge, "", GUARDED_BODY);
+
+    // Seed the persisted journal a previous run left: the service `worker` was
+    // mid-fire on `acme/widgets#7`, holding claim marker `4242`, when it crashed.
+    write_sibling(
+        dir.path(),
+        "claims.json",
+        r#"{"worker":["acme/widgets#7#4242"]}"#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    let released = forge.wait_saw("DELETE", "/issues/7/notes/4242", Duration::from_secs(10));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        released,
+        "the crashed run's claim marker must be deleted on startup; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw_body("PUT", "/issues/7", r#""remove_labels":"afkd::claimed""#),
+        "the reap also drops the claimed status label, by name; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("PUT", "/issues/7", r#""assignee_ids":[42]"#),
+        "and takes back only afkd's own assignee row; captured={:?}",
+        forge.captured()
+    );
+    // The journal entry is cleared after the release (so it is not reaped again).
+    let journal =
+        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
+    assert!(
+        !journal.contains("widgets#7"),
+        "the reaped claim is cleared from the journal: {journal}"
     );
 }

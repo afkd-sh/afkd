@@ -898,13 +898,18 @@ shared forge abstraction (ADR-0041).
 There is no `group`/org key — a GitLab trigger polls a single `project` (required,
 non-empty). `author_me` is **not** a key here; it belongs to `gitlab_mr_review`. A
 path-with-namespace `project` is URL-encoded to its `:id` (`group/widgets` →
-`group%2Fwidgets`); a numeric id passes through. The lifecycle actions manage the
-issue's *claim* only (assignees, labels, state), through one `PUT` per action:
+`group%2Fwidgets`); a numeric id passes through. The lifecycle actions only manage
+the issue's *status* — its assignees, labels, and state — through one `PUT` per
+action. The **claim** itself is a `[afkd-claim]` marker note the trigger posts and
+releases on its own; nothing here holds or releases it, and an issue a human is
+assigned to is still claimable (a person is not a competing claimant). GitLab's
+assignee write replaces the whole set, so `assign_me`/`unassign` read it first and
+write it back changed by one row — neither touches an assignment afkd did not make:
 
 | Action                  | Effect                                          |
 |-------------------------|-------------------------------------------------|
-| `assign_me`             | assign the issue/MR to the bot (`assignee_ids`) |
-| `unassign`              | clear assignees (release for a human)           |
+| `assign_me`             | add the bot to the assignees (`assignee_ids`, unioned in) |
+| `unassign`              | remove **only** the bot from the assignees (a human's stays) |
 | `label_add "<name>"`    | add a named label (`add_labels`)                |
 | `label_remove "<name>"` | remove a named label (`remove_labels`, by name) |
 | `close`                 | close the issue (`state_event=close`)           |
@@ -928,9 +933,10 @@ Fires on open merge requests — optionally only the bot's own — and re-fires 
 human leaves a note newer than the bot's last word, for an automated review loop.
 
 It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
-`1`, `poll_interval` `30s`) and the required single `project` as
-[`gitlab`](#gitlab-issues) above. The one difference is the key it adds in place of
-`source_label`:
+`1`, `poll_interval` `30s`), the required single `project`, and the same
+`[afkd-claim]` marker-note claim as [`gitlab`](#gitlab-issues) above — a claim
+marker is bookkeeping, so it never counts as the bot's last word and never re-fires
+a review round. The one difference is the key it adds in place of `source_label`:
 
 | Key         | Value    | Notes                                                       |
 |-------------|----------|-------------------------------------------------------------|

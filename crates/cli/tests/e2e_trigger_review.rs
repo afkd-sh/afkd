@@ -183,10 +183,16 @@ fn github_forge(pulls: &str, comments: &str, issue: &str) -> Loopback {
         .start()
 }
 
-/// A gitlab loopback (`/api/v4`). The whole lifecycle rides one `PUT` on the MR
-/// path, assignment writes numeric `assignee_ids`, and MR feedback is **notes**
-/// (there is no separate review list). The authenticated user carries an id so the
-/// claim (by id) and `author_me` (by username) both resolve.
+/// A gitlab loopback (`/api/v4`). The whole **status** lifecycle rides one `PUT` on
+/// the MR path, assignment writes numeric `assignee_ids`, and MR feedback is
+/// **notes** (there is no separate review list). The authenticated user carries an id
+/// so the status writes (by id) and `author_me` (by username) both resolve.
+///
+/// `notes` does double duty, as the other two forges' comment bodies do: it is both
+/// the eligibility feedback and the **claim's re-read**, so it must carry our own
+/// marker under the id the marker `POST` returns, or the claim can never find itself
+/// and every claim here would be lost. GitLab's note delete is **item-scoped**, so
+/// the release rides `…/merge_requests/1/notes/{id}`.
 fn gitlab_forge(mrs: &str, notes: &str, reread: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v4/user", r#"{"id":1,"username":"bot"}"#)
@@ -195,8 +201,17 @@ fn gitlab_forge(mrs: &str, notes: &str, reread: &str) -> Loopback {
             "/api/v4/projects/acme%2Fwidgets/merge_requests/1/notes",
             notes,
         )
-        // The claim's assign + label writes both PUT the MR path; the re-read GETs
-        // it. `reread` supplies the assignees the won/lost decision reads.
+        // The claim: post the marker (answered with the created note), then the
+        // release delete that every non-winning exit and every run end makes.
+        .post(
+            "/api/v4/projects/acme%2Fwidgets/merge_requests/1/notes",
+            GITLAB_OUR_MARKER,
+        )
+        .delete(
+            &format!("/api/v4/projects/acme%2Fwidgets/merge_requests/1/notes/{CLAIM_ID}"),
+            "{}",
+        )
+        // The status writes PUT the MR path; `reread` is what the assignee verbs read.
         .put("/api/v4/projects/acme%2Fwidgets/merge_requests/1", reread)
         .get("/api/v4/projects/acme%2Fwidgets/merge_requests/1", reread)
         .start()
@@ -218,7 +233,12 @@ const HUMAN_COMMENT: &str = r#"{"id":1,"body":"please rename the flag","user":{"
 const BOT_REPLIED: &str =
     r#"{"id":2,"body":"done","user":{"login":"bot"},"updated_at":"2026-06-28T00:00:00Z"}"#;
 /// The gitlab-notes analogue (author is an id+username, feedback is a note).
-const GITLAB_HUMAN_NOTE: &str = r#"[{"id":1,"body":"please rename the flag","author":{"id":99,"username":"human"},"updated_at":"2026-06-27T12:34:56Z"}]"#;
+const GITLAB_HUMAN_NOTE: &str = r#"{"id":1,"body":"please rename the flag","author":{"id":99,"username":"human"},"updated_at":"2026-06-27T12:34:56Z"}"#;
+/// Our own claim marker in **gitlab's** note shape — a note's author is
+/// `"author":{"id":…,"username":…}`, not the forges' `"user":{"login":…}`. Same id
+/// and stamps as [`OUR_MARKER`], so one `CLAIM_ID` names the release for all three.
+const GITLAB_OUR_MARKER: &str = r#"{"id":6744,"body":"[afkd-claim] owner=bot","author":{"id":1,"username":"bot"},
+     "created_at":"2026-06-29T09:06:00Z","updated_at":"2026-06-29T09:06:00Z"}"#;
 
 /// The id the claim's `POST …/comments` hands back — so the id the re-read must
 /// carry our marker under, and the one the release `DELETE`s.
@@ -235,6 +255,9 @@ const RIVAL_MARKER: &str = r#"{"id":6700,"body":"[afkd-claim] owner=other-bot","
 /// A rival marker posted *after* ours: later in the order, so it never threatens
 /// the claim — the shape for fixtures that need a marker present without losing.
 const LATE_RIVAL_MARKER: &str = r#"{"id":6800,"body":"[afkd-claim] owner=other-bot","user":{"login":"other-bot"},
+     "created_at":"2026-06-29T09:07:00Z","updated_at":"2026-06-29T09:07:00Z"}"#;
+/// [`LATE_RIVAL_MARKER`] in gitlab's note shape.
+const GITLAB_LATE_RIVAL_MARKER: &str = r#"{"id":6800,"body":"[afkd-claim] owner=other-bot","author":{"id":99,"username":"other-bot"},
      "created_at":"2026-06-29T09:07:00Z","updated_at":"2026-06-29T09:07:00Z"}"#;
 
 /// A comments/notes body from the comment objects `items`, in order.
@@ -257,9 +280,9 @@ const GITEA_WON_REREAD: &str =
 /// really does `PATCH`.
 const GITEA_ISSUE_UNASSIGNED: &str =
     r#"{"number":1,"title":"PR","state":"open","assignees":[],"labels":[]}"#;
-/// The gitlab won re-read: the item's `assignees` carry the bot's **id** (1), which
-/// `won_claim` matches (usernames are irrelevant to the id-based decision).
-const GITLAB_WON_REREAD: &str = r#"{"iid":1,"assignees":[{"id":1,"username":"me/bot"}]}"#;
+/// The gitlab single-item read the assignee verbs make before replacing the set:
+/// nobody assigned, so `assign_me` really does `PUT`. The claim no longer reads it.
+const GITLAB_ISSUE_UNASSIGNED: &str = r#"{"iid":1,"assignees":[]}"#;
 
 /// The idempotent guarded body: only the first fire does work and touches the marker.
 const GUARDED_BODY: &str = r#"if run_cmd "test ! -f done.marker" { run_cmd "echo fired > out.txt"; run_cmd "touch done.marker" }"#;
@@ -357,11 +380,23 @@ fn github_pr_review_claims_an_eligible_pr_and_runs_it() {
 }
 
 /// gitlab: an eligible open MR (mine, with a human note newer than the bot's word)
-/// is claimed via gitlab's numeric-`assignee_ids` `PUT`, and its `on_trigger` body
-/// runs — the whole poll → notes-eligibility → claim → run path over `/api/v4`.
+/// is claimed with the same `[afkd-claim]` marker note the other two forges post —
+/// here on gitlab's **item-scoped** `…/merge_requests/1/notes` path — and its
+/// `on_trigger` body runs, with the status `assign_me` riding the numeric
+/// `assignee_ids` `PUT`. The whole poll → notes-eligibility → claim → run → release
+/// path over `/api/v4`. A rival marker sits in the thread throughout: it must not
+/// read as feedback, and (being later in the order) must not take the MR either.
 #[test]
 fn gitlab_mr_review_claims_an_eligible_mr_and_runs_it() {
-    let forge = gitlab_forge(GITLAB_OPEN_MR, GITLAB_HUMAN_NOTE, GITLAB_WON_REREAD);
+    let forge = gitlab_forge(
+        GITLAB_OPEN_MR,
+        &thread(&[
+            GITLAB_HUMAN_NOTE,
+            GITLAB_LATE_RIVAL_MARKER,
+            GITLAB_OUR_MARKER,
+        ]),
+        GITLAB_ISSUE_UNASSIGNED,
+    );
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,
@@ -378,8 +413,22 @@ fn gitlab_mr_review_claims_an_eligible_mr_and_runs_it() {
         "the forge was polled for open MRs"
     );
     assert!(
-        forge.saw_body("PUT", "/merge_requests/1", "assignee_ids"),
-        "the eligible MR was claimed via gitlab's assignee_ids PUT"
+        forge.saw_body("POST", "/merge_requests/1/notes", "[afkd-claim] owner=bot"),
+        "the eligible MR was claimed with a marker note; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("PUT", "/merge_requests/1", r#""assignee_ids":[1]"#),
+        "and the status assign_me rode gitlab's numeric assignee_ids PUT"
+    );
+    assert!(
+        forge.wait_saw(
+            "DELETE",
+            &format!("/merge_requests/1/notes/{CLAIM_ID}"),
+            Duration::from_secs(10)
+        ),
+        "the finished round released its claim marker; captured={:?}",
+        forge.captured()
     );
 }
 
