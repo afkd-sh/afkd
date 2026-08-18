@@ -1182,8 +1182,10 @@ fn trello_names_run_dir_and_worktree_branch_from_the_short_link() {
 //
 // The github factory builds `Github::new(cfg.host, token)`; a non-`github.com`
 // host (our loopback) resolves to the GHES `…/api/v3` base, so every path hangs
-// off `/api/v3`. Claim is an **additive assignee** (`POST …/assignees`), release
-// a `DELETE …/assignees`; labels are `afkd/ready` (source) / `afkd/claimed`.
+// off `/api/v3`. The claim is a `[afkd-claim]` **marker comment** (`POST
+// …/issues/1/comments`, decided by the `GET …/comments` re-read, released by the
+// repo-scoped `DELETE …/issues/comments/{id}`); the assignee and the labels
+// (`afkd/ready` source / `afkd/claimed` status) are what it shows afterwards.
 
 /// The base config for a github-triggered service rooted at `dir`, pointing the
 /// factory's client at the loopback `forge` via the `host` key.
@@ -1222,20 +1224,41 @@ fn dir_for_github(forge: &Loopback, lifecycle: &str, on_trigger: &str) -> tempfi
 
 /// One eligible open issue (source label, no claimed label, unassigned).
 const GH_ELIGIBLE: &str = r#"[{"number":1,"title":"Fix","body":"do it","state":"open","labels":[{"name":"afkd/ready"}],"assignees":[]}]"#;
-/// The claim re-read that shows the issue assigned to **us** (`bot`): the claim is **won**.
-const GH_WON_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","labels":[],"assignees":[{"login":"bot"}]}"#;
-/// The claim re-read that shows a **rival** assignee: the claim is **lost** and released.
-const GH_RIVAL_REREAD: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","labels":[],"assignees":[{"login":"rival"}]}"#;
+/// The single-issue read the assignee verbs make; the claim itself never reads it.
+const GH_ISSUE: &str =
+    r#"{"number":1,"title":"Fix","body":"do it","state":"open","labels":[],"assignees":[]}"#;
+/// The claim's re-read holding our marker alone: the claim is **won**.
+fn gh_won_thread() -> String {
+    comment_thread(&[OUR_MARKER])
+}
+/// The re-read holding an earlier, still-live **rival** marker beside ours: the
+/// claim is **lost** and our marker released.
+fn gh_rival_thread() -> String {
+    comment_thread(&[RIVAL_MARKER, OUR_MARKER])
+}
 
 /// A github loopback forge whose authenticated user is `bot`, listing one open,
-/// unclaimed, source-labelled issue #1, and answering the claim's re-read
-/// (`GET …/issues/1`) with `reread_body` — the sole knob that decides won vs lost.
-fn github_forge_reread(issue_list: &str, reread_body: &str) -> Loopback {
+/// unclaimed, source-labelled issue #1, and answering the claim's marker `POST`
+/// and its re-read (`GET …/issues/1/comments`) with `comments` — the sole knob
+/// that decides won vs lost. The stamps in those markers are the fixture: the
+/// re-read must carry our marker under the id the `POST` returned, or `won_claim`
+/// cannot find us and every claim is lost.
+fn github_forge_thread(issue_list: &str, comments: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v3/user", r#"{"login":"bot"}"#)
         .get("/api/v3/repos/acme/widgets/issues", issue_list)
-        .get("/api/v3/repos/acme/widgets/issues/1", reread_body)
-        // The additive-assignee claim, and its lost-race release.
+        // Read by `assign_me`/`unassign` only — the claim is a marker now.
+        .get("/api/v3/repos/acme/widgets/issues/1", GH_ISSUE)
+        // The claim: post the marker (answered with the created comment, whose id
+        // the claim recognises itself by), then re-read the log it decides from.
+        .post("/api/v3/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .get("/api/v3/repos/acme/widgets/issues/1/comments", comments)
+        // The marker release — a lost race, an abandoned claim, or the run end.
+        // Repo-scoped, per GitHub's own path shape.
+        .delete(
+            &format!("/api/v3/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
         .post("/api/v3/repos/acme/widgets/issues/1/assignees", "{}")
         .delete("/api/v3/repos/acme/widgets/issues/1/assignees", "{}")
         .post("/api/v3/repos/acme/widgets/issues/1/labels", "[]")
@@ -1247,13 +1270,14 @@ fn github_forge_reread(issue_list: &str, reread_body: &str) -> Loopback {
 
 /// A github loopback forge whose claim re-read shows us the winner (happy path).
 fn github_forge_with(issue_list: &str) -> Loopback {
-    github_forge_reread(issue_list, GH_WON_REREAD)
+    github_forge_thread(issue_list, &gh_won_thread())
 }
 
-/// Poll → claim: an eligible github issue is claimed (additive assignee `POST` on
-/// its index carrying the bot) and its `on_trigger` body runs, producing the
-/// marker — all through the real binary against the loopback forge. The `/api/v3`
-/// prefix on the poll proves the GHES host resolution.
+/// Poll → claim: an eligible github issue is claimed (the `[afkd-claim]` marker
+/// posted on its comment log, then re-read and decided) and its `on_trigger` body
+/// runs, producing the marker file — all through the real binary against the
+/// loopback forge. The `/api/v3` prefix on the poll proves the GHES host
+/// resolution.
 #[test]
 fn github_poll_claims_an_eligible_issue_and_runs_it() {
     let forge = github_forge_with(GH_ELIGIBLE);
@@ -1268,37 +1292,135 @@ fn github_poll_claims_an_eligible_issue_and_runs_it() {
         "the forge was polled under the GHES /api/v3 base"
     );
     assert!(
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the eligible issue was claimed with a marker comment; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw("GET", "/issues/1/comments"),
+        "the claim re-read the comment log it decides from"
+    );
+    assert!(
         forge.saw_body("POST", "/issues/1/assignees", "bot"),
-        "the eligible issue was claimed by adding the bot as assignee"
+        "and the on_claim assign_me showed the status"
     );
 }
 
-/// Claim lost → no fire, claim released: an eligible github issue is claimed
-/// (`POST …/assignees`), but the claim re-read shows a **rival** assignee, so
-/// `claim_issue` loses the race, releases the claim (`DELETE …/assignees`, a
-/// method+path unique to the lost path), and never fires.
+/// Claim lost → no fire, claim released: an eligible github issue is claimed (the
+/// marker is posted), but the re-read shows an **earlier, still-live rival
+/// marker**, so `claim_issue` loses the race, deletes its own marker, and never
+/// fires.
+///
+/// **The window must not be vacuous.** The claim now takes ≥ 1 s (the settle),
+/// which is inside `expect_no_fire`'s 800 ms budget — so "the marker never
+/// appeared" would pass for the wrong reason. The proof therefore *waits* for the
+/// release `DELETE …/issues/comments/<id>` — the positive evidence that the claim
+/// ran and lost — and only then asserts no fire. That DELETE is the unique
+/// lost-race signature here: a **won** claim releases the same marker, but only at
+/// run end, having written `DONE` first.
 #[test]
 fn github_lost_claim_releases_and_does_not_fire() {
-    let forge = github_forge_reread(GH_ELIGIBLE, GH_RIVAL_REREAD);
+    let forge = github_forge_thread(GH_ELIGIBLE, &gh_rival_thread());
     let dir = dir_for_github(&forge, r#"on_claim { assign_me }"#, GUARDED_BODY);
 
-    // A lost claim never fires, so the guarded marker stays absent through the window.
-    let out = expect_no_fire(dir.path(), DONE);
+    let child = spawn_headless(dir.path(), &[]);
+    // Past the settle: the release only happens after the losing re-read.
+    let released = forge.wait_saw(
+        "DELETE",
+        &format!("/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+        Duration::from_secs(10),
+    );
+    let fired = dir.path().join(DONE).exists();
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    // The positive lost-race discriminator: the assignee is released via DELETE.
     assert!(
-        forge.wait_saw("DELETE", "/issues/1/assignees", Duration::from_secs(2)),
-        "the lost claim released its assignee (the DELETE …/assignees)"
+        released,
+        "the lost claim released its own marker; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    // It reached and lost the race: the claim POST and the re-read fired.
+    assert!(!fired, "a lost claim never fires");
+    // It reached and lost the race: the marker was posted and the log re-read.
     assert!(
-        forge.saw_body("POST", "/issues/1/assignees", "bot"),
-        "the claim was attempted (added the bot) before losing"
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the claim was attempted before losing"
     );
     assert!(
-        forge.saw("GET", "/issues/1"),
+        forge.saw("GET", "/issues/1/comments"),
         "the claim re-read happened (the race was actually run)"
+    );
+    // …and nothing of the won path ran: no status label, no `on_claim` assignment.
+    assert!(
+        !forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "a lost claim shows no status; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        !forge.saw("POST", "/issues/1/assignees"),
+        "and assigns nobody"
+    );
+}
+
+/// ADR-0059 — the stale-claim reaper for github, end-to-end through the headless
+/// binary. A previous run's crash left issue #7 claimed; on startup the daemon
+/// reads its persisted journal — the frozen crash-victim set — and the github
+/// trigger releases that claim on the forge: remove `afkd/claimed` by name, take
+/// back **only the bot's** assignee row, and **delete the stranded claim marker**,
+/// whose id the three-part journal key carries. The poll returns no new eligible
+/// issue, so the only forge writes are the reap's.
+#[test]
+fn github_reaps_a_crashed_runs_stale_claim_on_startup() {
+    let forge = Loopback::builder()
+        .get("/api/v3/user", r#"{"login":"bot"}"#)
+        .get("/api/v3/repos/acme/widgets/issues", "[]")
+        .delete(
+            "/api/v3/repos/acme/widgets/issues/7/labels/afkd%2Fclaimed",
+            "{}",
+        )
+        .delete("/api/v3/repos/acme/widgets/issues/7/assignees", "{}")
+        .delete("/api/v3/repos/acme/widgets/issues/comments/4242", "{}")
+        .default_body("{}")
+        .start();
+    let dir = dir_for_github(&forge, "", GUARDED_BODY);
+
+    // Seed the persisted journal a previous run left: the service `worker` was
+    // mid-fire on `acme/widgets#7`, holding claim marker `4242`, when it crashed.
+    write_sibling(
+        dir.path(),
+        "claims.json",
+        r#"{"worker":["acme/widgets#7#4242"]}"#,
+    );
+
+    let child = spawn_headless(dir.path(), &[]);
+    let released = forge.wait_saw(
+        "DELETE",
+        "/repos/acme/widgets/issues/comments/4242",
+        Duration::from_secs(10),
+    );
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert!(
+        released,
+        "the crashed run's claim marker must be deleted on startup; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        forge.saw("DELETE", "/repos/acme/widgets/issues/7/labels/"),
+        "the reap also drops the claimed status label, by name; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("DELETE", "/issues/7/assignees", "bot"),
+        "and takes back only afkd's own assignee row; captured={:?}",
+        forge.captured()
+    );
+    // The journal entry is cleared after the release (so it is not reaped again).
+    let journal =
+        std::fs::read_to_string(dir.path().join(".afkd").join("claims.json")).unwrap_or_default();
+    assert!(
+        !journal.contains("widgets#7"),
+        "the reaped claim is cleared from the journal: {journal}"
     );
 }
 

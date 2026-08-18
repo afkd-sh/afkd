@@ -13,8 +13,9 @@
 //! sibling forges.
 //!
 //! The seam ([`GithubClient`]) carries only what the triggers need, **by meaning**
-//! (resolve the current user, list issues/PRs, claim by assignee/label, read
-//! comments/reviews) — the REST shape stays confined to the [`Github`] adapter.
+//! (resolve the current user, list issues/PRs, post/delete a claim marker comment,
+//! show status through assignee/label/state, read comments/reviews) — the REST
+//! shape stays confined to the [`Github`] adapter.
 //! The blocking spine matches afkd's threads/sync runtime (no async); the
 //! response *parsing* is split into pure functions ([`parse_issues`] and friends,
 //! [`parse_rfc3339`]) that are unit-tested with no network. The HTTP layer itself
@@ -124,7 +125,10 @@ pub trait GithubClient: Send + Sync {
     /// `GET /repos/{o}/{r}/pulls?state=open`.
     fn list_open_pulls(&self, repo: &Repo) -> Result<Vec<PullRequest>, GithubError>;
 
-    /// Read one issue (the claim re-read) — `GET /repos/{o}/{r}/issues/{number}`.
+    /// Read one issue — `GET /repos/{o}/{r}/issues/{number}`. Part of the vendor's
+    /// REST surface, but no GitHub trigger path reads it any more: the claim decides
+    /// from the comment log, and the assignee verbs are self-scoped add/remove calls
+    /// that need no prior read (unlike Gitea's replace-set `PATCH`).
     fn get_issue(&self, repo: &Repo, index: u64) -> Result<Issue, GithubError>;
 
     /// Add assignees to an issue (additive) —
@@ -362,7 +366,9 @@ impl GithubClient for Github {
 
     fn get_issue(&self, repo: &Repo, index: u64) -> Result<Issue, GithubError> {
         let stage = "get issue";
-        // GET /repos/{o}/{r}/issues/{number} → one issue (the claim re-read).
+        // GET /repos/{o}/{r}/issues/{number} → one issue. Kept as the endpoint this
+        // file exists to map (and pinned by `get_issue_reads_the_number_path`); the
+        // triggers reach neither the claim nor the status verbs through it.
         let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/issues/{index}", repo.owner, repo.name),
@@ -784,8 +790,10 @@ mod mock {
 
     /// An in-memory forge: tests seed issues/PRs/comments/reviews (each with an
     /// explicit timestamp), drive a trigger against it, and inspect the recorded
-    /// [`Action`]s. A stage can be made to fail or panic, and a rival assignee can
-    /// be injected on the next `add_assignees` to exercise the lost-race path.
+    /// [`Action`]s. A stage can be made to fail or panic, the second a posted
+    /// comment is stamped with can be frozen ([`MockClient::set_clock`], which is
+    /// what makes a *same-second* claim race expressible), and a rival claim marker
+    /// can be injected into the next comment read to exercise the lost-race path.
     #[derive(Default)]
     pub struct MockClient {
         me: Mutex<String>,
@@ -800,9 +808,15 @@ mod mock {
         /// returned comment gets a distinct id and a strictly newer timestamp than
         /// any seeded one.
         posted: Mutex<u64>,
-        /// When set, the next `add_assignees` also assigns this rival login (the
-        /// concurrent-claim race: our add lands, but a rival is now assigned too).
-        rival_on_add: Mutex<Option<String>>,
+        /// When set, every posted comment is stamped this many seconds after the
+        /// epoch instead of the minted per-post one — so two posts land in the *same
+        /// second* with distinct, increasing ids and the claim's tie-break is the
+        /// only thing that can decide.
+        post_clock: Mutex<Option<u64>>,
+        /// When set, the next `list_issue_comments` first drops this rival claim
+        /// marker into the thread: a marker that landed between our post and our
+        /// re-read, with the test choosing its side of the `(created_at, id)` order.
+        rival_on_read: Mutex<Option<IssueComment>>,
     }
 
     /// The id/timestamp base a `post_comment` mints from: far above the small ids and
@@ -819,19 +833,38 @@ mod mock {
 
         /// Seed an issue (open, with the given labels and no assignees).
         pub fn add_issue(&self, number: u64, title: &str, body: &str, labels: &[&str]) {
+            self.add_issue_assigned(number, title, body, labels, &[]);
+        }
+
+        /// Seed an open issue with the given labels **and** assignees. Unlike
+        /// driving `add_assignees`, this records no `Action`, so it seeds a starting
+        /// state without polluting the recorded-mutation assertions.
+        pub(crate) fn add_issue_assigned(
+            &self,
+            number: u64,
+            title: &str,
+            body: &str,
+            labels: &[&str],
+            assignees: &[&str],
+        ) {
             lock(&self.issues).push(Issue {
                 number,
                 title: title.to_string(),
                 body: body.to_string(),
                 state: "open".to_string(),
                 labels: labels.iter().map(|s| s.to_string()).collect(),
-                assignees: Vec::new(),
+                assignees: assignees
+                    .iter()
+                    .map(|l| User {
+                        login: (*l).to_string(),
+                    })
+                    .collect(),
             });
         }
 
         /// Seed an open PR authored by `author`, on head branch `head`. GitHub
         /// models a PR as an issue too, so a matching open issue entry is seeded so
-        /// the assignee/label claim (which acts on the issue number) finds it.
+        /// the status writes (which act on the issue number) find it.
         pub fn add_pull(&self, number: u64, author: &str, head: &str) {
             lock(&self.pulls).push(PullRequest {
                 number,
@@ -854,18 +887,46 @@ mod mock {
 
         /// Seed a comment on an issue/PR by `author`, updated `secs` after epoch.
         pub fn add_comment(&self, index: u64, id: u64, author: &str, secs: u64) {
+            self.add_comment_body(index, id, author, &format!("comment {id}"), secs);
+        }
+
+        /// Seed a comment with an explicit body — what the brief actually renders,
+        /// so an attribution test can carry real prose rather than `comment <id>`.
+        pub(crate) fn add_comment_body(
+            &self,
+            index: u64,
+            id: u64,
+            author: &str,
+            body: &str,
+            secs: u64,
+        ) {
+            // A seeded comment is unedited: written when it was last touched.
+            self.add_comment_edited(index, id, author, body, secs, secs);
+        }
+
+        /// Seed a comment written at `created` and last edited at `updated` — the
+        /// shape that tells the claim's order key (creation) apart from the reply
+        /// gate's (the edit).
+        pub(crate) fn add_comment_edited(
+            &self,
+            index: u64,
+            id: u64,
+            author: &str,
+            body: &str,
+            created: u64,
+            updated: u64,
+        ) {
             lock(&self.comments)
                 .entry(index)
                 .or_default()
                 .push(IssueComment {
                     id,
-                    body: format!("comment {id}"),
+                    body: body.to_string(),
                     user: User {
                         login: author.to_string(),
                     },
-                    // A seeded comment is unedited: written when it was last touched.
-                    created_at: UNIX_EPOCH + Duration::from_secs(secs),
-                    updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+                    created_at: UNIX_EPOCH + Duration::from_secs(created),
+                    updated_at: UNIX_EPOCH + Duration::from_secs(updated),
                 });
         }
 
@@ -895,10 +956,31 @@ mod mock {
             *lock(&self.panic_stage) = Some(stage);
         }
 
-        /// Arm a concurrent rival: the next `add_assignees` also assigns `rival`, so
-        /// the claim re-read loses the race.
-        pub fn rival_claims_next(&self, rival: &str) {
-            *lock(&self.rival_on_add) = Some(rival.to_string());
+        /// Freeze the second every subsequent `post_comment` is stamped with, leaving
+        /// the id counter alone. Two claims posted under one frozen clock therefore
+        /// carry **equal** `created_at` and distinct, increasing ids — the
+        /// same-second race, where the id tie-break is the only thing that can decide
+        /// the winner. Unset (the default) keeps the minted, strictly-increasing
+        /// stamp.
+        pub(crate) fn set_clock(&self, secs: u64) {
+            *lock(&self.post_clock) = Some(secs);
+        }
+
+        /// Arm a concurrent rival: the next `list_issue_comments` finds a rival
+        /// `[afkd-claim]` marker in the thread — one that landed between our post and
+        /// our re-read — authored by and owned by `owner`, with comment id `id` and
+        /// created `secs` after the epoch. The test picks `id`/`secs` to place the
+        /// rival either side of our marker in the `(created_at, id)` order.
+        pub(crate) fn rival_claims_next(&self, owner: &str, id: u64, secs: u64) {
+            *lock(&self.rival_on_read) = Some(IssueComment {
+                id,
+                body: afkd_forge::claim::claim_text(owner),
+                user: User {
+                    login: owner.to_string(),
+                },
+                created_at: UNIX_EPOCH + Duration::from_secs(secs),
+                updated_at: UNIX_EPOCH + Duration::from_secs(secs),
+            });
         }
 
         /// The recorded mutations, in order.
@@ -986,7 +1068,6 @@ mod mock {
             assignees: &[String],
         ) -> Result<(), GithubError> {
             self.guard("add assignees")?;
-            let rival = lock(&self.rival_on_add).take();
             if let Some(issue) = lock(&self.issues).iter_mut().find(|i| i.number == index) {
                 // Additive: add each login not already present.
                 for login in assignees {
@@ -994,13 +1075,6 @@ mod mock {
                         issue.assignees.push(User {
                             login: login.clone(),
                         });
-                    }
-                }
-                // A concurrent rival lands alongside us — the lost race the claim
-                // re-read must detect.
-                if let Some(rival) = rival {
-                    if !issue.assignees.iter().any(|u| u.login == rival) {
-                        issue.assignees.push(User { login: rival });
                     }
                 }
             }
@@ -1072,6 +1146,12 @@ mod mock {
             index: u64,
         ) -> Result<Vec<IssueComment>, GithubError> {
             self.guard("list comments")?;
+            // An armed rival's marker lands in the thread just before this read —
+            // the concurrent claim that was posted while we were settling. It joins
+            // the thread for good, as a real one would.
+            if let Some(rival) = lock(&self.rival_on_read).take() {
+                lock(&self.comments).entry(index).or_default().push(rival);
+            }
             Ok(lock(&self.comments)
                 .get(&index)
                 .cloned()
@@ -1085,28 +1165,35 @@ mod mock {
             text: &str,
         ) -> Result<IssueComment, GithubError> {
             self.guard("post comment")?;
-            // The posted comment is minted and handed back, but deliberately NOT
-            // appended to the thread: every trigger fixture here seeds its own
-            // thread, and a bot comment joining it would move the feedback
-            // watermark and change what those tests observe. The posted body is
-            // recorded as an `Action`, which is their observable.
+            // A posted comment joins the thread, authored by the authenticated user
+            // and newest — as the forge does. A later read must see it, or the claim
+            // could never find the marker it just wrote.
             let me = lock(&self.me).clone();
             let n = {
                 let mut posted = lock(&self.posted);
                 *posted += 1;
                 *posted
             };
+            // The stamp is the frozen clock when one is set (so successive posts tie
+            // in the same second), else the minted, strictly-increasing one.
+            let at = UNIX_EPOCH
+                + Duration::from_secs(lock(&self.post_clock).unwrap_or(POSTED_ID_BASE + n));
+            let posted = IssueComment {
+                id: POSTED_ID_BASE + n,
+                body: text.to_string(),
+                user: User { login: me },
+                created_at: at,
+                updated_at: at,
+            };
+            lock(&self.comments)
+                .entry(index)
+                .or_default()
+                .push(posted.clone());
             lock(&self.actions).push(Action::Comment {
                 index,
                 body: text.to_string(),
             });
-            Ok(IssueComment {
-                id: POSTED_ID_BASE + n,
-                body: text.to_string(),
-                user: User { login: me },
-                created_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
-                updated_at: UNIX_EPOCH + Duration::from_secs(POSTED_ID_BASE + n),
-            })
+            Ok(posted)
         }
 
         fn delete_comment(&self, _repo: &Repo, comment_id: u64) -> Result<(), GithubError> {
@@ -1143,15 +1230,46 @@ mod mock {
         );
     }
 
+    /// The lost-race knob: an armed rival marker shows up in the **next** comment
+    /// read, carrying the id and second the test chose (so it can be placed either
+    /// side of ours in the claim order) — and only once, however often the thread is
+    /// read afterwards.
     #[test]
-    fn rival_injection_adds_a_rival_alongside_us() {
+    fn rival_injection_lands_in_the_next_comment_read_once() {
         let c = MockClient::new("me");
-        c.add_issue(7, "T", "B", &["afkd/ready"]);
-        c.rival_claims_next("rival");
-        c.add_assignees(&repo(), 7, &["me".into()]).unwrap();
-        let issue = c.get_issue(&repo(), 7).unwrap();
-        assert!(issue.assignees.iter().any(|u| u.login == "me"));
-        assert!(issue.assignees.iter().any(|u| u.login == "rival"));
+        c.rival_claims_next("rival", 4242, 500);
+
+        let first = c.list_issue_comments(&repo(), 7).unwrap();
+        assert_eq!(first.len(), 1, "the rival joined the thread: {first:?}");
+        assert_eq!(first[0].id, 4242);
+        assert_eq!(first[0].user.login, "rival");
+        assert_eq!(first[0].body, "[afkd-claim] owner=rival");
+        assert_eq!(first[0].created_at, UNIX_EPOCH + Duration::from_secs(500));
+
+        let again = c.list_issue_comments(&repo(), 7).unwrap();
+        assert_eq!(
+            again.len(),
+            1,
+            "injected once, not once per read: {again:?}"
+        );
+    }
+
+    /// The frozen post clock: successive posts tie in one second while their ids
+    /// keep increasing — the fixture a same-second claim race is staged on. Without
+    /// it each post is stamped a second later than the last.
+    #[test]
+    fn a_frozen_post_clock_ties_the_second_but_not_the_ids() {
+        let c = MockClient::new("me");
+        c.set_clock(1_700_000_000);
+        let a = c.post_comment(&repo(), 7, "[afkd-claim] owner=a").unwrap();
+        let b = c.post_comment(&repo(), 7, "[afkd-claim] owner=b").unwrap();
+        assert_eq!(a.created_at, b.created_at, "same second");
+        assert!(a.id < b.id, "distinct, increasing ids: {} {}", a.id, b.id);
+
+        let unfrozen = MockClient::new("me");
+        let a = unfrozen.post_comment(&repo(), 7, "one").unwrap();
+        let b = unfrozen.post_comment(&repo(), 7, "two").unwrap();
+        assert!(a.created_at < b.created_at, "unset keeps the minted stamp");
     }
 
     #[test]
@@ -1178,8 +1296,9 @@ mod mock {
     }
 
     /// The claim-marker round trip through the mock: the posted comment comes back
-    /// identified (a minted id above every seeded one, and a creation time) without
-    /// joining the seeded thread, and deleting a seeded comment by id takes it out.
+    /// identified (a minted id above every seeded one, and a creation time), joins
+    /// the thread as the forge's own would — the claim's re-read has to find it —
+    /// and deleting it by id takes it out again.
     #[test]
     fn post_then_delete_comment_round_trips_by_id() {
         let c = MockClient::new("björn-öst[bot]");
@@ -1206,16 +1325,23 @@ mod mock {
                 .iter()
                 .map(|c| c.id)
                 .collect::<Vec<_>>(),
-            vec![42],
-            "the posted comment does not join the seeded thread (it would move the watermark)"
+            vec![42, posted.id],
+            "the posted comment joins the thread, as the forge's does"
         );
 
-        c.delete_comment(&repo(), 42).unwrap();
-        assert!(
-            c.list_issue_comments(&repo(), 7).unwrap().is_empty(),
+        c.delete_comment(&repo(), posted.id).unwrap();
+        assert_eq!(
+            c.list_issue_comments(&repo(), 7)
+                .unwrap()
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            vec![42],
             "the deleted comment left the thread"
         );
-        assert!(c.actions().contains(&Action::DeleteComment { id: 42 }));
+        assert!(c
+            .actions()
+            .contains(&Action::DeleteComment { id: posted.id }));
     }
 }
 

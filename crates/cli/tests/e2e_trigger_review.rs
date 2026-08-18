@@ -160,16 +160,26 @@ fn gitea_forge(pulls: &str, comments: &str, issue: &str) -> Loopback {
 
 /// A github loopback (GHES `/api/v3` base). Assignment rides a **dedicated**
 /// `…/issues/1/assignees` POST, not the issue PATCH — the vendor divergence test 2
-/// pins. Only the won-claim path is served (tests 4–8 use gitea).
-fn github_forge(pulls: &str, comments: &str, reread: &str) -> Loopback {
+/// pins. `comments` does double duty, as gitea's does: it is both the eligibility
+/// feedback and the **claim's re-read**, so it must carry our own marker under the
+/// id the marker `POST` returns. Only the won-claim path is served (tests 4–8 use
+/// gitea).
+fn github_forge(pulls: &str, comments: &str, issue: &str) -> Loopback {
     Loopback::builder()
         .get("/api/v3/user", r#"{"login":"bot"}"#)
         .get("/api/v3/repos/acme/widgets/pulls", pulls)
         .get("/api/v3/repos/acme/widgets/issues/1/comments", comments)
         .get("/api/v3/repos/acme/widgets/pulls/1/reviews", "[]")
+        // The claim: post the marker (answered with the created comment), then the
+        // release delete that every non-winning exit and every run end makes.
+        .post("/api/v3/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .delete(
+            &format!("/api/v3/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
         .post("/api/v3/repos/acme/widgets/issues/1/assignees", "{}")
         .post("/api/v3/repos/acme/widgets/issues/1/labels", "[]")
-        .get("/api/v3/repos/acme/widgets/issues/1", reread)
+        .get("/api/v3/repos/acme/widgets/issues/1", issue)
         .start()
 }
 
@@ -239,8 +249,8 @@ fn eligible_thread() -> String {
 }
 
 /// The single-issue read showing PR #1 assigned to **us** (`bot`) — the state
-/// `on_claim { assign_me }` leaves, and what `unassign` acts on. Still the
-/// **claim re-read** for github, whose claim this change does not touch.
+/// `on_claim { assign_me }` leaves, and what `unassign` acts on. Both forges read
+/// it for the assignee verbs only; neither claim reads it any more.
 const GITEA_WON_REREAD: &str =
     r#"{"number":1,"title":"PR","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
 /// The same read before the claim's status write: nobody assigned, so `assign_me`
@@ -300,11 +310,17 @@ fn gitea_pr_review_claims_an_eligible_pr_and_runs_it() {
 }
 
 /// github: same shape as gitea, but the poll rides the GHES `/api/v3` base and the
-/// claim assigns through github's **dedicated** `…/assignees` POST (not the issue
-/// PATCH) — the vendor's divergent claim signature.
+/// claim's **status** half assigns through github's **dedicated** `…/assignees`
+/// POST (not the issue PATCH) — the vendor's divergent assignee signature. The
+/// claim itself is the same `[afkd-claim]` marker comment both forges post, and a
+/// rival marker interleaved into the thread must not read as feedback either.
 #[test]
 fn github_pr_review_claims_an_eligible_pr_and_runs_it() {
-    let forge = github_forge(GITEA_OPEN_PR, &thread(&[HUMAN_COMMENT]), GITEA_WON_REREAD);
+    let forge = github_forge(
+        GITEA_OPEN_PR,
+        &thread(&[HUMAN_COMMENT, LATE_RIVAL_MARKER, OUR_MARKER]),
+        GITEA_WON_REREAD,
+    );
     let dir = dir_for_review(
         &forge,
         r#"on_claim { assign_me }"#,
@@ -321,8 +337,22 @@ fn github_pr_review_claims_an_eligible_pr_and_runs_it() {
         "the forge was polled for open PRs (GHES /api/v3 base)"
     );
     assert!(
+        forge.saw_body("POST", "/issues/1/comments", "[afkd-claim] owner=bot"),
+        "the eligible PR was claimed with a marker comment; captured={:?}",
+        forge.captured()
+    );
+    assert!(
         forge.saw_body("POST", "/issues/1/assignees", "bot"),
-        "the eligible PR was claimed via github's dedicated assignee POST"
+        "and the status assign_me rode github's dedicated assignee POST"
+    );
+    assert!(
+        forge.wait_saw(
+            "DELETE",
+            &format!("/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            Duration::from_secs(10)
+        ),
+        "the finished round released its claim marker; captured={:?}",
+        forge.captured()
     );
 }
 

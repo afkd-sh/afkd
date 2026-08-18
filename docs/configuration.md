@@ -969,6 +969,10 @@ stays in the provider layer. Independent of the Gitea provider (ADR-0041).
 
 There is no `org` key — a GitHub trigger polls a single `repo` (required,
 non-empty). `author_me` is **not** a key here; it belongs to `github_pr_review`.
+The lifecycle actions only manage the issue's *status* — its assignees, labels,
+and state. The **claim** itself is a `[afkd-claim]` marker comment the trigger
+posts and releases on its own; nothing here holds or releases it, and an issue a
+human is assigned to is still claimable (a person is not a competing claimant).
 GitHub assignment is additive, so `assign_me`/`unassign` add/remove only the bot;
 label removal is by name (never GitHub's all-clearing `…/labels` path):
 
@@ -999,8 +1003,10 @@ Fires on open pull requests — optionally only the bot's own — and re-fires w
 human leaves feedback newer than the bot's last word, for an automated review loop.
 
 It takes the **same shared keys, lifecycle blocks, and defaults** (`max_attempts`
-`1`, `poll_interval` `30s`) and the required single `repo` as
-[`github`](#github-issues) above. The one difference is the key it adds in place of
+`1`, `poll_interval` `30s`), the required single `repo`, and the same
+`[afkd-claim]` marker-comment claim as [`github`](#github-issues) above — a claim
+marker is bookkeeping, so it never counts as the bot's last word and never
+re-fires a review round. The one difference is the key it adds in place of
 `source_label`:
 
 | Key         | Value    | Notes                                                       |
