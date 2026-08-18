@@ -749,6 +749,18 @@ here holds or releases it. Opening the PR and posting the
 reply comment are the **agent's** job, done through the bundled `gitea` skill
 (see [Skills](#skills)), not through lifecycle verbs.
 
+**The claim label.** The trigger holds its re-pick gate in `afkd/claimed`: it adds
+the label itself when a claim is won, and an issue carrying it is never picked up
+again (a human removes it to retry). It **creates that label** — and
+`afkd/awaiting-reply` — in the repository when they are missing, as plain
+non-exclusive labels. Do not redefine either as an **exclusive** scoped label: Gitea
+strips an exclusive label the moment another label in the same scope is added, so
+the gate would vanish under your own `on_claim` and the issue would be claimed again
+on every poll. A trigger that finds `afkd/claimed` already defined exclusive refuses
+to run and says so. Relatedly, a `label_add` naming a label the repository does not
+define is an **error** (Gitea silently ignores such names rather than failing), and
+it aborts the rest of that lifecycle block.
+
 The actions inside an `on_claim` / `on_done` / `on_fail` block are a different
 vocabulary from trello's — they act through Gitea's native primitives:
 

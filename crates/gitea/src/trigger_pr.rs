@@ -34,9 +34,9 @@ use afkd_forge::{
 
 use crate::client::{GiteaClient, GiteaError, Repo};
 use crate::common::{
-    apply_actions, claim_issue, claim_key_for, creds_env, release_stale, unit_key, Claimed,
-    FeedbackItem, CLAIMED_LABEL, ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR,
-    TASK_FILE,
+    apply_actions, claim_issue, claim_key_for, claim_label_fault, creds_env, delete_marker,
+    ensure_claimed_label, release_stale, unit_key, Claimed, FeedbackItem, CLAIMED_LABEL,
+    ENV_PR_BRANCH, ENV_PR_NUMBER, ENV_REPO, NUMBER_FILE, PR_DIR, TASK_FILE,
 };
 use crate::settings::{GiteaConfig, LifecycleAction};
 
@@ -142,6 +142,12 @@ impl ForgeUnits for GiteaPrUnits {
         stop: &StopToken,
     ) -> Result<Option<Unit>, ClaimFault<GiteaError>> {
         for repo in self.repos()? {
+            // The status label is ensured once per repo per **claiming** poll, like
+            // the issue trigger's pair — a repo that does not define `afkd/claimed`
+            // would otherwise log an error on every round of every PR, now that a
+            // dropped label is an error rather than a silent success. (This trigger's
+            // re-pick gate is the feedback watermark, not the label.)
+            let mut ensured = false;
             for pr in self.client.list_open_pulls(&repo)? {
                 if self.author_me && pr.user.login != *me {
                     continue;
@@ -151,11 +157,24 @@ impl ForgeUnits for GiteaPrUnits {
                 if !feedback::has_new(&comments, &reviews, me) {
                     continue;
                 }
+                if !ensured {
+                    ensure_claimed_label(&*self.client, &repo)?;
+                    ensured = true;
+                }
                 match claim_issue(&*self.client, &repo, pr.number, me, clock, stop, diag)? {
                     Claimed::Won(claim_id) => {
                         // The claim is the marker; the label is the status it shows.
+                        // A definite refusal is fatal, as at the issue trigger: it
+                        // means the repo's label configuration cannot carry afkd's
+                        // status, which no retry will change.
                         if let Err(e) = self.client.add_label(&repo, pr.number, CLAIMED_LABEL) {
-                            diag.err(&e);
+                            match claim_label_fault(&repo, pr.number, CLAIMED_LABEL, e) {
+                                fatal @ ClaimFault::Fatal(_) => {
+                                    delete_marker(&*self.client, &repo, claim_id, diag);
+                                    return Err(fatal);
+                                }
+                                ClaimFault::Transient(e) => diag.err(&e),
+                            }
                         }
                         // on_claim runs before any fire, so neutral facts.
                         if let Err(e) = apply_actions(
@@ -433,6 +452,71 @@ mod tests {
             .actions()
             .iter()
             .any(|a| matches!(a, Action::Label { name, .. } if name == "afkd/claimed")));
+    }
+
+    /// The PR trigger writes the same status label, so it ensures the same one: a
+    /// repository that does not define `afkd/claimed` would otherwise have every
+    /// review round report a dropped label (Gitea ignores an undefined name). The
+    /// label is created plain, and only on a **claiming** poll — an idle one reads no
+    /// label set at all. An exclusive one is refused here too, before any marker.
+    #[test]
+    fn an_undefined_claim_label_is_created_before_a_pr_claim() {
+        let h = Harness::new(cfg("acme/widgets"));
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+
+        h.trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        assert_eq!(
+            h.client
+                .list_labels(&repo())
+                .unwrap()
+                .into_iter()
+                .map(|l| (l.name, l.exclusive))
+                .collect::<Vec<_>>(),
+            vec![(CLAIMED_LABEL.to_string(), false)],
+            "the claim label — and only it — was created, non-exclusive"
+        );
+        assert!(h.client.has_label(7, CLAIMED_LABEL));
+
+        // An idle poll pays nothing: no candidate is claimed, so no label set is
+        // touched and nothing is created.
+        let h = Harness::new(cfg("acme/widgets"));
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        h.client.add_comment(7, 2, "me", 200);
+        assert!(h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .is_none());
+        assert!(
+            h.client.list_labels(&repo()).unwrap().is_empty(),
+            "an idle poll creates nothing: {:?}",
+            h.client.list_labels(&repo())
+        );
+
+        // An exclusive one already defined: refused, with no marker posted.
+        let h = Harness::new(cfg("acme/widgets"));
+        h.client.register_label(CLAIMED_LABEL, true);
+        h.client.add_pull(7, "me", "feature/x");
+        h.client.add_comment(7, 1, "human", 100);
+        let Err(reason) = h.trigger.poll(&me(), &settling(), &StopToken::new()) else {
+            panic!("an exclusive claim label must refuse the poll");
+        };
+        for needle in ["acme/widgets", CLAIMED_LABEL, "exclusive"] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+        assert!(
+            !h.client
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::Comment { .. })),
+            "the refusal precedes the claim: {:?}",
+            h.client.actions()
+        );
     }
 
     #[test]

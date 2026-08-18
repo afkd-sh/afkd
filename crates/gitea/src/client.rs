@@ -37,14 +37,23 @@ pub use afkd_forge::rfc3339::parse_rfc3339;
 /// the units they carry are `afkd_forge`'s.
 pub use afkd_forge::units::{Issue, IssueComment, PullRequest, Repo, Review, User};
 
-/// A repository label: a name and the numeric id needed to remove it from an issue
-/// (the bare `DELETE …/labels` clears *all* labels, so removal must name the id).
+/// A repository label: a name, the numeric id needed to remove it from an issue
+/// (the bare `DELETE …/labels` clears *all* labels, so removal must name the id),
+/// and whether Gitea treats it as an **exclusive** scoped label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
     /// The label's stable numeric id.
     pub id: u64,
     /// The label's display name (e.g. `afkd/claimed`).
     pub name: String,
+    /// Whether the label is *exclusive* within its `scope/` (`Label.Exclusive`,
+    /// `models/issues/label.go`). Adding an exclusive label **removes** every other
+    /// exclusive label of the issue sharing its scope
+    /// (`RemoveDuplicateExclusiveIssueLabels`, `models/issues/issue_label.go`, on
+    /// the API path too) — which is why afkd's own managed labels must never be
+    /// exclusive: the next `on_claim` add in the same scope would strip the claim
+    /// gate off the issue and it would be claimed again on every poll.
+    pub exclusive: bool,
 }
 
 /// A failure reaching Gitea, tagged with the stage it struck so a swallowed poll
@@ -75,6 +84,19 @@ pub enum GiteaError {
         /// A human-readable decode reason.
         reason: String,
     },
+    /// The forge answered **success** but did not do what was asked. Gitea silently
+    /// drops a label name the repository does not define — `prepareForReplaceOrAdd`
+    /// resolves names through `GetLabelIDsInRepoByNames`, an exact-name repo-scoped
+    /// lookup with no error path (`routers/api/v1/repo/issue_label.go`) — and still
+    /// answers `200` with the issue's resulting labels, so only that answer proves
+    /// the write landed.
+    #[error("gitea {stage}: {reason}")]
+    Refused {
+        /// The stage of work the call belonged to.
+        stage: &'static str,
+        /// What the forge did not do, in operator words.
+        reason: String,
+    },
 }
 
 impl GiteaError {
@@ -83,7 +105,8 @@ impl GiteaError {
         match self {
             GiteaError::Status { stage, .. }
             | GiteaError::Transport { stage, .. }
-            | GiteaError::Decode { stage, .. } => stage,
+            | GiteaError::Decode { stage, .. }
+            | GiteaError::Refused { stage, .. } => stage,
         }
     }
 }
@@ -140,11 +163,27 @@ pub trait GiteaClient: Send + Sync {
     /// `PATCH /repos/{o}/{r}/issues/{index}`.
     fn set_state(&self, repo: &Repo, index: u64, state: &str) -> Result<(), GiteaError>;
 
-    /// Resolve a label name to its id — `GET /repos/{o}/{r}/labels`.
-    fn label_id(&self, repo: &Repo, name: &str) -> Result<Option<String>, GiteaError>;
+    /// List the labels the **repository defines** — `GET /repos/{o}/{r}/labels`.
+    /// The whole [`Label`], not just an id: a caller needs the id to remove a label
+    /// and the `exclusive` flag to know whether afkd may use it as a marker.
+    fn list_labels(&self, repo: &Repo) -> Result<Vec<Label>, GiteaError>;
+
+    /// Define a label in the repository — `POST /repos/{o}/{r}/labels`. Gitea drops
+    /// a label name the repo does not define, so afkd's own managed labels are
+    /// created (always **non-exclusive**) before they are relied on.
+    fn create_label(
+        &self,
+        repo: &Repo,
+        name: &str,
+        color: &str,
+        exclusive: bool,
+    ) -> Result<(), GiteaError>;
 
     /// Add a label (by name) to an issue —
-    /// `POST /repos/{o}/{r}/issues/{index}/labels`.
+    /// `POST /repos/{o}/{r}/issues/{index}/labels`. Succeeds only if the label is on
+    /// the issue afterwards: an undefined name is dropped by Gitea under a `200`, so
+    /// the reply's label list is checked and a drop is a
+    /// [`Refused`](GiteaError::Refused).
     fn add_label(&self, repo: &Repo, index: u64, name: &str) -> Result<(), GiteaError>;
 
     /// Remove one label (by id) from an issue —
@@ -205,8 +244,17 @@ impl<T: GiteaClient> GiteaClient for std::sync::Arc<T> {
     fn set_state(&self, repo: &Repo, index: u64, state: &str) -> Result<(), GiteaError> {
         (**self).set_state(repo, index, state)
     }
-    fn label_id(&self, repo: &Repo, name: &str) -> Result<Option<String>, GiteaError> {
-        (**self).label_id(repo, name)
+    fn list_labels(&self, repo: &Repo) -> Result<Vec<Label>, GiteaError> {
+        (**self).list_labels(repo)
+    }
+    fn create_label(
+        &self,
+        repo: &Repo,
+        name: &str,
+        color: &str,
+        exclusive: bool,
+    ) -> Result<(), GiteaError> {
+        (**self).create_label(repo, name, color, exclusive)
     }
     fn add_label(&self, repo: &Repo, index: u64, name: &str) -> Result<(), GiteaError> {
         (**self).add_label(repo, index, name)
@@ -382,31 +430,68 @@ impl GiteaClient for Gitea {
             .map(|_| ())
     }
 
-    fn label_id(&self, repo: &Repo, name: &str) -> Result<Option<String>, GiteaError> {
+    fn list_labels(&self, repo: &Repo) -> Result<Vec<Label>, GiteaError> {
         let stage = "list labels";
-        // GET /api/v1/repos/{o}/{r}/labels → resolve a label name to its id (the
-        // id the by-id removal path needs).
+        // GET /api/v1/repos/{o}/{r}/labels → the labels the repository defines (the
+        // ids the by-id removal path needs, and the `exclusive` flag the managed
+        // labels are checked against).
         let body = self.http.get(
             stage,
             &format!("/repos/{}/{}/labels", repo.owner, repo.name),
         )?;
-        Ok(parse_labels(stage, &body)?
-            .into_iter()
-            .find(|l| l.name == name)
-            .map(|l| l.id.to_string()))
+        parse_labels(stage, &body)
+    }
+
+    fn create_label(
+        &self,
+        repo: &Repo,
+        name: &str,
+        color: &str,
+        exclusive: bool,
+    ) -> Result<(), GiteaError> {
+        let stage = "create label";
+        // POST /api/v1/repos/{o}/{r}/labels { name, color, exclusive } → define a
+        // label in the repository (`CreateLabelOption` requires `name` + `color`).
+        // The created label's id is never needed — every later call names the label
+        // — so the reply is not decoded.
+        let req = self.http.request(
+            "POST",
+            &format!("/repos/{}/{}/labels", repo.owner, repo.name),
+        );
+        self.http
+            .send_json(
+                stage,
+                req,
+                &json!({ "name": name, "color": color, "exclusive": exclusive }),
+            )
+            .map(|_| ())
     }
 
     fn add_label(&self, repo: &Repo, index: u64, name: &str) -> Result<(), GiteaError> {
         let stage = "add label";
         // POST /api/v1/repos/{o}/{r}/issues/{index}/labels { labels: [name] } →
-        // add the label (Gitea accepts label names in the array).
+        // add the label (Gitea accepts label names in the array) and answer with the
+        // issue's RESULTING label list. That answer is the only proof the label
+        // landed: a name the repository does not define is resolved by
+        // `GetLabelIDsInRepoByNames`, which has no error path, so Gitea drops it and
+        // still answers success (ADR-0031 keeps that decode here, in the one file
+        // that owns the shapes).
         let req = self.http.request(
             "POST",
             &format!("/repos/{}/{}/issues/{index}/labels", repo.owner, repo.name),
         );
-        self.http
-            .send_json(stage, req, &json!({ "labels": [name] }))
-            .map(|_| ())
+        let body = self
+            .http
+            .send_json(stage, req, &json!({ "labels": [name] }))?;
+        if parse_labels(stage, &body)?.iter().any(|l| l.name == name) {
+            return Ok(());
+        }
+        Err(GiteaError::Refused {
+            stage,
+            reason: format!(
+                "label “{name}” was not applied (the repository defines no such label)"
+            ),
+        })
     }
 
     fn remove_label(&self, repo: &Repo, index: u64, id: &str) -> Result<(), GiteaError> {
@@ -580,6 +665,10 @@ fn value_to_label(v: &Value) -> Option<Label> {
     Some(Label {
         id: v.get("id")?.as_u64()?,
         name: v.get("name")?.as_str()?.to_string(),
+        // A label object always carries `exclusive`; an absent one is the plain
+        // (non-exclusive) kind, which is also the safe reading — it is exclusivity,
+        // never its absence, that afkd refuses to build its gate on.
+        exclusive: v.get("exclusive").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -779,6 +868,10 @@ mod mock {
         /// reads to pin the default claim path's comment traffic at zero.
         comment_reads: Mutex<u32>,
         fail_stage: Mutex<Option<&'static str>>,
+        /// The stage a `refuse` knob makes answer a definite HTTP status, and which
+        /// status — the *definite* half of the failure vocabulary (`fail_stage` only
+        /// ever produces the transient transport error).
+        refuse_stage: Mutex<Option<(&'static str, u16)>>,
         panic_stage: Mutex<Option<&'static str>>,
         /// How many comments have been posted through `post_comment`, so each gets a
         /// distinct id and a strictly newer timestamp than any seeded one.
@@ -929,14 +1022,23 @@ mod mock {
             });
         }
 
-        /// Make every call belonging to `stage` fail with a transport error.
+        /// Make every call belonging to `stage` fail with a transport error — the
+        /// **transient** failure, the one a retry might get past.
         pub fn fail(&self, stage: &'static str) {
             *lock(&self.fail_stage) = Some(stage);
+        }
+
+        /// Make every call belonging to `stage` answer HTTP `status` — the
+        /// **definite** failure a 4xx is, so the fatal/transient split is
+        /// expressible against the same stage [`fail`](Self::fail) makes flaky.
+        pub(crate) fn refuse(&self, stage: &'static str, status: u16) {
+            *lock(&self.refuse_stage) = Some((stage, status));
         }
 
         /// Stop failing.
         pub fn clear_failure(&self) {
             *lock(&self.fail_stage) = None;
+            *lock(&self.refuse_stage) = None;
         }
 
         /// Make every call belonging to `stage` panic (the slot-stranding vector).
@@ -999,23 +1101,51 @@ mod mock {
                 .unwrap_or(false)
         }
 
-        /// Resolve (or lazily register) a label by name, minting a stable id.
-        fn label(&self, name: &str) -> Label {
+        /// Define a label in the repository's own label set, as a repo that has
+        /// already been set up by hand (or by an earlier afkd run) has it. This is
+        /// the seam a fixture uses to say "this repo defines `needs-triage`" —
+        /// without it, an `add_label` naming it is dropped, exactly as Gitea drops
+        /// it. Re-registering a known name re-flags its exclusivity.
+        pub(crate) fn register_label(&self, name: &str, exclusive: bool) {
             let mut labels = lock(&self.labels);
-            if let Some(l) = labels.iter().find(|l| l.name == name) {
-                return l.clone();
+            if let Some(l) = labels.iter_mut().find(|l| l.name == name) {
+                l.exclusive = exclusive;
+                return;
             }
-            let label = Label {
-                id: labels.len() as u64 + 1,
+            let id = labels.len() as u64 + 1;
+            labels.push(Label {
+                id,
                 name: name.to_string(),
-            };
-            labels.push(label.clone());
-            label
+                exclusive,
+            });
+        }
+
+        /// Resolve a label by name, lazily defining an unknown one (non-exclusive)
+        /// and minting a stable id. Only the issue seeders mint: a label on a seeded
+        /// issue *is* one the repository defines. `add_label` deliberately does not.
+        /// A name the fixture already defined keeps the flag it was given.
+        fn label(&self, name: &str) -> Label {
+            if let Some(label) = self.label_named(name) {
+                return label;
+            }
+            self.register_label(name, false);
+            self.label_named(name)
+                .unwrap_or_else(|| panic!("just-registered label '{name}'"))
+        }
+
+        /// The repository's definition of `name`, if it has one.
+        fn label_named(&self, name: &str) -> Option<Label> {
+            lock(&self.labels).iter().find(|l| l.name == name).cloned()
         }
 
         fn guard(&self, stage: &'static str) -> Result<(), GiteaError> {
             if *lock(&self.panic_stage) == Some(stage) {
                 panic!("mock gitea panic at stage '{stage}'");
+            }
+            if let Some((refused, status)) = *lock(&self.refuse_stage) {
+                if refused == stage {
+                    return Err(GiteaError::Status { stage, status });
+                }
             }
             if *lock(&self.fail_stage) == Some(stage) {
                 Err(GiteaError::Transport {
@@ -1026,6 +1156,21 @@ mod mock {
                 Ok(())
             }
         }
+    }
+
+    /// Gitea's `Label.ExclusiveScope()` (`models/issues/label.go`): the text before
+    /// the **last** `/` of an *exclusive* label's name — and no scope at all for a
+    /// non-exclusive one, or a name whose `/` is missing, leading, or trailing.
+    /// Two exclusive labels sharing a scope cannot both sit on one issue.
+    fn exclusive_scope(label: &Label) -> Option<&str> {
+        if !label.exclusive {
+            return None;
+        }
+        let cut = label.name.rfind('/')?;
+        if cut == 0 || cut + 1 == label.name.len() {
+            return None;
+        }
+        Some(&label.name[..cut])
     }
 
     impl GiteaClient for MockClient {
@@ -1119,20 +1264,62 @@ mod mock {
             Ok(())
         }
 
-        fn label_id(&self, _repo: &Repo, name: &str) -> Result<Option<String>, GiteaError> {
+        fn list_labels(&self, _repo: &Repo) -> Result<Vec<Label>, GiteaError> {
             self.guard("list labels")?;
-            Ok(lock(&self.labels)
-                .iter()
-                .find(|l| l.name == name)
-                .map(|l| l.id.to_string()))
+            Ok(lock(&self.labels).clone())
+        }
+
+        fn create_label(
+            &self,
+            _repo: &Repo,
+            name: &str,
+            _color: &str,
+            exclusive: bool,
+        ) -> Result<(), GiteaError> {
+            self.guard("create label")?;
+            self.register_label(name, exclusive);
+            Ok(())
         }
 
         fn add_label(&self, _repo: &Repo, index: u64, name: &str) -> Result<(), GiteaError> {
             self.guard("add label")?;
-            // Registered in the repo's label set first (so `label_id` resolves it),
-            // then named on the issue.
-            let label = self.label(name);
+            // The mock does NOT invent labels: real Gitea silently drops a name the
+            // repository does not define (`GetLabelIDsInRepoByNames` has no error
+            // path) and answers success with the issue's resulting labels, which the
+            // client reads back as a `Refused`. Model both halves — nothing lands on
+            // the issue, and the call is an error — so no fixture can prove a claim
+            // gate that real Gitea would have thrown away.
+            //
+            // Resolve the name and the exclusive siblings this add would strip
+            // together, under the labels lock and before the issues one (the
+            // labels-then-issues order every mutation here takes).
+            let (label, stripped) = {
+                let labels = lock(&self.labels);
+                let Some(label) = labels.iter().find(|l| l.name == name).cloned() else {
+                    return Err(GiteaError::Refused {
+                        stage: "add label",
+                        reason: format!(
+                            "label “{name}” was not applied \
+                             (the repository defines no such label)"
+                        ),
+                    });
+                };
+                // Adding an exclusive label removes every other exclusive label of
+                // the issue sharing its scope (`RemoveDuplicateExclusiveIssueLabels`,
+                // `models/issues/issue_label.go`) — the trap that would silently strip
+                // an exclusive claim gate on the next `on_claim` add.
+                let stripped: Vec<String> = match exclusive_scope(&label) {
+                    Some(scope) => labels
+                        .iter()
+                        .filter(|l| l.name != label.name && exclusive_scope(l) == Some(scope))
+                        .map(|l| l.name.clone())
+                        .collect(),
+                    None => Vec::new(),
+                };
+                (label, stripped)
+            };
             if let Some(issue) = lock(&self.issues).iter_mut().find(|i| i.number == index) {
+                issue.labels.retain(|l| !stripped.contains(l));
                 if !issue.has_label(name) {
                     issue.labels.push(label.name);
                 }
@@ -1292,19 +1479,169 @@ mod mock {
         assert!(a.created_at < b.created_at, "unset keeps the minted stamp");
     }
 
+    /// A label the repository **defines** lands on the issue and comes back off by
+    /// its id — the round trip every lifecycle `label_add`/`label_remove` pair makes.
     #[test]
-    fn label_add_then_remove_by_id() {
+    fn a_registered_label_lands_and_removes_by_id() {
         let c = MockClient::new("me");
         c.add_issue(7, "T", "B", &[]);
+        c.register_label("afkd/claimed", false);
         c.add_label(&repo(), 7, "afkd/claimed").unwrap();
         assert!(c.has_label(7, "afkd/claimed"));
-        let id = c.label_id(&repo(), "afkd/claimed").unwrap().unwrap();
+        let id = c
+            .list_labels(&repo())
+            .unwrap()
+            .into_iter()
+            .find(|l| l.name == "afkd/claimed")
+            .map(|l| l.id.to_string())
+            .expect("the repo defines it");
         c.remove_label(&repo(), 7, &id).unwrap();
         assert!(!c.has_label(7, "afkd/claimed"));
         assert!(c
             .actions()
             .iter()
             .any(|a| matches!(a, Action::Unlabel { id: got, .. } if got == &id)));
+    }
+
+    /// The seam the claim gate's tests rest on: the mock models real Gitea's **silent
+    /// drop** of a label name the repository does not define. Nothing lands, nothing is
+    /// recorded, and the call is the same `Refused` the real client raises from the
+    /// POST reply — so a fixture can no longer prove a gate Gitea would have thrown
+    /// away. A `create_label` (what the trigger's ensure does) makes the very same
+    /// add succeed.
+    #[test]
+    fn the_mock_does_not_invent_labels() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+
+        let err = c
+            .add_label(&repo(), 7, "afkd/claimed")
+            .expect_err("an undefined label name is dropped, not minted");
+        assert!(
+            matches!(
+                err,
+                GiteaError::Refused {
+                    stage: "add label",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        assert!(!c.has_label(7, "afkd/claimed"));
+        assert!(
+            c.list_labels(&repo()).unwrap().is_empty(),
+            "the drop defined nothing either: {:?}",
+            c.list_labels(&repo())
+        );
+        assert!(
+            !c.actions()
+                .iter()
+                .any(|a| matches!(a, Action::Label { .. })),
+            "a dropped add is not a recorded mutation: {:?}",
+            c.actions()
+        );
+
+        c.create_label(&repo(), "afkd/claimed", "#7057ff", false)
+            .unwrap();
+        c.add_label(&repo(), 7, "afkd/claimed").unwrap();
+        assert!(c.has_label(7, "afkd/claimed"));
+        assert_eq!(
+            c.list_labels(&repo())
+                .unwrap()
+                .into_iter()
+                .map(|l| (l.name, l.exclusive))
+                .collect::<Vec<_>>(),
+            vec![("afkd/claimed".to_string(), false)],
+            "the create defined it non-exclusive"
+        );
+    }
+
+    /// The exclusive trap, modelled: adding an **exclusive** label removes every
+    /// other exclusive label of the issue sharing its scope
+    /// (`RemoveDuplicateExclusiveIssueLabels`). The scope is the text before the
+    /// **last** `/`, and a name with no usable `/` — none at all, leading, or
+    /// trailing — has none, so it strips nothing however exclusive it is. A
+    /// non-exclusive label is never stripped by anything, which is why afkd's gate
+    /// must be one.
+    #[test]
+    fn an_exclusive_label_add_strips_its_scope_siblings() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &[]);
+        c.register_label("afkd/claimed", false);
+        c.register_label("afkd/inprogress", true);
+        c.register_label("afkd/review/deep", true);
+        c.register_label("afkd/review/quick", true);
+        // The scope-less shapes: no `/`, a leading one, a trailing one.
+        c.register_label("blocked", true);
+        c.register_label("/rooted", true);
+        c.register_label("afkd/", true);
+
+        for name in [
+            "afkd/claimed",
+            "afkd/inprogress",
+            "afkd/review/deep",
+            "blocked",
+            "/rooted",
+            "afkd/",
+        ] {
+            c.add_label(&repo(), 7, name).unwrap();
+        }
+        assert!(
+            c.has_label(7, "afkd/claimed"),
+            "a NON-exclusive label survives an exclusive add in its own scope"
+        );
+        assert!(c.has_label(7, "afkd/inprogress"));
+        for name in ["blocked", "/rooted", "afkd/"] {
+            assert!(
+                c.has_label(7, name),
+                "{name} has no scope, so nothing stripped it"
+            );
+        }
+
+        // A sibling in the *same* scope evicts the exclusive one that was there;
+        // `afkd/inprogress` sits in scope `afkd`, not `afkd/review`, and stays.
+        c.add_label(&repo(), 7, "afkd/review/quick").unwrap();
+        assert!(!c.has_label(7, "afkd/review/deep"), "same scope, evicted");
+        assert!(c.has_label(7, "afkd/review/quick"));
+        assert!(
+            c.has_label(7, "afkd/inprogress"),
+            "a different scope is untouched"
+        );
+        assert!(
+            c.has_label(7, "afkd/claimed"),
+            "and the plain label still holds"
+        );
+    }
+
+    /// The definite/transient knobs are distinct failures on the same stage: `fail`
+    /// is a transport blip, `refuse` the forge's own 4xx verdict.
+    #[test]
+    fn refuse_is_a_status_where_fail_is_a_transport_error() {
+        let c = MockClient::new("me");
+        c.refuse("create label", 403);
+        let err = c
+            .create_label(&repo(), "afkd/claimed", "#7057ff", false)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Status {
+                    stage: "create label",
+                    status: 403
+                }
+            ),
+            "got {err:?}"
+        );
+        c.clear_failure();
+        c.fail("create label");
+        assert!(matches!(
+            c.create_label(&repo(), "afkd/claimed", "#7057ff", false)
+                .unwrap_err(),
+            GiteaError::Transport { .. }
+        ));
+        c.clear_failure();
+        c.create_label(&repo(), "afkd/claimed", "#7057ff", false)
+            .unwrap();
     }
 
     #[test]
@@ -1494,6 +1831,33 @@ mod parse_tests {
         );
     }
 
+    /// The `exclusive` flag comes off the label JSON as Gitea spells it, and a label
+    /// object without the field is the plain kind — the reading a repo's own
+    /// hand-made labels and afkd's created pair both rely on.
+    #[test]
+    fn parse_labels_reads_exclusive_defaulting_to_false() {
+        let labels = parse_labels(
+            "list labels",
+            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+                {"id":2,"name":"afkd/inprogress","exclusive":true},
+                {"id":3,"name":"needs-triage"},
+                {"id":4,"name":"prioritet/hög 🚨","exclusive":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            labels
+                .iter()
+                .map(|l| (l.name.as_str(), l.exclusive))
+                .collect::<Vec<_>>(),
+            vec![
+                ("afkd/claimed", false),
+                ("afkd/inprogress", true),
+                ("needs-triage", false),
+                ("prioritet/hög 🚨", true),
+            ]
+        );
+    }
+
     #[test]
     fn decode_failures_are_tagged_with_their_stage() {
         let err = parse_issues("list issues", "not json").unwrap_err();
@@ -1527,6 +1891,14 @@ mod parse_tests {
             }
             .stage(),
             "set state"
+        );
+        assert_eq!(
+            GiteaError::Refused {
+                stage: "add label",
+                reason: "z".into()
+            }
+            .stage(),
+            "add label"
         );
     }
 }
@@ -1810,26 +2182,99 @@ mod http_tests {
         assert!(req.body.contains("closed"));
     }
 
+    /// The repo's label set, read whole: the id a removal names *and* the
+    /// `exclusive` flag the ensure refuses a gate on, over the labels path.
     #[test]
-    fn label_id_lists_labels_and_resolves_the_name() {
-        let stub = Stub::serve(ok_json(r#"[{"id":3,"name":"afkd/claimed"}]"#));
+    fn list_labels_reads_the_labels_path() {
+        let stub = Stub::serve(ok_json(
+            r#"[{"id":3,"name":"afkd/claimed","exclusive":false},
+                {"id":4,"name":"afkd/inprogress","exclusive":true},
+                {"id":5,"name":"needs-triage"}]"#,
+        ));
         let client = stub.client("t");
-        let id = client.label_id(&repo(), "afkd/claimed").unwrap();
-        assert_eq!(id.as_deref(), Some("3"));
+        let labels = client.list_labels(&repo()).unwrap();
+        assert_eq!(
+            labels
+                .iter()
+                .map(|l| (l.id, l.name.as_str(), l.exclusive))
+                .collect::<Vec<_>>(),
+            vec![
+                (3, "afkd/claimed", false),
+                (4, "afkd/inprogress", true),
+                (5, "needs-triage", false),
+            ]
+        );
         let req = stub.captured();
         assert_eq!(req.method, "GET");
         assert_eq!(req.path(), "/api/v1/repos/acme/widgets/labels");
     }
 
+    /// The create carries all three fields Gitea's `CreateLabelOption` reads — and
+    /// `exclusive: false` **explicitly**, since that flag is the whole point of
+    /// creating the label ourselves.
     #[test]
-    fn add_label_posts_the_labels_body() {
-        let stub = Stub::serve(ok_json("[]"));
+    fn create_label_posts_name_color_and_exclusive() {
+        let stub = Stub::serve(created_json(
+            r#"{"id":7,"name":"afkd/claimed","color":"7057ff","exclusive":false}"#,
+        ));
         let client = stub.client("t");
-        client.add_label(&repo(), 5, "afkd/claimed").unwrap();
+        client
+            .create_label(&repo(), "afkd/claimed", "#7057ff", false)
+            .unwrap();
+        let req = stub.captured();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path(), "/api/v1/repos/acme/widgets/labels");
+        assert!(
+            req.body.contains(r#""name":"afkd/claimed""#),
+            "{}",
+            req.body
+        );
+        assert!(req.body.contains(r##""color":"#7057ff""##), "{}", req.body);
+        assert!(req.body.contains(r#""exclusive":false"#), "{}", req.body);
+    }
+
+    /// The POST's reply is the issue's **resulting** label list, and reading it is
+    /// what turns Gitea's silent drop into an error: here the repo's other labels
+    /// come back but not the requested name — the exact shape Gitea answers for a
+    /// name it does not define — and the add is a `Refused`, not a success.
+    #[test]
+    fn add_label_errors_when_the_response_omits_the_name() {
+        let stub = Stub::serve(ok_json(
+            r#"[{"id":9,"name":"afkd/ready"},{"id":4,"name":"afkd/inprogress","exclusive":true}]"#,
+        ));
+        let client = stub.client("t");
+        let err = client.add_label(&repo(), 5, "afkd/claimed").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GiteaError::Refused {
+                    stage: "add label",
+                    ..
+                }
+            ),
+            "a dropped label must be an error, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("afkd/claimed"),
+            "the error names the label: {err}"
+        );
         let req = stub.captured();
         assert_eq!(req.method, "POST");
         assert_eq!(req.path(), "/api/v1/repos/acme/widgets/issues/5/labels");
         assert!(req.body.contains("afkd/claimed"));
+    }
+
+    /// The other half of the same contract: a reply that *does* carry the name (among
+    /// the issue's other labels) is a success.
+    #[test]
+    fn add_label_accepts_a_response_that_carries_the_name() {
+        let stub = Stub::serve(ok_json(
+            r#"[{"id":9,"name":"afkd/ready"},{"id":3,"name":"afkd/claimed","exclusive":false}]"#,
+        ));
+        let client = stub.client("t");
+        client.add_label(&repo(), 5, "afkd/claimed").unwrap();
+        let req = stub.captured();
+        assert_eq!(req.path(), "/api/v1/repos/acme/widgets/issues/5/labels");
     }
 
     #[test]
@@ -1977,7 +2422,7 @@ mod http_tests {
 
     /// A bare `500` with no body — a forge fault mid-request, distinct from the `404`
     /// eligibility miss above. Drives the `?`-propagation early-return of the three
-    /// GET-then-parse methods (`label_id`/`list_issue_comments`/`list_pull_reviews`).
+    /// GET-then-parse methods (`list_labels`/`list_issue_comments`/`list_pull_reviews`).
     fn server_error() -> &'static str {
         "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
     }
@@ -2003,10 +2448,10 @@ mod http_tests {
     }
 
     #[test]
-    fn label_id_propagates_a_forge_error() {
+    fn list_labels_propagates_a_forge_error() {
         let stub = Stub::serve(server_error());
         let client = stub.client("t");
-        let err = client.label_id(&repo(), "afkd/claimed").unwrap_err();
+        let err = client.list_labels(&repo()).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -2015,7 +2460,7 @@ mod http_tests {
                     status: 500
                 }
             ),
-            "a 500 on the labels GET must propagate out of label_id, got {err:?}"
+            "a 500 on the labels GET must propagate out of list_labels, got {err:?}"
         );
         let _ = stub.captured();
     }

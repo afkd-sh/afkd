@@ -116,10 +116,22 @@ fn forge_gitea(issue_list: &str, comments: &str, issue: &str) -> Loopback {
         )
         .get(
             "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+            // Both afkd-managed labels, defined and plain: the claim path ensures
+            // the repository defines them (creating what is missing, refusing an
+            // `exclusive` one) before it claims.
+            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
         )
         .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            // A label POST answers the issue's RESULTING label list, which is
+            // the only proof the label landed — Gitea drops a name the repo does
+            // not define and still answers success. Both managed names are here,
+            // so the claim's gate and the park's marker each verify.
+            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
+                {"id":2,"name":"afkd/awaiting-reply"}]"#,
+        )
         // The claimed-label removal by its resolved id (`1`). The default `200 []`
         // would serve this too; the explicit route documents intent.
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
@@ -202,7 +214,11 @@ fn gitea_reaps_a_crashed_runs_stale_claim_on_startup() {
         .get("/api/v1/repos/acme/widgets/issues", "[]")
         .get(
             "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+            // Both afkd-managed labels, defined and plain: the claim path ensures
+            // the repository defines them (creating what is missing, refusing an
+            // `exclusive` one) before it claims.
+            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
         )
         .delete("/api/v1/repos/acme/widgets/issues/7/labels/1", "{}")
         .delete("/api/v1/repos/acme/widgets/issues/comments/4242", "{}")

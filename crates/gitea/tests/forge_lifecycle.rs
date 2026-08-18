@@ -44,6 +44,18 @@ const ISSUE_UNASSIGNED: &str =
 /// (The loopback is a stateless router, so a test picks the one its moment sees.)
 const ISSUE_ASSIGNED: &str = r#"{"number":1,"title":"Fix","body":"do it","state":"open","assignees":[{"login":"bot"}],"labels":[]}"#;
 
+/// The labels the repository **defines**, as a repo afkd has already claimed in has
+/// them: both managed labels present and plain — never `exclusive`, which Gitea
+/// would strip off the issue at the next add in the same scope.
+const REPO_LABELS: &str = r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+     {"id":2,"name":"afkd/awaiting-reply","exclusive":false},
+     {"id":9,"name":"afkd/ready","exclusive":false}]"#;
+
+/// What a label `POST …/issues/1/labels` answers: the issue's **resulting** label
+/// list.
+const LABELS_AFTER_ADD: &str = r#"[{"id":9,"name":"afkd/ready"},
+     {"id":1,"name":"afkd/claimed","exclusive":false}]"#;
+
 /// The id the claim's `POST …/comments` hands back — and so the id the re-read must
 /// carry our marker under, and the one the release `DELETE`s.
 const CLAIM_ID: u64 = 6744;
@@ -91,12 +103,12 @@ fn forge_full(issue_list: &str, comments: &str, issue: &str) -> Forge {
             &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
             "{}",
         )
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
-        )
+        .get("/api/v1/repos/acme/widgets/labels", REPO_LABELS)
         .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            LABELS_AFTER_ADD,
+        )
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()
 }
@@ -188,6 +200,75 @@ fn poll_lists_and_claims_an_eligible_issue_over_the_wire() {
         !forge.saw("PATCH", "/issues/1"),
         "the claim is a marker, not an assignee write; captured={:?}",
         forge.captured()
+    );
+}
+
+/// The card's own repository, over the wire: `GET …/labels` answers `[]`, so the
+/// repo defines **no** `afkd/claimed`. The trigger creates it — non-exclusive, with
+/// a colour, on the repo-scoped labels path — before it claims, and only then does
+/// the issue run. Without the create, Gitea would drop the status write under a
+/// `200` and every poll would claim the same issue again.
+#[test]
+fn a_repo_without_the_claim_label_creates_it_before_claiming() {
+    let forge = Forge::builder()
+        .get("/api/v1/user", r#"{"login":"bot"}"#)
+        .get("/api/v1/repos/acme/widgets/issues", ELIGIBLE)
+        .get("/api/v1/repos/acme/widgets/issues/1", ISSUE_UNASSIGNED)
+        .get(
+            "/api/v1/repos/acme/widgets/issues/1/comments",
+            &thread(&[OUR_MARKER]),
+        )
+        .post("/api/v1/repos/acme/widgets/issues/1/comments", OUR_MARKER)
+        .delete(
+            &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
+            "{}",
+        )
+        // The repository defines nothing at all — the state that produced four pull
+        // requests for one issue.
+        .get("/api/v1/repos/acme/widgets/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/labels",
+            r#"{"id":1,"name":"afkd/claimed","exclusive":false}"#,
+        )
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            LABELS_AFTER_ADD,
+        )
+        .start();
+    let config = cfg(&forge, vec![], vec![], vec![], 1);
+    let runner = ScriptRunner::proceeding();
+    let rec = RecordingReporter::shared();
+
+    drive(&forge, &config, &runner, &rec);
+
+    assert!(
+        forge.saw("GET", "/repos/acme/widgets/labels"),
+        "the claim path read the repo's label set; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("POST", "/repos/acme/widgets/labels", "afkd/claimed"),
+        "the missing gate label was created; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("POST", "/repos/acme/widgets/labels", r#""exclusive":false"#),
+        "…as a plain, non-exclusive label; captured={:?}",
+        forge.captured()
+    );
+    assert!(
+        forge.saw_body("POST", "/repos/acme/widgets/labels", "afkd/awaiting-reply"),
+        "and so was the park's label, in the same pass"
+    );
+    assert!(
+        forge.saw_body("POST", "/issues/1/labels", "afkd/claimed"),
+        "then the claim wrote its gate onto the issue"
+    );
+    assert_eq!(runner.seen().len(), 1, "the issue ran exactly once");
+    assert!(
+        !rec.saw("crashed:"),
+        "a repo afkd can set up itself is no crash; events={:?}",
+        rec.events()
     );
 }
 
@@ -405,12 +486,12 @@ fn org_wide_polling_lists_repos_then_claims() {
             &format!("/api/v1/repos/acme/widgets/issues/comments/{CLAIM_ID}"),
             "{}",
         )
-        .get(
-            "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
-        )
+        .get("/api/v1/repos/acme/widgets/labels", REPO_LABELS)
         .patch("/api/v1/repos/acme/widgets/issues/1", ISSUE_ASSIGNED)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            LABELS_AFTER_ADD,
+        )
         .start();
     let mut config = cfg(&forge, vec![], vec![], vec![], 1);
     config.repo = String::new();

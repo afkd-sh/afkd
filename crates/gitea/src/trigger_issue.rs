@@ -22,6 +22,10 @@
 //! Work is only ever claimed from the assigned-or-labelled, unclaimed set; an
 //! issue already carrying `afkd/claimed` is never re-picked (a human's or a
 //! crashed run's). To retry such an issue, a human removes the label / re-opens it.
+//! That gate only works if the repository *defines* the label — Gitea drops a write
+//! naming a label it does not know, under a success status — so the trigger creates
+//! `afkd/claimed` (and `afkd/awaiting-reply`) itself when they are missing,
+//! **non-exclusive**, before the first claim of each poll.
 //!
 //! The optional `discuss_with` key turns that intake into a **conversation**: the
 //! candidate must additionally pass the comment-tail gate ([`tail_decision`]) — it
@@ -42,10 +46,10 @@ use afkd_forge::{ClaimFault, Diagnostics, ForgeUnits, SpineSettings, UnitOutcome
 
 use crate::client::{GiteaClient, GiteaError, Issue, IssueComment, Repo};
 use crate::common::{
-    apply_actions, claim_issue, claim_key_for, comment_watermark, creds_env, new_reply_comments,
-    park_issue, release_stale, render_feedback_section, unit_key, Claimed, FeedbackItem,
-    AWAITING_LABEL, CLAIMED_LABEL, ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE,
-    NUMBER_FILE, TASK_FILE,
+    apply_actions, claim_issue, claim_key_for, claim_label_fault, comment_watermark, creds_env,
+    delete_marker, ensure_issue_labels, new_reply_comments, park_issue, release_stale,
+    render_feedback_section, unit_key, Claimed, FeedbackItem, AWAITING_LABEL, CLAIMED_LABEL,
+    ENV_ISSUE_NUMBER, ENV_REPO, ISSUE_DIR, NEEDS_INPUT_FILE, NUMBER_FILE, TASK_FILE,
 };
 use crate::settings::{DiscussWith, GiteaConfig, LifecycleAction};
 
@@ -173,6 +177,10 @@ impl GiteaIssueUnits {
     /// `open` state is also filtered server-side, but the mock returns the seeded
     /// set, so the guard is enforced here too; the assignment/label eligibility is
     /// decided in [`candidates`](Self::candidates).)
+    ///
+    /// The whole re-pick gate rests on that label actually landing after a claim,
+    /// which is why the claim path both *ensures the repository defines it* and
+    /// treats a definite refusal of the write as fatal.
     fn eligible(&self, issue: &Issue) -> bool {
         issue.state == "open" && !issue.has_label(CLAIMED_LABEL)
     }
@@ -302,6 +310,12 @@ impl ForgeUnits for GiteaIssueUnits {
             .as_ref()
             .map(|dw| DiscussGate::resolve(dw, me));
         for repo in self.repos()? {
+            // The managed labels are ensured lazily, once per repo per **claiming**
+            // poll: an idle poll pays nothing, a claiming one pays a single
+            // `GET …/labels` — and the ensure runs *before* the first claim, so a
+            // repo whose `afkd/claimed` is exclusive posts no marker and starts no
+            // run.
+            let mut ensured = false;
             for issue in self.candidates(&repo, me)? {
                 if !self.eligible(&issue) {
                     continue;
@@ -326,14 +340,28 @@ impl ForgeUnits for GiteaIssueUnits {
                     feedback = replies;
                     before_comments = comments.iter().map(|c| c.id).collect();
                 }
+                if !ensured {
+                    ensure_issue_labels(&*self.client, &repo)?;
+                    ensured = true;
+                }
                 match claim_issue(&*self.client, &repo, issue.number, me, clock, stop, diag)? {
                     Claimed::Won(claim_id) => {
                         // The claim is the marker; the label is the **status** it
                         // shows — and the re-pick gate `eligible` reads, so the
                         // trigger adds it itself rather than trusting a user's
-                        // `on_claim` list to spell it.
+                        // `on_claim` list to spell it. A definite refusal here is
+                        // fatal: the gate is what stops this issue being claimed
+                        // again on the next poll, and the one after that. The marker
+                        // goes with us, so the crash leaves nothing blocking the
+                        // claim a human's fix makes possible.
                         if let Err(e) = self.client.add_label(&repo, issue.number, CLAIMED_LABEL) {
-                            diag.err(&e);
+                            match claim_label_fault(&repo, issue.number, CLAIMED_LABEL, e) {
+                                fatal @ ClaimFault::Fatal(_) => {
+                                    delete_marker(&*self.client, &repo, claim_id, diag);
+                                    return Err(fatal);
+                                }
+                                ClaimFault::Transient(e) => diag.err(&e),
+                            }
                         }
                         // Re-claim of a parked issue: drop the awaiting-reply marker
                         // so the gate is clean for the next round.
@@ -574,7 +602,7 @@ mod tests {
     use afkd_engine::step::StepsRunner;
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
-    use afkd_engine::trigger::Trigger;
+    use afkd_engine::trigger::{DriveOutcome, Trigger};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tempfile::TempDir;
@@ -689,6 +717,15 @@ mod tests {
         }
         fn events(&self) -> Vec<String> {
             self.recorder.snapshot()
+        }
+        /// Define the two afkd-managed labels in the repo, as a repository afkd has
+        /// already claimed in once has them. The claim path creates them itself, so
+        /// this is for the tests that drive `run_unit` **without** polling — a park
+        /// there would otherwise be labelling a name the repo never defined (which is
+        /// its own test, `a_park_that_cannot_label_is_surfaced`).
+        fn defines_the_afkd_labels(&self) {
+            self.client.register_label(CLAIMED_LABEL, false);
+            self.client.register_label(AWAITING_LABEL, false);
         }
     }
 
@@ -902,6 +939,305 @@ mod tests {
         assert!(h.client.has_label(1, "afkd/claimed"));
     }
 
+    // --- The claim label the re-pick gate rests on ---
+
+    /// The claim markers this run posted, in order — the count that tells "claimed
+    /// once" from "claimed once per poll".
+    fn claims_posted(h: &Harness) -> Vec<String> {
+        h.client
+            .actions()
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Comment { body, .. } if is_claim(&body) => Some(body),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A repository that never defined `afkd/claimed`. Gitea drops a label name it does
+    /// not know and answers success anyway, so a gate that is only added never lands:
+    /// a finished run would leave the issue open and still eligible, and every later
+    /// poll would claim it again and open one more pull request.
+    ///
+    /// The repo here holds exactly the label set the docs led that user to: their
+    /// own `afkd/inprogress` and the documented `afkd/awaiting-reply` — no
+    /// `afkd/claimed`. The trigger creates it (non-exclusive), the issue is claimed
+    /// **once**, and the second poll finds nothing.
+    #[test]
+    fn an_undefined_claim_label_is_created_and_the_issue_claimed_once() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.register_label("afkd/inprogress", false);
+        h.client.register_label(AWAITING_LABEL, false);
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        assert_eq!(unit.number, 1);
+        h.trigger.run_unit(
+            &ScriptRunner::new([Signal::Proceed]),
+            &StopToken::new(),
+            &unit,
+            &me(),
+        );
+
+        // The gate is on the issue, and the label the trigger minted for it is a
+        // plain one — an exclusive one would be stripped by the next label add.
+        assert!(h.client.has_label(1, CLAIMED_LABEL), "the gate landed");
+        assert_eq!(
+            h.client
+                .list_labels(&repo())
+                .unwrap()
+                .into_iter()
+                .find(|l| l.name == CLAIMED_LABEL)
+                .map(|l| l.exclusive),
+            Some(false),
+            "the created gate label is non-exclusive"
+        );
+        // The second poll is the whole point: the issue is still open and still
+        // assigned, and it is not claimed again.
+        assert!(
+            h.trigger
+                .poll(&me(), &settling(), &StopToken::new())
+                .expect("no fatal claim verdict")
+                .is_none(),
+            "the labelled issue is not re-picked"
+        );
+        assert_eq!(
+            claims_posted(&h),
+            vec![afkd_forge::claim::claim_text("me")],
+            "one claim, not one per poll"
+        );
+    }
+
+    /// Their
+    /// `on_claim { label_add "afkd/inprogress" }` names an **exclusive** label in
+    /// the `afkd` scope, which strips every other exclusive label in that scope off
+    /// the issue. The gate afkd created is not exclusive, so it survives — while the
+    /// exclusive `afkd/triage` sitting beside it does not, which is what makes this
+    /// assertion mean something.
+    #[test]
+    fn the_claim_label_survives_an_exclusive_on_claim_label() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![LifecycleAction::LabelAdd("afkd/inprogress".into())],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        h.client.register_label("afkd/inprogress", true);
+        h.client.register_label("afkd/triage", true);
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.add_label(&repo(), 1, "afkd/triage").unwrap();
+
+        h.trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+
+        assert!(h.client.has_label(1, "afkd/inprogress"), "on_claim ran");
+        assert!(
+            !h.client.has_label(1, "afkd/triage"),
+            "the exclusive add really does strip its scope siblings"
+        );
+        assert!(
+            h.client.has_label(1, CLAIMED_LABEL),
+            "…and the non-exclusive gate is not one of them"
+        );
+    }
+
+    /// An `afkd/claimed` that already exists as an **exclusive** label cannot hold the
+    /// gate (the next add in its scope would take it off again), and it is not afkd's
+    /// to redefine. The poll refuses with a sentence naming the repo, the label and the
+    /// exclusivity — and refuses *before* the claim, so nothing is posted, nothing is
+    /// labelled, and no run starts.
+    #[test]
+    fn an_exclusive_claim_label_is_refused_and_starts_no_run() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.register_label(CLAIMED_LABEL, true);
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+
+        let Err(reason) = h.trigger.poll(&me(), &settling(), &StopToken::new()) else {
+            panic!("an exclusive claim label must refuse the poll");
+        };
+        for needle in ["acme/widgets", CLAIMED_LABEL, "exclusive"] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+        assert!(
+            h.client.actions().is_empty(),
+            "the refusal precedes the claim: {:?}",
+            h.client.actions()
+        );
+        assert!(claim_markers_on(&h, 1).is_empty());
+    }
+
+    /// The two halves of the split, at the service boundary. The same stage
+    /// fails twice: a **definite** 403 on the label create fails the service with a
+    /// reason naming repo and label, while a **transient** transport blip on the very
+    /// same call is the swallowed, retried poll error it has always been.
+    #[test]
+    fn a_definite_label_failure_crashes_the_service_but_a_transient_one_does_not() {
+        // (a) definite: the forge answered, and the answer will not change on the
+        // next beat.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.refuse("create label", 403);
+
+        let outcome = h.trigger.drive(
+            &ScriptRunner::new([]),
+            &FakeClock::interrupting([Tick::Elapsed]),
+            &StopToken::new(),
+        );
+        let DriveOutcome::Faulted(reason) = outcome else {
+            panic!("a refused label create must fail the service, got {outcome:?}");
+        };
+        for needle in ["acme/widgets", CLAIMED_LABEL, "403"] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+        assert!(
+            h.client.actions().is_empty(),
+            "the crash claimed nothing: {:?}",
+            h.client.actions()
+        );
+
+        // (b) transient: a blip on the same call keeps the service alive, reported.
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.fail("create label");
+
+        assert_eq!(
+            h.trigger.drive(
+                &ScriptRunner::new([]),
+                &FakeClock::interrupting([Tick::Elapsed]),
+                &StopToken::new(),
+            ),
+            DriveOutcome::Drained,
+            "a transport failure is not a crash"
+        );
+        assert!(h
+            .events()
+            .iter()
+            .any(|e| e.starts_with("service_error:svc:")));
+    }
+
+    /// The definite case that strikes **after** the claim is won: the repo
+    /// defines the label, the marker is posted and the race won, and only then does
+    /// the forge refuse the write. The service still fails (an unlabelled issue would
+    /// be claimed again on every poll), and the claim marker is released on the way
+    /// out — a crash must not leave one blocking the retry a human's fix enables for
+    /// a whole claim lifetime.
+    #[test]
+    fn a_definite_claim_label_refusal_crashes_and_releases_the_marker() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        h.defines_the_afkd_labels();
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+        h.client.refuse("add label", 403);
+
+        let outcome = h.trigger.drive(
+            &ScriptRunner::new([]),
+            // One tick to arm the poll, one for the claim's settle: the fault lands
+            // after the claim is won.
+            &FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]),
+            &StopToken::new(),
+        );
+        let DriveOutcome::Faulted(reason) = outcome else {
+            panic!("a refused claim label must fail the service, got {outcome:?}");
+        };
+        for needle in ["acme/widgets#1", CLAIMED_LABEL, "403"] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+        assert!(
+            claim_markers_on(&h, 1).is_empty(),
+            "the fatal verdict released its marker: {:?}",
+            claim_markers_on(&h, 1)
+        );
+    }
+
+    /// A user's `label_add` for a name Gitea would drop is an **error**, not a
+    /// success, and per `apply_actions` it abandons the rest of that moment: the
+    /// `assign_me` behind it never runs, and the failure is reported. The claim
+    /// itself stands (a lifecycle failure never rolls it back), gate and all.
+    #[test]
+    fn a_label_add_gitea_would_drop_is_an_error_and_abandons_the_moment() {
+        let h = Harness::new(
+            cfg(
+                "acme/widgets",
+                1,
+                vec![
+                    LifecycleAction::LabelAdd("afkd/working".into()),
+                    LifecycleAction::AssignMe,
+                ],
+                vec![],
+                vec![],
+            ),
+            "me",
+        );
+        // `afkd/working` is what the docs' own example spells — and this repository
+        // never created it.
+        h.client.add_issue(1, "Fix", "do it", &["afkd/ready"]);
+
+        let unit = h
+            .trigger
+            .poll(&me(), &settling(), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("a user's lifecycle failure does not undo the claim");
+        assert_eq!(unit.number, 1);
+        assert!(!h.client.has_label(1, "afkd/working"), "nothing landed");
+        assert!(
+            h.client.assignees_of(1).is_empty(),
+            "the action after the failing one was abandoned"
+        );
+        assert!(
+            h.events()
+                .iter()
+                .any(|e| e.starts_with("service_error:svc:") && e.contains("afkd/working")),
+            "the drop was surfaced by name: {:?}",
+            h.events()
+        );
+        assert!(
+            h.client.has_label(1, CLAIMED_LABEL),
+            "the gate still landed"
+        );
+    }
+
+    /// A park that cannot place `afkd/awaiting-reply` is **surfaced**, not silently
+    /// parked. The re-arm gate reads that label, so an issue that quietly lost it would
+    /// sit unclaimed forever with nobody the wiser; here the label is absent, the claim
+    /// is not dropped, and the failure names the label.
+    #[test]
+    fn a_park_that_cannot_label_is_surfaced() {
+        let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
+        // The claim gate is defined; the awaiting label deliberately is not (a human
+        // deleted it after the claim, say).
+        h.client.register_label(CLAIMED_LABEL, false);
+        h.client
+            .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
+
+        h.trigger
+            .run_unit(&MarkerRunner::new(), &StopToken::new(), &unit(1), &me());
+
+        assert!(
+            !h.client.has_label(1, AWAITING_LABEL),
+            "the label really did not land"
+        );
+        assert!(
+            h.client.has_label(1, CLAIMED_LABEL),
+            "and the park stopped at the first failure rather than half-applying"
+        );
+        assert!(
+            h.events()
+                .iter()
+                .any(|e| e.starts_with("service_error:svc:") && e.contains(AWAITING_LABEL)),
+            "the failed park was reported by name: {:?}",
+            h.events()
+        );
+    }
+
     #[test]
     fn lost_claim_race_releases_the_marker_and_skips() {
         let h = Harness::new(cfg("acme/widgets", 1, vec![], vec![], vec![]), "me");
@@ -1022,10 +1358,14 @@ mod tests {
         );
         let claimed = h
             .client
-            .label_id(&repo(), "afkd/claimed")
+            .list_labels(&repo())
             .unwrap()
-            .expect("the claim registered its status label");
-        h.client.remove_label(&repo(), 7, &claimed).unwrap();
+            .into_iter()
+            .find(|l| l.name == CLAIMED_LABEL)
+            .expect("the claim created its status label");
+        h.client
+            .remove_label(&repo(), 7, &claimed.id.to_string())
+            .unwrap();
         let second = h
             .trigger
             .poll(&me(), &settling(), &StopToken::new())
@@ -1196,6 +1536,7 @@ mod tests {
             ),
             "me",
         );
+        h.defines_the_afkd_labels();
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
         h.client
@@ -1224,6 +1565,10 @@ mod tests {
         let mut config = cfg("acme/widgets", 1, vec![], vec![], vec![]);
         config.on_needs_input = vec![LifecycleAction::LabelAdd("needs-triage".into())];
         let h = Harness::new(config, "me");
+        h.defines_the_afkd_labels();
+        // The user's own extra is a label the repository defines — an undefined one
+        // is an error now, which is `a_label_add_gitea_would_drop_is_an_error`.
+        h.client.register_label("needs-triage", false);
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
         let runner = MarkerRunner::new();
@@ -1253,6 +1598,7 @@ mod tests {
             ),
             "me",
         );
+        h.defines_the_afkd_labels();
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
         h.client
@@ -1289,6 +1635,7 @@ mod tests {
             ),
             "me",
         );
+        h.defines_the_afkd_labels();
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
 
@@ -1328,6 +1675,7 @@ mod tests {
             ),
             "me",
         );
+        h.defines_the_afkd_labels();
         h.client
             .add_issue(1, "Fix", "do it", &["afkd/ready", "afkd/claimed"]);
         h.client

@@ -1905,10 +1905,22 @@ fn top_shows_an_unqueued_pollers_check_before_the_fire_it_starts() {
         .delete("/api/v1/repos/acme/widgets/issues/comments/6744", "{}")
         .get(
             "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+            // Both afkd-managed labels, defined and plain: the claim path ensures
+            // the repository defines them (creating what is missing, refusing an
+            // `exclusive` one) before it claims.
+            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
         )
         .patch("/api/v1/repos/acme/widgets/issues/1", WON_REREAD)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            // A label POST answers the issue's RESULTING label list, which is
+            // the only proof the label landed — Gitea drops a name the repo does
+            // not define and still answers success. Both managed names are here,
+            // so the claim's gate and the park's marker each verify.
+            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
+                {"id":2,"name":"afkd/awaiting-reply"}]"#,
+        )
         .start();
 
     let dir = dir_with_config("placeholder");

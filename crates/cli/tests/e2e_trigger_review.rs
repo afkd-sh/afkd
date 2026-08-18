@@ -147,12 +147,24 @@ fn gitea_forge(pulls: &str, comments: &str, issue: &str) -> Loopback {
         // The status writes hang off the issue index; the caller's `issue` is what
         // `assign_me`/`unassign` read before writing.
         .patch("/api/v1/repos/acme/widgets/issues/1", issue)
-        .post("/api/v1/repos/acme/widgets/issues/1/labels", "[]")
+        .post(
+            "/api/v1/repos/acme/widgets/issues/1/labels",
+            // A label POST answers the issue's RESULTING label list, which is
+            // the only proof the label landed — Gitea drops a name the repo does
+            // not define and still answers success. Both managed names are here,
+            // so the claim's gate and the park's marker each verify.
+            r#"[{"id":9,"name":"afkd/ready"},{"id":1,"name":"afkd/claimed"},
+                {"id":2,"name":"afkd/awaiting-reply"}]"#,
+        )
         .get("/api/v1/repos/acme/widgets/issues/1", issue)
         // The claimed-label release: resolve the id, then remove by id.
         .get(
             "/api/v1/repos/acme/widgets/labels",
-            r#"[{"id":1,"name":"afkd/claimed"}]"#,
+            // Both afkd-managed labels, defined and plain: the claim path ensures
+            // the repository defines them (creating what is missing, refusing an
+            // `exclusive` one) before it claims.
+            r#"[{"id":1,"name":"afkd/claimed","exclusive":false},
+                {"id":2,"name":"afkd/awaiting-reply","exclusive":false}]"#,
         )
         .delete("/api/v1/repos/acme/widgets/issues/1/labels/1", "{}")
         .start()

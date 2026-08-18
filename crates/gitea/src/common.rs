@@ -29,9 +29,9 @@ use afkd_forge::claim::{
     claim_key, claim_text, is_claim, split_claim_key, won_claim, ClaimMarker, CLAIM_LIFETIME,
     CLAIM_SETTLE,
 };
-use afkd_forge::Diagnostics;
+use afkd_forge::{ClaimFault, Diagnostics};
 
-use crate::client::{GiteaClient, GiteaError, IssueComment, Repo};
+use crate::client::{GiteaClient, GiteaError, IssueComment, Label, Repo};
 use crate::settings::{GiteaConfig, LifecycleAction};
 
 // The vendor-blind file vocabulary + renderers live in the forge base layer;
@@ -44,7 +44,10 @@ pub use afkd_forge::{
 };
 
 /// The in-progress label the claim adds (and `on_fail` removes by id). A fixed
-/// internal name, like Trello's `[afkd-claim]` marker (ADR-0031).
+/// internal name, like Trello's `[afkd-claim]` marker (ADR-0031). It is also the
+/// **re-pick gate** the triggers' `eligible` reads, so the trigger creates it in a
+/// repository that does not define it ([`ensure_labels`]) — Gitea would otherwise
+/// drop the write and re-claim the unit on every poll, forever.
 pub const CLAIMED_LABEL: &str = "afkd/claimed";
 
 /// The label the trigger adds when a run **parks** an issue awaiting human input
@@ -53,6 +56,11 @@ pub const CLAIMED_LABEL: &str = "afkd/claimed";
 /// the awaiting state stays authoritative regardless of any user
 /// `on_needs_input` actions.
 pub(crate) const AWAITING_LABEL: &str = "afkd/awaiting-reply";
+
+/// The colour every afkd-managed label is created with (`CreateLabelOption`
+/// requires a `color` beside the name). One constant for both, so a repository
+/// afkd set up itself shows a consistent pair of badges.
+pub(crate) const AFKD_LABEL_COLOR: &str = "#7057ff";
 
 /// Scratch-root-relative marker file an agent writes (via the `gitea` skill's
 /// `ask` action) to request the run be parked pending human input. The workflow
@@ -112,6 +120,134 @@ pub fn claim_key_for(repo: &Repo, number: u64, marker_id: u64) -> String {
     claim_key(&repo.full_name(), number, marker_id)
 }
 
+/// The repository's definition of label `name`, if it has one — the whole
+/// [`Label`], because its two halves are both needed: the id a by-id removal must
+/// name, and the `exclusive` flag [`ensure_labels`] refuses to build a gate on.
+pub(crate) fn label_named(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    name: &str,
+) -> Result<Option<Label>, GiteaError> {
+    Ok(client
+        .list_labels(repo)?
+        .into_iter()
+        .find(|l| l.name == name))
+}
+
+/// Whether a failure is a **definite** verdict — the forge answered, and the answer
+/// will not change on the next beat — as opposed to a blip worth retrying.
+///
+/// A [`Refused`](GiteaError::Refused) is definite by construction (the forge did the
+/// thing it was going to do, and it was not what was asked), and so is a **4xx**: a
+/// permission or a validity problem is not cured by polling again. A 5xx, a
+/// transport failure and an undecodable body are all transient. Only a definite
+/// verdict may become a [`ClaimFault::Fatal`] that takes the service down.
+pub(crate) fn definite(e: &GiteaError) -> bool {
+    match e {
+        GiteaError::Refused { .. } => true,
+        GiteaError::Status { status, .. } => (400..500).contains(status),
+        GiteaError::Transport { .. } | GiteaError::Decode { .. } => false,
+    }
+}
+
+/// Make sure `repo` defines the afkd-managed labels `names`, creating any it lacks
+/// as **plain, non-exclusive** labels.
+///
+/// This exists because Gitea *silently drops* a label name the repository does not
+/// define, answering success either way: without the ensure, a repo that never
+/// created `afkd/claimed` never gets the re-pick gate set, so every poll re-claims
+/// the same issue and opens another PR — forever.
+///
+/// Non-exclusive is not a preference but the rule. An **exclusive** label is removed
+/// the moment another exclusive label in the same scope is added
+/// (`RemoveDuplicateExclusiveIssueLabels`), so an exclusive `afkd/claimed` would be
+/// stripped by a user's own `on_claim { label_add "afkd/inprogress" }` and the same
+/// loop would come back in a repo where every label exists. An already-defined
+/// exclusive `afkd/claimed` is therefore refused outright rather than worked around:
+/// it is a repo-configuration fault only a human can fix, so it is [`Fatal`] — as is
+/// a definite refusal of the create. Anything transient stays a retried poll error.
+///
+/// [`Fatal`]: ClaimFault::Fatal
+fn ensure_labels(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    names: &[&str],
+) -> Result<(), ClaimFault<GiteaError>> {
+    // A failed listing is the ordinary poll error it has always been (a 404 on the
+    // repo is not this path's business), so it takes the blanket transient `?`.
+    let defined = client.list_labels(repo)?;
+    for name in names {
+        match defined.iter().find(|l| l.name == *name) {
+            Some(label) if label.exclusive => {
+                return Err(ClaimFault::Fatal(format!(
+                    "label “{name}” on {} is an exclusive scoped label, and afkd's own \
+                     labels must not be: gitea strips an exclusive label as soon as another \
+                     label in its scope is added, so the claim gate would vanish and the \
+                     unit would be claimed again on every poll — recreate “{name}” without \
+                     the exclusive flag",
+                    repo.full_name()
+                )));
+            }
+            Some(_) => {}
+            None => {
+                if let Err(e) = client.create_label(repo, name, AFKD_LABEL_COLOR, false) {
+                    return Err(if definite(&e) {
+                        ClaimFault::Fatal(format!(
+                            "label “{name}” cannot be created on {}: {e}",
+                            repo.full_name()
+                        ))
+                    } else {
+                        ClaimFault::Transient(e)
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure_labels`] for the issue trigger: both labels it manages — the claim gate
+/// and the park's awaiting-reply marker.
+pub(crate) fn ensure_issue_labels(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+) -> Result<(), ClaimFault<GiteaError>> {
+    ensure_labels(client, repo, &[CLAIMED_LABEL, AWAITING_LABEL])
+}
+
+/// [`ensure_labels`] for the PR trigger, which writes the claim's status label but
+/// never parks.
+pub(crate) fn ensure_claimed_label(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+) -> Result<(), ClaimFault<GiteaError>> {
+    ensure_labels(client, repo, &[CLAIMED_LABEL])
+}
+
+/// Classify a failed **claim status-label** write, the one both triggers make on a
+/// won claim.
+///
+/// That label is the re-pick gate, so a *definite* refusal is not a blemish on an
+/// otherwise fine run: the unit would be claimed again on the next poll, and the one
+/// after that. It fails the service with a sentence naming the repo, the unit and the
+/// label. A transient failure is the swallowed, retried poll error it has always been.
+pub(crate) fn claim_label_fault(
+    repo: &Repo,
+    index: u64,
+    name: &str,
+    e: GiteaError,
+) -> ClaimFault<GiteaError> {
+    if definite(&e) {
+        ClaimFault::Fatal(format!(
+            "label “{name}” cannot be applied to {}#{index}: {e} — without it the claim has \
+             no re-pick gate, so the unit would be claimed again on every poll",
+            repo.full_name()
+        ))
+    } else {
+        ClaimFault::Transient(e)
+    }
+}
+
 /// Run a lifecycle moment's actions in order, stopping at the first failure.
 /// Returns the first error so the caller can log it (the caller treats any error
 /// as "this moment did not fully apply").
@@ -139,7 +275,10 @@ pub fn apply_actions(
 ///
 /// `LabelRemove` resolves the name to its id and removes by id (**never** the
 /// all-clearing bare `…/labels` path — ADR-0031); a name that resolves to no id
-/// is a no-op (nothing to remove).
+/// is a no-op (nothing to remove). `LabelAdd`, by contrast, is **not** forgiving of
+/// an undefined name: Gitea drops it under a success status, and the client turns
+/// that into an error — so a `label_add` naming a label the repository does not
+/// define fails the moment rather than quietly doing nothing.
 pub fn do_action(
     client: &dyn GiteaClient,
     repo: &Repo,
@@ -156,8 +295,8 @@ pub fn do_action(
         LifecycleAction::AssignMe => assign_me(client, repo, index, me),
         LifecycleAction::Unassign => unassign_me(client, repo, index, me),
         LifecycleAction::LabelAdd(name) => client.add_label(repo, index, name),
-        LifecycleAction::LabelRemove(name) => match client.label_id(repo, name)? {
-            Some(id) => client.remove_label(repo, index, &id),
+        LifecycleAction::LabelRemove(name) => match label_named(client, repo, name)? {
+            Some(label) => client.remove_label(repo, index, &label.id.to_string()),
             None => Ok(()),
         },
         LifecycleAction::Close => client.set_state(repo, index, "closed"),
@@ -303,8 +442,15 @@ fn claim_markers(comments: &[IssueComment]) -> Vec<ClaimMarker<u64>> {
 
 /// Delete one claim marker, best-effort: a failure is diagnosed, never propagated
 /// (a leaked marker ages out after [`CLAIM_LIFETIME`], and every caller is already
-/// on its way out).
-fn delete_marker(client: &dyn GiteaClient, repo: &Repo, marker_id: u64, diag: &Diagnostics) {
+/// on its way out). Reached from outside the claim too — a fatal verdict raised
+/// *after* a claim was won releases its marker on the way out, so a crash does not
+/// leave one blocking the next claim for a whole [`CLAIM_LIFETIME`].
+pub(crate) fn delete_marker(
+    client: &dyn GiteaClient,
+    repo: &Repo,
+    marker_id: u64,
+    diag: &Diagnostics,
+) {
     if let Err(e) = client.delete_comment(repo, marker_id) {
         diag.err(&e);
     }
@@ -324,9 +470,9 @@ pub fn release_claim(
     marker_id: u64,
     diag: &Diagnostics,
 ) {
-    match client.label_id(repo, CLAIMED_LABEL) {
-        Ok(Some(id)) => {
-            if let Err(e) = client.remove_label(repo, index, &id) {
+    match label_named(client, repo, CLAIMED_LABEL) {
+        Ok(Some(label)) => {
+            if let Err(e) = client.remove_label(repo, index, &label.id.to_string()) {
                 diag.err(&e);
             }
         }
@@ -371,8 +517,8 @@ pub(crate) fn park_issue(
     me: &str,
 ) -> Result<(), GiteaError> {
     client.add_label(repo, index, AWAITING_LABEL)?;
-    if let Some(id) = client.label_id(repo, CLAIMED_LABEL)? {
-        client.remove_label(repo, index, &id)?;
+    if let Some(label) = label_named(client, repo, CLAIMED_LABEL)? {
+        client.remove_label(repo, index, &label.id.to_string())?;
     }
     unassign_me(client, repo, index, me)?;
     Ok(())
@@ -960,6 +1106,177 @@ mod tests {
         );
     }
 
+    /// A `label_add` naming a label the repository does not define is an
+    /// error, not a quiet no-op: Gitea drops the name and answers success, the client
+    /// reads the resulting list and refuses, and `apply_actions` abandons the rest of
+    /// the moment. The `close` behind it never runs, so a half-applied moment is
+    /// surfaced rather than finished.
+    #[test]
+    fn a_label_add_the_forge_did_not_apply_aborts_the_moment() {
+        let c = MockClient::new("me");
+        c.add_issue(7, "T", "B", &["afkd/ready"]);
+        // `afkd/working` is never defined in this repo — the shape the docs' own
+        // example config walks a user straight into.
+        let err = apply_actions(
+            &c,
+            &repo(),
+            7,
+            &[
+                LifecycleAction::LabelAdd("afkd/working".into()),
+                LifecycleAction::Close,
+            ],
+            "me",
+            &RunFacts::none(),
+        )
+        .expect_err("a dropped label add is a failed moment");
+        assert_eq!(err.stage(), "add label");
+        assert!(
+            err.to_string().contains("afkd/working"),
+            "the error names the label: {err}"
+        );
+        assert!(!c.has_label(7, "afkd/working"));
+        assert!(
+            !c.actions()
+                .iter()
+                .any(|a| matches!(a, Action::State { .. })),
+            "the close after the failed add never ran: {:?}",
+            c.actions()
+        );
+    }
+
+    /// The ensure defines what is missing and leaves what is there: both managed
+    /// labels are created **non-exclusive** in a repo that has neither, and a second
+    /// pass over the now-complete set creates nothing.
+    #[test]
+    fn the_ensure_creates_both_managed_labels_non_exclusive() {
+        let c = MockClient::new("me");
+        // A repo mid-way: the awaiting label exists (the docs named it), the claim
+        // gate does not.
+        c.register_label(AWAITING_LABEL, false);
+
+        ensure_issue_labels(&c, &repo()).expect("the ensure ran");
+        assert_eq!(
+            c.list_labels(&repo())
+                .unwrap()
+                .into_iter()
+                .map(|l| (l.name, l.exclusive))
+                .collect::<Vec<_>>(),
+            vec![
+                (AWAITING_LABEL.to_string(), false),
+                (CLAIMED_LABEL.to_string(), false),
+            ],
+            "the missing gate was created, plain"
+        );
+
+        // Idempotent: a repo that already defines both is untouched.
+        c.fail("create label");
+        ensure_issue_labels(&c, &repo()).expect("nothing left to create");
+    }
+
+    /// The ensure's refusals, by kind. An **exclusive** managed label is fatal with a
+    /// sentence naming repo, label and the exclusivity (a human must recreate it); a
+    /// **definite** create failure is fatal naming repo and label; a **transient** one
+    /// is the retried poll error it has always been. Both managed names are covered —
+    /// the park's label is as much a gate as the claim's.
+    #[test]
+    fn the_ensure_refuses_an_exclusive_label_and_classifies_a_failed_create() {
+        for name in [CLAIMED_LABEL, AWAITING_LABEL] {
+            let c = MockClient::new("me");
+            c.register_label(name, true);
+            let Err(ClaimFault::Fatal(reason)) = ensure_issue_labels(&c, &repo()) else {
+                panic!("an exclusive {name} must be fatal");
+            };
+            for needle in ["acme/widgets", name, "exclusive"] {
+                assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+            }
+        }
+
+        // A 403 on the create: definite, so fatal, and it says which label on which
+        // repo could not be created.
+        let c = MockClient::new("me");
+        c.refuse("create label", 403);
+        let Err(ClaimFault::Fatal(reason)) = ensure_issue_labels(&c, &repo()) else {
+            panic!("a refused create must be fatal");
+        };
+        for needle in ["acme/widgets", CLAIMED_LABEL, "403"] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+
+        // A transport blip on the same call, and a 500 on the listing: transient.
+        let c = MockClient::new("me");
+        c.fail("create label");
+        assert!(matches!(
+            ensure_issue_labels(&c, &repo()),
+            Err(ClaimFault::Transient(_))
+        ));
+        let c = MockClient::new("me");
+        c.fail("list labels");
+        assert!(matches!(
+            ensure_issue_labels(&c, &repo()),
+            Err(ClaimFault::Transient(_))
+        ));
+    }
+
+    /// The claim's status-label write is classified by the same rule, and its fatal
+    /// sentence names the unit it could not gate. A `Refused` (the forge's success
+    /// that did nothing) and a 4xx are definite; a 5xx, a transport failure and an
+    /// undecodable body are not.
+    #[test]
+    fn a_definite_claim_label_failure_is_fatal_and_names_the_unit() {
+        let refused = GiteaError::Refused {
+            stage: "add label",
+            reason: "label “afkd/claimed” was not applied".into(),
+        };
+        let ClaimFault::Fatal(reason) = claim_label_fault(&repo(), 12, CLAIMED_LABEL, refused)
+        else {
+            panic!("a refused claim label is definite");
+        };
+        for needle in ["acme/widgets#12", CLAIMED_LABEL] {
+            assert!(reason.contains(needle), "{needle:?} missing from: {reason}");
+        }
+
+        for definite_error in [
+            GiteaError::Status {
+                stage: "add label",
+                status: 403,
+            },
+            GiteaError::Status {
+                stage: "add label",
+                status: 422,
+            },
+        ] {
+            assert!(
+                matches!(
+                    claim_label_fault(&repo(), 12, CLAIMED_LABEL, definite_error),
+                    ClaimFault::Fatal(_)
+                ),
+                "a 4xx is a definite verdict"
+            );
+        }
+        for transient in [
+            GiteaError::Status {
+                stage: "add label",
+                status: 502,
+            },
+            GiteaError::Transport {
+                stage: "add label",
+                reason: "connection reset".into(),
+            },
+            GiteaError::Decode {
+                stage: "add label",
+                reason: "not json".into(),
+            },
+        ] {
+            assert!(
+                matches!(
+                    claim_label_fault(&repo(), 12, CLAIMED_LABEL, transient),
+                    ClaimFault::Transient(_)
+                ),
+                "a blip must never take the service down"
+            );
+        }
+    }
+
     #[test]
     fn apply_actions_stops_at_the_first_failure() {
         // A lifecycle moment's actions run in order; the first failure aborts the
@@ -993,6 +1310,10 @@ mod tests {
     #[test]
     fn park_adds_awaiting_removes_claimed_and_unassigns_afkd_only() {
         let c = MockClient::new("me");
+        // The repo defines the awaiting label (the claim path's ensure created it), so
+        // the park's write really lands — `a_park_that_cannot_label_is_surfaced` is the
+        // other case.
+        c.register_label(AWAITING_LABEL, false);
         // A human is on the issue too — the park hands it back to *them*, so their
         // assignment must survive it.
         c.add_issue_assigned(
