@@ -1057,6 +1057,69 @@ impl WebhookSource for FakeWebhookSource {
     }
 }
 
+/// A recording [`DueJournal`] (`catch_up`): the in-memory shape of the app's
+/// file-backed journal, plus a verbatim call log.
+///
+/// It stores the gap it was handed rather than an epoch — the adapter owns the epoch
+/// arithmetic, so at this seam "already passed" simply *is* [`Duration::ZERO`]. Shared by
+/// the trigger tests (which read the restored wait and the write cadence) and the
+/// supervisor tests (which read the stop edge's clears), so both assert against one
+/// double.
+#[derive(Default)]
+pub struct RecordingDueJournal {
+    calls: Mutex<Vec<String>>,
+    due: Mutex<HashMap<String, Duration>>,
+}
+
+impl RecordingDueJournal {
+    /// An empty journal — no owner has a record, as on a service's very first run.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A journal seeded with `owner`'s recorded remaining, as a previous run left it.
+    /// [`Duration::ZERO`] is the "an instant fell due while afkd was down" case.
+    pub fn seeded(owner: &str, gap: Duration) -> Self {
+        let journal = Self::default();
+        lock(&journal.due).insert(owner.to_string(), gap);
+        journal
+    }
+
+    /// Seed one more owner (the two-service shapes the stop edge is asserted over).
+    pub fn seed(&self, owner: &str, gap: Duration) {
+        lock(&self.due).insert(owner.to_string(), gap);
+    }
+
+    /// `owner`'s currently recorded remaining, read **without** logging a call — for an
+    /// assertion that must not perturb the call log it also reads.
+    pub fn recorded(&self, owner: &str) -> Option<Duration> {
+        lock(&self.due).get(owner).copied()
+    }
+
+    /// Every call this journal saw, in order: `due_in:<owner>`, `set:<owner>:<secs>s`,
+    /// `clear:<owner>`. The seam a write-cadence assertion reads.
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+}
+
+impl crate::duejournal::DueJournal for RecordingDueJournal {
+    fn due_in(&self, owner: &str) -> Option<Duration> {
+        lock(&self.calls).push(format!("due_in:{owner}"));
+        lock(&self.due).get(owner).copied()
+    }
+
+    fn set_due_in(&self, owner: &str, gap: Duration) {
+        lock(&self.calls).push(format!("set:{owner}:{}s", gap.as_secs()));
+        lock(&self.due).insert(owner.to_string(), gap);
+    }
+
+    fn clear(&self, owner: &str) {
+        lock(&self.calls).push(format!("clear:{owner}"));
+        lock(&self.due).remove(owner);
+    }
+}
+
 /// A [`SignalSource`] that hands out a fixed number of interrupts, then blocks
 /// forever (so a watcher's extra read parks rather than panicking).
 pub struct ScriptedSignals {

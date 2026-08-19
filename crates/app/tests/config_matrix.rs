@@ -254,3 +254,146 @@ fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
         "all three clock kinds plan"
     );
 }
+
+// --- `catch_up`: the four time kinds' opt-in boolean -------------------------
+
+/// One service whose `trigger <kind> { … }` block carries `settings`, with each kind's
+/// own required schedule keys already in place — so the only thing under test is the
+/// `catch_up` value beside them.
+fn timed_config(kind: &str, settings: &str) -> String {
+    let schedule = match kind {
+        "interval" => "every 24h".to_string(),
+        "daily" => "at \"02:00\"".to_string(),
+        "hourly" => "at \":15\"".to_string(),
+        "monthly" => "day 1; at \"06:00\"".to_string(),
+        other => panic!("{other} is not a time kind"),
+    };
+    format!(
+        r#"
+        service reports {{
+          work_dir "/r"
+          trigger {kind} {{ {schedule}; {settings} }}
+          run {{ run_cmd "true" }}
+        }}
+        "#
+    )
+}
+
+#[test]
+fn catch_up_takes_the_whole_boolean_vocabulary_on_every_time_kind() {
+    // An ordinary DSL boolean, read through `SettingsTree::bool`, so it takes exactly the
+    // words every other on/off setting takes — on all four kinds, since a `catch_up` that
+    // parsed only under `daily` would be the sort of gap a per-kind whitelist invites.
+    for kind in ["interval", "daily", "hourly", "monthly"] {
+        for value in ["yes", "true", "on", "1", "no", "false", "off", "0"] {
+            let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
+            assert!(
+                validate(&path).is_ok(),
+                "`catch_up {value}` must load on {kind}: {:?}",
+                validate(&path),
+            );
+        }
+        // Absent is the default (off) and must stay clean — the byte-for-byte case.
+        let (_dir, path) = config_dir(&timed_config(kind, ""), &[]);
+        assert!(validate(&path).is_ok(), "{kind} without catch_up loads");
+    }
+}
+
+#[test]
+fn a_non_boolean_catch_up_is_a_load_error_naming_the_key() {
+    // "A number is not a value": `catch_up 3` is a load error, like any other malformed
+    // boolean — deliberately, since a count would read as "make up three runs", which
+    // this feature does not do. `1`/`0` are the exception, being real boolean spellings.
+    for kind in ["interval", "daily", "hourly", "monthly"] {
+        for value in ["3", "-1", "sometimes", "yes no"] {
+            let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
+            let err = validate(&path)
+                .expect_err(&format!("`catch_up {value}` must fail to load on {kind}"));
+            let msg = format!("{err:?}");
+            assert!(
+                msg.contains("catch_up"),
+                "the diagnostic names the key: {msg}",
+            );
+        }
+    }
+}
+
+#[test]
+fn catch_up_is_rejected_on_every_kind_that_cannot_catch_up() {
+    // Per-trigger rather than a service-level property beside `autostart`: the four time
+    // kinds declare it in their own whitelist, and every other kind rejects it for free.
+    // No "did you mean …?" tail here on purpose — the shared suggester only offers a
+    // candidate that is *near* the typed word, and `catch_up` is near nothing in a
+    // `fswatch`/`webhook`/`trello` vocabulary (`none`'s is empty). The hint machinery on
+    // these kinds is asserted below over a genuine near miss.
+    for (kind, block) in [
+        ("fswatch", "trigger fswatch { paths \"src\"; catch_up yes }"),
+        (
+            "webhook",
+            "trigger webhook { id \"s3cret-abc\"; catch_up yes }",
+        ),
+        ("trello", "trigger trello { board \"b\"; catch_up yes }"),
+        ("none", "trigger none { catch_up yes }"),
+    ] {
+        let (_dir, path) = config_dir(
+            &format!(
+                r#"
+                service reports {{
+                  work_dir "/r"
+                  {block}
+                  run {{ run_cmd "true" }}
+                }}
+                "#
+            ),
+            &[],
+        );
+        let err = validate(&path).expect_err(&format!("{kind} must reject catch_up"));
+        let msg = format!("{err:?}");
+        assert!(msg.contains("catch_up"), "{kind} names the key: {msg}");
+        assert!(msg.contains(kind), "{kind} tags the diagnostic: {msg}");
+    }
+}
+
+#[test]
+fn a_near_miss_of_catch_up_on_a_time_kind_is_hinted() {
+    // The other half of the strictness: on the kinds that *do* declare `catch_up`, a
+    // misspelling is caught and pointed at the real key rather than silently ignored —
+    // the failure mode the whole whitelist change exists to close.
+    for kind in ["interval", "daily", "hourly", "monthly"] {
+        let (_dir, path) = config_dir(&timed_config(kind, "catch_upp yes"), &[]);
+        let err = validate(&path).expect_err("a misspelled catch_up fails to load");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("did you mean `catch_up`"),
+            "{kind} hints the real key: {msg}",
+        );
+    }
+}
+
+#[test]
+fn a_misspelled_key_inside_an_interval_block_is_now_a_load_error() {
+    // ADR-0069's removal: `interval` used to be the one kind that silently ignored an
+    // unrecognized key, which would have left a `catch_upp yes` service quietly on the old
+    // behaviour it asked to leave. The end-to-end proof that the factory calls the seam.
+    for (junk, hinted) in [("catch_upp yes", "catch_up"), ("evry 24h", "every")] {
+        let (_dir, path) = config_dir(
+            &format!(
+                r#"
+                service reports {{
+                  work_dir "/r"
+                  trigger interval {{ every 24h; {junk} }}
+                  run {{ run_cmd "true" }}
+                }}
+                "#
+            ),
+            &[],
+        );
+        let err = validate(&path).expect_err(&format!("`{junk}` must fail to load"));
+        let msg = format!("{err:?}");
+        assert!(msg.contains("interval"), "tagged with the kind: {msg}");
+        assert!(
+            msg.contains(&format!("did you mean `{hinted}`")),
+            "the hint names the real key: {msg}",
+        );
+    }
+}

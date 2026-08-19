@@ -204,6 +204,13 @@ pub(crate) const STATUS_FILENAME: &str = "status.json";
 /// claims are released (unclaimed) on the next start.
 pub(crate) const CLAIM_JOURNAL_FILENAME: &str = "claims.json";
 
+/// The due-journal filename, `~/.local/state/afkd/due.json` (`catch_up`): the next-due
+/// instant of each timed service that opted in, so a schedule survives the daemon not
+/// running — one missed occurrence is made up, and an `interval` restart no longer starts
+/// its period over. In the same state family as the run lock / status snapshot / claim
+/// journal, and de-stuttered like them (no `afkd.` stem — the directory already says it).
+pub(crate) const DUE_JOURNAL_FILENAME: &str = "due.json";
+
 /// The codex session-map filename, `~/.local/state/afkd/codex-sessions.json`
 /// (ADR-0067): the codex worker provider's `<service>/<agent>/<key>` →
 /// conversation-thread-id map. Codex mints its own conversation ids and cannot be told

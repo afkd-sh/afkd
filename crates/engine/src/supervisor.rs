@@ -30,6 +30,7 @@ use crate::control::{
     control_channel, AckSender, ControlHandle, ControlRequest, ControlSender, LifecycleOutcome,
     ServiceControl,
 };
+use crate::duejournal::DueJournal;
 use crate::interrupt::SignalSource;
 use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
@@ -508,6 +509,14 @@ pub struct Supervisor {
     /// [`Supervisor::with_active_runs`]. The two must be the *same* object: the
     /// runners register a fire's token into it, and Force resolves the token here.
     active_runs: Arc<ActiveRuns>,
+    /// The durable next-due journal (`catch_up`) the **stop edge** clears through, set
+    /// by [`Supervisor::with_due_journal`] to the journal the run path installed. The
+    /// supervisor never writes a due instant — the triggers do — it only forgets one, so
+    /// a service afkd parked (an operator stop, a `stop_on_error` park, an init crash, a
+    /// retired pool copy, an `autostart no` seed) starts a fresh period when it is started
+    /// again, while afkd merely not running leaves every record standing. `None` (the
+    /// default) makes every clear a no-op.
+    due: Option<Arc<dyn DueJournal>>,
 }
 
 /// The one event the `run` select loop blocks on: an interrupt (the shutdown
@@ -548,6 +557,7 @@ impl Supervisor {
             reporter: Arc::new(NoopReporter),
             control: None,
             active_runs: ActiveRuns::new(),
+            due: None,
         }
     }
 
@@ -574,6 +584,18 @@ impl Supervisor {
     /// empty registry Force finds no token and abandons the thread as before.
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = active_runs;
+        self
+    }
+
+    /// Attach the durable next-due journal (`catch_up`) the stop edge clears through —
+    /// the **same** journal the trigger factories bound their `DueTracker`s to. The
+    /// supervisor clears a record wherever *afkd itself* parked a service (`Stop`,
+    /// `Remove`, the init-crash park, an `autostart no` seed), so its next `Start` anchors
+    /// a fresh period; a daemon-wide drain dispatches no control at all and so leaves every
+    /// record standing, which is what makes "afkd was down" the only thing that catches up.
+    /// With no journal attached every clear is a no-op.
+    pub fn with_due_journal(mut self, due: Option<Arc<dyn DueJournal>>) -> Self {
+        self.due = due;
         self
     }
 
@@ -610,7 +632,8 @@ impl Supervisor {
         // Build the one source-of-truth service table and arm each service on its own
         // thread. The recipe is retained (not consumed) so a stopped service is
         // re-armed (§retain).
-        let mut services = arm_all(self.services, &self.reporter, &self_tx);
+        let due = self.due.as_deref();
+        let mut services = arm_all(self.services, &self.reporter, &self_tx, due);
 
         spawn_forwarders(&tx, &signals, self.control, self_rx);
 
@@ -628,6 +651,7 @@ impl Supervisor {
             &self_tx,
             groups,
             &self.active_runs,
+            due,
         )
         .is_none()
         {
@@ -657,11 +681,14 @@ impl Supervisor {
 /// a [`Service`] — its retained recipe paired with its live [`ServiceState`] — so the
 /// run loop owns one source of truth. An `autostart` service is armed Running on its
 /// own thread (today's path); an `autostart false` service is seeded parked `Stopped`,
-/// un-armed, its trigger never firing until a manual `Start` (ADR-0043).
+/// un-armed, its trigger never firing until a manual `Start` (ADR-0043) — and, like every
+/// other service afkd parks itself, seeded with **no** durable due record (`catch_up`), so
+/// that first `Start` anchors a fresh period rather than making a run up.
 fn arm_all(
     services: Vec<SupervisedService>,
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
+    due: Option<&dyn DueJournal>,
 ) -> HashMap<String, Service> {
     let mut table: HashMap<String, Service> = HashMap::new();
     for service in services {
@@ -684,6 +711,10 @@ fn arm_all(
             // front-end settles the card `Starting → Stopped`; a no-op under the
             // headless `NoopReporter`.
             spec.report.service_paused(true);
+            // Parked by afkd, not missed by it: forget any record a previous run left, so
+            // the manual `Start` — however much later — starts the period over (the same
+            // rule a hand-stopped service gets, `dispatch_control`'s `Stop` arm).
+            clear_due(due, &spec.name);
             ServiceState::Stopped
         };
         table.insert(
@@ -696,6 +727,16 @@ fn arm_all(
         );
     }
     table
+}
+
+/// Forget `name`'s durable next-due record, if a journal is attached — the one shape
+/// every "afkd parked this service itself" edge takes (`Stop`, `Remove`, the init-crash
+/// park, an `autostart no` seed). A no-op without a journal, which is every `catch_up`-free
+/// run and every test that does not wire one.
+fn clear_due(due: Option<&dyn DueJournal>, name: &str) {
+    if let Some(due) = due {
+        due.clear(name);
+    }
 }
 
 /// Wrap one [`SupervisedService`] recipe into a retained spec (ADR-0024/0028): bind
@@ -848,6 +889,9 @@ fn spawn_control_forwarder(
 /// without an interrupt (treat as a completed drain). The loop stays continuously in
 /// `rx.recv()`, so even while a service is `Stopping` an interrupt is processed
 /// promptly (P0-A).
+// One pass-through per collaborator the dispatch needs; bundling them into a context
+// struct would churn every call site and the test helper for no behavioural gain.
+#[allow(clippy::too_many_arguments)]
 fn run_until_interrupt(
     rx: &mpsc::Receiver<Event>,
     tx: &mpsc::Sender<Event>,
@@ -856,6 +900,7 @@ fn run_until_interrupt(
     control: &ControlSender,
     groups: &dyn ProcessGroups,
     active_runs: &Arc<ActiveRuns>,
+    due: Option<&dyn DueJournal>,
 ) -> Option<()> {
     loop {
         // Block indefinitely for the next event: a cooperative stop is unbounded, so an
@@ -871,6 +916,7 @@ fn run_until_interrupt(
                     control,
                     groups,
                     active_runs,
+                    due,
                 );
             }
             // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
@@ -1270,6 +1316,9 @@ fn spawn_join_notifier(
 /// is installed only *after* `prev` has been matched and drained of its own acks.
 /// Installing it into the placeholder would silently drop it on the restore arm — releasing
 /// the waiter as `Undelivered` instead of `NoOp`, a quiet bug.
+// One pass-through per collaborator an arm needs; bundling them into a context struct
+// would churn every call site and the test helper for no behavioural gain.
+#[allow(clippy::too_many_arguments)]
 fn dispatch_control(
     request: ControlRequest,
     services: &mut HashMap<String, Service>,
@@ -1278,10 +1327,18 @@ fn dispatch_control(
     sender: &ControlSender,
     groups: &dyn ProcessGroups,
     active_runs: &Arc<ActiveRuns>,
+    due: Option<&dyn DueJournal>,
 ) {
     let ControlRequest { command, ack } = request;
     match command {
         ServiceControl::Stop(name) => {
+            // A stop is a park, whoever sent it — the operator's `[x]`, an `afkd_stop` step,
+            // a `stop_on_error` park, a pool retire — so forget the service's durable due
+            // instant (`catch_up`): its next `Start` anchors a fresh period rather than
+            // firing on arrival. Cleared **before** the unknown-service guard so every
+            // sub-state is covered, including the idempotent stop of an already-`Stopped`
+            // service. Only `Restart` (a separate arm) keeps the record: nothing was missed.
+            clear_due(due, &name);
             // Idempotent: only a Running (or Restarting) entry transitions; Stopped/unknown
             // are ack no-ops (but still emit one settle, below), a Stopping one is on its way.
             // Get-first (no remove/reinsert): we replace the state in place.
@@ -1500,6 +1557,11 @@ fn dispatch_control(
                 // The crashed arm's `stop` is dropped unflipped: its thread is already one
                 // statement from exiting.
                 ServiceState::Running { handle, .. } if handle.thread().id() == thread => {
+                    // afkd parked this service itself, so forget its durable due instant
+                    // (`catch_up`) exactly as a hand stop does: a `Start` days later anchors
+                    // fresh rather than firing on arrival. Only on the branch that really
+                    // parks — a stale notice (below) leaves the live record alone.
+                    clear_due(due, &name);
                     spawn_join_notifier(format!("supervisor-crashed-{name}"), handle, name, tx);
                 }
                 // Every other state restores itself, which is what keeps this arm from
@@ -1575,6 +1637,11 @@ fn dispatch_control(
             );
             if removed {
                 services.remove(&name);
+                // Pool copy names are recycled (ADR-0047): without this a re-created
+                // `pool+1` would inherit the retired copy's due instant and fire at once.
+                // Only on the branch that really removes — clearing on the no-op would
+                // wipe a live service's record.
+                clear_due(due, &name);
             }
             resolve_ack(
                 ack,
@@ -1773,8 +1840,8 @@ mod tests {
     use crate::context::{RunContext, RunToken};
     use crate::sync::lock;
     use crate::testutil::{
-        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingRunner, RecordingSink,
-        ScriptedSignals, Tick,
+        CountingRunner, FakeClock, MockProcessGroups, ParkSwitch, RecordingDueJournal,
+        RecordingRunner, RecordingSink, ScriptedSignals, Tick,
     };
     use crate::trigger::{IntervalTrigger, NoneTrigger};
 
@@ -6064,6 +6131,333 @@ mod tests {
         }
     }
 
+    // --- `catch_up`: the stop edge forgets a parked service's due record ----
+
+    /// The two services every stop-edge test drives, and the gap their records hold — a
+    /// `daily` service half a day from its next instant, plus a sibling that must be left
+    /// alone by every clear.
+    const DUE_OWNER: &str = "lunchbox::reports";
+    const DUE_SIBLING: &str = "lunchbox::sweep";
+    const DUE_GAP: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+    /// A journal holding a record for both services, as a previous run left it.
+    fn seeded_due() -> Arc<RecordingDueJournal> {
+        let journal = Arc::new(RecordingDueJournal::seeded(DUE_OWNER, DUE_GAP));
+        journal.seed(DUE_SIBLING, DUE_GAP);
+        journal
+    }
+
+    /// Dispatch one ack-less command against `services` **with a due journal attached** —
+    /// the `catch_up` counterpart of [`dispatch`], which attaches none.
+    fn dispatch_due(
+        command: ServiceControl,
+        services: &mut HashMap<String, Service>,
+        tx: &mpsc::Sender<Event>,
+        reporter: &Arc<dyn Reporter>,
+        sender: &ControlSender,
+        due: &RecordingDueJournal,
+    ) {
+        dispatch_control(
+            ControlRequest { command, ack: None },
+            services,
+            tx,
+            reporter,
+            sender,
+            &MockProcessGroups::new(),
+            &ActiveRuns::new(),
+            Some(due),
+        );
+    }
+
+    /// A table of live, self-terminating services armed on their own threads, one per
+    /// name — the shape the stop/restart/crash arms really act on.
+    fn armed_table(
+        names: &[&str],
+        reporter: &Arc<dyn Reporter>,
+        sender: &ControlSender,
+    ) -> HashMap<String, Service> {
+        let mut services = HashMap::new();
+        for name in names {
+            let spec = build_retained(self_terminating_service(name), reporter, sender);
+            let (handle, stop) = spec.arm();
+            services.insert(
+                (*name).to_string(),
+                Service {
+                    spec,
+                    staged: None,
+                    state: ServiceState::Running { stop, handle },
+                },
+            );
+        }
+        services
+    }
+
+    #[test]
+    fn a_stop_forgets_the_due_record_and_leaves_the_sibling_alone() {
+        // A service stopped by hand is *parked*: its next `Start` anchors a fresh period,
+        // no make-up fire. Whoever sent the stop — the operator's `[x]`, an `afkd_stop`
+        // step, a `stop_on_error` park, a pool retire — they all land on this one arm.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut services = armed_table(&[DUE_OWNER, DUE_SIBLING], &reporter, &sender);
+
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+
+        assert_eq!(due.recorded(DUE_OWNER), None, "the stopped service forgets");
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "a stop must not disturb another service's schedule",
+        );
+    }
+
+    #[test]
+    fn a_stop_of_an_already_stopped_or_unknown_service_still_clears() {
+        // The clear sits above the unknown-service guard, so every sub-state is covered:
+        // the operator's mental model is "stopping a service resets its cadence", and the
+        // idempotent-stop path must not be the one that leaves a record behind.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let due = seeded_due();
+        let spec = build_retained(self_terminating_service(DUE_OWNER), &reporter, &sender);
+        let mut services = HashMap::from([(
+            DUE_OWNER.to_string(),
+            Service {
+                spec,
+                staged: None,
+                state: ServiceState::Stopped,
+            },
+        )]);
+
+        dispatch_due(
+            ServiceControl::Stop(DUE_OWNER.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            None,
+            "an idempotent stop clears too"
+        );
+
+        // An unknown name is reached only through the same clear, and must not fault.
+        dispatch_due(
+            ServiceControl::Stop("lunchbox::gone".into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "the sibling stands"
+        );
+    }
+
+    #[test]
+    fn a_restart_keeps_the_due_record() {
+        // `Restart` is a separate arm and is deliberately left alone: the service re-arms
+        // at once, so nothing was missed and the countdown must survive. This is the
+        // contrast that makes the `Stop` clear meaningful rather than a blanket wipe.
+        // (A restart landing *while a fire is in flight* re-arms on the pre-fire record —
+        // the post-fire `set_due_in` has not landed yet — so that instant reads as passed
+        // and is made up once. Same at-least-once window a crash mid-run has, and the
+        // same answer: one extra ordinary run, never a lost one.)
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut services = armed_table(&[DUE_OWNER], &reporter, &sender);
+
+        dispatch_due(
+            ServiceControl::Restart {
+                name: DUE_OWNER.into(),
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            Some(DUE_GAP),
+            "a restart is not a park — the schedule carries across it",
+        );
+    }
+
+    #[test]
+    fn a_remove_forgets_the_retired_copys_record() {
+        // ADR-0047's `auto` pool recycles copy names, so without this a re-created
+        // `pool+1` would inherit the retired copy's due instant and fire on arrival. The
+        // clear rides the branch that actually removes: a `Remove` that finds a live
+        // service is a no-op and must leave its record alone.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let due = seeded_due();
+        let spec = build_retained(self_terminating_service(DUE_OWNER), &reporter, &sender);
+        let mut live = armed_table(&[DUE_SIBLING], &reporter, &sender);
+        let mut services = HashMap::from([(
+            DUE_OWNER.to_string(),
+            Service {
+                spec,
+                staged: None,
+                state: ServiceState::Stopped,
+            },
+        )]);
+
+        // The no-op leg first: a `Remove` of a still-`Running` service removes nothing.
+        dispatch_due(
+            ServiceControl::Remove(DUE_SIBLING.into()),
+            &mut live,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "a Remove that removes nothing must not wipe a live service's record",
+        );
+
+        dispatch_due(
+            ServiceControl::Remove(DUE_OWNER.into()),
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert!(!services.contains_key(DUE_OWNER), "the entry is gone");
+        assert_eq!(due.recorded(DUE_OWNER), None, "and so is its due instant");
+    }
+
+    #[test]
+    fn the_init_crash_park_forgets_the_due_record() {
+        // afkd parked the service itself, so a `Start` days later anchors fresh rather
+        // than firing on arrival — the same rule a hand stop gets. A *stale* notice (one
+        // naming a thread that is no longer the live handle) parks nothing, so it must
+        // leave the live record alone.
+        let recorder = Arc::new(RecordingReporter::new());
+        let events = recorder.events();
+        let reporter: Arc<dyn Reporter> = recorder;
+        let (sender, _inbox) = control_channel();
+        let (tx, _rx) = mpsc::channel();
+        let due = seeded_due();
+        let mut services = armed_table(&[DUE_OWNER], &reporter, &sender);
+        let ServiceState::Running { handle, .. } = &services[DUE_OWNER].state else {
+            panic!("the fixture arms the service Running");
+        };
+        let armed = handle.thread().id();
+        wait_for(&events, &format!("armed:{DUE_OWNER}"));
+
+        dispatch_due(
+            ServiceControl::Crashed {
+                name: DUE_OWNER.into(),
+                reason: INIT_FAULT.into(),
+                thread: thread::current().id(),
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert_eq!(
+            due.recorded(DUE_OWNER),
+            Some(DUE_GAP),
+            "a stale crash notice parks nothing, so it forgets nothing",
+        );
+
+        dispatch_due(
+            ServiceControl::Crashed {
+                name: DUE_OWNER.into(),
+                reason: INIT_FAULT.into(),
+                thread: armed,
+            },
+            &mut services,
+            &tx,
+            &reporter,
+            &sender,
+            &due,
+        );
+        assert_eq!(due.recorded(DUE_OWNER), None, "the park forgets the record");
+    }
+
+    #[test]
+    fn an_autostart_no_service_is_seeded_with_no_due_record() {
+        // ADR-0043 seeds it parked, un-armed — afkd's own decision, not a missed run — so
+        // its first manual `Start` must anchor a fresh period even if a previous run (with
+        // `autostart yes`) left a record behind. An armed sibling keeps its own.
+        let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
+        let (sender, _inbox) = control_channel();
+        let due = seeded_due();
+        let mut parked = service(DUE_OWNER, vec![Tick::Interrupted]);
+        parked.autostart = false;
+
+        let services = arm_all(
+            vec![parked, service(DUE_SIBLING, vec![Tick::Interrupted])],
+            &reporter,
+            &sender,
+            Some(due.as_ref()),
+        );
+
+        assert!(matches!(services[DUE_OWNER].state, ServiceState::Stopped));
+        assert_eq!(due.recorded(DUE_OWNER), None, "the parked seed forgets");
+        assert_eq!(
+            due.recorded(DUE_SIBLING),
+            Some(DUE_GAP),
+            "an armed service keeps the record its schedule rides on",
+        );
+    }
+
+    #[test]
+    fn a_graceful_daemon_wide_drain_leaves_every_due_record_in_place() {
+        // The rule that makes `catch_up` mean anything: only *afkd not running* earns a
+        // make-up, so a shutdown must look nothing like a hand stop. `drain_or_force`
+        // flips each token in place and dispatches no `ServiceControl` at all, so this
+        // holds by construction — asserted here so the construction cannot quietly change.
+        let due = seeded_due();
+        let supervisor = Supervisor::new(vec![
+            service(DUE_OWNER, vec![Tick::UntilStop]),
+            service(DUE_SIBLING, vec![Tick::UntilStop]),
+        ])
+        .with_due_journal(Some(Arc::clone(&due) as Arc<dyn DueJournal>));
+        let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
+        let groups = MockProcessGroups::new();
+
+        assert_eq!(
+            supervisor.run(signals, &groups, &|_| {}),
+            Shutdown::Graceful
+        );
+
+        assert_eq!(due.recorded(DUE_OWNER), Some(DUE_GAP));
+        assert_eq!(due.recorded(DUE_SIBLING), Some(DUE_GAP));
+        assert!(
+            !due.calls().iter().any(|c| c.starts_with("clear:")),
+            "a drain must clear nothing; saw {:?}",
+            due.calls(),
+        );
+    }
+
     /// Dispatch one ack-less command straight against `services` — the state-level seam the
     /// crash-park tests drive, without racing a live supervisor loop.
     fn dispatch(
@@ -6081,6 +6475,7 @@ mod tests {
             sender,
             &MockProcessGroups::new(),
             &ActiveRuns::new(),
+            None,
         );
     }
 

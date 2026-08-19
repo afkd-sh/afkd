@@ -163,6 +163,17 @@ pub fn run_headless(
         crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
     }
 
+    // Install the per-home due journal (`catch_up`) beside it, and for the same reason:
+    // the four time-trigger factories read it (via `current_due_journal`) and bind a
+    // tracker per opted-in service, so it must exist before the services are built. Load
+    // it against the configured service names, which prunes a renamed service's or a
+    // retired pool copy's record. A home-path fault degrades to no journal (today's
+    // behaviour: nothing restored, nothing recorded).
+    if let Some(path) = crate::due::journal_path() {
+        let owners: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
+        crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
+    }
+
     // The headless reporter tracks the running set (for reload reconciliation) and
     // raises the inbox to drain on an `afkd_quit` request.
     let reporter = Arc::new(HeadlessReporter::new(
@@ -344,7 +355,10 @@ pub fn run_headless(
         // Hand the Supervisor the SAME active-run registry every built service writes
         // (minted by `build_first`), so its Force arm resolves a wedged service's in-flight
         // run token and SIGKILLs the child group through the shared chokepoint (ADR-0026).
-        .with_active_runs(Arc::clone(&active_runs));
+        .with_active_runs(Arc::clone(&active_runs))
+        // …and the SAME due journal the trigger factories bound their trackers to, so the
+        // stop edge forgets the record of a service afkd parked itself (`catch_up`).
+        .with_due_journal(crate::current_due_journal());
     let signals: Arc<dyn SignalSource + Send + Sync> =
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
     let groups = Arc::clone(&process_groups);
@@ -1009,18 +1023,29 @@ fn trigger_label(service: &Service) -> String {
 /// fallback).
 fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     if kind == INTERVAL_KIND {
-        &[("every", false)]
+        &[("every", false), ("catch_up", false)]
     } else if kind == DAILY_KIND {
-        &[("at", true), ("days", true), ("timezone", false)]
+        &[
+            ("at", true),
+            ("days", true),
+            ("timezone", false),
+            ("catch_up", false),
+        ]
     } else if kind == HOURLY_KIND {
         &[
             ("at", true),
             ("between", true),
             ("days", true),
             ("timezone", false),
+            ("catch_up", false),
         ]
     } else if kind == MONTHLY_KIND {
-        &[("day", true), ("at", true), ("timezone", false)]
+        &[
+            ("day", true),
+            ("at", true),
+            ("timezone", false),
+            ("catch_up", false),
+        ]
     } else if kind == FSWATCH_KIND {
         &[
             ("paths", true),
@@ -1559,6 +1584,66 @@ mod tests {
         // The flat line is exactly those fields folded onto the bare kind — parity by
         // construction, so the older-daemon fallback can never disagree with the structured view.
         let mut expected = "trello".to_string();
+        for (key, value) in &fields {
+            expected.push_str(&format!(" · {key} {value}"));
+        }
+        assert_eq!(trigger_detail(svc), expected);
+    }
+
+    #[test]
+    fn catch_up_shows_in_the_trigger_detail_of_every_time_kind() {
+        // `catch_up` is a schedule fact an operator needs to see, so it joins the per-kind
+        // table on all four time kinds — last, after each kind's own schedule keys. The
+        // `Trigger` list cell is deliberately untouched: it names the cadence, not the
+        // restart policy.
+        assert_eq!(
+            detail_of(r#"interval { every "24h"; catch_up "yes" }"#),
+            "interval · every 24h · catch_up yes"
+        );
+        assert_eq!(
+            detail_of(r#"daily { at "02:00"; timezone "Europe/Amsterdam"; catch_up "yes" }"#),
+            "daily · at 02:00 · timezone Europe/Amsterdam · catch_up yes"
+        );
+        assert_eq!(
+            detail_of(r#"hourly { at ":15"; catch_up "true" }"#),
+            "hourly · at :15 · catch_up true"
+        );
+        assert_eq!(
+            detail_of(r#"monthly { day "1"; at "06:00"; catch_up "on" }"#),
+            "monthly · day 1 · at 06:00 · catch_up on"
+        );
+        // The value is echoed as written (the ADR-0034 verbatim rule), including `no`.
+        assert_eq!(
+            detail_of(r#"daily { at "02:00"; catch_up "no" }"#),
+            "daily · at 02:00 · catch_up no"
+        );
+        // Unset yields neither the flat key nor a structured field — today's line exactly.
+        assert_eq!(detail_of(r#"daily { at "02:00" }"#), "daily · at 02:00");
+        assert_eq!(
+            label_of(r#"daily { at "02:00"; catch_up "yes" }"#),
+            "Daily at 02:00"
+        );
+    }
+
+    #[test]
+    fn a_catch_up_daily_folds_its_fields_back_onto_its_flat_line() {
+        // The same duplicated-surface parity rule the trello case pins, over the *new*
+        // key: the structured `trigger_fields` and the flat `trigger_detail` must be two
+        // projections of one table, so a `catch_up` wired into only one of them is caught.
+        let config = load_src(
+            r#"service s { work_dir "/repo"; trigger daily {
+                at "02:00" "17:30"; days "mon" "tue" "wed" "thu" "fri";
+                timezone "Europe/Amsterdam"; catch_up "yes"
+            } run { run_cmd "true" } }"#,
+        );
+        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
+        let fields = trigger_fields(svc);
+        assert_eq!(
+            fields.last(),
+            Some(&("catch_up".to_string(), "yes".to_string())),
+            "the structured view carries the pair, last: {fields:?}",
+        );
+        let mut expected = "daily".to_string();
         for (key, value) in &fields {
             expected.push_str(&format!(" · {key} {value}"));
         }

@@ -353,7 +353,7 @@ afkd splits its files across the three XDG base directories (ADR-0075):
 | what | where | contents |
 |---|---|---|
 | config | `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd` | `afkd.conf`, any `include`d fragments, `skills/` |
-| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `codex-sessions.json`, `daemon.log` |
+| state | `$XDG_STATE_HOME/afkd`, else `~/.local/state/afkd` | `lock`, `sock`, `status.json`, `claims.json`, `due.json`, `codex-sessions.json`, `daemon.log` |
 | data | `$XDG_DATA_HOME/afkd`, else `~/.local/share/afkd` | `runs/<service>/<run>/…` |
 
 Setting **`$AFKD_HOME`** to an absolute path collapses all three into that one

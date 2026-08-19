@@ -70,7 +70,8 @@ independently:
 ```
 config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        afkd.conf, included fragments, skills/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,
-                                                          codex-sessions.json, daemon.log[.old]
+                                                          due.json, codex-sessions.json,
+                                                          daemon.log[.old]
 data    $XDG_DATA_HOME/afkd    else ~/.local/share/afkd   runs/<service>/<run>/…
 ```
 
@@ -674,8 +675,9 @@ Three consequences worth knowing:
 
 - A blocked fire **eats its own schedule**. `interval` re-anchors after the run, so its
   gap is measured from the late finish; `daily`/`hourly`/`monthly` are edge-triggered
-  with no catch-up, so a wait spanning the next civil instant **skips** it. Do not put a
-  `daily` service on a busy queue.
+  with no catch-up, so a wait spanning the next civil instant **skips** it (`catch_up`
+  does not help: it makes up an instant missed while afkd was *down*, not one a queue
+  wait ate). Do not put a `daily` service on a busy queue.
 - Setup and teardown are **not protected**. A service's `init`/`cleanup` may run while a
   lane-mate is mid-fire, so a teardown that disturbs the shared resource is not held off
   by the lane.
@@ -716,16 +718,19 @@ not start a second one.
 
 ### `interval`
 
-| Key     | Type     | Required | Default |
-|---------|----------|----------|---------|
-| `every` | duration | no       | `1s`    |
+| Key        | Type     | Required | Default |
+|------------|----------|----------|---------|
+| `every`    | duration | no       | `1s`    |
+| `catch_up` | boolean  | no       | `no`    |
 
 `every` is the **gap between runs**, not a rate: the next wait starts when the
 previous run ends. The **first fire is after one full period** — to do something at
-startup, use `init`.
+startup, use `init`. With `catch_up` set, a restart resumes the *remainder* of the
+period it was already waiting out instead of starting over, and a period that fell
+due while afkd was down fires once, immediately (see `catch_up` below).
 
-`interval` is the one trigger with no key whitelist: an unrecognized key inside its
-block is silently ignored rather than rejected. Check your spelling of `every`.
+An unrecognized key inside the block is a load error with a "did you mean …?" hint,
+like every other trigger kind.
 
 ```conf
 service monitoring::heartbeat {
@@ -755,6 +760,7 @@ service deploy {
 | `at`       | one or more `"HH:MM"`           | **yes**  | —             |
 | `days`     | `mon` `tue` `wed` `thu` `fri` `sat` `sun` | no | every day |
 | `timezone` | IANA zone name                  | no       | system-local  |
+| `catch_up` | boolean                         | no       | `no`          |
 
 ### `hourly`
 
@@ -764,6 +770,7 @@ service deploy {
 | `between`  | `"HH:MM" "HH:MM"` window, half-open | no | all day |
 | `days`     | weekday words              | no       | every day    |
 | `timezone` | IANA zone name             | no       | system-local |
+| `catch_up` | boolean                    | no       | `no`         |
 
 ### `monthly`
 
@@ -772,6 +779,7 @@ service deploy {
 | `day`      | one or more of `1`–`31`, `last`, and/or `<ordinal>-<weekday>` | **yes** | — |
 | `at`       | one or more `"HH:MM"`                | **yes**  | —            |
 | `timezone` | IANA zone name                       | no       | system-local |
+| `catch_up` | boolean                              | no       | `no`         |
 
 A `day` token may name an ordinal weekday: `<ordinal>-<weekday>` with the ordinal one
 of `first` `second` `third` `fourth` `fifth` `last` and the weekday one of `mon` `tue`
@@ -785,7 +793,8 @@ fire in months without that day — no clamp, no shift. Use `last` for "the last
 every month" and `last-mon` for "the last Monday"; neither ever warns.
 
 The three wall-clock kinds are **edge-triggered with no catch-up**: a target the
-host slept through is skipped, never replayed.
+host slept through is skipped, never replayed — unless `catch_up` is set on that
+trigger, in which case one such target is made up at the next start.
 
 ```conf
 service reports {
@@ -815,6 +824,51 @@ service reconcile {
     timezone "UTC"
   }
   run { run_cmd "./reconcile.sh" }
+}
+```
+
+### `catch_up`
+
+The four time kinds (`interval`, `daily`, `hourly`, `monthly`) each take a `catch_up`
+boolean beside their schedule keys — an ordinary boolean, so `yes`/`true`/`on`/`1` and
+`no`/`false`/`off`/`0`; a number like `catch_up 3` is a load error. Off unless written,
+and off is today's behaviour exactly: nothing is read or written on disk.
+
+On, afkd remembers when the service is next due and restores it on the next arm:
+
+- **One missed run is made up** — at most one, whatever the gap. A `daily at "02:00"`
+  service on a host asleep from midnight to 08:00 fires once at 08:00, then next at
+  02:00 tomorrow. Ten missed occurrences still produce exactly one run.
+- **An `interval` restart stops resetting the countdown.** `every 24h` on a daemon
+  restarted more often now reaches its fire, waiting out the remainder.
+
+A made-up run is an ordinary run — same run dir, log, events, `stop_on_error` — with
+nothing marking it, and a start-up burst of overdue services is not staggered. Only
+afkd *not running* earns a make-up: a service you stopped, one afkd parked (a
+`stop_on_error` park, a faulted `init`), one seeded parked by `autostart no`, and a
+retired `instances auto` copy each start a fresh period. A `[r]` restart and a reload
+keep the record; a faulted fire still counts as "it ran". The record lives in
+`~/.local/state/afkd/due.json`, per home.
+
+```conf
+service nightly_report {
+  work_dir "/srv/reports"
+
+  # Asleep at 02:00? The first start after it fires once, then waits for 02:00 again.
+  trigger daily {
+    at       "02:00"
+    catch_up yes
+  }
+  run { run_cmd "./digest.sh" }
+}
+
+service housekeeping {
+  # Restarted more often than a day: the remainder is waited out, not restarted.
+  trigger interval {
+    every    24h
+    catch_up yes
+  }
+  run { run_cmd "./vacuum.sh" }
 }
 ```
 
@@ -1699,9 +1753,10 @@ scratch dir (§3).
    — a `trigger`, `worker`, or `sandbox` body — it is worse, because there the
    value reader is greedy to end of line and no separator error is raised:
    `repo "a/b" token "x"` reads as a three-element `repo` list, and `token` is
-   never set. You get a baffling downstream complaint about the *second* key, or,
-   in a block with no key whitelist like `interval`, nothing at all. Put every
-   setting on its own line, or separate them with `;`.
+   never set. What surfaces is either a complaint about the **first** key — whose
+   value list is now the wrong arity, or holds the next key's name as a stray word
+   — or one about a *later* key that reads as unset, because its value was
+   swallowed. Put every setting on its own line, or separate them with `;`.
 8. **Mixing the forge and trello action vocabularies.** The two families spell the
    same idea in opposite word order: forges use `label_add`/`label_remove`, trello
    uses `add_label`/`remove_label` (and `add_member`/`remove_member`, which the

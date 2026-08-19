@@ -25,15 +25,26 @@ use crate::suggest;
 
 /// The settings keys a `daily` trigger recognizes (ADR-0016 §3); any other is
 /// rejected with a "did you mean …?" hint (ADR-0004 §3 strictness).
-pub(crate) const DAILY_KEYS: &[&str] = &["at", "days", "timezone"];
+pub(crate) const DAILY_KEYS: &[&str] = &["at", "days", "timezone", "catch_up"];
 
 /// The settings keys an `hourly` trigger recognizes (ADR-0016 §3).
-pub(crate) const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone"];
+pub(crate) const HOURLY_KEYS: &[&str] = &["at", "between", "days", "timezone", "catch_up"];
 
 /// The settings keys a `monthly` trigger recognizes (ADR-0048); mirrors `daily`
 /// with the weekday `days` swapped for a day-of-month `day` list, whose vocabulary
 /// ADR-0054 widened with `<ordinal>-<weekday>` tokens.
-pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone"];
+pub(crate) const MONTHLY_KEYS: &[&str] = &["day", "at", "timezone", "catch_up"];
+
+/// The settings keys an `interval` trigger recognizes: the `every` gap and the
+/// `catch_up` boolean the four **time** kinds share.
+///
+/// `interval` was for a long time the one trigger with **no** whitelist — an
+/// unrecognized key inside its block was silently ignored. `catch_up` is what made that
+/// untenable: a misspelled `catch_upp yes` would silently keep the old behaviour on
+/// exactly the service that asked not to have it. Per ADR-0069 the old leniency is a
+/// removal, not an alias: a junk key inside `interval` now fails the load with a
+/// did-you-mean hint, like every other kind.
+pub(crate) const INTERVAL_KEYS: &[&str] = &["every", "catch_up"];
 
 /// The settings keys a `fswatch` trigger recognizes (ADR-0016 §3). Note there is **no
 /// `recursive` key** — depth is the `glob`'s job (`*.md` vs `**/*.md`).
@@ -52,8 +63,9 @@ pub(crate) const WEBHOOK_KEYS: &[&str] = &["id", "listen"];
 
 /// The `interval` trigger's duration-typed keys, declared for the
 /// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
-/// typed reader in this module — its `every` is read inline by the app's trigger factory —
-/// so the declaration is written out here, beside the other built-ins' key vocabulary.
+/// typed *reader* in this module — its `every` is read inline by the app's trigger
+/// factory, which rejects unknown keys through [`interval_config`] first — so the
+/// declaration is written out here, beside the other built-ins' key vocabulary.
 pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 
 /// The `fswatch` trigger's duration-typed keys: the `debounce` window
@@ -298,6 +310,15 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
 /// candidate to suggest, so the rejection carries no "did you mean?" hint.
 pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
     settings.reject_unknown(NONE_KEYS)
+}
+
+/// Validate an `interval` trigger's settings: purely the reject-unknown seam, since its
+/// one typed key (`every`) is read inline by the app's trigger factory and `catch_up` is a
+/// plain boolean. There is no typed output — this keeps `interval`'s strictness uniform
+/// with the other kinds (ADR-0069: the old silent-ignore leniency is removed, not aliased),
+/// so a misspelled `evry`/`catch_upp` is a load error with a "did you mean …?" hint.
+pub fn interval_config(settings: &SettingsTree) -> Result<(), SettingsError> {
+    settings.reject_unknown(INTERVAL_KEYS)
 }
 
 /// A validated `webhook` trigger configuration (ADR-0055): a service fires when an
@@ -828,9 +849,9 @@ mod tests {
     }
 
     /// A duration declaration names a key its trigger actually recognizes, so a renamed key
-    /// cannot leave a stale declaration behind. `interval` has no whitelist (its `every` is
-    /// read inline by the app's factory), so only `fswatch` can be checked from here — the
-    /// vendor crates run the same test against their own `ALLOWED_KEYS`.
+    /// cannot leave a stale declaration behind. Both built-in pairs are checkable from
+    /// here now that `interval` has a whitelist of its own — the vendor crates run the same
+    /// test against their own `ALLOWED_KEYS`.
     #[test]
     fn watch_declares_a_duration_key_it_recognizes() {
         assert_eq!(FSWATCH_DURATION_KEYS, ["debounce"]);
@@ -838,6 +859,60 @@ mod tests {
             .iter()
             .all(|k| FSWATCH_KEYS.contains(k)));
         assert_eq!(INTERVAL_DURATION_KEYS, ["every"]);
+        assert!(INTERVAL_DURATION_KEYS
+            .iter()
+            .all(|k| INTERVAL_KEYS.contains(k)));
+    }
+
+    /// `catch_up` is declared by exactly the four **time** kinds — the ones that can make
+    /// a missed run up — and by no other, so every other kind rejects it for free through
+    /// its own whitelist (with a hint where there is a candidate to suggest).
+    #[test]
+    fn catch_up_is_declared_by_the_four_time_kinds_and_no_other() {
+        for keys in [INTERVAL_KEYS, DAILY_KEYS, HOURLY_KEYS, MONTHLY_KEYS] {
+            assert!(keys.contains(&"catch_up"), "a time kind declares catch_up");
+        }
+        for keys in [FSWATCH_KEYS, WEBHOOK_KEYS, NONE_KEYS] {
+            assert!(
+                !keys.contains(&"catch_up"),
+                "only a time kind may declare catch_up",
+            );
+        }
+    }
+
+    /// The `interval` reject seam (ADR-0069's removal of its silent-ignore leniency): the
+    /// two real keys pass, and a misspelling of either is a load error naming the key with
+    /// a "did you mean …?" hint — the whole point of the whitelist, since a swallowed
+    /// `catch_upp` would leave the service on the old behaviour it asked to leave.
+    #[test]
+    fn interval_rejects_an_unknown_key_with_a_hint() {
+        interval_config(&tree(vec![
+            scalar("every", "24h"),
+            scalar("catch_up", "yes"),
+        ]))
+        .expect("every + catch_up are the interval vocabulary");
+        // An empty block is still valid — `every` defaults.
+        interval_config(&tree(Vec::new())).expect("an empty interval block is valid");
+
+        let err = interval_config(&tree(vec![
+            scalar("every", "24h"),
+            scalar("catch_upp", "yes"),
+        ]))
+        .expect_err("a misspelled catch_up is a load error");
+        assert_eq!(err.key, "catch_upp");
+        assert!(
+            err.problem.contains("did you mean `catch_up`"),
+            "the hint names the real key; got {}",
+            err.problem
+        );
+
+        let err = interval_config(&tree(vec![scalar("evry", "24h")]))
+            .expect_err("a misspelled every is a load error");
+        assert!(
+            err.problem.contains("did you mean `every`"),
+            "the hint names the real key; got {}",
+            err.problem
+        );
     }
 
     // --- HH:MM / :MM parsing -----------------------------------------------

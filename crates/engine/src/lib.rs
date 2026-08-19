@@ -109,6 +109,7 @@ pub mod clock;
 pub mod command;
 pub mod context;
 pub mod control;
+pub mod duejournal;
 pub mod filesystem;
 pub mod fire;
 pub mod fswatch;

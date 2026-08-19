@@ -21,7 +21,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -1441,5 +1441,186 @@ fn run_does_not_create_the_skills_tier() {
     assert!(
         !config_dir(dir.path()).join("skills_system").exists(),
         "no persistent skills_system tier is created"
+    );
+}
+
+// --- `catch_up`: the durable next-due record, across a real restart ----------
+
+/// The service name every phase below records under — the `due.json` key.
+const CATCH_UP_SERVICE: &str = "worker";
+
+/// The pinned civil now every `catch_up` phase runs at: an hour before the `13:00` UTC
+/// target, so **no** phase can fire on its schedule and every fire observed is a make-up.
+/// `2026-06-24` is a Wednesday and `UTC` is DST-free, so the instant is unambiguous.
+const CATCH_UP_NOW: &str = "2026-06-24T12:00:00Z";
+
+/// A one-service `daily` config with `catch_up` set to `setting`.
+fn catch_up_config(setting: &str) -> String {
+    format!(
+        r#"
+        service {CATCH_UP_SERVICE} {{
+          trigger daily {{ at "13:00"; timezone "UTC"; catch_up {setting} }}
+          run {{
+            if run_cmd "test ! -f done.marker" {{
+              run_cmd "echo fired > result.txt"
+              run_cmd "touch done.marker"
+            }}
+          }}
+        }}
+        "#
+    )
+}
+
+/// The `due.json` in `home`'s state dir.
+fn due_json(home: &Path) -> PathBuf {
+    state_dir(home).join("due.json")
+}
+
+/// `CATCH_UP_SERVICE`'s recorded next-due instant (epoch ms) in `home`'s `due.json`.
+fn recorded_due_ms(home: &Path) -> u64 {
+    let body = std::fs::read_to_string(due_json(home)).expect("read due.json");
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .unwrap_or_else(|e| panic!("due.json is not JSON ({e}): {body}"));
+    value[CATCH_UP_SERVICE]
+        .as_u64()
+        .unwrap_or_else(|| panic!("due.json has no epoch for {CATCH_UP_SERVICE}: {body}"))
+}
+
+/// Milliseconds since the Unix epoch — the clock `due.json` is measured against. It is
+/// the **real** one: `AFKD_FAKE_NOW` moves only the civil clock, which is exactly why the
+/// past instant below is seeded by hand rather than aged.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_millis() as u64
+}
+
+/// Overwrite `CATCH_UP_SERVICE`'s recorded instant in `home`'s `due.json` with `at_ms`.
+fn seed_due(home: &Path, at_ms: u64) {
+    std::fs::create_dir_all(state_dir(home)).expect("mk the state dir");
+    std::fs::write(
+        due_json(home),
+        format!("{{\n  \"{CATCH_UP_SERVICE}\": {at_ms}\n}}\n"),
+    )
+    .expect("seed due.json");
+}
+
+/// `catch_up yes` survives a real restart: a `daily` instant that fell due while the
+/// daemon was **down** is made up once at the next start, then the ordinary schedule
+/// resumes — and with `catch_up no` nothing fires at all.
+///
+/// Three phases, because `AFKD_FAKE_NOW` moves only the civil clock and **not** the Unix
+/// epoch the durable record is measured against: ageing the record in situ would need
+/// real wall-clock hours, and pinning the civil clock a second before the boundary would
+/// prove the boundary fire, not the restore. So phase A proves the daemon **writes** the
+/// record (uncapped, ~1h — not the 60s drift-recheck cap), phase B seeds that record into
+/// the past and proves the daemon **restores** it and fires once, and phase C is the
+/// negative control over the same seeded past. The seam between the phases is the file,
+/// which is the contract.
+///
+/// Every phase pins the civil clock an hour short of the `13:00` target, so a fire on the
+/// *schedule* is impossible and any fire observed is a make-up. Each daemon is a
+/// `StreamingDaemon` so its interrupt is ordered behind the supervising banner: phases A
+/// and C are meant *not* to fire, so they leave no on-disk sentinel to wait for, and an
+/// early SIGINT would kill the daemon before its handler exists and pass for the wrong
+/// reason.
+#[test]
+fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
+    // --- Phase A: the daemon writes the record -------------------------------
+    let dir = dir_with_config(&catch_up_config("yes"));
+    let daemon =
+        spawn_headless_streaming_with_env(dir.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
+    assert!(
+        daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(10)),
+        "the daemon never announced its services",
+    );
+    assert!(
+        wait_for(&due_json(dir.path()), Duration::from_secs(10)),
+        "a `catch_up yes` service records its next-due instant at arm",
+    );
+    let armed_at = now_ms();
+    let recorded = recorded_due_ms(dir.path());
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        !dir.path().join("result.txt").exists(),
+        "nothing fires an hour short of the target; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+    // The **uncapped** hour to 13:00, not the 60s `MAX_WAIT` drift-recheck step the wait
+    // itself uses — recording the cap would make every restart look overdue.
+    let gap = Duration::from_millis(recorded.saturating_sub(armed_at));
+    assert!(
+        gap > Duration::from_secs(55 * 60) && gap <= Duration::from_secs(60 * 60),
+        "the recorded instant is ~1h out (the uncapped remaining), not {gap:?}",
+    );
+
+    // --- Phase B: the daemon restores it and makes the run up ----------------
+    // A minute in the past: the daemon was down across the instant.
+    seed_due(dir.path(), now_ms() - 60_000);
+    let started = Instant::now();
+    let daemon =
+        spawn_headless_streaming_with_env(dir.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
+    let fired = wait_for(&dir.path().join(DONE), Duration::from_secs(10));
+    let fire_latency = started.elapsed();
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(10));
+    assert!(
+        fired,
+        "a passed record must fire once at arm; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "result.txt"), "fired");
+    // …and exactly **one** make-up: the body is `done.marker`-idempotent, so a second
+    // one would leave the same two files. The run dirs are what tell them apart — phase
+    // A fired nothing and this config has no lifecycle bodies, so one dir is one run.
+    let run_dirs: Vec<_> = std::fs::read_dir(runs_root(dir.path()).join(CATCH_UP_SERVICE))
+        .expect("the make-up minted a run dir")
+        .map(|e| e.expect("a run dir entry").file_name())
+        .collect();
+    assert_eq!(
+        run_dirs.len(),
+        1,
+        "one missed instant makes up exactly one run; `<data dir>/runs/{CATCH_UP_SERVICE}` \
+         holds {run_dirs:?}",
+    );
+    // …and then the ordinary schedule resumes: the record is an hour out again, so the
+    // next start makes nothing up.
+    let gap = Duration::from_millis(recorded_due_ms(dir.path()).saturating_sub(now_ms()));
+    assert!(
+        gap > Duration::from_secs(55 * 60) && gap <= Duration::from_secs(60 * 60),
+        "after the make-up the service is due at its next real instant, not {gap:?}",
+    );
+
+    // --- Phase C: the negative control ---------------------------------------
+    // The same seeded past instant, `catch_up no`: nothing is restored, nothing fires,
+    // and the file is left byte-identical (an off service reads and writes nothing).
+    let off = dir_with_config(&catch_up_config("no"));
+    seed_due(off.path(), now_ms() - 60_000);
+    let before = std::fs::read(due_json(off.path())).expect("read the seeded due.json");
+    let daemon =
+        spawn_headless_streaming_with_env(off.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
+    assert!(
+        daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(10)),
+        "the daemon never announced its services",
+    );
+    // Hold well past the window phase B's make-up landed inside, so "it did not fire" is
+    // a real absence rather than a race with the arm.
+    std::thread::sleep((fire_latency * 4).max(Duration::from_secs(2)));
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        !off.path().join("result.txt").exists(),
+        "`catch_up no` makes nothing up; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        std::fs::read(due_json(off.path())).expect("read due.json"),
+        before,
+        "an off service neither reads nor writes the record",
     );
 }

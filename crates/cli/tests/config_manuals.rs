@@ -70,10 +70,11 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     "~/.config/afkd/afkd.conf",
     "~/.config/afkd/selfdev.conf",
     "~/.config/afkd/skills",
-    // State family: the directory and the two leaves the manual has to name by hand.
+    // State family: the directory and the three leaves the manual has to name by hand.
     "~/.local/state/afkd",
     "~/.local/state/afkd/codex-sessions.json",
     "~/.local/state/afkd/daemon.log",
+    "~/.local/state/afkd/due.json",
     // Data family: the run corpus's directory.
     "~/.local/share/afkd",
     // The operator's own codex config home, which the per-fire `CODEX_HOME` deliberately
@@ -272,14 +273,14 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
         &["claude", "codex"],
     ),
     // `crates/config/src/triggers.rs` `DAILY_KEYS` / `HOURLY_KEYS` / `MONTHLY_KEYS`
-    // / `FSWATCH_KEYS`. `NONE_KEYS` is empty. `interval` reads `every` with no
-    // whitelist at all (see the doc's note). `first`/`last` are also `monthly` `day`
-    // values (`ORDINAL_TOKENS`), not only keymap action names.
+    // / `FSWATCH_KEYS` / `INTERVAL_KEYS`. `NONE_KEYS` is empty. `catch_up` is the one
+    // key all four *time* kinds share. `first`/`last` are also `monthly` `day` values
+    // (`ORDINAL_TOKENS`), not only keymap action names.
     (
         "triggers.rs: core trigger keys",
         &[
             "at", "days", "timezone", "between", "day", "paths", "events", "glob", "ignore",
-            "debounce", "every",
+            "debounce", "every", "catch_up",
         ],
     ),
     // `crates/trello/src/settings.rs` `ALLOWED_KEYS` and `LIFECYCLE_KEYS`, plus the

@@ -111,6 +111,10 @@ mod claims;
 pub(crate) use claims::set_claim_journal;
 pub use claims::FileClaimJournal;
 
+mod due;
+pub use due::FileDueJournal;
+pub(crate) use due::{current_due_journal, set_due_journal};
+
 mod keepalive;
 
 mod endpoint;
@@ -2426,6 +2430,12 @@ pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
 /// The claim-journal path, `~/.local/state/afkd/claims.json` (ADR-0059/0075).
 pub(crate) fn claim_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
     Ok(state_dir_or_unset()?.join(paths::CLAIM_JOURNAL_FILENAME))
+}
+
+/// The due-journal path, `~/.local/state/afkd/due.json` — the `catch_up` next-due record
+/// (ADR-0059/0075's state family, ADR-0016 §5 as amended).
+pub(crate) fn due_journal_path() -> Result<PathBuf, DefaultConfigPathError> {
+    Ok(state_dir_or_unset()?.join(paths::DUE_JOURNAL_FILENAME))
 }
 
 /// The codex session-map path, `~/.local/state/afkd/codex-sessions.json` (ADR-0067) —
@@ -6696,17 +6706,18 @@ from . import helper
 
     #[test]
     fn every_state_file_resolves_under_the_state_dir() {
-        // ADR-0059/0065/0067, ADR-0075: all six per-daemon state leaves resolve under
-        // afkd's **state** directory and nowhere else. Two of them (`claims.json`,
-        // `codex-sessions.json`) are only materialised by a real forge claim / codex
-        // conversation, so this is where their *placement* is pinned — the e2e suite
-        // observes the four that always land.
+        // ADR-0059/0065/0067, ADR-0075: all seven per-daemon state leaves resolve
+        // under afkd's **state** directory and nowhere else. Three of them (`claims.json`,
+        // `codex-sessions.json`, `due.json`) are only materialised by a real forge claim /
+        // codex conversation / `catch_up` timer, so this is where their *placement* is
+        // pinned — the e2e suite observes the four that always land.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
         let resolved = vec![
             ("lock", acquire_state_leaf(paths::RUN_LOCK_FILENAME)),
             ("status.json", status_file_path().ok()),
             ("claims.json", claim_journal_path().ok()),
+            ("due.json", due_journal_path().ok()),
             ("codex-sessions.json", codex_sessions_path().ok()),
             ("sock", socket_path().ok()),
             ("daemon.log", acquire_state_leaf(paths::DAEMON_LOG_FILENAME)),
@@ -6723,7 +6734,7 @@ from . import helper
 
     /// The state-dir path of a leaf whose resolver is not a standalone `pub fn` (the run
     /// lock's and the daemon log's are joined at their use site), so the test above can
-    /// assert all six through one shape.
+    /// assert all seven through one shape.
     fn acquire_state_leaf(leaf: &str) -> Option<PathBuf> {
         Some(paths::state_dir()?.join(leaf))
     }

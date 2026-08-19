@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use afkd_config::{
-    daily_config, fswatch_config, hourly_config, monthly_config, none_config, webhook_config,
-    Agent, ConfigError, ConfigWarning, DurationSpec, EventKindToken, OrdinalDayToken, OrdinalToken,
-    SettingsError, SettingsSchema, SettingsTree,
+    daily_config, fswatch_config, hourly_config, interval_config, monthly_config, none_config,
+    webhook_config, Agent, ConfigError, ConfigWarning, DurationSpec, EventKindToken,
+    OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema, SettingsTree,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -166,6 +166,26 @@ fn claim_tracker(ctx: &ServiceCtx) -> Option<afkd_engine::claimjournal::ClaimTra
     crate::claims::current_claim_journal().map(|journal| {
         afkd_engine::claimjournal::ClaimTracker::new(journal, ctx.service_name.clone())
     })
+}
+
+/// The due-journal binding for `ctx`'s service (`catch_up`), or `None` when the service
+/// did not ask for it or no journal is installed (the hermetic `validate`/`doctor` build).
+/// The four time-trigger factories hand this to their trigger so its next-due instant
+/// survives a restart. `instances` copies carry distinct names, so each keeps its own
+/// record.
+fn due_tracker(
+    settings: &SettingsTree,
+    ctx: &ServiceCtx,
+    kind: &'static str,
+) -> Result<Option<afkd_engine::duejournal::DueTracker>, ConfigError> {
+    if !settings
+        .bool("catch_up")
+        .map_err(|e| invalid_setting(kind, e))?
+    {
+        return Ok(None);
+    }
+    Ok(crate::current_due_journal()
+        .map(|journal| afkd_engine::duejournal::DueTracker::new(journal, ctx.service_name.clone())))
 }
 
 /// The `kind → provider` map. The only vendor-aware place in the system;
@@ -394,6 +414,11 @@ fn interval_trigger_factory(
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
+    // `interval`'s reject seam (ADR-0069): unlike the other kinds it has no typed config
+    // reader, so the whitelist is applied here, before anything is read — a misspelled
+    // `catch_upp` must not silently keep the old behaviour on the service that asked to
+    // leave it.
+    interval_config(settings).map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let every = settings
         .opt_duration_spec(
             "every",
@@ -401,8 +426,12 @@ fn interval_trigger_factory(
         )
         .map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    let mut trigger = IntervalTrigger::new(every, base).with_report(ctx.report.clone());
+    if let Some(due) = due_tracker(settings, ctx, INTERVAL_KIND)? {
+        trigger = trigger.with_due(due);
+    }
     Ok(BuiltTrigger {
-        trigger: Arc::new(IntervalTrigger::new(every, base).with_report(ctx.report.clone())),
+        trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -423,11 +452,13 @@ fn daily_trigger_factory(
     let cfg = daily_config(settings).map_err(|e| invalid_setting(DAILY_KIND, e))?;
     let schedule = DailySchedule::new(cfg.at, days_to_weekdays(&cfg.days), cfg.timezone);
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    let mut trigger = DailyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+        .with_report(ctx.report.clone());
+    if let Some(due) = due_tracker(settings, ctx, DAILY_KIND)? {
+        trigger = trigger.with_due(due);
+    }
     Ok(BuiltTrigger {
-        trigger: Arc::new(
-            DailyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
-                .with_report(ctx.report.clone()),
-        ),
+        trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -451,11 +482,13 @@ fn hourly_trigger_factory(
         cfg.timezone,
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    let mut trigger = HourlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+        .with_report(ctx.report.clone());
+    if let Some(due) = due_tracker(settings, ctx, HOURLY_KIND)? {
+        trigger = trigger.with_due(due);
+    }
     Ok(BuiltTrigger {
-        trigger: Arc::new(
-            HourlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
-                .with_report(ctx.report.clone()),
-        ),
+        trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,
@@ -501,11 +534,13 @@ fn monthly_trigger_factory(
             file: PathBuf::new(),
         });
     }
+    let mut trigger = MonthlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
+        .with_report(ctx.report.clone());
+    if let Some(due) = due_tracker(settings, ctx, MONTHLY_KIND)? {
+        trigger = trigger.with_due(due);
+    }
     Ok(BuiltTrigger {
-        trigger: Arc::new(
-            MonthlyTrigger::new(schedule, Box::new(SystemWallClock::new()), base)
-                .with_report(ctx.report.clone()),
-        ),
+        trigger: Arc::new(trigger),
         prepares_scratch: false,
         manual: false,
         provides_thread: false,

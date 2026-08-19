@@ -23,7 +23,7 @@ use crate::grammar::{
 };
 use crate::triggers::{
     DAILY_KEYS, FSWATCH_DURATION_KEYS, FSWATCH_KEYS, HOURLY_KEYS, INTERVAL_DURATION_KEYS,
-    MONTHLY_KEYS, NONE_KEYS, WEBHOOK_KEYS,
+    INTERVAL_KEYS, MONTHLY_KEYS, NONE_KEYS, WEBHOOK_KEYS,
 };
 
 /// The top-level directive spellings dispatched by `parse_top_level_item` that are
@@ -64,6 +64,7 @@ pub fn dsl_keywords() -> Vec<&'static str> {
         FSWATCH_KEYS,
         WEBHOOK_KEYS,
         NONE_KEYS,
+        INTERVAL_KEYS,
         INTERVAL_DURATION_KEYS,
         FSWATCH_DURATION_KEYS,
         TOP_LEVEL_DIRECTIVES,
@@ -113,7 +114,8 @@ mod tests {
             ("day", "MONTHLY_KEYS"),
             ("glob", "FSWATCH_KEYS"),
             ("listen", "WEBHOOK_KEYS"),
-            ("every", "INTERVAL_DURATION_KEYS"),
+            ("every", "INTERVAL_DURATION_KEYS (⊆ INTERVAL_KEYS)"),
+            ("catch_up", "INTERVAL_KEYS (⊆ the three wall-clock kinds')"),
             ("debounce", "FSWATCH_DURATION_KEYS (⊆ FSWATCH_KEYS)"),
             ("runs_dir", "TOP_LEVEL_DIRECTIVES"),
             ("not", "CONNECTIVES"),
