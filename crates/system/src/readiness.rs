@@ -35,7 +35,11 @@
 //! (`afkd_sandbox::compose`) and asks the platform-selected
 //! [`afkd_sandbox::Confiner`] for a [`LaunchPlan`](afkd_engine::sandbox::LaunchPlan)
 //! (a dry-run of the ADR-0011 §5
-//! fail-closed check, without spawning the workload).
+//! fail-closed check, without spawning the workload). Having no fire behind it, that
+//! composition binds a deferred `@{run:KEY}` path against a **stand-in** run context
+//! ([`afkd_engine::run_ref::probe_context`], ADR-0014 §7) — it asks whether this host can
+//! confine this *shape* of policy, so it needs *a* path, never a directory it creates —
+//! and the row discloses the stand-in when the policy named a run path.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -260,9 +264,14 @@ fn probe_confinable(
     stack: &SandboxStack,
     confiner: Option<&dyn Confiner>,
 ) -> (ProbeOutcome, String) {
-    // No structural dirs at probe time: this is a capability dry-run, not a real
-    // spawn, so there is no working dir / scratch dir to fold in.
-    let composed = match compose(stack, &SpawnDirs::default()) {
+    // No structural dirs at probe time: this is a capability dry-run, not a real spawn,
+    // so there is no working dir to fold in. The run **context** is a stand-in
+    // (`probe_context`, ADR-0014 §7) rather than empty: a `read_write
+    // "@{run:scratch_dir}"` grant late-binds at composition, and the question here is
+    // whether this host can confine this *shape* of policy — which needs *a* path, not
+    // the run's path. It is never created; `doctor` writes nothing (ADR-0014 §4).
+    let dirs = SpawnDirs::default().with_context(afkd_engine::run_ref::probe_context());
+    let composed = match compose(stack, &dirs) {
         Ok(composed) => composed,
         Err(err) => {
             return (
@@ -283,7 +292,7 @@ fn probe_confinable(
     match confiner {
         // A backend can produce a plan ⇒ it can confine this policy here.
         Some(confiner) => match confiner.confine(&resolved) {
-            Ok(_plan) => (ProbeOutcome::Ready, "confinable on this host".to_string()),
+            Ok(_plan) => (ProbeOutcome::Ready, ready_reason(stack)),
             Err(err) => (
                 ProbeOutcome::NotReady,
                 format!("the confinement backend cannot confine this policy here: {err}"),
@@ -295,6 +304,26 @@ fn probe_confinable(
             ProbeOutcome::NotReady,
             "no confinement backend on this host".to_string(),
         ),
+    }
+}
+
+/// The reason a confinable probe reports when the backend confined the composed policy.
+///
+/// A policy that **named** a run path (`@{run:scratch_dir}`, …) was checked against the
+/// stand-in context, not the run's own paths, and the row says so — that is the honest
+/// limit of a dry run with no fire behind it: the probe cannot tell the operator that the
+/// *real* scratch path would be accepted. A policy that named none is unaffected and
+/// keeps the plain wording.
+///
+/// "Did this policy name a run path" is asked **key-blind** of `afkd-sandbox`
+/// ([`afkd_sandbox::names_run_path`]) — intent-key interpretation stays in that crate
+/// (ADR-0011 §6), and this module neither reads `read_only`/`read_write` itself nor
+/// matches the stand-in path back out of the composed grant.
+fn ready_reason(stack: &SandboxStack) -> String {
+    if afkd_sandbox::names_run_path(stack) {
+        "confinable on this host (run paths checked against a stand-in)".to_string()
+    } else {
+        "confinable on this host".to_string()
     }
 }
 
@@ -448,6 +477,37 @@ mod tests {
         ]))])
     }
 
+    /// A single-element stack whose **sole** `read_write` line names the run scratch
+    /// dir — the shape the `SandboxOmitsScratch` lint asks every operator to write, and
+    /// the one `doctor` could not compose. `read_only` carries a *composite* deferred
+    /// path (a subdir of the same ref) beside a literal, so the substitution is exercised
+    /// where the reference is only part of the string.
+    fn scratch_dir_stack() -> SandboxStack {
+        SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "network".into(),
+                line: 2,
+                value: Some(SettingsValue::Scalar("none".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "read_write".into(),
+                line: 3,
+                value: Some(SettingsValue::Scalar("@{run:scratch_dir}".into())),
+                block: None,
+            },
+            SettingsEntry {
+                key: "read_only".into(),
+                line: 4,
+                value: Some(SettingsValue::List(vec![
+                    "/srv/repo".into(),
+                    "@{run:scratch_dir}/plugins".into(),
+                ])),
+                block: None,
+            },
+        ]))])
+    }
+
     /// A confiner that always confines (the "backend available + works" case).
     struct AlwaysConfines;
     impl Confiner for AlwaysConfines {
@@ -462,6 +522,19 @@ mod tests {
     impl Confiner for AlwaysRejects {
         fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
             Err(ConfinementError::new("cannot honor on this platform"))
+        }
+    }
+
+    /// A confiner that confines and **records** the policy it was handed, so a test can
+    /// assert what the backend was actually asked about.
+    #[derive(Default)]
+    struct CapturingConfiner {
+        seen: std::sync::Mutex<Option<ResolvedPolicy>>,
+    }
+    impl Confiner for CapturingConfiner {
+        fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            *self.seen.lock().expect("capture lock") = Some(policy.clone());
+            Ok(LaunchPlan::identity())
         }
     }
 
@@ -795,6 +868,111 @@ mod tests {
         assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
         assert!(report.findings[0].reason.contains("no confinement needed"));
         assert!(report.is_ready());
+    }
+
+    #[test]
+    fn confinable_ready_when_the_policy_names_the_run_scratch_dir() {
+        // The regression: composing a dry run with no context at all made every sandbox
+        // that follows afkd's own `SandboxOmitsScratch` advice fail its probe. With the
+        // stand-in context the deferred path binds and the backend is asked the real
+        // question.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[confinable("scratch", scratch_dir_stack())],
+            Some(&AlwaysConfines),
+            &pg,
+        );
+        assert_eq!(
+            report.findings[0].outcome,
+            ProbeOutcome::Ready,
+            "a named scratch dir must not fail the probe: {}",
+            report.findings[0].reason
+        );
+        assert!(report.is_ready());
+    }
+
+    #[test]
+    fn confinable_not_ready_when_the_backend_rejects_a_run_path_policy() {
+        // The stand-in must not mask a rejecting backend: the same stack against a
+        // backend that cannot honor it here is still not-ready.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[confinable("scratch", scratch_dir_stack())],
+            Some(&AlwaysRejects),
+            &pg,
+        );
+        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
+        assert!(report.findings[0].reason.contains("cannot confine"));
+        assert!(!report.is_ready());
+    }
+
+    #[test]
+    fn the_probed_policy_carries_the_substituted_stand_in_path() {
+        // The probe must not quietly drop the line it could not resolve: the backend is
+        // asked about a grant that still CONTAINS every declared path, each with the mode
+        // the meet produced, and the deferred ones resolved to the stand-in.
+        let confiner = CapturingConfiner::default();
+        let pg = ChildProcessGroups::new();
+        probe_host(
+            &[confinable("scratch", scratch_dir_stack())],
+            Some(&confiner),
+            &pg,
+        );
+        let seen = confiner
+            .seen
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("the backend was asked about a policy");
+        let context = afkd_engine::run_ref::probe_context();
+        let stand_in = PathBuf::from(context.get("scratch_dir").expect("a bound scratch dir"));
+        assert_eq!(
+            seen.fs,
+            vec![
+                (PathBuf::from("/srv/repo"), afkd_sandbox::FsMode::ReadOnly),
+                (stand_in.clone(), afkd_sandbox::FsMode::ReadWrite),
+                (stand_in.join("plugins"), afkd_sandbox::FsMode::ReadOnly),
+            ],
+            "every declared path survives, with its composed mode, at the stand-in"
+        );
+        assert!(
+            !seen
+                .fs
+                .iter()
+                .any(|(path, _)| path.to_string_lossy().contains("@{run:")),
+            "no path is left literal: {:?}",
+            seen.fs
+        );
+    }
+
+    #[test]
+    fn a_run_path_policy_discloses_the_stand_in_on_its_row() {
+        // The disclosure is the honest limit of the check — a dry run cannot say the
+        // REAL scratch path would be accepted — so only a policy that named a run path
+        // says so.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[confinable("scratch", scratch_dir_stack())],
+            Some(&AlwaysConfines),
+            &pg,
+        );
+        assert_eq!(
+            report.findings[0].reason,
+            "confinable on this host (run paths checked against a stand-in)"
+        );
+    }
+
+    #[test]
+    fn a_literal_policy_row_reads_exactly_as_before() {
+        // A policy naming no run path is untouched by this change — byte-for-byte
+        // today's wording, no parenthetical.
+        let pg = ChildProcessGroups::new();
+        let report = probe_host(
+            &[confinable("repo-only", sandboxed_stack())],
+            Some(&AlwaysConfines),
+            &pg,
+        );
+        assert_eq!(report.findings[0].reason, "confinable on this host");
     }
 
     #[test]

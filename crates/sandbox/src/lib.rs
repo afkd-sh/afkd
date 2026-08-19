@@ -46,7 +46,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use afkd_config::SettingsTree;
+use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
 
 // Re-export the OS-free confinement data types the port deals in, so a backend
@@ -340,6 +340,40 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
         LevelPolicy::validate(attachment.policy())?;
     }
     Ok(())
+}
+
+/// Whether any attachment in `stack` **declares** a `@{run:KEY}` reference — the
+/// question `doctor`'s confinement dry-run asks to decide whether its row should say
+/// the run paths were checked against a stand-in context (ADR-0014 §7).
+///
+/// Deliberately **key-blind**: it scans every value in each attachment's settings tree
+/// with [`afkd_config::has_context_ref`] and names no intent key, so it cannot fall out
+/// of step with which keys may carry a deferred path. It also reads the **declaration**,
+/// not a composed grant — a reference the meet later eliminates was still named, and the
+/// answer stays independent of any [`SpawnDirs`] the caller would have to invent.
+///
+/// Pure, like everything else here: no I/O, no binding, no resolution.
+pub fn names_run_path(stack: &SandboxStack) -> bool {
+    stack
+        .0
+        .iter()
+        .any(|attachment| tree_names_run_path(attachment.policy()))
+}
+
+/// Whether any value anywhere in `tree` carries a `@{run:KEY}` reference — the recursive
+/// half of [`names_run_path`]. A sandbox body has no nested block today; the recursion
+/// keeps the query total rather than anticipating a shape.
+fn tree_names_run_path(tree: &SettingsTree) -> bool {
+    tree.entries().iter().any(|entry| {
+        let in_value = match &entry.value {
+            Some(SettingsValue::Scalar(s)) => afkd_config::has_context_ref(s),
+            Some(SettingsValue::List(values)) => {
+                values.iter().any(|v| afkd_config::has_context_ref(v))
+            }
+            None => false,
+        };
+        in_value || entry.block.as_ref().is_some_and(tree_names_run_path)
+    })
 }
 
 /// One attachment, validated and lifted to its per-axis contribution (ADR-0011
@@ -810,6 +844,80 @@ mod tests {
             context_only(&[("scratch_dir", "/runs/svc/STAMP")]),
         );
         assert_eq!(rp.fs, vec![fs_entry("/repo", FsMode::ReadWrite)]);
+    }
+
+    // --- the declaration-side "did this name a run path" query ---------------
+
+    #[test]
+    fn names_run_path_sees_a_deferred_path_in_any_position() {
+        // The disclosure `doctor` prints must not depend on WHERE the reference was
+        // written, so every shape a real policy uses answers true: the sole `read_write`
+        // line, the one-line list form beside a literal, a composite subpath, a
+        // `@{run:name}` leaf, and a reference that only appears on a deeper level of the
+        // stack.
+        let sole = attach(vec![
+            ("network", scalar("none"), 1),
+            ("read_write", scalar("@{run:scratch_dir}"), 2),
+        ]);
+        assert!(names_run_path(&SandboxStack(vec![sole])));
+
+        let one_line = attach(vec![(
+            "read_write",
+            list(&["@{run:scratch_dir}", "/srv/data"]),
+            2,
+        )]);
+        assert!(names_run_path(&SandboxStack(vec![one_line])));
+
+        let composite = attach(vec![("read_only", scalar("@{run:scratch_dir}/logs"), 2)]);
+        assert!(names_run_path(&SandboxStack(vec![composite])));
+
+        let named = attach(vec![("read_write", scalar("/var/tmp/@{run:name}"), 2)]);
+        assert!(names_run_path(&SandboxStack(vec![named])));
+
+        // Only the innermost level names one — the query is over the whole chain.
+        let outer = attach(vec![("network", scalar("none"), 1)]);
+        let inner = attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]);
+        assert!(names_run_path(&SandboxStack(vec![outer, inner])));
+    }
+
+    #[test]
+    fn names_run_path_is_false_for_a_literal_only_policy() {
+        // A policy of literals — however many paths, however deep the strings — named no
+        // run path, so its `doctor` row keeps the plain wording.
+        let literal = attach(vec![
+            ("network", scalar("none"), 1),
+            ("read_write", scalar("/srv/repo"), 2),
+            (
+                "read_only",
+                list(&["/usr", "/etc", "/tmp/@run-not-a-ref"]),
+                3,
+            ),
+        ]);
+        assert!(!names_run_path(&SandboxStack(vec![literal])));
+        // An empty stack names nothing either (no sandbox anywhere in the chain).
+        assert!(!names_run_path(&SandboxStack(vec![])));
+    }
+
+    #[test]
+    fn names_run_path_reads_the_declaration_not_the_composed_grant() {
+        // Declaration-based (and key-blind): a reference an inner level's meet
+        // eliminates — here the outer level grants nothing, so the composed fs is empty —
+        // was still checked against the stand-in, so the row must still disclose it.
+        let stack = SandboxStack(vec![
+            attach(vec![("read_only", scalar("/srv/repo"), 1)]),
+            attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
+        ]);
+        let rp = compose(&stack, &context_only(&[("scratch_dir", "/runs/svc/STAMP")]))
+            .expect("valid policy")
+            .expect("non-empty stack ⇒ Some");
+        assert!(
+            !rp.fs
+                .iter()
+                .any(|(path, _)| path.starts_with("/runs/svc/STAMP")),
+            "the meet dropped the deferred grant: {:?}",
+            rp.fs
+        );
+        assert!(names_run_path(&stack));
     }
 
     // --- network meet (§4.1 table) -----------------------------------------

@@ -401,19 +401,16 @@ impl RunContext {
     /// `scratch_dir`, `name`) — the **one** builder every late-bind surface derives its
     /// bind map from (the interpreter's step operands, the sandbox composer's policy
     /// paths, the runner's `work_dir`/`env` baseline), so `scratch_dir` and `name` can
-    /// never disagree. Each key renders through [`crate::run_ref::render_context`], the
-    /// single per-key renderer where `name`'s leaf logic lives — and the same leaf
-    /// `RunFacts::run_name` reads back off the run dir, so a `@{run:name}` in a run body
-    /// and in a post-run comment render identically.
+    /// never disagree. The loop over the key set lives in
+    /// [`crate::run_ref::context_map`], beside the single per-key renderer where `name`'s
+    /// leaf logic lives — and the same leaf `RunFacts::run_name` reads back off the run
+    /// dir, so a `@{run:name}` in a run body and in a post-run comment render identically.
     ///
     /// Built from [`scratch_dir`](Self::scratch_dir) alone, **not** from
     /// [`extra_env`](Self::extra_env): a user's `env { AFKD_SCRATCH_DIR "…" }` binding
     /// therefore cannot move `@{run:scratch_dir}` or the sandbox boundary it draws.
     pub fn run_context_map(&self) -> BTreeMap<String, String> {
-        afkd_config::CONTEXT_KEYS
-            .iter()
-            .filter_map(|k| crate::run_ref::render_context(k, self).map(|v| ((*k).to_string(), v)))
-            .collect()
+        crate::run_ref::context_map(&self.scratch_dir)
     }
 
     /// Late-bind the `@{run:KEY}` context references in `raw` against **this run's**

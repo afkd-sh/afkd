@@ -1007,6 +1007,131 @@ fn doctor_on_a_ready_host_exits_0() {
     .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
+#[test]
+fn doctor_confines_a_sandbox_that_names_the_run_scratch_dir() {
+    // The regression this guards: `doctor`'s confinement dry-run used to compose with an
+    // EMPTY run context, so every sandbox naming `@{run:scratch_dir}` — the exact line
+    // the `SandboxOmitsScratch` lint asks the operator to add — failed to compose and
+    // exited 3. It now composes against a stand-in context (ADR-0014 §7), so the backend
+    // is asked the real question.
+    //
+    // The fixture names the deferred path where it is actually READ (a repeated directive
+    // in a block keeps only the first occurrence): the one-line list form on the sole
+    // `read_write` line, plus a composite `@{run:scratch_dir}/plugins` carve-out. A
+    // second, literal-only sandbox rides along so the row wording is proven for BOTH
+    // shapes through the real renderer, on namespaced names like a real config's.
+    let home = TempDir::new().expect("tempdir");
+    let conf = config_dir_in(home.path()).join("afkd.conf");
+    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"
+            sandbox ops::scratch {{
+              network none
+              read_write "@{{run:scratch_dir}}" "{root}/out"
+              read_only "/usr" "/etc" "@{{run:scratch_dir}}/plugins"
+            }}
+            sandbox ops::repo_only {{
+              network none
+              read_only "/usr" "/etc"
+              read_write "{root}/out"
+            }}
+            service ops::writer {{
+              work_dir "{root}"
+              trigger interval {{ every 1h }}
+              run {{ in_sandbox ops::scratch {{ run_cmd "true" }} }}
+            }}
+            service ops::reader {{
+              work_dir "{root}"
+              trigger interval {{ every 1h }}
+              run {{ in_sandbox ops::repo_only {{ run_cmd "true" }} }}
+            }}
+            "#,
+            root = home.path().display(),
+        ),
+    )
+    .expect("write the config");
+
+    // A pinned, empty `TMPDIR`: the stand-in scratch dir is derived from it, so an empty
+    // dir afterwards is the proof that `doctor` created nothing (ADR-0014 §4).
+    let tmp = TempDir::new().expect("tempdir for TMPDIR");
+    let output = cmd_with_home(&home)
+        .env("TMPDIR", tmp.path())
+        .arg("doctor")
+        .output()
+        .expect("run doctor");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Backend-independent (this is the regression itself): the policy composed, so no
+    // probe was left undetermined by an unresolved run-context key.
+    assert!(
+        !combined.contains("could not be composed"),
+        "the deferred path must compose against the stand-in: {combined}"
+    );
+    assert!(
+        !combined.contains("could not be determined"),
+        "no probe is indeterminate: {combined}"
+    );
+    // Nothing was written: the stand-in is a path, never a directory the probe creates.
+    let left_behind: Vec<PathBuf> = std::fs::read_dir(tmp.path())
+        .expect("read TMPDIR")
+        .map(|e| e.expect("dir entry").path())
+        .collect();
+    assert!(
+        left_behind.is_empty(),
+        "doctor wrote into TMPDIR: {left_behind:?}"
+    );
+
+    let row = |target: &str| -> String {
+        combined
+            .lines()
+            .find(|l| l.contains("sandbox") && l.contains(target))
+            .unwrap_or_else(|| panic!("a row for {target}: {combined}"))
+            .to_string()
+    };
+    if common::bwrap_available() {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "host ready ⇒ exit 0: {combined}"
+        );
+        // The disclosure lands ONLY on the policy that named a run path; the literal-only
+        // policy's row reads exactly as it did before this change.
+        assert!(
+            row("ops::scratch")
+                .ends_with("→ confinable on this host (run paths checked against a stand-in)"),
+            "the run-path row discloses the stand-in: {}",
+            row("ops::scratch")
+        );
+        assert!(
+            row("ops::repo_only").ends_with("→ confinable on this host"),
+            "the literal-only row is unchanged: {}",
+            row("ops::repo_only")
+        );
+        assert!(
+            combined.contains("✓ ready — 2 of 2 checks passed"),
+            "both sandboxes pass: {combined}"
+        );
+    } else {
+        // No confinement backend here: still fail-closed (ADR-0011 §5), unchanged by the
+        // stand-in — the probe reached the backend question and answered it.
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "no backend ⇒ exit 3: {combined}"
+        );
+        assert!(
+            row("ops::scratch").contains("no confinement backend"),
+            "{combined}"
+        );
+    }
+}
+
 /// A controlled home wiring a `claude` agent whose skill `tg` declares
 /// `requires-executables: [python3]` (ADR-0044), rooted at the home itself so the
 /// skill resolves from `<home>/.config/afkd/skills/tg/`. Only the manifest frontmatter is
